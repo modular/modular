@@ -25,7 +25,7 @@ from std.memory.alloc import alloc, Layout
 from std.memory.pointer import unsafe_cast
 from std.os import abort, getenv, setenv
 from std.os.path import dirname
-from std.pathlib import Path
+from std.path import Path
 from std.sys.arg import argv
 from std.ffi import (
     external_call,

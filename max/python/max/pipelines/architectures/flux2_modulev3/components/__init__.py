@@ -15,6 +15,7 @@
 from .denoiser import Denoiser
 from .klein_modules import (
     CfgCombineModule,
+    DenoiseComputeFirstBlockCacheModule,
     DenoiseComputeModule,
     DenoisePredictModule,
     ImageEncodeModule,
@@ -25,6 +26,7 @@ from .text_encoder import TextEncoder
 
 __all__ = [
     "CfgCombineModule",
+    "DenoiseComputeFirstBlockCacheModule",
     "DenoiseComputeModule",
     "DenoisePredictModule",
     "Denoiser",

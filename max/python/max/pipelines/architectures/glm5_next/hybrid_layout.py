@@ -46,6 +46,7 @@ from .state_cache import (
     KDA_CHECKPOINT_SLOTS,
     MLA_CACHE_KEY,
     STATE_CACHE_KEY,
+    TAIL_RING_DTYPE,
     TAIL_RING_LEAF_ID,
     state_regions,
     with_verify_ring,
@@ -56,6 +57,7 @@ __all__ = [
     "MLA_KERNEL_LATENT_WIDTH",
     "SPARSE_ATTENTION",
     "construct_kv_params",
+    "declared_compute_dtype",
     "declared_kda_dims",
     "declared_state_dtype",
     "get_num_layers",
@@ -253,6 +255,22 @@ def resolve_layer_types(text_config: PreTrainedConfig) -> list[str]:
         SPARSE_ATTENTION if (i % 4) == 3 else LINEAR_ATTENTION
         for i in range(num_layers)
     ]
+
+
+_DECLARED_DTYPES = {
+    "bfloat16": DType.bfloat16,
+    "float16": DType.float16,
+    "float32": DType.float32,
+}
+
+
+def declared_compute_dtype(text_config: PreTrainedConfig) -> DType | None:
+    """The dtype the checkpoint declares for its unquantized tensors."""
+    for attr in ("dtype", "torch_dtype"):
+        declared = getattr(text_config, attr, None)
+        if isinstance(declared, str) and declared in _DECLARED_DTYPES:
+            return _DECLARED_DTYPES[declared]
+    return None
 
 
 def declared_state_dtype(kv_cache_config: KVCacheConfig) -> DType:
@@ -539,6 +557,11 @@ def construct_kv_params(
                 dtype=declared_state_dtype(kv_cache_config),
                 num_devices=num_head_devices,
                 in_forward_checkpoints=in_forward,
+                # Not `cache_dtype`, which `--kv-cache-format` overrides
+                # while the indexer keys stay in the compute dtype.
+                tail_ring_dtype=DType.float16
+                if declared_compute_dtype(text_config) == DType.float16
+                else TAIL_RING_DTYPE,
             ),
             devices=mla_kv_params.devices,
             data_parallel_degree=mla_kv_params.data_parallel_degree,

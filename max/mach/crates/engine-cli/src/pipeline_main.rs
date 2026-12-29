@@ -225,7 +225,7 @@ pub(crate) struct Args {
     disagg_export: bool,
     /// dKV endpoint each stage's tier stores its layers of completed pages
     /// in and loads matching prefixes from (the PP-only tier path). Needs
-    /// `--enable-prefix-caching` and `MODULAR_DKV_TENANT_ID`.
+    /// `MODULAR_DKV_TENANT_ID`.
     #[arg(long)]
     dkv_endpoint: Option<String>,
     /// The `tcp://` address other nodes dial to reach this pipeline's dKV,
@@ -293,51 +293,20 @@ pub(crate) struct Args {
     /// degraded rounds that open one. Unset keeps 3; 0 is refused.
     #[arg(long, requires = "dkv_endpoint", value_parser = clap::value_parser!(u32).range(1..))]
     dkv_load_breaker_failure_threshold: Option<u32>,
-    /// GiB of pinned host memory each stage gives the in-process host/disk KV
-    /// tier over its own arena, which offloads and reloads its layers of
-    /// every cache page, a hybrid's recurrent state included, without an
-    /// external dKV store. Unset leaves the tier off. Needs
-    /// `--enable-prefix-caching` and never `--dkv-endpoint`: one tier serves a
-    /// cache. The budget is per stage, so a node pins stages times this.
-    #[arg(long)]
-    host_offload_max_gb: Option<f64>,
-    /// Directory of each stage's disk last level, under a `stage-N`
-    /// subdirectory, deleted at shutdown. Unset auto-creates one per stage
-    /// under the system temp dir.
-    #[arg(long)]
-    disk_offload_dir: Option<String>,
-    /// GiB cap of each stage's disk last level. Unset is twice the stage's
-    /// device page pool; 0 turns the disk level off.
-    #[arg(long)]
-    disk_offload_max_gb: Option<f64>,
-    /// Open the disk level with `O_DIRECT`; needs a disk level.
-    #[arg(long)]
-    disk_offload_direct_io: bool,
-    /// Encrypt the disk level's blocks with a per-process in-memory key.
-    #[arg(long)]
-    disk_offload_encryption: bool,
-    /// `mlock` the host tier's registered staging.
-    #[arg(long)]
-    host_staging_mlock: bool,
-    /// Concurrent host-to-device onload copies per stage. Unset is 1.
-    #[arg(long)]
-    num_h2d_onload_lanes: Option<u32>,
-    /// Disk I/O worker threads per stage's disk level. Unset is 32.
-    #[arg(long)]
-    num_disk_workers: Option<u32>,
-    /// How the host tier allocates its pinned staging: `registered`
-    /// (default) or `driver`.
-    #[arg(long)]
-    host_staging_alloc: Option<String>,
+    #[command(flatten)]
+    host_tier: crate::host_tier::HostTierArgs,
     /// One-token prefill: every request ends at its first token, holds no KV
     /// for it, and with `--dkv-endpoint` stores its prompt for later turns.
     #[arg(long, conflicts_with = "disagg_export")]
     prefill_only: bool,
-    /// Keeps completed prompts' KV pages in the pool, evicting the least
-    /// recently used, so a prompt extending one reads its prefix in place
-    /// (window leaves included).
-    #[arg(long)]
-    enable_prefix_caching: bool,
+    /// Accepted and ignored, so deployments that pass it still boot: the
+    /// stages always keep completed prompts' pages for prefix reuse.
+    #[arg(
+        id = "enable_prefix_caching",
+        long = "enable-prefix-caching",
+        hide = true
+    )]
+    _enable_prefix_caching: bool,
     /// Sampling temperature (0.0 = greedy) of a request that sets none.
     /// Defaults to the pipeline artifact's `sampling_defaults`.
     #[arg(long)]
@@ -396,8 +365,6 @@ pub(crate) struct Args {
     /// logs the ones given; each may repeat.
     #[arg(long, hide = true, overrides_with = "enable_chunked_prefill")]
     enable_chunked_prefill: bool,
-    #[arg(long, hide = true, overrides_with = "no_enable_prefix_caching")]
-    no_enable_prefix_caching: bool,
     #[arg(long, hide = true, overrides_with = "no_sampler")]
     no_sampler: bool,
     #[arg(long, hide = true, overrides_with = "device_graph_capture")]
@@ -449,7 +416,6 @@ impl Args {
     fn ignored(&self) -> Vec<&'static str> {
         [
             ("--enable-chunked-prefill", self.enable_chunked_prefill),
-            ("--no-enable-prefix-caching", self.no_enable_prefix_caching),
             ("--no-sampler", self.no_sampler),
             ("--device-graph-capture", self.device_graph_capture),
         ]
@@ -559,84 +525,8 @@ fn validate_args(args: &Args) -> Result<(), String> {
     engine_driver::pipeline::tier_and_export_refusal(
         args.disagg_export,
         args.dkv_endpoint.as_deref(),
-        args.enable_prefix_caching || args.pp_node_rank > 0,
-        host_tier_from_args(args)?.is_some(),
+        args.host_tier.config()?.is_some(),
     )
-}
-
-/// The in-process host/disk tier `args` ask every stage for, as the complete
-/// engine's flags build it: `--host-offload-max-gb` turns it on, and its
-/// disk level's and staging's flags belong to it.
-///
-/// # Errors
-/// A tuning flag without the host budget, a bad staging allocator name, or
-/// a combination the tier refuses.
-fn host_tier_from_args(args: &Args) -> Result<Option<engine_core::HostTierConfig>, String> {
-    let Some(host_gb) = args.host_offload_max_gb else {
-        let tuned = [
-            ("--disk-offload-dir", args.disk_offload_dir.is_some()),
-            ("--disk-offload-max-gb", args.disk_offload_max_gb.is_some()),
-            ("--disk-offload-direct-io", args.disk_offload_direct_io),
-            ("--disk-offload-encryption", args.disk_offload_encryption),
-            ("--host-staging-mlock", args.host_staging_mlock),
-            ("--host-staging-alloc", args.host_staging_alloc.is_some()),
-            (
-                "--num-h2d-onload-lanes",
-                args.num_h2d_onload_lanes.is_some(),
-            ),
-            ("--num-disk-workers", args.num_disk_workers.is_some()),
-        ];
-        return match tuned.iter().find(|(_, set)| *set) {
-            Some((flag, _)) => Err(format!(
-                "{flag} belongs to the host tier: set --host-offload-max-gb to serve one"
-            )),
-            None => Ok(None),
-        };
-    };
-    if !(host_gb.is_finite() && host_gb > 0.0) {
-        return Err("--host-offload-max-gb must be a positive number of GiB".to_owned());
-    }
-    let staging_alloc = match args.host_staging_alloc.as_deref() {
-        None | Some("registered") => engine_core::HostStagingAlloc::Registered,
-        Some("driver") => engine_core::HostStagingAlloc::Driver,
-        Some(other) => {
-            return Err(format!(
-                "--host-staging-alloc takes `registered` or `driver`, not `{other}`"
-            ));
-        }
-    };
-    let to_bytes = |gb: f64| (gb * 1024.0 * 1024.0 * 1024.0).round() as usize;
-    let tier = engine_core::HostTierConfig {
-        host_bytes: to_bytes(host_gb),
-        disk_dir: args.disk_offload_dir.clone(),
-        disk_max_bytes: args.disk_offload_max_gb.map(to_bytes),
-        disk_direct_io: args.disk_offload_direct_io,
-        disk_encryption: args.disk_offload_encryption,
-        staging_mlock: args.host_staging_mlock,
-        staging_alloc,
-        onload_lanes: args.num_h2d_onload_lanes.map(|n| n as usize),
-        disk_workers: args.num_disk_workers.map(|n| n as usize),
-    };
-    if tier.staging_mlock && tier.staging_alloc == engine_core::HostStagingAlloc::Driver {
-        return Err(
-            "--host-staging-mlock applies to --host-staging-alloc=registered; \
-             driver-allocated staging is already owned by the driver"
-                .to_owned(),
-        );
-    }
-    if tier.disk_max_bytes == Some(0) {
-        if tier.disk_workers.is_some() {
-            return Err("--num-disk-workers sets the disk level's I/O threads, and \
-                 --disk-offload-max-gb 0 turns the disk level off"
-                .to_owned());
-        }
-        if tier.disk_direct_io {
-            return Err("--disk-offload-direct-io opens the disk level, and \
-                 --disk-offload-max-gb 0 turns the disk level off"
-                .to_owned());
-        }
-    }
-    Ok(Some(tier))
 }
 
 /// Runs the supervisor (or, with `--pp-worker`, a stage) for `args`, the
@@ -1000,11 +890,27 @@ impl Pipeline {
     }
 }
 
+/// Refuses an artifact that records prefix caching off. The stages always
+/// cache prefixes, and their tiers, export and cache reset assume it. Every
+/// current export records it on; an older one that records it off is
+/// re-exported rather than served uncached.
+fn recorded_caching_refusal(prefix_caching: bool) -> Result<(), String> {
+    if prefix_caching {
+        return Ok(());
+    }
+    Err(
+        "the pipeline artifact records prefix caching off, and pipeline parallelism always \
+         caches prefixes: re-export it with a current max export"
+            .into(),
+    )
+}
+
 /// Boots this node's stages and serves until a shutdown request or a failure.
 /// The stage processes, the in-process stage and the public listener are all
 /// released on return, so the caller may run it again.
 async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
     let pipeline = Pipeline::resolve(args)?;
+    recorded_caching_refusal(pipeline.artifact.engine_config.prefix_caching)?;
     let sampler = engine_driver::artifact::stage::pipeline_sampler(
         &pipeline.artifact,
         args.temperature,
@@ -1072,7 +978,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
     // to fails startup rather than serving without reuse.
     if let Some(why) = engine_driver::pipeline::startup::unserved_tier(
         stage_devices,
-        host_tier_from_args(args)?.is_some(),
+        args.host_tier.config()?.is_some(),
         !dkv_decoder_shares.is_empty(),
     ) {
         return Err(why.into());
@@ -1104,7 +1010,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         dkv_switches: DkvSwitches {
             sequence_major_striping: args.dkv_sequence_major_striping,
         },
-        host_tier: host_tier_from_args(args)?,
+        host_tier: args.host_tier.config()?,
         run_directory: run_directory.clone(),
         startup_timeout_secs: args.startup_timeout_secs,
         work_timeout_secs: args.work_timeout_secs,
@@ -1196,7 +1102,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
             page_size: u32::try_from(shape.page_size).map_err(|e| e.to_string())?,
             max_seq_len: u32::try_from(shape.max_context).map_err(|e| e.to_string())?,
             max_batch_size: u32::try_from(shape.max_rows).map_err(|e| e.to_string())?,
-            prefix_caching: args.enable_prefix_caching,
+            prefix_caching: true,
         },
     )?;
     write_json(&run_directory.join(AGREED_PLAN_FILE), &agreed)?;
@@ -1370,7 +1276,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         .address
         .parse()
         .map_err(|e: std::net::AddrParseError| e.to_string())?;
-    tracing::info!(%addr,nodes=args.pp_nodes,stages=num_stages,huge_pages=agreed.huge_pages,?leaf_ratios,window=bootstrap.window,prefill_only=args.prefill_only,prefix_caching=args.enable_prefix_caching,"pipeline replica ready after end-to-end probe");
+    tracing::info!(%addr,nodes=args.pp_nodes,stages=num_stages,huge_pages=agreed.huge_pages,?leaf_ratios,window=bootstrap.window,prefill_only=args.prefill_only,"pipeline replica ready after end-to-end probe");
     let alive = engine.clone();
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown_failed = failed.clone();
@@ -1970,8 +1876,7 @@ mod tests {
             )
         };
         let (first, second) = (share("tcp://10.0.0.1:5555"), share("tcp://10.0.0.2:5555"));
-        let tier = ["--dkv-endpoint=ipc:///d", "--enable-prefix-caching"];
-        let named = parse(&[tier[0], tier[1], &first, &second]);
+        let named = parse(&["--dkv-endpoint=ipc:///d", &first, &second]);
         // Without `dkv`, the tier itself is refused.
         #[cfg(feature = "dkv")]
         assert_eq!(validate_args(&named), Ok(()));
@@ -1994,7 +1899,12 @@ mod tests {
             ])
             .is_err()
         );
-        let twice = validate_args(&parse(&[tier[0], tier[1], &first, &second, &first]));
+        let twice = validate_args(&parse(&[
+            "--dkv-endpoint=ipc:///d",
+            &first,
+            &second,
+            &first,
+        ]));
         assert!(
             twice.is_err_and(|refusal| refusal.contains("twice")),
             "the same share twice"
@@ -2079,7 +1989,7 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_serves_a_dkv_tier_without_its_own_prefix_caching_flag() {
+    fn a_follower_serves_a_dkv_tier() {
         let follower = validate_args(&parse(&[
             "--pp-nodes=2",
             "--pp-node-rank=1",
@@ -2100,29 +2010,19 @@ mod tests {
     }
 
     #[test]
-    fn a_dkv_tier_needs_prefix_caching_and_both_need_a_dkv_build() {
+    fn a_dkv_tier_and_the_export_need_a_dkv_build() {
         assert_eq!(validate_args(&parse(&[])), Ok(()));
         assert_eq!(validate_args(&parse(&["--prefill-only"])), Ok(()));
         // Allowed in a `dkv` build of engine-driver, which features unify.
-        if let Err(error) = validate_args(&parse(&["--disagg-export"])) {
-            assert!(error.contains("`dkv` feature"), "{error}");
+        for flags in [
+            &["--disagg-export"][..],
+            &["--dkv-endpoint=ipc:///d"],
+            &["--disagg-export", "--dkv-endpoint=ipc:///d"],
+        ] {
+            if let Err(error) = validate_args(&parse(flags)) {
+                assert!(error.contains("`dkv` feature"), "{error}");
+            }
         }
-        let error = validate_args(&parse(&["--dkv-endpoint=ipc:///d"])).unwrap_err();
-        assert!(error.contains("--dkv-endpoint"), "{error}");
-        let tier = validate_args(&parse(&[
-            "--enable-prefix-caching",
-            "--dkv-endpoint=ipc:///d",
-        ]));
-        // Allowed in a `dkv` build of engine-driver, which features unify.
-        if let Err(error) = tier {
-            assert!(error.contains("`dkv` feature"), "{error}");
-        }
-        let error =
-            validate_args(&parse(&["--disagg-export", "--dkv-endpoint=ipc:///d"])).unwrap_err();
-        assert!(
-            error.contains("--enable-prefix-caching") || error.contains("`dkv` feature"),
-            "{error}"
-        );
     }
 
     /// The stages' dKV striping is opt-in, by flag or by the environment
@@ -2374,14 +2274,16 @@ mod tests {
 
     #[test]
     fn a_host_tier_is_served_under_pipeline_parallelism() {
-        let tier = host_tier_from_args(&parse(&[
+        let tier = parse(&[
             "--host-offload-max-gb=2",
             "--disk-offload-dir=/mnt/tier",
             "--disk-offload-max-gb=16",
             "--host-staging-mlock",
             "--num-h2d-onload-lanes=2",
             "--num-disk-workers=8",
-        ]))
+        ])
+        .host_tier
+        .config()
         .expect("a whole tier")
         .expect("a tier");
         assert_eq!(tier.host_bytes, 2 * 1024 * 1024 * 1024);
@@ -2390,19 +2292,11 @@ mod tests {
         assert!(tier.staging_mlock);
         assert_eq!(tier.onload_lanes, Some(2));
         assert_eq!(tier.disk_workers, Some(8));
-        assert_eq!(host_tier_from_args(&parse(&[])), Ok(None));
-        // The tier needs prefix caching, which the pipeline keys the tier on.
-        let error = validate_args(&parse(&["--host-offload-max-gb=2"])).unwrap_err();
-        assert!(error.contains("--enable-prefix-caching"), "{error}");
-        validate_args(&parse(&[
-            "--host-offload-max-gb=2",
-            "--enable-prefix-caching",
-        ]))
-        .expect("the host tier is served");
+        assert_eq!(parse(&[]).host_tier.config(), Ok(None));
+        validate_args(&parse(&["--host-offload-max-gb=2"])).expect("the host tier is served");
         // One tier serves a cache.
         let error = validate_args(&parse(&[
             "--host-offload-max-gb=2",
-            "--enable-prefix-caching",
             "--dkv-endpoint=ipc:///tmp/dkv.sock",
         ]))
         .unwrap_err();
@@ -2419,12 +2313,27 @@ mod tests {
             let error = validate_args(&parse(&[knob])).unwrap_err();
             assert!(error.contains("--host-offload-max-gb"), "{knob}: {error}");
         }
-        let error = host_tier_from_args(&parse(&[
-            "--host-offload-max-gb=1",
+        // The stage takes the complete engine's tier flags, value checks
+        // included.
+        for bad in [
             "--host-staging-alloc=lazy",
-        ]))
-        .unwrap_err();
-        assert!(error.contains("--host-staging-alloc"), "{error}");
+            "--disk-offload-max-gb=-1",
+            "--num-h2d-onload-lanes=0",
+            "--num-disk-workers=0",
+        ] {
+            let error = Args::try_parse_from([
+                "engine-cli",
+                "--model=/pp.m",
+                "--weights-path=/w",
+                "--host-offload-max-gb=1",
+                bad,
+            ])
+            .err()
+            .unwrap_or_else(|| panic!("{bad} parses"))
+            .to_string();
+            let flag = bad.split('=').next().expect("a flag");
+            assert!(error.contains(flag), "{bad}: {error}");
+        }
     }
 
     /// `flag` fails validation, naming the complete engine.
@@ -2585,7 +2494,6 @@ mod tests {
             "--model=/pp.m",
             "--weights-path=/w",
             "--disagg-export",
-            "--enable-prefix-caching",
             "--dkv-endpoint=ipc:///var/run/dkv/api.sock",
             "--dkv-retry-shed-presence",
             "--dkv-load-timeout-ms=1000",
@@ -2599,7 +2507,14 @@ mod tests {
     }
 
     #[test]
-    fn an_exporting_replica_may_keep_prefix_caching_but_not_prefill_only() {
+    fn an_artifact_that_records_caching_off_is_refused() {
+        assert!(recorded_caching_refusal(true).is_ok());
+        let refusal = recorded_caching_refusal(false).expect_err("caching off is refused");
+        assert!(refusal.contains("re-export"), "{refusal}");
+    }
+
+    #[test]
+    fn an_exporting_replica_accepts_the_ignored_prefix_caching_flag_but_not_prefill_only() {
         let parse = |flags: &[&str]| {
             Args::try_parse_from(
                 [
@@ -2613,7 +2528,7 @@ mod tests {
             )
         };
         let args = parse(&["--disagg-export", "--enable-prefix-caching"]).unwrap();
-        assert!(args.disagg_export && args.enable_prefix_caching);
+        assert!(args.disagg_export);
         assert!(parse(&["--disagg-export", "--prefill-only"]).is_err());
     }
 

@@ -285,31 +285,27 @@ disagree on chunked prefill and therefore on co-batching:
 | Feature                     | Library default                          | `engine-cli` default                                          | Effect                                                                                                                                         |
 |-----------------------------|------------------------------------------|---------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
 | Decode-first FIFO           | Always on                                | Always on                                                     | Active decode rows are selected in insertion order, capped at `max_batch_size`.                                                                |
-| Chunked prefill             | `true`                                   | `false` (`--enable-chunked-prefill`); auto-enabled, see below | Over-budget prefills are split to fit `prefill_token_budget`. Details below.                                                                   |
-| Prefill co-batching         | On                                       | On (arrival order with chunking off or a recompute queued)    | Co-batched rows share the budget first come, first served, or shortest job first with `--scheduling-strategy sjf`. Details below.              |
+| Chunked prefill             | `true`                                   | Always on                                                     | Over-budget prefills are split to fit `prefill_token_budget`. Details below.                                                                   |
+| Prefill co-batching         | On                                       | On (arrival order while a recompute is queued)                | Co-batched rows share the budget first come, first served, or shortest job first with `--scheduling-strategy sjf`. Details below.              |
 | In-flight batching          | `false`                                  | `false`; on under data parallelism where a step can mix       | Prefill and decode run as separate batches unless enabled. See Data-parallel prefill mixing.                                                   |
 | Prefix-aware prefill        | Always on                                | Always on                                                     | Holds a fresh prefill behind an earlier request that shares its long prompt prefix. Details below.                                             |
 | DP prefill hold             | `0` (off)                                | `0` (off) (`--dp-prefill-max-hold-us`)                        | Under data parallelism, holds a lone prefill that would stall the other replicas' decoders while partners are likely to arrive. Details below. |
 | KV-pressure decode priority | 90% pool held                            | 90% pool held (`--decode-priority-kv-pct`)                    | Above this pool occupancy a replica with running decoders stops admitting new prefill. Details below.                                          |
 | Waiting-queue cap           | `0`                                      | `0` (`--max-queue-size`)                                      | Unlimited by default; a nonzero cap refuses new requests with `RESOURCE_EXHAUSTED`. See [Queue depth cap](#queue-depth-cap).                   |
 
-- **Chunked prefill.** Recompute resumes are always chunkable.
-  `resolve_chunked_prefill_for_model` turns chunking on without the flag in
-  three cases:
-  - a model with a sliding-window KV leaf;
-  - a model whose MEF has a fixed prefill budget per step (indexer scratch,
-    such as MiniMax-M3.1);
-  - a spec-only boot.
-
-  `--no-enable-chunked-prefill` is a startup error in the first two cases.
-  So MiniMax-M3.1 with DSpark chunks prompts at `--max-batch-input-tokens`
-  divided by the DP degree, as Python MAX does with its per-replica budget.
+- **Chunked prefill.** Every artifact boot chunks prompts at the artifact's
+  per-step token budget, block diffusion included: only the chunk that ends
+  a block-diffusion prompt denoises a canvas.
+  For example, MiniMax-M3.1 with DSpark chunks prompts at
+  `--max-batch-input-tokens` divided by the DP degree, as Python MAX does
+  with its per-replica budget.
 - **Prefill co-batching.** `--scheduling-strategy` (`prefill_strategy`)
   picks how co-batched rows share `prefill_token_budget`, net of the decode
   tokens already in the batch, each row capped at
   `min(remaining, ring_prefill_width)`. On a data-parallel engine each
   replica's rows are planned against that replica's share of the step's
-  prefill budget. A zero budget is unbounded. With chunking off, or while
+  prefill budget. A zero budget is unbounded. With chunking off (a library
+  policy only, since `engine-cli` always chunks), or while
   a recompute resume is queued, the fill is in arrival order whatever the
   strategy. With chunking off each row runs whole and the
   fill stops once the budget is reached, except that a recompute resume is

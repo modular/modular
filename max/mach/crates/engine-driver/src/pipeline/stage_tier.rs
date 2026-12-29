@@ -1014,110 +1014,50 @@ pub fn bring_up_host(
 ) -> Result<StageTier, String> {
     use std::path::{Path, PathBuf};
 
-    use engine_host_tier::HostDevice;
-
     let layout = cache.fabric_layout();
-    // The disk level is on unless its cap is 0; an unset cap is twice the
-    // device page pool.
-    let disk_bytes = match tier.disk_max_bytes {
-        Some(0) => None,
-        Some(bytes) => Some(bytes),
-        None => Some(2 * engine_host_tier::device_pool_bytes(&layout)),
-    };
-    let direct_io = tier.disk_direct_io;
-    if direct_io && disk_bytes.is_none() {
-        return Err("disk direct I/O is set with no disk level to apply it to".to_owned());
-    }
     // Each stage keeps its own directory, so a configured one takes a
     // per-stage subdirectory and no two stages share slot files.
     let configured: Option<PathBuf> = tier
         .disk_dir
         .as_deref()
         .map(|dir| Path::new(dir).join(format!("stage-{stage}")));
-    let offload_dir = disk_bytes
-        .map(|_| engine_host_tier::OffloadDir::acquire(configured.as_deref()))
-        .transpose()?;
-    let disk = offload_dir
-        .as_ref()
-        .zip(disk_bytes)
-        .map(|(dir, bytes)| (dir.path(), bytes));
-    let alloc = tier.staging_alloc;
-    engine_host_tier::check_capacity(
-        tier.host_bytes,
-        disk,
-        alloc == engine_core::HostStagingAlloc::Driver,
-    )?;
     // A stage process sees its one device as ordinal 0.
-    let devices = vec![HostDevice {
+    let devices = [engine_host_tier::HostDevice {
         ordinal: 0,
         // SAFETY: a read-only address query, stored as an integer.
         arena_base: unsafe { rt.tensor_data(cache.arena_tensor(0)) } as usize,
         compute_stream: rt.compute_stream_handle(0),
     }];
-    let replica = engine_host_tier::ReplicaShape::tp(1);
-    let geometry =
-        engine_host_tier::staging_geometry(&layout, &devices, replica, tier.host_bytes, direct_io)?;
-    let mlock = tier.staging_mlock;
-    if mlock && crate::compact_unevictable_allowed() == Some(true) {
-        tracing::warn!(
-            stage,
-            "--host-staging-mlock locks the staging pages, but with \
-             vm.compact_unevictable_allowed=1 (the kernel default) compaction still \
-             migrates them; set it to 0 on the node for the lock to protect the region"
-        );
-    }
-    let staged = geometry.bytes();
-    let chunk_bytes = match alloc {
-        engine_core::HostStagingAlloc::Registered => 0,
-        engine_core::HostStagingAlloc::Driver => engine_host_tier::DRIVER_STAGING_CHUNK_BYTES,
-    };
-    let (region, placed) = rt
-        .alloc_host_region(
-            staged,
-            geometry.huge_block_bytes,
-            chunk_bytes,
-            0,
-            alloc,
-            mlock,
-        )
-        .map_err(|e| format!("the runtime cannot allocate pinned host memory: {e}"))?;
-    let chunks = engine_host_tier::staging_chunks(geometry, &placed.bases, placed.chunk_bytes);
-    // Connector-only mode reads every hit from the last level, as on a
-    // complete engine: the disk when there is one, else the host.
-    let only_tier_hits = engine_kv::pool::EngineConfig::from_env().only_tier_hits;
-    let store = engine_host_tier::HostTierStore::bring_up(
+    // Worker processes tag every line with `pp_stage` already; this tags the
+    // supervisor's in-process stage, under the same key.
+    let span = tracing::info_span!("host_tier", pp_stage = stage).entered();
+    let parts = crate::host_tier::bring_up(
+        rt,
         &layout,
+        tier,
         &devices,
-        replica,
-        &chunks,
-        disk,
-        engine_host_tier::TierOptions {
-            direct_io,
-            encrypt: tier.disk_encryption,
-            only_last_level: only_tier_hits && disk.is_some(),
-            onload_lanes: tier
-                .onload_lanes
-                .unwrap_or(engine_host_tier::DEFAULT_ONLOAD_LANES),
-            disk_workers: tier
-                .disk_workers
-                .unwrap_or(engine_host_tier::DEFAULT_DISK_WORKERS),
-        },
+        engine_host_tier::ReplicaShape::tp(1),
+        configured.as_deref(),
     )?;
-    store.report_transfer_bytes(Duration::from_secs(5), |(h2d, d2h, read, write)| {
-        engine_telemetry::metrics::record_host_tier_transfer_bytes(h2d, d2h, read, write);
-    });
+    drop(span);
     let served = engine_host_tier::served_mask(&layout);
     let leaves = served.iter().filter(|s| **s).count();
     let held_leaves = u16::try_from(cache.plan().leaves.len()).map_err(|e| e.to_string())?;
     tracing::info!(
         stage,
         leaves,
-        host_bytes = staged,
-        disk_dir = ?disk.map(|(dir, _)| dir.display().to_string()),
-        disk_bytes = ?disk.map(|(_, bytes)| bytes),
-        direct_io,
+        host_bytes = parts.staged,
+        disk_dir = ?parts.disk().map(|(dir, _)| dir.display().to_string()),
+        disk_bytes = ?parts.disk().map(|(_, bytes)| bytes),
+        direct_io = tier.disk_direct_io,
         "stage host/disk tier: one connector over the stage's leaves"
     );
+    let crate::host_tier::HostTierParts {
+        store,
+        region,
+        offload_dir,
+        ..
+    } = parts;
     Ok(StageTier {
         backend: Arc::new(LeafTier::new(store, served)),
         registered: Box::new((region, offload_dir)),

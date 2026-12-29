@@ -57,7 +57,6 @@ from ..attention._mha_per_tile import (
 )
 from ..fused_attn_mxfp6 import (
     _check_attn_operands,
-    _fused_decode_table_fits,
     _tensor_desc,
 )
 from ..gemma4_moe_route import _VEC_W
@@ -68,7 +67,7 @@ from ..qshmem_allreduce import (
     _ar_require_pow2,
     _qshmem_allreduce_state_for_rank,
 )
-from ..tile.batch_crouton import BATCH_CROUTON_ROWS
+from ..tile.batch_crouton import batch_crouton_grid_rows
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .gemma4_moe_layer import (
     _LAYER_CORES,
@@ -297,8 +296,8 @@ def gemma4_moe_layer_group_kernel[
     `DMAPointer`s, which the launch maps as HSV39 where the part supports
     it. `multi_row` runs each layer as `_layer_body[multi_row=True]`, for 2
     to 8 decode rows, without the cross-layer qkv prefetch; with `mega_ffn`
-    too, for up to 32 rows, the feed-forward is the HMX shared MLP and the
-    HMX expert kernel."""
+    too, up to the KV mode's `fa_paged_max_batch` rows, the feed-forward is
+    the HMX shared MLP and the HMX expert kernel."""
     var qkv_w_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         qkv_w0, qkv_w1, qkv_w2
     )
@@ -663,7 +662,7 @@ def _layer_group_launch[
             var leg = (ints[0][7] + 31) // 32 * 32
             tiles = max(tiles, max(hidden, leg) + max(2 * leg, hidden) + hidden)
         var attn_ws = ctx.enqueue_create_buffer[.float16](
-            partials + BATCH_CROUTON_ROWS * tiles
+            partials + batch_crouton_grid_rows(ints[0][5]) * tiles
         )
         ptr_h[_GPTR - 1] = (
             attn_ws.unsafe_ptr()
@@ -2275,9 +2274,6 @@ def _layer_group_execute[
     )
     var fused = _layer_fusable(
         num_rows, num_experts, top_k, hidden, inter, moe_dim
-    ) and (
-        not dma_kv
-        or _fused_decode_table_fits(batch_size, max(max_pages_l, max_pages_g))
     )
     if fused:
         comptime if deferred_kv:
@@ -2345,9 +2341,6 @@ def _layer_group_execute[
             ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
         return
     comptime if not deferred_kv:
-        var max_pages = 0
-        comptime for j in range(_LAYER_GROUP):
-            max_pages = max(max_pages, ints[j][3])
         var multi_ok = (
             local_head_dim % 64 == 0
             and global_head_dim % 64 == 0
@@ -2361,7 +2354,6 @@ def _layer_group_execute[
             hidden,
             inter,
             moe_dim,
-            max_pages,
         )
         var mega_ok = multi_ok and _layer_rows_mega_fusable[top_k](
             num_rows,
@@ -2369,7 +2361,6 @@ def _layer_group_execute[
             num_experts,
             hidden,
             moe_dim,
-            max_pages,
         )
         if mega_ok and (
             not rows_ok or num_rows >= _layer_rows_mega_min(num_ranks)

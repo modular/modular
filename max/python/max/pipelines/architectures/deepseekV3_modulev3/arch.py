@@ -13,9 +13,6 @@
 """Supported architecture entry for the ModuleV3 DeepSeek-V3."""
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.deepseekV3_common.tool_parser import (
-    resolve_deepseekv3_tool_parser,
-)
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
@@ -23,6 +20,7 @@ from max.pipelines.modeling.types import PipelineTask
 from . import weight_adapters
 from .deepseekV3 import DeepseekV3Decoder
 from .model_config import DeepseekV3Config
+from .tool_parser import resolve_deepseekv3_tool_parser
 
 deepseekV3_modulev3_arch = SupportedArchitecture(
     name="DeepseekV3ForCausalLM_ModuleV3",

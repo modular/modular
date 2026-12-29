@@ -24,9 +24,6 @@ from max.tensor import Tensor
 class AdaLayerNormContinuous(Module[..., Tensor]):
     """Adaptive LayerNorm with continuous timestep conditioning.
 
-    Mirrors the legacy
-    :class:`max.pipelines.architectures.flux2.layers.normalizations.AdaLayerNormContinuous`.
-
     The conditioning embedding is passed through ``silu`` and a
     ``Linear(cond_dim -> 2 * embed_dim)`` projection.  The result is
     chunked into ``(scale, shift)`` which modulate the LayerNorm-ed

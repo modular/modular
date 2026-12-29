@@ -84,21 +84,6 @@ from .vision.image_processor import Glm5NextImageProcessor
 
 __all__ = ["Glm5NextConfig", "Glm5NextDFlyConfig"]
 
-_DECLARED_DTYPES = {
-    "bfloat16": DType.bfloat16,
-    "float16": DType.float16,
-    "float32": DType.float32,
-}
-
-
-def _declared_dtype(text_config: PreTrainedConfig) -> DType | None:
-    """The dtype the checkpoint declares for its unquantized tensors."""
-    for attr in ("dtype", "torch_dtype"):
-        declared = getattr(text_config, attr, None)
-        if isinstance(declared, str) and declared in _DECLARED_DTYPES:
-            return _DECLARED_DTYPES[declared]
-    return None
-
 
 @dataclass(frozen=True, kw_only=True)
 class Glm5NextDFlyConfig:
@@ -759,7 +744,7 @@ class Glm5NextConfig(
         kda_dims = hybrid_layout.declared_kda_dims(text_config)
         read_linear = hybrid_layout.linear_attn_field
 
-        declared_dtype = _declared_dtype(text_config)
+        declared_dtype = hybrid_layout.declared_compute_dtype(text_config)
         hf_vision_config = getattr(huggingface_config, "vision_config", None)
         vision_config: Glm5NextVisionConfig | None = None
         if hf_vision_config is not None and hasattr(

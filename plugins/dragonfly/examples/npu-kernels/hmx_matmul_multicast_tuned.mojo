@@ -39,7 +39,7 @@ from qaic_max.target import compile_info_npu
 
 from std.compile import compile_info
 from std.math import ceildiv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import is_defined
 
 from internal_utils import arg_parse

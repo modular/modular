@@ -293,9 +293,9 @@ comptime ST_QL_ROPE_STORE: Int = 126
 """End of `rope_split_store_paged_ragged_device` (roped q, K/V into the
 paged KV cache)."""
 comptime ST_QL_ATTENTION: Int = 127
-"""End of `_attention_stage` (`_msa_selected_entry`); stamped after the
-call returns, so the threads outside `FA_THREAD_MASK_SB` (which return
-immediately inside the stage) still reach it in step with the rest."""
+"""End of `_attention_stage` (`_msa_selected_body` or `_qsa_msa_dense_body`),
+stamped after the call returns so the threads outside `FA_THREAD_MASK_SB`,
+which return at once inside the stage, still reach it in step."""
 comptime ST_QL_GATE: Int = 128
 """End of `qsa_gate_stage`."""
 comptime ST_QL_GEMV_O: Int = 129

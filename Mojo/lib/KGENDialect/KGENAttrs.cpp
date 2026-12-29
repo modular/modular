@@ -909,6 +909,17 @@ bool TraitSymbolAttr::isFullyResolved() const {
 
 bool GetWitnessAttr::isConstant() const { return false; }
 
+LogicalResult
+GetWitnessAttr::printDisplayValue(AsmPrinter &p,
+                                  KGENParamPrinter &printer) const {
+  p << "#kgen.get_witness<";
+  printer.printTypeParamValue(p, getTypeValue());
+  p << ", ";
+  printer.printTraitSymbol(p, getTraitSymbol());
+  p << ", " << getWitnessName() << '>';
+  return success();
+}
+
 GetWitnessAttr GetWitnessAttr::get(MLIRContext *ctx, TypedAttr typeValue,
                                    TraitSymbolAttr traitSymbol,
                                    StringAttr witnessName, Type type) {

@@ -26,7 +26,11 @@ REPO_ID = "HuggingFaceTB/SmolLM2-135M-Instruct"
 # Flags that distinguish each configuration from the shared base below. Adding a
 # set here is most of what a new precompiled CLI test needs.
 _EXTRA_FLAGS = {
-    "smollm": [],
+    # LlamaForCausalLM now resolves to an arch with
+    # supports_overlap_scheduler=False, so the smollm configuration forces
+    # overlap on; the precompile and the run both read this set, so the MEF
+    # sets match.
+    "smollm": ["--enable-overlap-scheduler"],
     # Enabling structured output server-wide without a JSON schema must not
     # change the outputs of the base chat experience. It does add a second,
     # bitmask-aware sampler graph, so this configuration's artifacts differ.

@@ -147,11 +147,11 @@ modular_py_binary(
         "generate_llm_logits.py",
     ],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
     ],
     env = {
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
@@ -211,11 +211,11 @@ modular_py_binary(
         "debug_model.py",
     ],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
     ],
     env = {
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
@@ -262,7 +262,7 @@ modular_py_test(
     srcs = ["test_precompile_all_pipelines_cpu.py"],
     ignore_extra_deps = [
         # Imported via string lookup
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     imports = ["."],
     tags = [
@@ -275,7 +275,7 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = [
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/tests/integration/tools:precompile_all_pipelines",
         "//max/tests/integration/tools:tag_filters",
     ],

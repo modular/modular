@@ -17,7 +17,7 @@ modular_py_test(
     size = "medium",
     srcs = ["test_cascade_contract.py"],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
     ],
     # The Bazel test env caps the device memory manager at this budget, and
     # both servers inherit it. The default (~1 GiB) leaves the model worker no
@@ -32,14 +32,12 @@ modular_py_test(
     # scan of this file cannot see.
     ignore_extra_deps = [
         "//max/python/max/_entrypoints:_pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     # The servers load the model, bind localhost ports, and spawn workers.
     tags = ["no-sandbox"],
     deps = [
         "//max/python/max/_entrypoints:_pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         requirement("httpx"),
     ],
@@ -78,7 +76,6 @@ modular_py_test(
         gpu_constraints = ["//:nvidia_gpu"],
         ignore_extra_deps = [
             "//max/python/max/_entrypoints:_pipelines",
-            "//max/python/max/pipelines/architectures/llama3",
             "//max/python/max/pipelines/architectures/llama3_modulev3",
         ],
         tags = [
@@ -89,7 +86,6 @@ modular_py_test(
         ] + extra_tags,
         deps = [
             "//max/python/max/_entrypoints:_pipelines",
-            "//max/python/max/pipelines/architectures/llama3",
             "//max/python/max/pipelines/architectures/llama3_modulev3",
             requirement("httpx"),
         ],

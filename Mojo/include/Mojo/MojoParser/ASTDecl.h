@@ -999,11 +999,6 @@ public:
     return decl->getKind() == Kind::Struct || decl->getKind() == Kind::Trait;
   }
 
-  /// Find the declared copy constructor, move constructor, or destructor.
-  /// The member scope must already be populated; only candidate signatures
-  /// are resolved. Return null if no matching signature can be resolved.
-  FnOp lookupLifecycleMember(SpecialFunctionKind kind);
-
 protected:
   TypeASTDecl(Kind kind, SharedState &shared, Operation &op, llvm::SMLoc loc,
               ASTDecl *parentDecl, LexerCursor cursor, LexerCursor endCursor,

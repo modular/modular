@@ -1113,7 +1113,7 @@ struct _DequeIter[
     T: Copyable & Deinitable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator for Deque.
 
     Parameters:

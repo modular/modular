@@ -23,9 +23,11 @@ from std.benchmark.bencher import (
     Format,
     ThroughputMeasure,
 )
+from std.path import Path
 from std.testing import (
     TestSuite,
     assert_equal,
+    assert_false,
     assert_not_equal,
     assert_raises,
     assert_true,
@@ -461,6 +463,26 @@ def test_bench_id_eq() raises:
     assert_not_equal(bench_id1, BenchId("foo()", "456"))
     assert_not_equal(bench_id1, BenchId("bar()"))
     assert_not_equal(bench_id1, BenchId("bar()", "123"))
+
+
+def _suffixed(path: String) raises -> String:
+    var bench = Bench(BenchConfig(out_file=Path(path)))
+    bench.append_output_suffix("_1")
+    guard case .some(out_file) = bench.config.out_file else:
+        raise Error("the output file was dropped")
+    return String(out_file)
+
+
+def test_append_output_suffix() raises:
+    assert_equal(_suffixed("out.csv"), "out_1.csv")
+    # Only the last dot starts the extension.
+    assert_equal(_suffixed("a.b.csv"), "a.b_1.csv")
+    assert_equal(_suffixed("./out.csv"), "./out_1.csv")
+
+    # Without an output file there is nothing to rename.
+    var bench = Bench(BenchConfig())
+    bench.append_output_suffix("_1")
+    assert_false(Bool(bench.config.out_file))
 
 
 def main() raises:

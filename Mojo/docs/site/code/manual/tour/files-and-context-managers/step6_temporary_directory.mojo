@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import listdir
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import TemporaryDirectory
 
 

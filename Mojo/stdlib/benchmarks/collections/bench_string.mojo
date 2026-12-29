@@ -13,7 +13,7 @@
 
 from std.collections.string._utf8 import _is_valid_utf8
 from std.os import abort
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 from std.random import seed
 from std.sys import stderr
 

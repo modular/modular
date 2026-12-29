@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.pathlib import Path
+from std.path import Path
 from std.sys import size_of
 
 from layout import Coord, TileTensor, TensorLayout, TensorEngine, coord

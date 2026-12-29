@@ -28,7 +28,10 @@ use engine_proto::v1::{PipelinePlan, PipelineRow, PipelineSamples};
 use hashbrown::HashSet;
 use smallvec::SmallVec;
 
-use crate::{PipelineActivationTransport, PipelineMedia, kv_leaves::UnifiedKv};
+use crate::{
+    PipelineActivationTransport, PipelineMedia, kv_leaves::UnifiedKv,
+    unified_warmup::max_rows_per_replica,
+};
 
 pub enum PipelineStageOutput {
     /// What the stage hands the next, one tensor per boundary tensor in order.
@@ -972,6 +975,8 @@ fn plan_to_batch(
     for (row, bounds) in plan.rows.iter().zip(plan.row_offsets.windows(2)) {
         sequences.push(SequenceInfo {
             id: RequestId(row.request_id),
+            seat: row.seat,
+            first_in_seat: row.step_id == 0,
             active_tokens: SmallVec::from_slice(
                 &plan.token_ids[bounds[0] as usize..bounds[1] as usize],
             ),
@@ -993,6 +998,11 @@ fn plan_to_batch(
         .collect();
     if row_dims.is_empty() {
         return Err("empty query".into());
+    }
+    // The graph checks no bounds on the rows its requests' seats name.
+    let seats = 1..=max_rows_per_replica(kv);
+    if (plan.rows.iter()).any(|row| !seats.contains(&(row.seat as usize))) {
+        return Err("pipeline row holds no seat of its stage".into());
     }
     let lut_width = kv.lut_width();
     let mut luts = SmallVec::new();
@@ -1437,6 +1447,46 @@ mod tests {
     #[test]
     fn a_verify_row_holds_exactly_its_drafts() {
         assert!(split_drafts(&mut batch(&[&[10, 1]]), 2).is_err());
+    }
+
+    /// A row's seat is one of the stage's, counted from 1: its row in the
+    /// state the stage's graph keeps, which its first step starts from zeros.
+    #[test]
+    fn a_row_off_its_stages_seats_is_refused() {
+        let spec = (engine_kv::pool::testing::TestSpec::new().full("kv", 1))
+            .max_seq_len(64)
+            .max_batch(4);
+        let kv = UnifiedKv::new(engine_kv::UnifiedKvCache::for_test(
+            spec.spec(),
+            spec.pool_bytes(8),
+        ));
+        let staged = |seat, step_id| {
+            let plan = PipelinePlan {
+                rows: vec![PipelineRow {
+                    seat,
+                    step_id,
+                    page_tables: vec![PipelinePageTable {
+                        cache_class: 0,
+                        pages: vec![1],
+                        start_position: 0,
+                    }],
+                    ..row(0, 3, 0, &[])
+                }],
+                token_ids: vec![5, 6, 7],
+                row_offsets: vec![0, 3],
+                ..PipelinePlan::default()
+            };
+            plan_to_batch(&plan, &StageGeometry::of_kv(&kv), &kv, 64, false)
+        };
+        for seat in [0, 5] {
+            let err = staged(seat, 0).expect_err("the stage has seats 1 to 4");
+            assert!(err.contains("holds no seat"), "{err}");
+        }
+        for (seat, step_id) in [(1, 0), (4, 0), (4, 1)] {
+            let batch = staged(seat, step_id).expect("a seat of the stage");
+            let row = &batch.sequences[0];
+            assert_eq!((row.seat, row.first_in_seat), (seat, step_id == 0));
+        }
     }
 
     /// A row's images come from the coordinator's registry: a chunk takes

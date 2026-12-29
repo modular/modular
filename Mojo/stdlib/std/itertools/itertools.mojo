@@ -36,7 +36,7 @@ from std.memory import unsafe_forget_deinit
 
 @fieldwise_init
 struct _CountIterator(
-    Iterable, IterableOwned, Iterator, TrivialRegisterPassable
+    Copyable, Iterable, IterableOwned, Iterator, RegisterPassable
 ):
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
@@ -48,11 +48,11 @@ struct _CountIterator(
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self
+        return self.copy()
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
-        return self
+        return self^
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> Int:

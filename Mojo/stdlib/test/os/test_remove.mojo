@@ -14,7 +14,7 @@
 from std.io import IOError
 from std.os import PathLike, remove, unlink
 from std.os.path import exists
-from std.pathlib import Path
+from std.path import Path
 
 from std.testing import (
     TestSuite,

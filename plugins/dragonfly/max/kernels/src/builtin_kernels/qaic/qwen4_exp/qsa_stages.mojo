@@ -20,6 +20,7 @@ from qaic_max.sync import _syncht
 from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
+    num_hvx_threads,
     npu_num_cores,
     npu_thread_idx,
 )
@@ -32,6 +33,7 @@ from ..attention.qsa.compress_keys import (
 )
 from ..attention.qsa.store_index_key import _qsa_batch_of
 from ..glm53.indexer import F16Ptr, I32Ptr, I8Ptr, U32Ptr
+from ..kv_cache.deferred import KV_BLOCK_MAP_GRANULES, KVBlockMapping
 from ..rope_split_store import (
     VW,
     _copy_vec,
@@ -45,6 +47,8 @@ from ..rope_split_store import (
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
 from qaic_max.dma import DMAOps
+from qaic_max.mapping import DeferredBuffer
+from ..state_space.deferred_state import deferred_pool
 from .qsa_select import QSA_SELECT_VTCM_END
 
 comptime _BASE = 4096
@@ -59,10 +63,17 @@ comptime _ROPE_STORE_BASE = (QSA_SELECT_VTCM_END + 2047) // 2048 * 2048
 """Where `qsa_rope_store_stage`'s slots start: past every lane's select slot.
 A thread of a core may still be selecting (the split select's lane 0 merges
 last) while another starts the rope store."""
-comptime _STORE_BATCH_MAX = 64
-"""Sequences the prefetch holds `row_offsets` and `cache_lengths` of."""
-comptime _PRE_ROWS = 32
-"""Decode rows the prefetch holds a table row and a page word for."""
+comptime QSA_STORE_MAP_GRANULES: Int = (
+    (num_hvx_threads() + 1) * 2 * KV_BLOCK_MAP_GRANULES
+)
+"""Granules the deferred store stages hold on one core: a codes and a scales
+block map on each of its threads."""
+comptime _STORE_BATCH_MAX = 63
+"""Sequences the prefetch holds `row_offsets` (`batch + 1` words in 256 bytes)
+and `cache_lengths` of."""
+comptime _PRE_ROWS = 64
+"""Decode rows the prefetch holds a table row and a page word for: every row of
+a row-wide launch."""
 comptime _PRE_BASE = (
     _INDEX_Q_BASE + HVX_BESIDE_HMX * 8192 + 2047
 ) // 2048 * 2048
@@ -311,10 +322,45 @@ def qsa_index_rope_stage[
     _syncht()
 
 
+@always_inline
+def _idx_code_va(
+    mut mapping: KVBlockMapping[DType.int8],
+    buf: DeferredBuffer[DType.int8],
+    phys: Int,
+    in_page: Int,
+    page_size: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    row_bytes: Int,
+    planes: Int,
+) -> Int:
+    """The mapped address of a deferred index cache's row (plane 0): the block
+    of page `phys` holds `planes` planes of `num_layers` layers of rows."""
+    var block = planes * num_layers * page_size * row_bytes
+    var va = Int(mapping.block(buf, phys, block))
+    return va + (layer_idx * page_size + in_page) * row_bytes
+
+
+@always_inline
+def _idx_scale_va(
+    mut mapping: KVBlockMapping[DType.float16],
+    buf: DeferredBuffer[DType.float16],
+    phys: Int,
+    in_page: Int,
+    page_size: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    nblk: Int,
+) -> Int:
+    """`_idx_code_va` for the int8 cache's scales."""
+    var va = Int(mapping.block(buf, phys, num_layers * page_size * nblk))
+    return va + (layer_idx * page_size + in_page) * nblk * 2
+
+
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_store_index_key_stage[
-    num_cores: Int, HD: Int
+    num_cores: Int, HD: Int, deferred: Bool = False
 ](
     idx_qk: F16Ptr,
     key_col: Int,
@@ -329,14 +375,19 @@ def qsa_store_index_key_stage[
     lut_stride: Int,
     num_layers: Int,
     layer_idx: Int,
+    idx_bytes: Int = 0,
 ):
     """`qsa_store_index_key_npu` over the raw key at column `key_col` of each
-    `idx_qk` row: token `t` of sequence `b` lands at `cache_lengths[b] + t -
-    row_offsets[b]` of the index cache, at the row `_qsa_cache_row` gives."""
+    `idx_qk` row, at the cache row `_qsa_cache_row` gives. With `deferred` the
+    cache is a handle of `idx_bytes` 64-byte units; a thread maps its block."""
     var first = 0
     var step = 0
     if not _row_range(rows, num_cores, first, step):
         return
+    var code_buf = deferred_pool[DType.int8](
+        blocks.unsafe_bitcast[Int8](), idx_bytes
+    )
+    var code_map = KVBlockMapping[DType.int8]()
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
         var abs_pos = (
@@ -344,25 +395,47 @@ def qsa_store_index_key_stage[
             + t
             - Int(row_offsets.unsafe_offset(b)[])
         )
-        var dst = _qsa_cache_row[DType.float16](
-            blocks,
-            lut,
-            b,
-            abs_pos,
-            page_size,
-            lut_stride,
-            num_layers,
-            layer_idx,
-            HD,
-        )
+        var dst: F16Ptr
+        comptime if deferred:
+            var page, in_page = divmod(abs_pos, page_size)
+            var phys = Int(lut.unsafe_offset(b * lut_stride + page)[])
+            dst = F16Ptr(
+                unsafe_from_address=_idx_code_va(
+                    code_map,
+                    code_buf,
+                    phys,
+                    in_page,
+                    page_size,
+                    num_layers,
+                    layer_idx,
+                    HD * 2,
+                    2,
+                )
+            )
+        else:
+            dst = _qsa_cache_row[DType.float16](
+                blocks,
+                lut,
+                b,
+                abs_pos,
+                page_size,
+                lut_stride,
+                num_layers,
+                layer_idx,
+                HD,
+            )
         _copy_vec[W=VW](idx_qk, t * row_len + key_col, dst, 0, HD)
+        # The store must land before the next row can replace the mapping.
+        comptime if deferred:
+            _syncht()
     _syncht()
+    _ = code_map^
 
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_store_index_key_i8_stage[
-    num_cores: Int, HD: Int
+    num_cores: Int, HD: Int, deferred: Bool = False
 ](
     idx_qk: F16Ptr,
     key_col: Int,
@@ -378,10 +451,12 @@ def qsa_store_index_key_i8_stage[
     lut_stride: Int,
     num_layers: Int,
     layer_idx: Int,
+    idx_bytes: Int = 0,
+    scales_elems: Int = 0,
 ):
-    """`qsa_store_index_key_stage` for the int8 cache: the raw key is copied
-    into VTCM, quantized there (`_quant_store_i8_mxblock`, one fp16 scale per
-    `mxint8_block` elements) and its codes and scales go out by DMA."""
+    """`qsa_store_index_key_stage` for the int8 cache, quantized in VTCM by
+    `_quant_store_i8_mxblock`. With `deferred` the codes and scales pools are
+    handles (`idx_bytes`, `scales_elems`); each thread maps its blocks."""
     comptime NBLK = HD // mxint8_block[HD]()
     comptime SLOT = HD * 4
     var first = 0
@@ -393,6 +468,10 @@ def qsa_store_index_key_i8_stage[
     var xin = F16Ptr(unsafe_from_address=slot)
     var codes = I8Ptr(unsafe_from_address=slot + HD * 2)
     var scale = F16Ptr(unsafe_from_address=slot + HD * 3)
+    var code_buf = deferred_pool[DType.int8](blocks, idx_bytes)
+    var scale_buf = deferred_pool[DType.float16](scales, scales_elems)
+    var code_map = KVBlockMapping[DType.int8]()
+    var scale_map = KVBlockMapping[DType.float16]()
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
         var abs_pos = (
@@ -404,38 +483,75 @@ def qsa_store_index_key_i8_stage[
         _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
             xin, 0, codes, 0, scale, 0, HD
         )
-        var dst = _qsa_cache_row_i8(
-            blocks,
-            lut,
-            b,
-            abs_pos,
-            page_size,
-            lut_stride,
-            num_layers,
-            layer_idx,
-            HD,
-        )
-        var sdst = _qsa_scale_row(
-            scales,
-            lut,
-            b,
-            abs_pos,
-            page_size,
-            lut_stride,
-            num_layers,
-            layer_idx,
-            NBLK,
-        )
-        var hc = _dma(tid, Int(dst), Int(codes), HD)
-        var hs = _dma(tid, Int(sdst), Int(scale), NBLK * 2)
+        var dst: Int
+        var sdst: Int
+        comptime if deferred:
+            var page, in_page = divmod(abs_pos, page_size)
+            var phys = Int(lut.unsafe_offset(b * lut_stride + page)[])
+            dst = _idx_code_va(
+                code_map,
+                code_buf,
+                phys,
+                in_page,
+                page_size,
+                num_layers,
+                layer_idx,
+                HD,
+                1,
+            )
+            sdst = _idx_scale_va(
+                scale_map,
+                scale_buf,
+                phys,
+                in_page,
+                page_size,
+                num_layers,
+                layer_idx,
+                NBLK,
+            )
+        else:
+            dst = Int(
+                _qsa_cache_row_i8(
+                    blocks,
+                    lut,
+                    b,
+                    abs_pos,
+                    page_size,
+                    lut_stride,
+                    num_layers,
+                    layer_idx,
+                    HD,
+                )
+            )
+            sdst = Int(
+                _qsa_scale_row(
+                    scales,
+                    lut,
+                    b,
+                    abs_pos,
+                    page_size,
+                    lut_stride,
+                    num_layers,
+                    layer_idx,
+                    NBLK,
+                )
+            )
+        var hc = _dma(tid, dst, Int(codes), HD)
+        var hs = _dma(tid, sdst, Int(scale), NBLK * 2)
         _ = DMAOps.wait(hc)
         _ = DMAOps.wait(hs)
+    _ = code_map^
+    _ = scale_map^
 
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_rope_store_stage[
-    num_cores: Int, n_q: Int, HD: Int, KV_I8: Bool = False
+    num_cores: Int,
+    n_q: Int,
+    HD: Int,
+    KV_I8: Bool = False,
+    deferred_kv: Bool = False,
 ](
     qkv: F16Ptr,
     freqs: F16Ptr,
@@ -451,13 +567,13 @@ def qsa_rope_store_stage[
     lut_stride: Int,
     layer_idx: Int,
     rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
+    kv_elems: Int = 0,
 ):
-    """`rope_split_store_paged_ragged_device` (`interleaved=False`, full-width
-    rope, one KV head) for the decode kernel: the work items are (row, q
-    head) and (row, K and V), dealt to the HVX threads core by core. With
-    `KV_I8` each K and V row goes out as int8 codes then fp16 scales (one row,
-    one DMA)."""
+    """`rope_split_store_paged_ragged_device` for the decode kernel over (row, q
+    head) and (row, K and V) items. `KV_I8` stores int8 codes then fp16 scales;
+    with `deferred_kv` the pool is a handle and each thread maps its block."""
     comptime assert not KV_I8 or HD % 128 == 0, "int8 KV needs head_dim % 128"
+    comptime assert not (deferred_kv and KV_I8), "deferred KV is fp16 only"
     comptime ROW = (n_q + 2) * HD
     comptime Q = n_q * HD
     comptime ITEMS = n_q + 1
@@ -484,6 +600,8 @@ def qsa_rope_store_stage[
     var blk_stride = 2 * num_layers * page_size * HD
     var k_off = layer_idx * page_size * HD
     var v_off = num_layers * page_size * HD + k_off
+    var kv_buf = deferred_pool[DType.float16](kv_blocks, kv_elems)
+    var mapping = KVBlockMapping[DType.float16]()
     for item in range(first, rows * ITEMS, step):
         var t, h = divmod(item, ITEMS)
         var b = _qsa_batch_of(row_offsets, batch, t)
@@ -551,18 +669,23 @@ def qsa_rope_store_stage[
                 _ = DMAOps.wait(hk)
                 _ = DMAOps.wait(hv)
             else:
+                var base = Int(kv_blocks)
                 var at = block * blk_stride + in_page * HD
-                var hk = _dma(
-                    tid, Int(kv_blocks) + (k_off + at) * 2, Int(y), HEAD_BYTES
-                )
+                comptime if deferred_kv:
+                    # The mapped block's start replaces the pool base and block.
+                    base = Int(mapping.block(kv_buf, block, blk_stride))
+                    at = in_page * HD
+                var hk = _dma(tid, base + (k_off + at) * 2, Int(y), HEAD_BYTES)
                 var hv = _dma(
                     tid,
-                    Int(kv_blocks) + (v_off + at) * 2,
+                    base + (v_off + at) * 2,
                     Int(qkv) + (t * ROW + (n_q + 1) * HD) * 2,
                     HEAD_BYTES,
                 )
                 _ = DMAOps.wait(hk)
                 _ = DMAOps.wait(hv)
+    # The mappings must outlive the stores' waits above.
+    _ = mapping^
 
 
 @inline(.always)
@@ -602,7 +725,8 @@ def qsa_index_prefetch_stage[
     _ = DMAOps.wait(h_o)
     _ = DMAOps.wait(h_l)
     _ = DMAOps.wait(h_p)
-    var handles = Array[UInt32, 2 * _PRE_ROWS](fill=UInt32(0))
+    # One burst: only the last copy takes a handle, and its wait covers all.
+    var h_last = UInt32(0)
     for t in range(rows):
         var at = _vt(_PRE_BASE + _PRE_ROWS_AT + t * 512)
         var b = _qsa_batch_of(offs, batch, t)
@@ -611,20 +735,32 @@ def qsa_index_prefetch_stage[
         var table_row = Int(posw.unsafe_load(t))
         if Int(rope_base) >= 4096:
             table_row += Int(rope_base.unsafe_load(b))
-        handles[2 * t] = _dma(
-            tid, at, Int(table) + table_row * rot * 2, rot * 2
+        _ = DMAOps.submit_linear_burst(
+            UInt32(tid),
+            Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=Int(table) + table_row * rot * 2
+            ),
+            rot * 2,
+            Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=at),
+            False,
         )
-        handles[2 * t + 1] = _dma(
-            tid, at + 256, Int(lut) + (b * lut_stride + page) * 4, 4
+        h_last = DMAOps.submit_linear_burst(
+            UInt32(tid),
+            Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=Int(lut) + (b * lut_stride + page) * 4
+            ),
+            4,
+            Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=at + 256),
+            t == rows - 1,
         )
-    for i in range(2 * rows):
-        _ = DMAOps.wait(handles[i])
+    if rows > 0:
+        _ = DMAOps.wait(h_last)
 
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_index_rope_store_stage[
-    num_cores: Int, n_heads: Int, HD: Int, rot: Int
+    num_cores: Int, n_heads: Int, HD: Int, rot: Int, deferred: Bool = False
 ](
     idx_q: F16Ptr,
     roped: F16Ptr,
@@ -639,16 +775,22 @@ def qsa_index_rope_store_stage[
     layer_idx: Int,
     scales: F16Ptr = F16Ptr.unsafe_dangling(),
     i8: Bool = False,
+    idx_bytes: Int = 0,
+    scales_elems: Int = 0,
 ):
     """The index-query rope and the raw-key store as `rows * (n_heads + 1)`
-    independent units dealt over every HVX thread of every core: unit `(t,
-    h)` ropes head `h` of row `t` (`rope_one_head` on VTCM copies."""
+    units over every HVX thread. With `deferred` the codes and scales pools are
+    handles (`idx_bytes`, `scales_elems`); each thread maps its blocks."""
     var cores = min(num_cores, Int(npu_num_cores()))
     var core = Int(npu_core_idx())
     var tid = Int(npu_thread_idx())
     if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
         return
     comptime SLOT = 2 * HD * 2
+    comptime assert (
+        _PRE_BASE + _PRE_END + HVX_BESIDE_HMX * SLOT
+        <= DRAGONFLY_VTCM_BYTES - (256 << 10)
+    ), "the index prefetch area and the rope-store slots fit"
     var slot = _vt(_PRE_BASE + _PRE_END + tid * SLOT)
     var xin = F16Ptr(unsafe_from_address=slot)
     var xout = F16Ptr(unsafe_from_address=slot + HD * 2)
@@ -660,6 +802,12 @@ def qsa_index_rope_store_stage[
     var pending_s = UInt32(0)
     var has_pending_s = False
     var units = rows * (n_heads + 1)
+    var code_buf = deferred_pool[DType.int8](
+        blocks.unsafe_bitcast[Int8](), idx_bytes
+    )
+    var scale_buf = deferred_pool[DType.float16](scales, scales_elems)
+    var code_map = KVBlockMapping[DType.int8]()
+    var scale_map = KVBlockMapping[DType.float16]()
     for u in range(core * HVX_BESIDE_HMX + tid, units, cores * HVX_BESIDE_HMX):
         var t = u // (n_heads + 1)
         var k = u - t * (n_heads + 1)
@@ -709,23 +857,55 @@ def qsa_index_rope_store_stage[
                     HD,
                 )
                 var irow = (phys * num_layers + layer_idx) * page_size + in_page
-                pending = _dma(tid, Int(blocks) + irow * HD, Int(xout), HD)
-                pending_s = _dma(
-                    tid,
-                    Int(scales) + irow * NBLK * 2,
-                    Int(xout) + HD,
-                    NBLK * 2,
-                )
+                var code_dst = Int(blocks) + irow * HD
+                var scale_dst = Int(scales) + irow * NBLK * 2
+                comptime if deferred:
+                    code_dst = _idx_code_va(
+                        code_map,
+                        code_buf,
+                        phys,
+                        in_page,
+                        page_size,
+                        num_layers,
+                        layer_idx,
+                        HD,
+                        1,
+                    )
+                    scale_dst = _idx_scale_va(
+                        scale_map,
+                        scale_buf,
+                        phys,
+                        in_page,
+                        page_size,
+                        num_layers,
+                        layer_idx,
+                        NBLK,
+                    )
+                pending = _dma(tid, code_dst, Int(xout), HD)
+                pending_s = _dma(tid, scale_dst, Int(xout) + HD, NBLK * 2)
                 has_pending_s = True
             else:
                 var row = (
                     phys * 2 * num_layers + layer_idx
                 ) * page_size + in_page
-                pending = _dma(
-                    tid, Int(blocks) + row * HD * 2, Int(xin), HD * 2
-                )
+                var code_dst = Int(blocks) + row * HD * 2
+                comptime if deferred:
+                    code_dst = _idx_code_va(
+                        code_map,
+                        code_buf,
+                        phys,
+                        in_page,
+                        page_size,
+                        num_layers,
+                        layer_idx,
+                        HD * 2,
+                        2,
+                    )
+                pending = _dma(tid, code_dst, Int(xin), HD * 2)
         has_pending = True
     if has_pending:
         _ = DMAOps.wait(pending)
     if has_pending_s:
         _ = DMAOps.wait(pending_s)
+    _ = code_map^
+    _ = scale_map^

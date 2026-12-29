@@ -26,7 +26,6 @@ use engine_core::{
 };
 use engine_driver::artifact::KvTier;
 use engine_rt::vision_preprocess_graph::{GraphImagePreprocessor, GraphVideoPreprocessor};
-use engine_sched::DefaultSchedulingConfig;
 use engine_server::media::{MediaPreprocessor, PullMode};
 use tracing::{error, info, warn};
 
@@ -34,7 +33,7 @@ use crate::{
     Booted, BootedEngine, Cli, EncoderPullMode, block_diffusion_conflicting_flags,
     disagg_config_from_cli, dkv_settings_from_cli, dp_cross_replica_prefix_copy,
     host_tier_from_cli, resolve_max_image_embedding_rows, resolve_served_model_name,
-    scheduling_flags, start_telemetry, warn_inert_shortest_first,
+    scheduling_flags, start_telemetry,
 };
 
 /// The flags this boot honors, by clap id.
@@ -58,7 +57,6 @@ const HONORED: &[&str] = &[
     "scheduling_strategy",
     "sjf_prefill_head_share",
     "enable_chunked_prefill",
-    "no_enable_chunked_prefill",
     "max_queue_size",
     "ep_idle_step",
     "dp_prefill_max_hold_us",
@@ -74,7 +72,6 @@ const HONORED: &[&str] = &[
     "no_device_graph_capture",
     "no_overlap",
     "enable_prefix_caching",
-    "no_enable_prefix_caching",
     "keep_weight_pages",
     "max_vision_cache_bytes",
     "enable_device_vision_cache",
@@ -251,13 +248,6 @@ pub(crate) async fn boot(
     })))
 }
 
-/// The scheduling flags' settings. In-flight batching is not among them: the
-/// boot resolves it from [`in_flight_batching`].
-fn artifact_scheduling(cli: &Cli, chunked_prefill: bool) -> DefaultSchedulingConfig {
-    warn_inert_shortest_first(cli, chunked_prefill);
-    scheduling_flags(cli, chunked_prefill)
-}
-
 /// In-flight batching as the flags ask for it (off by default on every boot).
 /// `--enable-in-flight-batching` and `--no-enable-in-flight-batching` override
 /// each other, so the last one passed wins.
@@ -303,24 +293,7 @@ fn artifact_settings(
     let Some(weights_path) = cli.weights_path.clone() else {
         return Err("engine-cli: --weights-path is required for token serving".to_string());
     };
-    // A block-diffusion artifact serves whole-prompt prefills only: a row's
-    // commit (its prompt, then each accepted canvas) must land in one
-    // encoder forward, since the denoise loop's uncommitted canvas writes
-    // assume it.
     let block_diffusion = artifact.block_diffusion.is_some();
-    let chunked_prefill = if block_diffusion {
-        if !cli.no_enable_chunked_prefill {
-            return Err(
-                "block-diffusion serving requires whole-prompt prefills: a row's \
-                 commit must land in one encoder forward; pass \
-                 --no-enable-chunked-prefill"
-                    .to_string(),
-            );
-        }
-        false
-    } else {
-        !cli.no_enable_chunked_prefill
-    };
     if block_diffusion {
         let conflicting = block_diffusion_conflicting_flags(cli);
         if !conflicting.is_empty() {
@@ -330,16 +303,6 @@ fn artifact_settings(
                  apply: {}",
                 conflicting.join(", ")
             ));
-        }
-        // Prefix caching is on by default; the arch requires it off (canvas
-        // K/V reuse across requests is not audited against the denoiser's
-        // uncommitted writes).
-        if !cli.no_enable_prefix_caching {
-            return Err(
-                "block-diffusion serving cannot share prefix-cache blocks with the \
-                 denoiser's uncommitted canvas writes; pass --no-enable-prefix-caching"
-                    .to_string(),
-            );
         }
     }
     // A stand-in cache times no width, and no row's cache holds past the
@@ -402,10 +365,9 @@ fn artifact_settings(
         device_memory_utilization: cli.device_memory_utilization,
         fallback_eager_peak_bytes: cli.fallback_eager_peak_bytes,
         device_resident_bytes: cli.device_resident_bytes,
-        // MAX Serve turns prefix caching off for some architectures, and
-        // the export records it; the flag cannot turn it back on.
-        enable_prefix_caching: !cli.no_enable_prefix_caching
-            && artifact.engine_config.prefix_caching,
+        // Block diffusion writes uncommitted canvas K/V that a cached prefix
+        // must not share. An older export may record prefix caching off.
+        enable_prefix_caching: !block_diffusion && artifact.engine_config.prefix_caching,
         sampler: {
             let mut sampler = sampling_defaults(cli, artifact);
             // A block-diffusion denoiser owns its temperature: the denoise
@@ -426,7 +388,7 @@ fn artifact_settings(
         grammar_park_timeout_secs: cli.grammar_park_timeout_secs,
         grammar_cache_max_bytes: cli.grammar_cache_max_bytes,
         decode_stall_timeout_secs: cli.decode_stall_timeout_secs,
-        scheduling: artifact_scheduling(cli, chunked_prefill),
+        scheduling: scheduling_flags(cli),
         enable_in_flight_batching: in_flight_batching(cli),
         keep_weight_pages: cli.keep_weight_pages,
         images: None,
@@ -1182,6 +1144,15 @@ mod tests {
         args: &[&str],
         sections: &serde_json::Value,
     ) -> Result<engine_driver::artifact::Settings, String> {
+        settings_edited(test, args, sections, |_| {})
+    }
+
+    fn settings_edited(
+        test: &str,
+        args: &[&str],
+        sections: &serde_json::Value,
+        edit: impl FnOnce(&mut PipelineArtifact),
+    ) -> Result<engine_driver::artifact::Settings, String> {
         let cli = Cli::try_parse_from(
             [
                 "engine-cli",
@@ -1211,13 +1182,41 @@ mod tests {
             &[("decoder", b"decoder")],
             sections,
         );
-        let artifact = PipelineArtifact::load(&artifact).expect("load artifact");
+        let mut artifact = PipelineArtifact::load(&artifact).expect("load artifact");
         std::fs::remove_dir_all(&dir).expect("remove artifact");
+        edit(&mut artifact);
         artifact_settings(&cli, &artifact)
     }
 
-    /// An export whose architecture MAX Serve serves without prefix caching
-    /// is served without it, as its `engine_config` says.
+    /// A block-diffusion artifact boots with prefix caching off on its own,
+    /// and chunks its prompts like any other artifact.
+    #[test]
+    fn a_block_diffusion_artifact_turns_caching_off_and_chunks() {
+        let denoiser = |artifact: &mut PipelineArtifact| {
+            artifact.block_diffusion = Some(
+                engine_core::block_diffusion::BlockDiffusionParams::parse(serde_json::json!({
+                    "canvas_length": 8,
+                    "max_denoising_steps": 4,
+                    "t_min": 0.4, "t_max": 0.8,
+                    "entropy_bound": 0.1,
+                    "stability_threshold": 1,
+                    "confidence_threshold": 0.005,
+                    "pad_token_id": 0,
+                    "vocab_size": 1000,
+                    "top_k": 64,
+                    "max_canvas_batch": 16,
+                }))
+                .expect("a well-formed contract"),
+            );
+        };
+        let booted = settings_edited("bd-boot", &[], &serde_json::json!({}), denoiser)
+            .expect("a block-diffusion artifact boots with no flags");
+        assert!(!booted.enable_prefix_caching);
+        assert!(booted.scheduling.enable_chunked_prefill);
+    }
+
+    /// An export whose architecture does not serve prefix caching is served
+    /// without it, as its `engine_config` says.
     #[test]
     fn an_export_without_prefix_caching_is_served_without_it() {
         assert!(
@@ -1260,30 +1259,6 @@ mod tests {
                 .fills_prefill_in_arrival_order(),
             "shortest-first drops the arrival order"
         );
-    }
-
-    /// Without chunked prefill shortest-first changes nothing, and the boot
-    /// says so.
-    #[test]
-    fn inert_shortest_first_prefill_warns() {
-        let logs = captured_logs(tracing::Level::WARN, || {
-            let _ = settings(
-                "shortest-first-whole",
-                &[
-                    "--scheduling-strategy",
-                    "sjf",
-                    "--no-enable-chunked-prefill",
-                ],
-            );
-        });
-        assert!(
-            logs.contains("--scheduling-strategy sjf has no effect"),
-            "{logs}"
-        );
-        let logs = captured_logs(tracing::Level::WARN, || {
-            settings("shortest-first-served", &["--scheduling-strategy", "sjf"]).expect("serves");
-        });
-        assert!(!logs.contains("--scheduling-strategy"), "{logs}");
     }
 
     /// `--disagg-import-reuse` reaches the role's config, off unless named.
@@ -1617,7 +1592,7 @@ mod tests {
             "w",
             "--enable-in-flight-batching",
         ]);
-        let scheduling = artifact_scheduling(&cli, true);
+        let scheduling = scheduling_flags(&cli);
         assert!(!scheduling.enable_in_flight_batching);
         assert_eq!(scheduling.prefill_strategy, PrefillStrategy::Fcfs);
         assert!(in_flight_batching(&cli));
@@ -1662,7 +1637,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                artifact_scheduling(&parse(args), true).prefill_strategy,
+                scheduling_flags(&parse(args)).prefill_strategy,
                 strategy,
                 "{args:?}"
             );
@@ -1685,19 +1660,19 @@ mod tests {
             "w",
         ]);
         assert_eq!(
-            format!("{:?}", artifact_scheduling(&cli, true)),
+            format!("{:?}", scheduling_flags(&cli)),
             format!("{:?}", sched_sim::config::default_policy()),
         );
         assert_eq!(
             sched_sim::config::Engine {
-                enable_prefix_caching: !cli.no_enable_prefix_caching,
+                enable_prefix_caching: true,
                 max_queue_size: cli.max_queue_size,
                 dp_prefill_max_hold_us: cli.dp_prefill_max_hold_us,
                 dp_prefill_balance_threshold: cli.dp_prefill_balance_threshold,
                 enable_dp_cross_replica_prefix_copy: dp_cross_replica_prefix_copy(&cli),
                 no_enable_in_flight_batching: cli.no_enable_in_flight_batching,
-                host_offload_max_gb: cli.host_offload_max_gb,
-                disk_offload_max_gb: cli.disk_offload_max_gb,
+                host_offload_max_gb: cli.host_tier.host_offload_max_gb,
+                disk_offload_max_gb: cli.host_tier.disk_offload_max_gb,
                 // The simulator models the synchronous loop unless asked.
                 overlap: false,
             },

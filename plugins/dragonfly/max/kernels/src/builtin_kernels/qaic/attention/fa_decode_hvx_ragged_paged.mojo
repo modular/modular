@@ -88,6 +88,8 @@ from ..kv_cache.deferred import (
 from ._mha_per_tile import (
     PagedTileMeta,
     SPARSE_MAX_QUERY_ROWS,
+    _FA_PAGED_MAX_BATCH,
+    _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     _kv_dma_src,
     _kv_dma_src_wide,
     _kv_tile_start,
@@ -141,11 +143,6 @@ comptime BN_DEC_PAGED: Int = 128
 # is what makes that helper's score store alignment thread-count-independent.
 comptime PACKED_KEYS_DEC: Int = 32
 comptime P_STAGES_DEC_PAGED: Int = 4
-comptime _FA_PAGED_DEC_MAX_BATCH: Int = BATCH_CROUTON_ROWS
-comptime _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ: Int = 1024
-comptime _FA_PAGED_DEC_MAX_LUT_ENTRIES: Int = (
-    _FA_PAGED_DEC_MAX_BATCH * _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ
-)
 
 # Multicast syncpoints the target exposes (MCSP_0 .. MCSP_15). The pairwise
 # kv split needs two per pair (the partial broadcast plus its ack), so it can
@@ -342,14 +339,17 @@ def _dec_crouton_q[
     row: Int,
     first: Int,
     count: Int,
+    cols: Int,
     tid: Int,
 ):
+    """Stages heads `first` to `first + count` of `row` from the batch grid
+    `q`, `cols` columns wide."""
     for item in range(tid, count * (D // 64), NHVX):
         var gi = item // (D // 64)
         var col = (item % (D // 64)) * 64
         staged.unsafe_bitcast[Scalar[dtype]]().unsafe_store[width=64](
             gi * D + col,
-            batch_crouton_load_row(q, row, (first + gi) * D + col),
+            batch_crouton_load_row(q, row, (first + gi) * D + col, cols),
         )
 
 
@@ -1345,7 +1345,10 @@ def _dec_epilogue[
     out_scale: Float32 = 1.0,
     # This head's attention-sink logit, read only when `has_sink`.
     sink: Float32 = 0.0,
+    # With `crouton_io`, the output row and the width of the batch grid
+    # `out_head_ddr` points into.
     crouton_row: Int = 0,
+    crouton_cols: Int = 0,
 ):
     """HVX-side reduce over NPART partial (m, l, PV) states for one head, then
     normalize and write the output row to DDR.
@@ -1394,7 +1397,11 @@ def _dec_epilogue[
             )
             comptime if crouton_io:
                 batch_crouton_store_row(
-                    out_head_ddr, crouton_row, vi * 64, chans.cast[dtype]()
+                    out_head_ddr,
+                    crouton_row,
+                    vi * 64,
+                    crouton_cols,
+                    chans.cast[dtype](),
                 )
             else:
                 out_head_ddr.unsafe_store[width=64](
@@ -1403,7 +1410,11 @@ def _dec_epilogue[
         else:
             comptime if crouton_io:
                 batch_crouton_store_row(
-                    out_head_ddr, crouton_row, vi * 64, acc.cast[dtype]()
+                    out_head_ddr,
+                    crouton_row,
+                    vi * 64,
+                    crouton_cols,
+                    acc.cast[dtype](),
                 )
             else:
                 out_head_ddr.unsafe_store[width=64](vi * 64, acc.cast[dtype]())
@@ -1433,6 +1444,7 @@ def _dec_store_reduced[
     out_scale: Float32 = 1.0,
     sink: Float32 = 0.0,
     crouton_row: Int = 0,
+    crouton_cols: Int = 0,
 ):
     """`_dec_epilogue` behind a frame boundary, for the split paths.
 
@@ -1453,7 +1465,18 @@ def _dec_store_reduced[
         use_out_scale=use_out_scale,
         has_sink=has_sink,
         crouton_io=crouton_io,
-    ](pm_p, pl_p, pv_p, out_head_ddr, gi, tidx, out_scale, sink, crouton_row)
+    ](
+        pm_p,
+        pl_p,
+        pv_p,
+        out_head_ddr,
+        gi,
+        tidx,
+        out_scale,
+        sink,
+        crouton_row,
+        crouton_cols,
+    )
 
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
@@ -2048,8 +2071,8 @@ def fa_decode_hvx_ragged_paged[
     head_dim: Int,
     n_kv_heads: Int,
     page_size: Int,
-    max_batch: Int = _FA_PAGED_DEC_MAX_BATCH,
-    max_lut_pages_per_seq: Int = _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     local_window: Int = 0,
     # Defaults select the shared production decode configuration: seven active
     # HVX threads plus the HMX load thread on aic200, four plus HMX on aic100.
@@ -3004,7 +3027,13 @@ def fa_decode_hvx_ragged_paged[
             comptime if crouton_io:
                 if is_hvx and tidx < NHVX:
                     _dec_crouton_q[D=D, NHVX=NHVX](
-                        q, Q_v_base, q_seq_start, group_first, group_count, tidx
+                        q,
+                        Q_v_base,
+                        q_seq_start,
+                        group_first,
+                        group_count,
+                        n_heads * D,
+                        tidx,
                     )
             if is_dma:
                 _dec_prologue_dma[
@@ -3301,6 +3330,7 @@ def fa_decode_hvx_ragged_paged[
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
                                 crouton_row=q_seq_start,
+                                crouton_cols=n_heads * out_dim,
                             )
                     elif gi == group_count - 1:
                         # ---- N-way reduce over the cores, once per batch. ----
@@ -3494,6 +3524,7 @@ def fa_decode_hvx_ragged_paged[
                                         sinks, group_first + hh
                                     ),
                                     crouton_row=q_seq_start,
+                                    crouton_cols=n_heads * out_dim,
                                 )
                 elif engage_pair:
                     if not split_active:
@@ -3519,6 +3550,7 @@ def fa_decode_hvx_ragged_paged[
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
                                 crouton_row=q_seq_start,
+                                crouton_cols=n_heads * out_dim,
                             )
                     else:
                         # Each core reduces its NHVX thread states into one
@@ -3597,6 +3629,7 @@ def fa_decode_hvx_ragged_paged[
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
                                 crouton_row=q_seq_start,
+                                crouton_cols=n_heads * out_dim,
                             )
                         elif pair_role == 1 and is_dma:
                             # The ack above is a user DMA. One that stalls on
@@ -3627,6 +3660,7 @@ def fa_decode_hvx_ragged_paged[
                             tidx,
                             sink=head_sink[has_sink](sinks, h),
                             crouton_row=q_seq_start,
+                            crouton_cols=n_heads * out_dim,
                         )
             sync_threads[Int(THREAD_MASK)](thread_id)
             if is_dma:
@@ -3670,8 +3704,8 @@ def fa_decode_hvx_ragged_paged_deferred[
     head_dim: Int,
     n_kv_heads: Int,
     page_size: Int,
-    max_batch: Int = _FA_PAGED_DEC_MAX_BATCH,
-    max_lut_pages_per_seq: Int = _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     local_window: Int = 0,
     num_hvx_threads: Int = 4,
     load_thread_id: Int = Int(hmx_thread_id()),
@@ -3687,7 +3721,7 @@ def fa_decode_hvx_ragged_paged_deferred[
     kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
     kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
     # The batch Crouton composition stages Q from and stores the attention
-    # output to its fixed-height tile; see `crouton_io` there.
+    # output to the batch Crouton grid; see `crouton_io` there.
     crouton_io: Bool = False,
     # DMA-KV mode instead of deferred-KV mode.
     dma_kv: Bool = False,

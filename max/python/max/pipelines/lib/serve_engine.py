@@ -515,6 +515,16 @@ def mach_worker_gap(
     if config.lora is not None and config.lora.enable_lora:
         return "LoRA is not supported by the Mach worker"
     kv_cache = config.model.kv_cache
+    if (
+        not kv_cache.enable_prefix_caching
+        and arch.required_arguments.get("enable_prefix_caching") is not False
+    ):
+        # Mach always caches prefixes. An architecture that requires caching
+        # off on the Python engine sets this too, and Mach serves it, so only
+        # the serve flag asks for something Mach can't do.
+        return (
+            "--no-enable-prefix-caching: the Mach worker always caches prefixes"
+        )
     if kv_cache.hisparse_offload and kv_cache.hisparse_host_gb is None:
         # The engine boot refuses an offloaded cache without its host mirror.
         return (
@@ -527,7 +537,7 @@ def mach_worker_gap(
         or _weight_naming_gap(config, arch)
         or _data_parallel_gap(config, arch)
         or _expert_parallel_gap(config, arch)
-        or _kv_connector_gap(config, arch)
+        or _kv_connector_gap(config)
     )
 
 
@@ -546,8 +556,9 @@ def _architecture_gap(arch: SupportedArchitecture) -> str | None:
             " export needs"
         )
     if GraphRole.BLOCK_DIFFUSION.value in arch.modules:
-        # The engine boots a block-diffusion artifact only with chunked
-        # prefill and prefix caching off, which the worker doesn't pass.
+        # The engine turns chunked prefill and prefix caching off for a
+        # block-diffusion artifact itself, but no block-diffusion model has
+        # been served through the worker yet.
         return "the Mach worker does not serve block diffusion yet"
     if arch.name == "Qwen3VLForConditionalGeneration":
         # The decoder declares its M-RoPE token_positions on the host, and
@@ -715,24 +726,7 @@ def _expert_parallel_gap(
     return None
 
 
-def prefix_caching_turned_off(
-    config: PipelineConfig, arch: SupportedArchitecture
-) -> bool:
-    """Returns whether the serve flags turn off the prefix cache Mach serves.
-
-    An architecture that requires prefix caching off turns it off in every
-    config, and the export records whether Mach serves it anyway, so only
-    the serve flags turn it off on Mach.
-    """
-    return (
-        not config.model.kv_cache.enable_prefix_caching
-        and arch.required_arguments.get("enable_prefix_caching") is not False
-    )
-
-
-def _kv_connector_gap(
-    config: PipelineConfig, arch: SupportedArchitecture
-) -> str | None:
+def _kv_connector_gap(config: PipelineConfig) -> str | None:
     """Returns why the Mach engine can't boot *config*'s KV connector."""
     connector = config.model.kv_cache.kv_connector_config
     kind = connector.type.value
@@ -740,14 +734,6 @@ def _kv_connector_gap(
         return None
     if kind not in ("rust_tiered", "tiered", "dkv"):
         return f"the {kind} KV connector is not supported by the Mach worker"
-    # The engine serves the prefix cache the artifact records, which follows
-    # the architecture (max._artifact.export.serves_prefix_caching), unless
-    # the serve flags turn it off.
-    if (
-        not arch.prefix_caching_in_artifacts
-        and arch.required_arguments.get("enable_prefix_caching") is False
-    ) or prefix_caching_turned_off(config, arch):
-        return f"the {kind} KV connector needs prefix caching"
     if kind == "dkv":
         if not connector.block_store_endpoint:
             return "the dkv KV connector needs a block_store_endpoint"
@@ -1066,6 +1052,5 @@ __all__ = [
     "is_artifact_path",
     "mach_artifact",
     "mach_worker_gap",
-    "prefix_caching_turned_off",
     "select_engine",
 ]

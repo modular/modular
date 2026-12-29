@@ -30,7 +30,7 @@ file format. MAX detects the format from the file:
 
 ```bash
 max serve --model meta-llama/Llama-3.1-8B-Instruct \
-    --weight-path=bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf
+    --weight-path=bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-f32.gguf
 ```
 
 Pass the encoding when the checkpoint uses the same file layout as its
@@ -49,8 +49,8 @@ values:
 - `gptq`: quantization for transformer checkpoints in the GPTQ format.
 
 ```bash
-max generate --model hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4 \
-    --quantization-encoding=gptq \
+max generate --model RadixArk/Qwen3.8-27B-NVFP4 \
+    --quantization-encoding=float4_e2m1fnx2 \
     --prompt "What is the meaning of life?"
 ```
 

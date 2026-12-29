@@ -65,7 +65,7 @@ from .fused_batch_mxfp6 import (
     batch_crouton_gelu,
     batch_rm_allreduce,
 )
-from .tile.batch_crouton import BATCH_CROUTON_ROWS
+from .tile.batch_crouton import BATCH_CROUTON_ROWS, batch_crouton_grid_rows
 from .gemv import gemv_kernel
 from .gemv_mxfp6 import (
     gemv_mxfp6_kernel,
@@ -885,22 +885,23 @@ def ffn_mxfp6_batch_allreduce_kernel[
 ):
     """Runs the batched FFN with Crouton projections and RM reduction."""
     var hvx = is_hvx(npu_thread_idx())
+    var grid_rows = batch_crouton_grid_rows(rows)
     var a = workspace
-    var gu = a.unsafe_offset(BATCH_CROUTON_ROWS * max(hidden, ffl))
-    var c = gu.unsafe_offset(BATCH_CROUTON_ROWS * max(2 * ffl, hidden))
+    var gu = a.unsafe_offset(grid_rows * max(hidden, ffl))
+    var c = gu.unsafe_offset(grid_rows * max(2 * ffl, hidden))
     if hvx:
         batch_crouton_pack[num_cores](a, X, rows, hidden)
     global_barrier[num_cores]()
-    batch_crouton_matmul[num_cores,](gu, a, W_gu, hidden, 2 * ffl)
+    batch_crouton_matmul[num_cores,](gu, a, W_gu, rows, hidden, 2 * ffl)
     global_barrier[num_cores]()
     if hvx:
-        batch_crouton_gelu[num_cores, gelu_scale](a, gu, ffl)
+        batch_crouton_gelu[num_cores, gelu_scale](a, gu, rows, ffl)
     # GU is also a public scratch output; its materialization is a side store,
     # and the down projection consumes the Crouton product directly.
     if hvx:
         batch_crouton_unpack[num_cores](gu, GU, rows, 2 * ffl)
     global_barrier[num_cores]()
-    batch_crouton_matmul[num_cores,](c, a, W_dn, ffl, hidden)
+    batch_crouton_matmul[num_cores,](c, a, W_dn, rows, ffl, hidden)
     global_barrier[num_cores]()
     if hvx:
         batch_crouton_unpack[num_cores](c, C, rows, hidden)
@@ -1501,7 +1502,9 @@ struct Mxfp6Ffn:
             hidden,
             ffl,
         )
-        # The batch kernel's Crouton workspace holds one fixed-height tile.
+        # Batches of up to one Crouton tile; larger ones, such as prefill
+        # chunks, take the generic path. The dense layer group runs larger
+        # decode batches through the batch kernel itself.
         if m > 1 and m <= BATCH_CROUTON_ROWS:
             var workspace = ctx.enqueue_create_buffer[.float16](
                 BATCH_CROUTON_ROWS
@@ -1603,7 +1606,9 @@ def _ffn_allreduce_execute[
     var w_gu_bytes = Int(w_gu.dim[0]()) * Int(w_gu.dim[1]()) * 2
     var w_dn_bytes = Int(w_dn.dim[0]()) * Int(w_dn.dim[1]()) * 2
     _check_mxfp6_ffn_weights(w_gu_bytes, w_dn_bytes, hidden, ffl)
-    # The batch kernel's Crouton workspace holds one fixed-height tile.
+    # Batches of up to one Crouton tile; larger ones, such as prefill chunks,
+    # take the generic path. The dense layer group runs larger decode batches
+    # through the batch kernel itself.
     if m > 1 and m <= BATCH_CROUTON_ROWS:
         var workspace = ctx.enqueue_create_buffer[.float16](
             BATCH_CROUTON_ROWS

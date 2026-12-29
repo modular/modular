@@ -35,12 +35,14 @@ from max.nn._graph_ops import (
     apply_packed_bitmask,
     apply_packed_bitmask_with_penalties,
     apply_penalties_to_logits,
+    gumbel_argmax_from_pool_residual,
     gumbel_argmax_from_residual,
     keyed_uniform,
     topk_fused_sampling,
     topk_fused_sampling_with_dist,
     topk_topp_masked_probs,
 )
+from max.nn._request_pools import PoolRows
 
 logger = logging.getLogger("max.pipelines")
 
@@ -348,6 +350,37 @@ def _accept_pair_fused(
         "sampler.accept_pair",
         device=target_masked.device,
         values=[target_masked, dist, token_indices, coins],
+        out_types=[
+            TensorType(DType.bool, bk_shape, device=target_masked.device),
+            TensorType(DType.int64, bk_shape, device=target_masked.device),
+        ],
+    )
+    return results[0].tensor, results[1].tensor
+
+
+def _accept_pair_pool(
+    target_masked: TensorValue,
+    proposal: PoolRows,
+    token_indices: TensorValue,
+    coins: TensorValue,
+) -> tuple[TensorValue, TensorValue]:
+    """:func:`_accept_pair_fused` over proposals kept in a pool.
+
+    Each position reads its proposal in place, at the pool row ``proposal``
+    names for it, ``[rows, steps]``. One that names a negative row has none
+    and rejects, with a ``fallback`` of ``-1``.
+    """
+    bk_shape = [target_masked.shape[0], target_masked.shape[1]]
+    results = ops.inplace_custom(
+        "sampler.accept_pair_rows",
+        device=target_masked.device,
+        values=[
+            proposal.pool,
+            target_masked,
+            proposal.rows,
+            token_indices.cast(DType.int64),
+            coins,
+        ],
         out_types=[
             TensorType(DType.bool, bk_shape, device=target_masked.device),
             TensorType(DType.int64, bk_shape, device=target_masked.device),
@@ -860,12 +893,14 @@ class TargetSelector(Protocol):
 class SampledStep:
     """One replica's sampled verdict and the distributions behind it.
 
-    The target and proposal have shape ``[rows, steps, vocab]``. A nonnegative
-    entry in ``fallback`` replaces that proposal with a point mass at the
-    given token. At positions at or beyond each row's ``verified`` count,
-    the proposal is zero and ``fallback`` is ``-1``, so the residual is the
-    full target distribution. The bonus distribution has shape
-    ``[rows, vocab]``. These distributions are the ordinary sampler's.
+    The target and proposal have shape ``[rows, steps, vocab]``, or the
+    proposal is the pool rows that hold it, ``[rows, steps]``, a negative row
+    holding none. A nonnegative entry in ``fallback`` replaces that proposal
+    with a point mass at the given token. At positions at or beyond each
+    row's ``verified`` count, the proposal is zero and ``fallback`` is
+    ``-1``, so the residual is the full target distribution. The bonus
+    distribution has shape ``[rows, vocab]``. These distributions are the
+    ordinary sampler's.
 
     For a target selector, ``selected`` marks its choices on the committed
     path only, including the final token at ``accepted``. The selector commits
@@ -876,7 +911,7 @@ class SampledStep:
     verified: TensorValue
     accepted: TensorValue
     target: TensorValue
-    proposal: TensorValue
+    proposal: TensorValue | PoolRows
     fallback: TensorValue
     bonus: TensorValue
     next_tokens: TensorValue
@@ -1034,7 +1069,7 @@ class AcceptanceSampler:
         min_top_p: TensorValue | None = None,
         in_thinking_phase: TensorValue | None = None,
         token_bitmasks: TensorValue | None = None,
-        draft_probs_full: TensorValue | None = None,
+        draft_probs_full: TensorValue | PoolRows | None = None,
         penalties: LogitPenalties | None = None,
         rows: DimLike = "batch_size",
         verify_lengths: TensorValue | None = None,
@@ -1077,7 +1112,8 @@ class AcceptanceSampler:
                 stochastic and greedy modes (not in synthetic mode); masked
                 logits guarantee committed tokens satisfy the constraint.
             draft_probs_full: ``[batch, num_steps, vocab_size]`` distributions
-                the draft sampled from. Required when the sampler was built
+                the draft sampled from, or the pool rows that hold them,
+                ``[batch, num_steps]``. Required when the sampler was built
                 with ``draft_proposal="sampled"``; forbidden otherwise.
             penalties: Presence/frequency penalties, one CSR row per row of
                 ``target_logits``, subtracted before anything is sampled.
@@ -1173,7 +1209,7 @@ class AcceptanceSampler:
 def _sampled_draft_verdict(
     draft_verification_logits: TensorValue,
     token_indices: TensorValue,
-    draft_probs_full: TensorValue,
+    draft_probs_full: TensorValue | PoolRows,
     vocab_size: int,
     top_k: TensorValue,
     temperature: TensorValue,
@@ -1186,7 +1222,9 @@ def _sampled_draft_verdict(
     *,
     fold_index_glue: bool = False,
     verify_lengths: TensorValue | None = None,
-) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+) -> tuple[
+    TensorValue, TensorValue, TensorValue, TensorValue | PoolRows, TensorValue
+]:
     """Judges sampled draft proposals with the exact rejection-sampling test.
 
     Accepts each draft token with probability ``min(1, p_target / q_draft)``
@@ -1202,13 +1240,17 @@ def _sampled_draft_verdict(
     draws from the target's own distribution, because no draft was
     verified there.
 
+    A proposal of :class:`~max.nn._request_pools.PoolRows` stays in its pool:
+    the accept test and the residual read each position's row in place.
+
     Returns:
         The rejection mask (bool) and recovered token ids (int64), both
         ``[rows, num_steps]``, followed by the target and proposal used for
-        recovery, both float32 ``[rows, num_steps, vocab_size]``. The final
-        value holds int64 fallback ids ``[rows * num_steps]``. A nonnegative
-        id substitutes a one-hot proposal at that token. A value of ``-1``
-        uses the returned proposal unchanged.
+        recovery: float32 ``[rows, num_steps, vocab_size]`` each, or, for a
+        pooled proposal, the pool rows that hold it, ``[rows, num_steps]``.
+        The final value holds int64 fallback ids ``[rows * num_steps]``. A
+        nonnegative id substitutes a one-hot proposal at that token. A value
+        of ``-1`` uses the returned proposal unchanged.
     """
     bk_shape = [Dim(rows), Dim(num_steps)]
     bkv_shape: list[Dim] = [
@@ -1217,7 +1259,6 @@ def _sampled_draft_verdict(
         Dim(vocab_size),
     ]
     flat_rows = batch_size * num_steps
-    dist = ops.rebind(draft_probs_full, bkv_shape)
     logits_3d = ops.rebind(draft_verification_logits, bkv_shape)
 
     # The masked renormalized target distribution under the request's own
@@ -1241,6 +1282,21 @@ def _sampled_draft_verdict(
     # One key per (request, draft position), rather than the implicit stream
     # that ``set_seed`` keys off row 0 of the seed tensor alone.
     coins = keyed_uniform(_coin_seed_rows(seed, batch_size, num_steps, device))
+
+    if isinstance(draft_probs_full, PoolRows):
+        return _pooled_draft_verdict(
+            draft_probs_full,
+            target_masked,
+            token_indices,
+            coins,
+            seed,
+            batch_size,
+            num_steps,
+            device,
+            bk_shape,
+            verify_lengths,
+        )
+    dist = ops.rebind(draft_probs_full, bkv_shape)
 
     numel = _static_numel(token_indices)
     # A row masked past k_r needs the chain's step index, so it never fuses.
@@ -1351,6 +1407,60 @@ def _sampled_draft_verdict(
         bk_shape,
     )
     return rejected, recovered, target_masked, dist, fallback
+
+
+def _pooled_draft_verdict(
+    proposal: PoolRows,
+    target_masked: TensorValue,
+    token_indices: TensorValue,
+    coins: TensorValue,
+    seed: TensorValue,
+    batch_size: Dim,
+    num_steps: Dim,
+    device: DeviceRef,
+    bk_shape: list[Dim],
+    verify_lengths: TensorValue | None,
+) -> tuple[TensorValue, TensorValue, TensorValue, PoolRows, TensorValue]:
+    """:func:`_sampled_draft_verdict` over proposals kept in a pool.
+
+    A position with no proposal, which includes each past a row's ``k_r``,
+    names a negative pool row. It rejects, and its residual is the target's
+    full mass.
+    """
+    rows = proposal.rows.rebind(bk_shape)
+    if verify_lengths is not None:
+        positions = ops.range(
+            0,
+            num_steps,
+            1,
+            out_dim=Dim(num_steps),
+            device=device,
+            dtype=DType.int64,
+        )
+        verified = ops.unsqueeze(positions, 0) < ops.unsqueeze(
+            verify_lengths.cast(DType.int64), -1
+        )
+        rows = ops.where(
+            verified.rebind(bk_shape),
+            rows,
+            ops.constant(-1, DType.int64, device),
+        )
+    proposal = PoolRows(proposal.pool, rows)
+    rejected, fallback = _accept_pair_pool(
+        target_masked, proposal, token_indices, coins
+    )
+    flat_rows = batch_size * num_steps
+    fallback = ops.reshape(fallback, [flat_rows])
+    recovered = ops.reshape(
+        gumbel_argmax_from_pool_residual(
+            ops.reshape(target_masked, [flat_rows, target_masked.shape[2]]),
+            proposal=PoolRows(proposal.pool, ops.reshape(rows, [flat_rows])),
+            fallback=fallback,
+            seed=_recovery_seed_rows(seed, batch_size, num_steps, device),
+        ),
+        bk_shape,
+    )
+    return rejected, recovered, target_masked, proposal, fallback
 
 
 def _argmax_draft_verdict(
@@ -1569,7 +1679,7 @@ def stochastic_acceptance_sampler(
     relaxed_delta: float | None = None,
     token_bitmasks: TensorValue | None = None,
     draft_proposal: Literal["argmax", "sampled"] = "argmax",
-    draft_probs_full: TensorValue | None = None,
+    draft_probs_full: TensorValue | PoolRows | None = None,
     vocab_size: int | None = None,
     penalties: LogitPenalties | None = None,
     rows: DimLike = "batch_size",

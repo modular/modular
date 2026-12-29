@@ -17,13 +17,12 @@ logits shard and reduces each row to one packed key, `_pack(monotone key,
 vocab index)`, so an unsigned max over the ranks' keys is the global greedy
 token with ties to the smallest index: the token the sampler's argmax takes
 over the gathered row. `dragonfly.pick_greedy_token` takes that max on one rank.
-The exception is a tie between an element of a vector loop and an element of a
-scalar tail, which goes to the vector element (see `_monotone_bits_vec`).
+A NaN never wins, as in the stock argmax.
 
 The keys travel as fp16 `[key_rows, 4]`, one uint64 per row, because the
 allgather between the two ops moves fp16. `key_rows` is fixed when the graph is
 built, a multiple of `GREEDY_KEY_ROW_ALIGN` covering the largest batch; rows
-past the batch are zero, which no real key equals or beats.
+past the batch are zero, which every real key beats.
 """
 
 import extensibility

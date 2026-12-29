@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import abort
-from std.pathlib import Path
+from std.path import Path
 from std.sys import size_of
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import CStringSpan, _Global, OwnedDLHandle, _try_find_dylib

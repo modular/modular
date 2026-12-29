@@ -329,6 +329,7 @@ def test_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
     var no_counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None
     var no_sub: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     var no_fallback: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+    var no_sub_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]] = {}
     var partials = Optional[MutPointer[UInt8, MutAnyOrigin]](
         partials_dev.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     )
@@ -366,6 +367,7 @@ def test_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         no_counters,
         no_sub,
         no_fallback,
+        no_sub_rows,
         grid_dim=rows,
         block_dim=block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -380,6 +382,7 @@ def test_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         counters,
         no_sub,
         no_fallback,
+        no_sub_rows,
         grid_dim=rows * Int(blocks_per_row),
         block_dim=block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -439,6 +442,7 @@ def test_dispatch_split_matches_single(ctx: DeviceContext) raises:
     var no_counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None
     var no_sub: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     var no_fallback: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+    var no_sub_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]] = {}
 
     comptime single_kernel = _gumbel_argmax_fused_kernel[
         DType.float32,
@@ -460,6 +464,7 @@ def test_dispatch_split_matches_single(ctx: DeviceContext) raises:
         no_counters,
         no_sub,
         no_fallback,
+        no_sub_rows,
         grid_dim=rows,
         block_dim=block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -485,43 +490,60 @@ def _draw_residual(
     proposal: List[Float64],
     seeds: List[UInt64],
     fallback: List[Int64],
+    sub_rows: Optional[List[Int64]] = None,
 ) raises -> List[Int]:
-    """Runs one residual launch and returns the drawn token per row."""
+    """Runs one residual launch and returns the drawn token per row.
+
+    With `sub_rows`, `proposal` holds a pool and each row names its row of it.
+    """
+    var proposal_rows = len(proposal) // d
     var probs_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
-    var proposal_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    var proposal_host = ctx.enqueue_create_host_buffer[.float32](len(proposal))
     var seeds_host = ctx.enqueue_create_host_buffer[.uint64](rows)
     var fallback_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    var sub_rows_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    for i in range(len(proposal)):
+        proposal_host[i] = Float32(proposal[i])
     for row in range(rows):
         for col in range(d):
             probs_host[row * d + col] = Float32(probs[row * d + col])
-            proposal_host[row * d + col] = Float32(proposal[row * d + col])
         seeds_host[row] = seeds[row]
         fallback_host[row] = fallback[row]
+        if case .some(sub_rows) = sub_rows:
+            sub_rows_host[row] = sub_rows[row]
 
     var probs_dev = ctx.enqueue_create_buffer[.float32](rows * d)
-    var proposal_dev = ctx.enqueue_create_buffer[.float32](rows * d)
+    var proposal_dev = ctx.enqueue_create_buffer[.float32](len(proposal))
     var seeds_dev = ctx.enqueue_create_buffer[.uint64](rows)
     var fallback_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var sub_rows_dev = ctx.enqueue_create_buffer[.int64](rows)
     var out_dev = ctx.enqueue_create_buffer[.int64](rows)
     ctx.enqueue_copy(probs_dev, probs_host)
     ctx.enqueue_copy(proposal_dev, proposal_host)
     ctx.enqueue_copy(seeds_dev, seeds_host)
     ctx.enqueue_copy(fallback_dev, fallback_host)
+    ctx.enqueue_copy(sub_rows_dev, sub_rows_host)
 
     var seed_tile = (
         TileTensor(seeds_dev, row_major(rows)).as_unsafe_any_origin().as_imm()
     )
+    var sub_rows_arg = Optional(
+        TileTensor(sub_rows_dev, row_major(rows)).as_imm()
+    )
+    if not sub_rows:
+        sub_rows_arg = None
     gumbel_sampling_fused_gpu[from_probs=False, subtract=True](
         ctx,
         TileTensor(probs_dev, row_major(rows, d)),
         TileTensor(out_dev, row_major(rows)),
         seed=seed_tile,
-        sub=TileTensor(proposal_dev, row_major(rows, d))
+        sub=TileTensor(proposal_dev, row_major(proposal_rows, d))
         .as_unsafe_any_origin()
         .as_imm(),
         fallback=TileTensor(fallback_dev, row_major(rows))
         .as_unsafe_any_origin()
         .as_imm(),
+        sub_rows=sub_rows_arg,
     )
 
     var out_host = ctx.enqueue_create_host_buffer[.int64](rows)
@@ -536,6 +558,7 @@ def _draw_residual(
     _ = proposal_dev^
     _ = seeds_dev^
     _ = fallback_dev^
+    _ = sub_rows_dev^
     _ = out_dev^
     return out^
 
@@ -631,6 +654,47 @@ def test_residual_matches_materialized(ctx: DeviceContext, d: Int) raises:
             fused[row],
             reference[row],
             String(t"d={d}, row={row}: fused {fused[row]} != {reference[row]}"),
+        )
+
+
+def test_residual_reads_pool_rows(ctx: DeviceContext, rows: Int, d: Int) raises:
+    """A pooled draw subtracts the pool row each row names, or nothing.
+
+    The pool holds the proposals in reverse order after a row no step row
+    names, so a draw that read row `r` of the pool, or the unnamed row,
+    subtracts another row's proposal and disagrees with the reference.
+    """
+    var probs = List[Float64]()
+    var pool = List[Float64](length=(rows + 1) * d, fill=1.0)
+    var proposal = List[Float64]()
+    var seeds = List[UInt64]()
+    var fallback = List[Int64]()
+    var sub_rows = List[Int64]()
+    for row in range(rows):
+        # Every fourth row names no proposal and subtracts nothing.
+        var named = row % 4 != 3
+        for col in range(d):
+            var q = Float64((row * 4099 + col * 8191) % 997) / 997.0
+            probs.append(Float64((row * 8191 + col * 65537) % 1009) / 1009.0)
+            pool[(rows - row) * d + col] = q
+            proposal.append(q if named else 0.0)
+        seeds.append(UInt64(row * 104729 + 11))
+        fallback.append(-1)
+        sub_rows.append(Int64(rows - row) if named else -1)
+
+    var pooled = _draw_residual(
+        ctx, rows, d, probs, pool, seeds, fallback, sub_rows^
+    )
+    var reference = _draw_materialized_residual(
+        ctx, rows, d, probs, proposal, seeds, fallback
+    )
+    for row in range(rows):
+        assert_equal(
+            pooled[row],
+            reference[row],
+            String(
+                t"d={d}, row={row}: pooled {pooled[row]} != {reference[row]}"
+            ),
         )
 
 
@@ -748,6 +812,10 @@ def main() raises:
         test_frequencies_match_distribution(ctx)
         test_residual_frequencies_match_distribution(ctx)
         test_residual_fallback_subtracts_one_hot(ctx)
+        test_residual_reads_pool_rows(ctx, rows=40, d=1024)
+        test_residual_reads_pool_rows(ctx, rows=40, d=2049)
+        # Few enough rows of a wide enough vocabulary to split each one.
+        test_residual_reads_pool_rows(ctx, rows=4, d=131073)
         # Even widths stay in full chunks; the odd ones take the ragged tail.
         test_residual_matches_materialized(ctx, d=1024)
         test_residual_matches_materialized(ctx, d=2049)

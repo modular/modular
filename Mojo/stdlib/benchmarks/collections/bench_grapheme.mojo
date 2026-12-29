@@ -17,7 +17,7 @@ text profiles (English, Spanish, Arabic, Russian, Chinese) and lengths.
 """
 
 from std.os import abort
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 from std.sys import stderr
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep

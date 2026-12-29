@@ -131,6 +131,7 @@ def pipeline_config() -> PipelineConfig:
                 speculative_method="dflash2", num_speculative_tokens=DRAFTS
             ),
             needs_bitmask_constraints=False,
+            artifact_export=False,
             # Beam serves with its reasoning parser, which must not add the
             # relaxed-acceptance input Mach's block adapter does not bind.
             runtime=SimpleNamespace(

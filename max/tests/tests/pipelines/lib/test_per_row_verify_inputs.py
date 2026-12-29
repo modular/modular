@@ -25,7 +25,6 @@ from max.driver import Buffer
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.legacy.graph_groups import Watermark
 from max.pipelines.lib.interfaces.pipeline_model import UnifiedSpecDecodeInputs
 from max.pipelines.speculative.spec_input_types import (
     SpecDecodeInputTypeSpec,
@@ -190,13 +189,9 @@ def test_the_inputs_round_trip_through_the_decode() -> None:
         ),
         (
             SpecDecodeInputTypeSpec(
-                devices=[CPU],
-                distributed=False,
-                watermark=Watermark(
-                    slots=(TensorType(DType.int64, ["batch_size"], CPU),)
-                ),
+                devices=[CPU], distributed=False, request_pools={}
             ),
-            "watermark",
+            "an export's graph",
         ),
     ],
 )

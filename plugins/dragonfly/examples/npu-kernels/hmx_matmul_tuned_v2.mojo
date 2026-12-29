@@ -75,7 +75,7 @@ from builtin_kernels.qaic.tile.hmx_crouton import (
 )
 from std.compile import compile_info
 from std.math import ceildiv, align_up
-from std.pathlib import Path
+from std.path import Path
 from std.ffi import external_call
 from std.time import perf_counter_ns
 from std.sys import is_defined

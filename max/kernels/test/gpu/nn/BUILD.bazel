@@ -626,6 +626,7 @@ _EXTRA_DEPS = {
         "//max:builtin_kernels",
         "//max:builtin_primitives",
     ],
+    "test_spec_glue.mojo": ["//max:builtin_kernels"],
     "test_top_token_logit.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/test/common/top_token_test_utils",

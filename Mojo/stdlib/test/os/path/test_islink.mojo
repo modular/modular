@@ -16,7 +16,7 @@
 # RUN: rm -rf %t
 
 from std.os.path import isdir, islink
-from std.pathlib import Path
+from std.path import Path
 from std.sys import get_defined_string
 
 from std.testing import TestSuite, assert_false, assert_true

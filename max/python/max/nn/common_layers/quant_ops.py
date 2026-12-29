@@ -29,7 +29,7 @@ from max.driver import (
 )
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, Graph, StaticDim, TensorValue
-from max.nn._graph_ops import _is_amd_gpu
+from max.nn._graph_ops import _is_amd_gpu, _is_apple_gpu
 from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu as _grouped_matmul_blocked_swiglu,
 )
@@ -39,6 +39,8 @@ from max.nn.activation import GatedActivation
 from max.nn.ep import Grouped
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
+    apple_int8_w8a8_matmul,
+    apple_weight_only_block_scaled_matmul,
     block_scales_interleave,
     dynamic_block_scaled_matmul,
     dynamic_block_scaled_matmul_amd,
@@ -83,6 +85,8 @@ from .quant_tensor import (
     CompressedTensorsNVFP4Tensor,
     FP8BlockActivation,
     FP8BlockTensor,
+    Int8Quantizer,
+    Int8Tensor,
     MXFP4Quantizer,
     MXFP4Tensor,
     MXFP8Activation,
@@ -97,6 +101,7 @@ from .quant_tensor import (
     all_mxfp4,
     all_mxfp8,
     all_nvfp4,
+    values_shape,
 )
 
 # NVFP4 packs two float4-e2m1 values per byte and uses one float8_e4m3fn scale
@@ -377,13 +382,13 @@ class _ContainerFactory(Protocol):
 class _QuantizerFactory(Protocol):
     """Wraps a weight, quantizing it on first use.
 
-    The weight is a native-precision tensor, or an FP8 container that the
-    wrapper decodes first.
+    The weight is a native-precision tensor, or an FP8 or NVFP4 container
+    that the wrapper decodes first.
     """
 
     def __call__(
         self,
-        tensor: Tensor | FP8BlockTensor,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
         block_size: tuple[int, int],
         *,
         report_error: bool = False,
@@ -405,6 +410,7 @@ _QUANTIZERS: dict[QuantFormat, _QuantizerFactory] = {
     QuantFormat.NVFP4: NVFP4TensorQuantizer,
     QuantFormat.MXFP8: MXFP8Quantizer,
     QuantFormat.MXFP4: MXFP4Quantizer,
+    QuantFormat.INT8_W8A8: Int8Quantizer,
 }
 
 
@@ -419,13 +425,13 @@ def routed_weight_dtype(quant_config: QuantConfig | None) -> DType:
 
 
 def quantize_on_load(
-    weight: Tensor | FP8BlockTensor, quant_config: QuantConfig
+    weight: Tensor | FP8BlockTensor | NVFP4Tensor, quant_config: QuantConfig
 ) -> QuantAwareTensor:
     """Wraps ``weight`` in the quantizer of ``quant_config``'s format.
 
     ``weight`` is a native-precision tensor, or an :class:`FP8BlockTensor`
-    that the quantizer decodes to bfloat16 first. It keeps whatever
-    placement it has.
+    or :class:`NVFP4Tensor` that the quantizer decodes to bfloat16 first. It
+    keeps whatever placement it has.
 
     Raises:
         ValueError: If ``quant_config`` does not quantize on load, or its
@@ -442,14 +448,35 @@ def quantize_on_load(
             f"Quant type {quant_config.format} is not yet supported for "
             f"on-the-fly quantization; known: {known}."
         )
-    block_size = quant_config.weight_scale.block_size
-    assert block_size is not None
+    # A rowwise scale has no block size of its own: its block is one row.
+    block_size = quant_config.weight_scale.block_size or (
+        1,
+        int(values_shape(weight)[-1]),
+    )
     return _QUANTIZERS[quant_config.format](
         weight,
         block_size=block_size,
         report_error=quant_config.report_error,
         mse_sweep_scales=quant_config.mse_sweep_scales,
     )
+
+
+def _on_load_source(
+    shape: tuple[int, int], quant_config: QuantConfig
+) -> Tensor | NVFP4Tensor:
+    """The parameter a quantize-on-load weight's checkpoint bytes fill.
+
+    An NVFP4 source loads as the NVFP4 container, packed data and scales.
+    Otherwise the bytes are native precision.
+    """
+    if quant_config.source_format == "nvfp4":
+        return NVFP4Tensor.zeros(shape)
+    # Pinned, not left to the ambient default. `Tensor.zeros` picks float32
+    # on CPU and bfloat16 on an accelerator, which would make a parameter's
+    # dtype depend on the hardware present when it is built -- and disagree
+    # with `QuantConfig.storage_dtype`, which tells callers what the
+    # checkpoint holds.
+    return Tensor.zeros(shape, dtype=quant_config.storage_dtype)
 
 
 def quantized_weight(
@@ -465,7 +492,9 @@ def quantized_weight(
     when they are not.
 
     There are three cases to consider: no config, a pre-quantized checkpoint,
-    and quantize-on-load.
+    and quantize-on-load. A weight quantized on load from an NVFP4
+    checkpoint (``quant_config.source_format == "nvfp4"``) loads into an
+    :class:`NVFP4Tensor` that its quantizer decodes.
 
     With ``quant_config.report_error``, a quantize-on-load weight also
     prints its quantization error when it is quantized (see
@@ -485,14 +514,8 @@ def quantized_weight(
         )
 
     if quant_config.quantizes_on_load:
-        # Pinned, not left to the ambient default. `Tensor.zeros` picks
-        # float32 on CPU and bfloat16 on an accelerator, which would make a
-        # parameter's dtype depend on the hardware present when it is built
-        # -- and disagree with `QuantConfig.storage_dtype`, which tells
-        # callers what the checkpoint holds.
         return quantize_on_load(
-            Tensor.zeros(shape, dtype=quant_config.storage_dtype),
-            quant_config,
+            _on_load_source(shape, quant_config), quant_config
         )
     if quant_config.format not in _CONTAINERS:
         known = ", ".join(sorted(f.value for f in _CONTAINERS))
@@ -1025,8 +1048,24 @@ def matmul(
         return _matmul_mxfp8(x, weight)
     if isinstance(weight, MXFP4Tensor):
         return _matmul_mxfp4(x, weight)
+    if isinstance(weight, Int8Tensor):
+        return _matmul_int8(x, weight)
     assert isinstance(weight, Tensor)
     return x @ weight.T
+
+
+def _matmul_int8(x: Tensor, weight: Int8Tensor) -> Tensor:
+    """Int8 W8A8 matmul ``x @ weight.T``. Apple M5 GPUs only.
+
+    The op quantizes each token of the bfloat16 ``x`` to int8 itself, runs
+    the int8 matmul and scales the result back to bfloat16. Checked up
+    front so the failure names the hardware.
+    """
+    if not _is_apple_gpu():
+        raise NotImplementedError(
+            "The int8 W8A8 matmul runs only on Apple M5 GPUs."
+        )
+    return apple_int8_w8a8_matmul(x, weight.weight, weight.weight_scale)
 
 
 def _matmul_mxfp8(x: Tensor, weight: MXFP8Tensor) -> Tensor:
@@ -1090,7 +1129,13 @@ def _matmul_mxfp4(x: Tensor, weight: MXFP4Tensor) -> Tensor:
 
 
 def _matmul_nvfp4(x: Tensor, weight: NVFP4Tensor) -> Tensor:
-    """Block-scaled NVFP4 matmul ``x @ weight.T`` with dynamic activation quant."""
+    """Block-scaled NVFP4 matmul ``x @ weight.T`` with dynamic activation quant.
+
+    On an Apple GPU the activation stays bfloat16 (see
+    :func:`_matmul_nvfp4_weight_only`).
+    """
+    if _is_apple_gpu():
+        return _matmul_nvfp4_weight_only(x, weight)
     x_fp4, x_scales = quantize_dynamic_block_scaled(
         x,
         tensor_sf=1.0 / weight.input_scale,
@@ -1110,6 +1155,22 @@ def _matmul_nvfp4(x: Tensor, weight: NVFP4Tensor) -> Tensor:
         sf_vector_size=_NVFP4_SF_VECTOR_SIZE,
         out_type=DType.bfloat16,
     )
+
+
+def _matmul_nvfp4_weight_only(x: Tensor, weight: NVFP4Tensor) -> Tensor:
+    """Weight-only NVFP4 (W4A16) matmul ``x @ weight.T``. Apple M5 GPUs.
+
+    The kernel decodes the FP4 weight with its rank-2 block scales as it
+    loads it, and multiplies the bfloat16 activation as it is. It applies no
+    tensor-wide scale, so ``weight_scale_2`` multiplies the result here, in
+    float32 so the scale keeps its precision. ``input_scale`` drops out: it
+    only normalizes an activation that is quantized.
+    """
+    out = apple_weight_only_block_scaled_matmul(
+        x, weight.weight, weight.weight_scale, out_type=DType.bfloat16
+    )
+    scale = weight.weight_scale_2.to(out.mesh)
+    return (out.cast(DType.float32) * scale).cast(DType.bfloat16)
 
 
 def _fp8_decode_servable(

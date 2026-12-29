@@ -1,0 +1,17 @@
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Wall-clock per-call time of the stock `hyper_connection.gates` kernel
+# (`mhc_gates`) at GLM-5.3-Flash's decode, verify and prefill token counts,
+# plus the empty-kernel launch floor.
+# It goes through the launch entry point of the kernel,
+# so it measures whichever kernel version the tree holds.
+# A manual measurement: `bazel run` only, never a CI test.
+mojo_dragonfly_binary(
+    name = "bench_mhc_gates",
+    srcs = ["bench_mhc_gates.mojo"],
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

@@ -61,8 +61,7 @@ class TextEncoder(Module[[Tensor], Tensor]):
         # FLUX.2 trains the joint-attention with a static padded text
         # stream of ``FLUX2_TEXT_SEQ_LEN`` tokens; without this, image
         # tokens index the wrong rows of the joint rope table and the
-        # generated image comes out spatially scrambled.  Mirrors V2's
-        # ``flux2/components/text_encoder.py``.
+        # generated image comes out spatially scrambled.
         mistral_config.output_seq_len = FLUX2_TEXT_SEQ_LEN
 
         self.encoder = Mistral3TextEncoderTransformer(mistral_config)

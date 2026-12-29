@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, TypeVar, cast
+from typing import TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -40,16 +40,14 @@ from max.engine import InferenceSession, Model
 from max.graph import (
     BufferType,
     DeviceRef,
-    DimLike,
     Graph,
     TensorType,
     TensorValue,
-    Value,
     ops,
 )
 from max.nn._graph_ops.sampling import AcceptanceSampler, SampledStep
+from max.nn._request_pools import PoolRows, RequestPool, RequestRow
 from max.nn.kv_cache import MHAKVCacheParams, PagedCacheValues
-from max.nn.legacy.graph_groups import Watermark
 from max.nn.legacy.identity import Identity
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
@@ -61,6 +59,7 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     BlockDriver,
     DraftSampler,
+    PooledDraftSampler,
     SampledDraftSampler,
     _block_kv_dispatch_metadata,
     block_dispatch_metadata,
@@ -72,7 +71,11 @@ from max.pipelines.speculative.config import (
 )
 from max.pipelines.speculative.driver import DraftCache
 from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
-from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
+from max.pipelines.speculative.spec_input_types import (
+    DRAFT_PROBS,
+    WATERMARK_STATE,
+    SpecDecodeInputTypeSpec,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.unified_graph_ops import DraftRowParameters
 from max.pipelines.speculative.verify_budget import SCORE_LIMIT
@@ -450,6 +453,7 @@ class _Replica:
     def __init__(self, slots: TensorValue) -> None:
         self.slots = slots
         self.draws: list[TensorValue] = []
+        self.intos: list[PoolRows] = []
         self.step: SampledStep | None = None
 
     def limits(
@@ -468,34 +472,36 @@ class _Replica:
         token: TensorValue,
         earlier: Sequence[TensorValue],
         seed: TensorValue,
-    ) -> tuple[TensorValue, TensorValue]:
+        into: PoolRows,
+    ) -> TensorValue:
         assert dist.device == token.device == seed.device == self.slots.device
+        assert into.pool.device == self.slots.device
         assert position == len(earlier) == len(self.draws)
         assert all(a is b for a, b in zip(earlier, self.draws, strict=True))
         marked = token + self.slots
         self.draws.append(marked)
-        return marked, dist
-
-    def next_state(self) -> TensorValue:
-        return ops.unsqueeze(self.slots, axis=1)
+        self.intos.append(into)
+        return marked
 
 
 class _Watermark:
     profile = "test"
     custom_extensions = ()
+    state = RequestRow(DType.int32, (7,))
 
-    def input_types(
-        self, devices: Sequence[DeviceRef], rows: Sequence[DimLike]
-    ) -> Watermark[TensorType | BufferType]:
-        return Watermark(
-            slots=tuple(
-                TensorType(DType.int64, [n], device)
-                for device, n in zip(devices, rows, strict=True)
+    def artifact_dims(self) -> dict[str, int]:
+        return {}
+
+    def bind(self, state: Sequence[RequestPool]) -> list[_Replica]:
+        assert [int(pool.buffer.shape[1]) for pool in state] == [7]
+        return [
+            _Replica(
+                ops.gather(pool.buffer[:, 0], pool.rows, axis=0).cast(
+                    DType.int64
+                )
             )
-        )
-
-    def bind(self, inputs: Watermark[Value[Any]]) -> list[_Replica]:
-        return [_Replica(slots.tensor) for slots in inputs["slots"]]
+            for pool in state
+        ]
 
 
 @pytest.mark.parametrize(
@@ -527,7 +533,7 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         },
     )
     monkeypatch.setattr(spec_adapters, "_target_adapter", lambda _: adapter)
-    arch = "LlamaForCausalLM"
+    arch = "LlamaForCausalLM_ModuleV3"
     assert spec_adapters.watermark(arch, "eagle") is None
     watermark = spec_adapters.watermark(arch, "dspark")
     assert watermark is profile
@@ -537,7 +543,9 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         _AcceptOnlyProposer(),
         target_model=Identity(),
         draft_model=Identity(),
-        input_spec=SpecDecodeInputTypeSpec(devices=[device], distributed=False),
+        input_spec=SpecDecodeInputTypeSpec(
+            devices=[device], distributed=False, request_pools={}
+        ),
         speculative_config=SpeculativeConfig(
             speculative_method="dspark",
             num_speculative_tokens=NUM_DRAFTS,
@@ -561,10 +569,12 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         "watermarked_block", input_types=(*driver.input_types(kv), logits)
     ) as graph:
         inputs = driver.decode_inputs(graph.inputs[:-1], kv)
-        assert inputs.watermark is not None
-        replicas = profile.bind(inputs.watermark)
+        assert inputs.draft_probs_full is None
+        state = driver._request_pools(WATERMARK_STATE)
+        pools = driver._request_pools(DRAFT_PROBS)
+        assert state is not None and pools is not None
+        replicas = profile.bind(state)
         assert len(replicas) == 1
-        assert driver.watermark_states == 1
         accepted = driver._accept(
             _accept_batch(
                 inputs.tokens, inputs.input_row_offsets, inputs.draft_tokens
@@ -578,7 +588,7 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
             min_top_p=inputs.min_top_p,
             in_thinking_phase=None,
             token_bitmasks=None,
-            draft_probs_full=inputs.draft_probs_full,
+            draft_probs_full=pools[0],
             watermarks=replicas,
         )
         step = replicas[0].step
@@ -586,12 +596,14 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         assert step.verified.type == TensorType(
             DType.int32, ["batch_size"], device
         )
-        assert (
-            step.proposal.type
-            == step.target.type
-            == TensorType(
-                DType.float32, ["batch_size", "num_steps", VOCAB], device
-            )
+        assert step.target.type == TensorType(
+            DType.float32, ["batch_size", "num_steps", VOCAB], device
+        )
+        # The verdict reads each proposal where the engine's pool keeps it.
+        assert isinstance(step.proposal, PoolRows)
+        assert step.proposal.pool is pools[0].buffer
+        assert step.proposal.rows.type == TensorType(
+            DType.int64, ["batch_size", "num_steps"], device
         )
         assert step.fallback.type == inputs.draft_tokens.type
         assert step.bonus.type == TensorType(
@@ -601,32 +613,72 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         graph.output(accepted.num_accepted, accepted.next_tokens)
 
 
-def test_watermarked_drafts_split_by_replica() -> None:
+def _draft_row(device: DeviceRef) -> tuple[DraftRowParameters, RequestPool]:
+    """One row's sampling parameters, and the pool its proposals go to."""
+
+    def one(value: float, dtype: DType) -> TensorValue:
+        return ops.constant(value, dtype, device).broadcast_to([1])
+
+    parameters = DraftRowParameters(
+        seed=one(0, DType.uint64),
+        temperature=one(1.0, DType.float32),
+        top_k=one(1, DType.int64),
+        top_p=one(1.0, DType.float32),
+    )
+    buffer = ops.buffer_create(
+        BufferType(DType.float32, [2, NUM_DRAFTS, VOCAB], device)
+    )
+    return parameters, RequestPool(buffer, one(0, DType.int64))
+
+
+def test_a_draw_at_a_position_fills_its_pool_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head that draws position by position draws into each position's entry
+    of the pool row. One that scores a shortlist stores its distribution there
+    over the whole vocabulary."""
+    device = DeviceRef.GPU(0)
+    drawn_into: list[int] = []
+    entry = RequestPool.entry
+
+    def recorded(pool: RequestPool, index: int) -> PoolRows:
+        drawn_into.append(index)
+        return entry(pool, index)
+
+    monkeypatch.setattr(RequestPool, "entry", recorded)
+    with Graph("pooled_positions") as graph:
+        parameters, pool = _draft_row(device)
+        sampler = PooledDraftSampler(
+            parameters, vocab_size=VOCAB, pools=[pool], rows=1
+        )
+        zero = ops.constant(0.0, DType.float32, device)
+        shortlist = ops.constant(0, DType.int64, device).broadcast_to([1, 2])
+        graph.output(
+            sampler.sample_next(zero.broadcast_to([1, VOCAB]), 0),
+            sampler.sample_next(
+                zero.broadcast_to([1, 2]), 1, token_ids=shortlist
+            ),
+        )
+        ir = str(graph)
+    assert drawn_into == [0, 1]
+    assert ir.count("sampler.fused_token_sampling_into_pool") == 1
+    assert ir.count("state_space_copy_rows") == 1
+
+
+@pytest.mark.parametrize("by_position", [False, True])
+def test_watermarked_drafts_split_by_replica(by_position: bool) -> None:
     devices = [DeviceRef.GPU(0), DeviceRef.GPU(1)]
     with Graph("watermarked_drafts") as graph:
-        subsets = [
-            DraftRowParameters(
-                seed=ops.constant(0, DType.uint64, device).broadcast_to([1]),
-                temperature=ops.constant(
-                    1.0, DType.float32, device
-                ).broadcast_to([1]),
-                top_k=ops.constant(1, DType.int64, device).broadcast_to([1]),
-                top_p=ops.constant(1.0, DType.float32, device).broadcast_to(
-                    [1]
-                ),
-            )
-            for device in devices
-        ]
+        rows = [_draft_row(device) for device in devices]
+        subsets = [parameters for parameters, _ in rows]
+        pools = [pool for _, pool in rows]
         replicas = [_Replica(params.top_k) for params in subsets]
-        first = subsets[0]
-        sampler = SampledDraftSampler(
-            seed=first.seed,
-            temperature=first.temperature,
-            top_k=first.top_k,
-            top_p=first.top_p,
+        sampler = PooledDraftSampler(
+            subsets[0],
             vocab_size=VOCAB,
-            rows=1,
+            pools=pools,
             watermarks=replicas,
+            rows=1,
         )
         logits = [
             ops.constant(0.0, DType.float32, device).broadcast_to(
@@ -637,11 +689,26 @@ def test_watermarked_drafts_split_by_replica() -> None:
         with pytest.raises(ValueError, match="split_placed"):
             sampler.sample_all(logits[0])
         local = sampler.split_placed(subsets, [1, 1])
-        outputs = []
-        for head, values, replica in zip(local, logits, replicas, strict=True):
-            outputs.append(head.sample_all(values))
+        shortlist = ops.constant(0, DType.int64, devices[0])
+        with pytest.raises(ValueError, match="score the whole vocabulary"):
+            local[0].sample_next(
+                logits[0][:, 0],
+                0,
+                token_ids=shortlist.broadcast_to([1, VOCAB]),
+            )
+        outputs: list[TensorValue] = []
+        for head, values, replica, pool in zip(
+            local, logits, replicas, pools, strict=True
+        ):
+            if by_position:
+                outputs += [
+                    head.sample_next(values[:, i], i) for i in range(NUM_DRAFTS)
+                ]
+            else:
+                outputs.append(head.sample_all(values))
             assert len(replica.draws) == NUM_DRAFTS
-            assert head.distributions().type == values.type
+            # Each draw's proposal goes to its replica's pool.
+            assert all(into.pool is pool.buffer for into in replica.intos)
         graph.output(*outputs)
 
 
@@ -1098,8 +1165,10 @@ def _cpu_draw(
     temperature: TensorValue,
     top_k: TensorValue,
     top_p: TensorValue,
+    into: PoolRows | None = None,
 ) -> tuple[TensorValue, TensorValue]:
     """Stands in for the GPU-only fused draw, which cannot stage on CPU."""
+    assert into is None, "the stand-in draws no proposals into a pool"
     dist = ops.softmax(logits.cast(DType.float32))
     return ops.squeeze(ops.argmax(dist, axis=-1), -1), dist
 

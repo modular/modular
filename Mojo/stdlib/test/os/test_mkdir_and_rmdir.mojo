@@ -14,7 +14,7 @@
 import std.os
 from std.io import IOError
 from std.os.path import exists
-from std.pathlib import Path
+from std.path import Path
 
 from std.testing import TestSuite, assert_false, assert_raises, assert_true
 

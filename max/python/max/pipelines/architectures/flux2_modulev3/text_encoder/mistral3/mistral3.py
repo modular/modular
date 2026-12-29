@@ -118,13 +118,10 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
         self._sorted_hidden_state_layers = sorted(config.hidden_state_layers)
         self._output_seq_len: int | None = config.output_seq_len
 
-        # Compute the rotary-embedding cos/sin lookup table on CPU to
-        # match the legacy graph API's ``max.nn.legacy.RotaryEmbedding`` (see
-        # ``max/python/max/nn/legacy/rotary_embedding.py``).  GPU and CPU fp32
-        # transcendentals can disagree by ~1 ULP, and even tiny rope
-        # offsets shift the entire denoising trajectory once they feed
-        # text conditioning into 50 FLUX.2 diffusion steps -- enough to
-        # drop the SSIM against the legacy pipeline well below the verify_pipelines threshold.
+        # Compute the rotary-embedding cos/sin lookup table on CPU.  GPU
+        # and CPU fp32 transcendentals can disagree by ~1 ULP, and even
+        # tiny rope offsets shift the entire denoising trajectory once
+        # they feed text conditioning into 50 FLUX.2 diffusion steps.
         # The attention code transfers the resulting freqs to ``x.device``
         # at use time.
         self.rope = RotaryEmbedding(
@@ -215,8 +212,7 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
         # text but the actual encoder output only fills the first
         # ``seq_len`` slots; image tokens then index the rope table at
         # offsets that mistake them for text positions, scrambling the
-        # spatial layout of the generated image.  Matches V2's
-        # ``Mistral3TextEncoderTransformer`` output-padding path.
+        # spatial layout of the generated image.
         if self._output_seq_len is not None:
             pad_count = self._output_seq_len - seq_len
             zero = F.constant(0, dtype=embeds.dtype, device=self.device)

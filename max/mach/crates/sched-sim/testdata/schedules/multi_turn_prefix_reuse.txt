@@ -14,7 +14,7 @@
 130-191  2754.7    11.8  decode x62     0/1       1       0       1      0    1    0
     192  3486.2    11.8  decode         0/1       1       0       1      0    1    1
 
-## --no-enable-prefix-caching
+## (prefix caching off)
 
    step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
       1     0.0   149.9  prefill        1/0    3000       0       1      0    1    0
@@ -31,7 +31,7 @@
 
 steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  flags
   192        3    5277    6912     192           0         0       90.2      150       11.8       833     892    3500  (defaults)
-  192        3   12189       0     192           0         0        199      249       11.8       942     992    3830  --no-enable-prefix-caching
+  192        3   12189       0     192           0         0        199      249       11.8       942     992    3830  (prefix caching off)
 
 step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
 t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).

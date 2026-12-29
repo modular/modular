@@ -2141,6 +2141,11 @@ struct StringSpan[origin: ImmOrigin](
         """
         return SplitLinesIter[Self.origin, keep_line_ending](self)
 
+    @deprecated(
+        "Use `split_lines()`, which returns an iterator. Collect it with"
+        " `List(...)` if you need a list. `keepends` is now the"
+        " `keep_line_ending` parameter."
+    )
     def splitlines(
         self, keepends: Bool = False
     ) -> List[StringSpan[Self.origin]]:

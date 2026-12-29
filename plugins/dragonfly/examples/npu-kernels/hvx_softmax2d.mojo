@@ -14,7 +14,7 @@
 from std.utils.numerics import min_or_neg_inf
 from std.math import iota, align_up
 from std.math import exp as std_exp
-from std.pathlib import Path
+from std.path import Path
 from std.sys import simd_width_of, size_of, align_of
 from std.sys import masked_load, masked_store, bit_width_of
 from std.compile import compile_info

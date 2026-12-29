@@ -108,13 +108,26 @@ This version is still a work in progress.
   ```
 
 - `String` and `StringSpan` have a new `split_lines()` method, which returns an
-  iterator over the lines instead of allocating a `List` as `splitlines()`
-  does. To keep the line endings, use
-  `text.split_lines[keep_line_ending=True]()`.
+  iterator over the lines instead of allocating a `List`. `splitlines()` is
+  deprecated. Replace it with `split_lines()` in a loop, or with
+  `List(text.split_lines())` where you need a list. Replace `keepends=True`
+  with `text.split_lines[keep_line_ending=True]()`.
 
 - `reflect[T].field_default[idx]` returns the declared field default as a
   compile-time `Optional`. The `Defaultable` initializer now uses declared
   defaults before falling back to each field type's default constructor.
+
+- The `Iterator` trait has a new `last()` method, which consumes the iterator
+  and returns its last element, or `None` if it's empty:
+
+  ```mojo
+  var nums = [10, 20, 30]
+  if case .some(value) = iter(nums).last():
+      print(value)  # 30
+  ```
+
+  The default implementation walks the whole iterator. An iterator that can
+  reach its last element directly can override it.
 
 - `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
   `enum`s.
@@ -173,6 +186,11 @@ This version is still a work in progress.
   explicitly unsafe, since the compiler cannot properly track lifetimes of
   values or enforce exclusivity checking through this origin.
 
+- `std.pathlib` is renamed to [`std.path`](/docs/std/path/). Importing `Path`,
+  `cwd`, or `dir_separator` from `std.pathlib` still works, but using them warns
+  that they are deprecated. The `std.pathlib.path` module is removed, so import
+  from `std.path` instead.
+
 - `Never` now conforms to `Comparable`, `Equatable`, `Hashable`, and
   `Writable`, so it can fill a type parameter that requires one of them. For
   example, a function that doesn't raise can now be passed to generic code
@@ -182,6 +200,23 @@ This version is still a work in progress.
   returns a reference to that element alone, as `Tuple` already does. A call
   can now mutate two different elements at once, as in `swap(a[0], a[2])`.
   Before, the compiler rejected such calls as aliasing.
+
+- [#7877](https://github.com/modular/modular/issues/7877) - The iterators over
+  `List`, `Array`, `Span`, `Deque`, `LinkedList`, `Dict`, `Set`, strings, and
+  Python objects, and those that `count()` and `empty()` return, are no longer
+  `ImplicitlyCopyable`. Before, calling a consuming method such as `nth()` on an
+  iterator variable advanced a hidden copy and left the variable where it was.
+  Now it's a compile error. Transfer the iterator with `^`, or copy it with
+  `.copy()` to keep the old behavior:
+
+  ```mojo
+  var it = iter(values)
+  var third = it.copy().nth(2)  # `it` still starts at the first element
+  var total = it^.count()
+  ```
+
+  Looping over an iterator variable with `for x in it` still loops over a copy,
+  and ranges are still `ImplicitlyCopyable`.
 
 ## GPU programming
 
@@ -301,6 +336,10 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- Fixed a double-free when the owning iterator of an `Array` is moved, for
+  example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
+  array's elements, which were then used and destroyed again.
 
 - `atol()` with base 0 now accepts whitespace after a zero, as it already did
   after any other number. `atol("0 ", 0)` used to raise an error.

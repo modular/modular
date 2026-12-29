@@ -445,17 +445,43 @@ fn add_leaf_usage(
     e: &pool::Engine,
     usage: &[pool::accounting::LeafUsage],
 ) {
-    let evictable = e.pool().evictable_sums();
     for (i, lu) in usage.iter().enumerate() {
         let l = &mut out[i];
         l.pristine += lu.pristine;
         l.active += lu.active;
         l.evictable += lu.evictable;
         l.huge_pages += lu.huge_pages;
-        l.evictable_huge_blocks += evictable[i].huge_pages;
+        let reclaimable = lu.evictable_huge_pages;
+        l.evictable_huge_blocks += reclaimable;
         l.small_blocks_in_active_huge_blocks +=
-            (lu.huge_pages - evictable[i].huge_pages) * u64::from(e.plan().leaves[i].ratio);
+            (lu.huge_pages - reclaimable) * u64::from(e.plan().leaves[i].ratio);
     }
+}
+
+/// Add one replica's prefix-hit tokens lost, by capping leaf.
+fn add_hit_tokens_lost(out: &mut Vec<(engine_core::LeafId, u64)>, s: &pool::accounting::Stats) {
+    for (&leaf, &tokens) in &s.prefix_hit_tokens_lost {
+        let leaf = core_leaf(leaf);
+        match out.iter_mut().find(|(l, _)| *l == leaf) {
+            Some((_, n)) => *n += tokens,
+            None => out.push((leaf, tokens)),
+        }
+    }
+}
+
+/// One pool's statistics as the metrics view, its leaves named as its plan
+/// names them: a pipeline coordinator's, which owns page ids but no device.
+/// `pool_bytes` reads 0 when the plan has no byte layout, as an agreed plan
+/// ([`pool::Plan::from_agreed`]) has none.
+#[must_use]
+pub fn engine_stats(engine: &pool::Engine) -> KvStats {
+    let plan = engine.plan();
+    let names: Vec<&'static str> = plan.leaves.iter().map(|l| l.name).collect();
+    let pool_bytes = plan
+        .layout
+        .as_ref()
+        .map_or(0, |l| l.huge_bytes * u64::from(plan.huge_pages));
+    stats(std::slice::from_ref(engine), &names, pool_bytes)
 }
 
 /// Sum the pool statistics of every replica into the metrics view.
@@ -535,6 +561,7 @@ pub(crate) fn stats(engines: &[pool::Engine], names: &[&'static str], pool_bytes
         out.prefix_hit_tokens_local += s.prefix_hit_tokens_local;
         out.prefix_hit_tokens_peer += s.prefix_hit_tokens_peer;
         out.prefix_hit_tokens_tier += s.prefix_hit_tokens_tier;
+        add_hit_tokens_lost(&mut out.prefix_hit_tokens_lost, s);
         out.rungs_published += s.rungs_published;
         out.rungs_in_forward += s.rungs_in_forward;
         out.rungs_in_forward_skipped += s.rungs_in_forward_skipped;
@@ -565,6 +592,29 @@ pub(crate) fn stats(engines: &[pool::Engine], names: &[&'static str], pool_bytes
 mod tests {
     use super::*;
     use crate::{dispatch::Drafts, pool::testing::TestSpec};
+
+    #[test]
+    fn checkpoint_holds_leave_leaf_and_pool_eviction_gauges_consistent() {
+        let spec = TestSpec::new().full("kv", 1).window("w", 32, 1);
+        let mut s = pool::testing::Sim::new(&spec, 60);
+        let id = pool::ReqId(1);
+        s.admit(id, &[5; 128], &[], 128).unwrap();
+        s.prefill(id, 128).unwrap();
+        for _ in 0..40 {
+            s.decode(id, 1).unwrap();
+        }
+        let stats = engine_stats(&s.eng);
+        assert_eq!(stats.held_pages, 2);
+        let by_leaf: u64 = stats.leaves.iter().map(|l| l.evictable_huge_blocks).sum();
+        assert_eq!(stats.evictable, by_leaf);
+        let window = &stats.leaves[1];
+        s.eng.drop_all_holds();
+        let after = engine_stats(&s.eng);
+        assert_eq!(
+            window.small_blocks_in_active_huge_blocks,
+            after.leaves[1].small_blocks_in_active_huge_blocks
+        );
+    }
 
     /// The switch is the caller's value: off stages zeros for a mixed batch,
     /// on stages the record the rows give.

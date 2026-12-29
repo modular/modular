@@ -38,7 +38,7 @@ from qaic_max.host.qaic import (
 from qaic_max.target import compile_info_npu
 
 from std.compile import compile_info
-from std.pathlib import Path
+from std.path import Path
 from std.time import perf_counter_ns
 
 from internal_utils import arg_parse

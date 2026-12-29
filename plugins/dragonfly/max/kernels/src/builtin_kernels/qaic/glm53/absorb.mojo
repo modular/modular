@@ -37,10 +37,19 @@ is one head's group of `_O_UNIT_ROWS` rows, read contiguously in tiles of
 
 Both accumulate in fp32 and round once to fp16, as the generic batched matmul
 does. No unit shares data with another, so a stage needs no barrier inside.
+
+`glm53_absorb_rows` is a launch of its own for the stock graph op,
+which takes both weights with a row per output, `[heads, outer, inner]`,
+and any number of tokens.
 """
 
+from std.math import ceildiv, divmod
 from std.utils import StaticTuple
 
+from max.gpu.host import DeviceContext
+
+from qaic_max import NPUExecutionConfiguration
+from qaic_max.sync import _syncht
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
@@ -49,10 +58,22 @@ from qaic_max.target import (
 )
 from qaic_max.vtcm import VTCMAllocator
 
+from ..matmul.device_adapter import (
+    matmul_hmx_batched_body,
+    matmul_scratch_sizes,
+)
 from ..softmax.reduce import reduce_add
-from ..utils import extract_word, fmac_sf_hf, splat_word_hf
-from qaic_max.dma import DMAOps
+from ..utils import (
+    DRAGONFLY_NUM_CORES,
+    DRAGONFLY_VTCM_BYTES,
+    extract_word,
+    fmac_sf_hf,
+    global_barrier,
+    splat_word_hf,
+)
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from .common import NUM_COMPUTE_THREADS
+from .dsa_prefill import head_transpose_pad_body
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
 comptime I32Ptr = Pointer[Int32, MutUnsafeAnyOrigin]
@@ -74,6 +95,17 @@ comptime _O_UNIT_ROWS: Int = 32
 """`w_uv` rows one `o` unit produces."""
 comptime _O_TILE_ROWS: Int = 8
 """Rows per transfer of an `o` unit, the accumulators' unroll."""
+
+comptime _R_CHUNK_TOKENS: Int = 32
+"""Tokens per transfer of `absorb_rows_body`.
+A decode step of 32 sequences is one chunk."""
+
+comptime GLM53_ABSORB_HMX_MIN_ROWS: Int = 32
+"""Query rows from which `glm53_absorb_rows` uses HMX.
+On an idle AI100 at 16 heads the two paths cross between 16 and 24 rows
+(`ab_absorb_*` of `bench_glm53_stock_indexer.mojo`).
+The switch waits for 32, since HMX gains only about 15% at 24 rows
+and other head counts weren't measured."""
 
 
 @inline(.always)
@@ -390,3 +422,378 @@ def check_absorb_dims(heads: Int, qk: Int, v: Int, latent: Int) raises:
             ", latent ",
             latent,
         )
+
+
+# ===----------------------------------------------------------------------=== #
+# The products of the stock graph op, over any number of tokens.
+# ===----------------------------------------------------------------------=== #
+
+
+@inline(.always)
+def _rows_thread_bytes(rows: Int, inner: Int) -> Int:
+    """VTCM one thread of `absorb_rows_body` uses for groups of `rows`."""
+    return (
+        rows * inner * _F16
+        + 2 * _R_CHUNK_TOKENS * inner * _F16
+        + 2 * _R_CHUNK_TOKENS * rows * _F16
+    )
+
+
+@inline(.never)
+def absorb_rows_body[
+    num_cores: Int
+](
+    x: ImmPointer[Float16, _],
+    w: ImmPointer[Float16, _],
+    result: MutPointer[Float16, _],
+    tokens: Int,
+    heads: Int,
+    inner: Int,
+    outer: Int,
+    x_stride: Int,
+    out_stride: Int,
+):
+    """`result[t, h, r] = x[t, h, :] . w[h, r, :]`
+    for every token and head and `r` in `[0, outer)`, fp16.
+
+    `w` is `[heads, outer, inner]`.
+    `x` rows are `x_stride` wide, of which the leading `inner` are read,
+    and `result` rows are `out_stride` wide,
+    of which the leading `outer` are written.
+
+    A unit is one head's group of weight rows, as in `absorb_o_body`.
+    The group stays in VTCM while the tokens stream past it,
+    so a launch reads each weight from DDR once at any token count."""
+    var tid = npu_thread_idx()
+    if tid >= NUM_COMPUTE_THREADS:
+        return
+    var workers = min(num_cores, npu_num_cores()) * NUM_COMPUTE_THREADS
+    var worker = npu_core_idx() * NUM_COMPUTE_THREADS + tid
+    # The largest group that still gives every thread a unit,
+    # since each unit reads its head's `x` rows again.
+    var rows = _O_UNIT_ROWS
+    while outer % (2 * rows) == 0 and heads * (outer // (2 * rows)) >= workers:
+        rows *= 2
+    var groups = outer // rows
+    var units = heads * groups
+    if worker >= units:
+        return
+
+    var per_thread = _rows_thread_bytes(rows, inner)
+    var vtcm = VTCMAllocator()
+    var base = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
+        tid * per_thread
+    )
+    var x_bytes = _R_CHUNK_TOKENS * inner * _F16
+    var out_bytes = _R_CHUNK_TOKENS * rows * _F16
+    var tile_bytes = _O_TILE_ROWS * inner * _F16
+    var x_v = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], 2](
+        base, base.unsafe_offset(x_bytes)
+    )
+    var out_v = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], 2](
+        base.unsafe_offset(2 * x_bytes),
+        base.unsafe_offset(2 * x_bytes + out_bytes),
+    )
+    var w_v = base.unsafe_offset(2 * x_bytes + 2 * out_bytes)
+
+    var tiles = rows // _O_TILE_ROWS
+    var chunks = ceildiv(tokens, _R_CHUNK_TOKENS)
+    for unit in range(worker, units, workers):
+        var h, group = divmod(unit, groups)
+        var row0 = group * rows
+        var w_rows = w.unsafe_offset((h * outer + row0) * inner).unsafe_bitcast[
+            UInt8
+        ]()
+
+        var h_x = _load_token_rows(
+            tid, x, x_v[0], 0, tokens, heads, h, inner, x_stride
+        )
+        var h_w = DMAOps.submit_linear_copy(
+            UInt32(tid), w_rows, tile_bytes, w_v, 0
+        )
+        var h_out: UInt32 = 0
+        for c in range(chunks):
+            var n = min(_R_CHUNK_TOKENS, tokens - c * _R_CHUNK_TOKENS)
+            var next_x: UInt32 = 0
+            # The first chunk starts its successor after the weights,
+            # so that handles are waited on in submission order.
+            if c > 0 and c + 1 < chunks:
+                next_x = _load_token_rows(
+                    tid,
+                    x,
+                    x_v[(c + 1) % 2],
+                    c + 1,
+                    tokens,
+                    heads,
+                    h,
+                    inner,
+                    x_stride,
+                )
+            _ = DMAOps.wait(h_x)
+            var x_c = x_v[c % 2].unsafe_bitcast[Float16]()
+            var out_c = out_v[c % 2].unsafe_bitcast[Float16]()
+            for t in range(tiles):
+                if c == 0:
+                    var next_w: UInt32 = 0
+                    if t + 1 < tiles:
+                        next_w = DMAOps.submit_linear_copy(
+                            UInt32(tid),
+                            w_rows.unsafe_offset((t + 1) * tile_bytes),
+                            tile_bytes,
+                            w_v.unsafe_offset((t + 1) * tile_bytes),
+                            0,
+                        )
+                    elif chunks > 1:
+                        next_x = _load_token_rows(
+                            tid,
+                            x,
+                            x_v[1],
+                            1,
+                            tokens,
+                            heads,
+                            h,
+                            inner,
+                            x_stride,
+                        )
+                    _ = DMAOps.wait(h_w)
+                    h_w = next_w
+                var w_tile = w_v.unsafe_offset(t * tile_bytes).unsafe_bitcast[
+                    Float16
+                ]()
+                for i in range(n):
+                    _dot_tile(
+                        out_c.unsafe_offset(i * rows + t * _O_TILE_ROWS),
+                        x_c.unsafe_offset(i * inner),
+                        w_tile,
+                        inner,
+                    )
+            h_x = next_x
+            # The next chunk but one computes into this slot.
+            if c > 0:
+                _ = DMAOps.wait(h_out)
+            # The vector stores land before the DMA reads them back.
+            _syncht()
+            h_out = DMAOps.submit_2d(
+                UInt32(tid),
+                out_v[c % 2],
+                result.unsafe_offset(
+                    (c * _R_CHUNK_TOKENS * heads + h) * out_stride + row0
+                ).unsafe_bitcast[UInt8](),
+                UInt32(n),
+                UInt32(rows * _F16),
+                UInt32(heads * out_stride * _F16),
+                UInt32(rows * _F16),
+                0,
+            )
+        _ = DMAOps.wait(h_out)
+
+
+@inline(.always)
+def _load_token_rows(
+    tid: Int,
+    x: ImmPointer[Float16, _],
+    into: MutPointer[UInt8, _],
+    chunk: Int,
+    tokens: Int,
+    heads: Int,
+    head: Int,
+    inner: Int,
+    x_stride: Int,
+) -> UInt32:
+    """Starts the transfer of one head's `x` rows of token chunk `chunk`.
+
+    The row stride of 64 heads is over the 16-bit field of a 2-D descriptor,
+    and `submit_2d` then copies row by row."""
+    var t0 = chunk * _R_CHUNK_TOKENS
+    return DMAOps.submit_2d(
+        UInt32(tid),
+        x.unsafe_offset((t0 * heads + head) * x_stride).unsafe_bitcast[UInt8](),
+        into,
+        UInt32(min(_R_CHUNK_TOKENS, tokens - t0)),
+        UInt32(inner * _F16),
+        UInt32(inner * _F16),
+        UInt32(heads * x_stride * _F16),
+        0,
+    )
+
+
+def absorb_rows_kernel[
+    num_cores: Int
+](
+    x: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    w: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    result: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    tokens: Int,
+    heads: Int,
+    inner: Int,
+    outer: Int,
+    x_stride: Int,
+    out_stride: Int,
+):
+    """Launches `absorb_rows_body`."""
+    absorb_rows_body[num_cores](
+        x, w, result, tokens, heads, inner, outer, x_stride, out_stride
+    )
+
+
+def absorb_rows_hmx_kernel[
+    num_cores: Int, x_pad: Int, out_pad: Int
+](
+    x: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    w: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    result: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    x_h: F16Ptr,
+    out_h: F16Ptr,
+    b_scratch: F16Ptr,
+    tokens: Int,
+    heads: Int,
+    inner: Int,
+    outer: Int,
+):
+    """The product of `absorb_rows_body` as one HMX matmul per head,
+    between two transposes of the token and head axes.
+
+    `x_h` `[heads, tokens, inner]` and `out_h` `[heads, tokens, outer]`
+    are scratch, as is `b_scratch` of the matmul (`matmul_scratch_sizes`)."""
+    # The shared bodies take mutable pointers and only read these two.
+    head_transpose_pad_body[num_cores, True, x_pad](
+        x_h,
+        x.unsafe_mut_cast[True]().as_unsafe_any_origin(),
+        tokens,
+        heads,
+        inner,
+    )
+    global_barrier[num_cores]()
+    matmul_hmx_batched_body[.float16, num_cores, True](
+        out_h.unsafe_bitcast[UInt8](),
+        x_h.unsafe_bitcast[UInt8](),
+        w.unsafe_mut_cast[True]()
+        .as_unsafe_any_origin()
+        .unsafe_bitcast[UInt8](),
+        heads,
+        tokens,
+        inner,
+        outer,
+        tokens * inner,
+        outer * inner,
+        tokens * outer,
+        b_scratch.unsafe_bitcast[UInt8](),
+    )
+    global_barrier[num_cores]()
+    head_transpose_pad_body[num_cores, False, out_pad](
+        result.as_unsafe_any_origin(), out_h, tokens, heads, outer
+    )
+
+
+def check_absorb_rows_dims(heads: Int, inner: Int, outer: Int) raises:
+    """Raises unless the tiles of `absorb_rows_body` cover the shapes."""
+    if (
+        heads <= 0
+        or inner <= 0
+        or outer <= 0
+        or inner % _LANES != 0
+        or outer % _O_UNIT_ROWS != 0
+    ):
+        raise Error(
+            (
+                "glm53 absorb rows: need a weight [heads, rows, columns] with"
+                " rows a multiple of "
+            ),
+            _O_UNIT_ROWS,
+            " and columns of ",
+            _LANES,
+            ", got [",
+            heads,
+            ", ",
+            outer,
+            ", ",
+            inner,
+            "]",
+        )
+    # A group is at most one head's rows.
+    var needed = NUM_COMPUTE_THREADS * _rows_thread_bytes(outer, inner)
+    if needed > DRAGONFLY_VTCM_BYTES:
+        raise Error(
+            "glm53 absorb rows: one head's [",
+            outer,
+            ", ",
+            inner,
+            "] weight per thread needs ",
+            needed,
+            " bytes of VTCM, over the ",
+            DRAGONFLY_VTCM_BYTES,
+            " a core has",
+        )
+
+
+def glm53_absorb_rows[
+    x_pad: Int = 0,
+    out_pad: Int = 0,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
+    hmx_min_rows: Int = GLM53_ABSORB_HMX_MIN_ROWS,
+](
+    ctx: DeviceContext,
+    x: ImmPointer[Float16, _],
+    w: ImmPointer[Float16, _],
+    result: MutPointer[Float16, _],
+    tokens: Int,
+    heads: Int,
+    inner: Int,
+    outer: Int,
+) raises:
+    """Launches `result[t, h, r] = x[t, h, :] . w[h, r, :]`.
+
+    `x` is `[tokens, heads, inner + x_pad]`,
+    `w` `[heads, outer, inner]`,
+    and `result` `[tokens, heads, outer + out_pad]`, all fp16.
+    The pad columns are neither read nor written.
+
+    From `hmx_min_rows` tokens on, the product runs on HMX,
+    when a row of all heads fits the stride field of the transposes' 2-D DMA.
+    Otherwise `absorb_rows_body` computes it, at any token count."""
+    check_absorb_rows_dims(heads, inner, outer)
+    if tokens == 0:
+        return
+    var widest = heads * max(inner + x_pad, outer + out_pad) * _F16
+    if tokens >= hmx_min_rows and widest <= Int(UINT16_MAX_U32):
+        var x_h = ctx.enqueue_create_buffer[.float16](tokens * heads * inner)
+        var out_h = ctx.enqueue_create_buffer[.float16](tokens * heads * outer)
+        var b_scratch = ctx.enqueue_create_buffer[.float16](
+            matmul_scratch_sizes[.float16](tokens, inner, outer, num_cores)[1]
+        )
+        var hmx = ctx.compile_function[
+            absorb_rows_hmx_kernel[num_cores, x_pad, out_pad]
+        ]()
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(num_cores=num_cores),
+            hmx,
+            x.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            w.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            result.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            x_h.unsafe_ptr().as_unsafe_any_origin(),
+            out_h.unsafe_ptr().as_unsafe_any_origin(),
+            b_scratch.unsafe_ptr().as_unsafe_any_origin(),
+            tokens,
+            heads,
+            inner,
+            outer,
+        )
+        # The launch holds untracked pointers into the scratch buffers.
+        _ = x_h^
+        _ = out_h^
+        _ = b_scratch^
+        return
+    var hvx = ctx.compile_function[absorb_rows_kernel[num_cores]]()
+    ctx.enqueue_function(
+        NPUExecutionConfiguration(num_cores=num_cores),
+        hvx,
+        x.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        w.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        result.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        tokens,
+        heads,
+        inner,
+        outer,
+        inner + x_pad,
+        outer + out_pad,
+    )

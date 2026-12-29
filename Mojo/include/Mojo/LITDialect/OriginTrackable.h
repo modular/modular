@@ -102,8 +102,6 @@ struct EffectiveCallAccess {
   size_t argumentIndex;
   /// The caller value through which the access occurs.
   Value value;
-  /// Explicit accesses are independent of the callee's nested-origin mode.
-  bool isExplicit = false;
 };
 
 /// Computes a callee's effective default and explicit argument accesses in the
@@ -320,13 +318,7 @@ enum class OverallOpValueEffect {
 struct OperationEffects {
   SmallVector<std::pair<Value, OperandEffect>> operands;
   SmallVector<ResultEffect> results;
-  struct OriginEffect {
-    TypedAttr origin;
-    Value value;
-    /// Only these effects can be forwarded by a matching parametric mode.
-    bool fromNestedMode;
-  };
-  SmallVector<OriginEffect> origins;
+  SmallVector<std::pair<TypedAttr, Value>> origins;
   /// Interior origins guaranteed live by this operation, e.g. a call to a
   /// callee whose declared return type contains an interior origin.
   SmallVector<InteriorOriginAttr> interiorOriginsDefined;

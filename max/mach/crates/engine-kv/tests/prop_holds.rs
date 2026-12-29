@@ -239,9 +239,10 @@ fn the_runs_reach_shared_holds_and_give_way() {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
-            "tests/prop_holds.proptest-regressions",
-        ))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/prop_holds.proptest-regressions"
+        )))),
         ..ProptestConfig::default()
     })]
 

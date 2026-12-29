@@ -228,14 +228,14 @@ against what the engine allocates for it, and binds them at each step as a
 `PlannedInputSet`.
 
 Tokens, row offsets, the paged KV cache lengths and lookup tables, next-token
-logits, the speculative-decoding token-domain inputs and the spec outputs other
-than the draft distributions may live on either side of the host/device bus, as
-the graph declares them.
+logits, the speculative-decoding token-domain inputs and the spec outputs may
+live on either side of the host/device bus, as the graph declares them.
 
 - **Persistent:** wired once from a buffer the engine owns for the model's
-  lifetime, such as KV blocks, a recurrent state pool, allreduce signal
-  buffers, or a decoder's workspace (`decoder_scratch`), which the engine
-  allocates at its declared size on the device each buffer names.
+  lifetime, such as KV blocks, a recurrent state pool, the pools of
+  [request state](#request-state), allreduce signal buffers, or a decoder's
+  workspace (`decoder_scratch`), which the engine allocates at its declared size
+  on the device each buffer names.
 - **Device view:** a device buffer allocated at its maximum size and cut to the
   batch each step, such as tokens, row offsets, or KV lookup tables. The set's
   graph input stager (`graph_input_stager.rs`) owns these buffers: each is one
@@ -261,6 +261,61 @@ scalars are written, the device views are staged and sent once, then wired. A
 role's outputs are read by path, so one role's output can feed another's
 input by name, such as the vision graph's embeddings into the decoder's
 `vision` group.
+
+### Request state
+
+A graph can keep state for each request from one step to the next, beside the
+KV cache. For example, a sampled draft keeps the distributions its tokens came
+from, and a text watermark keeps its keys and history. The graph declares this
+state in a `request_pools` group, and the engine owns the memory. The engine
+does not know what a state means: it only starts the rows and passes them on.
+
+- **Pools.** Each state has a pool of shape `[seats + 1, *row]` on the first
+  device of each data-parallel replica, or on every device. The pool's field
+  takes the name of the state. The engine reads only the pool's device and the
+  shape of its rows.
+- **Rows.** `rows` gives the pool row of each step row: the seat its request
+  holds. `--max-batch-size` counts the rows of one replica, so each replica has
+  that many seats, numbered from 1. The scheduler, or the coordinator of a
+  pipeline, gives a request a seat at admission and takes it back at release or
+  preemption. Padding rows share row 0.
+- **Steps.** A step reads and writes the rows of its requests in place. No
+  state moves between steps, and a captured step replays over the same pools.
+  A request that sits out a step keeps its row.
+- **Start.** Before the first step of a request in its seat, the engine zeroes
+  its row in every pool. If the host builds a part of the state, the scheduler
+  gives it to the step that starts the state (`SequenceInfo::initial_state`),
+  and the engine writes it. The writes run on the pool's stream, after the steps
+  in flight, so they cannot reach a step of the request that had the seat
+  before.
+- **Memory.** The engine allocates the pools before it sizes the KV pool. Thus
+  every boot counts them as resident, measured or not.
+
+To add a state, change the graph:
+
+1. Where the graph declares its `RequestPools`, name the state and give the
+   type of one row, a `RequestRow`. Set `every_device` if each device of a
+   replica needs a pool. A speculative driver adds its states with
+   `with_request_pool`.
+2. Where the graph uses the state, take its pools with `RequestPools.pools`.
+   Pass each pool and its rows to the kernel that reads or writes them.
+3. If the state does not start from zeros, build its first bytes on the host.
+   `initial_state` in
+   [unified.rs](../crates/engine-sched/src/scheduler/unified.rs) gives them to
+   the step that starts the state.
+
+A value that stays the same for a request's life, such as a key it sent, is
+state too. Write it when the request starts. Do not feed it to the graph on
+every step.
+
+A pool is device memory, because a captured step replays no host work. State
+that only the host reads belongs in the scheduler's record of the seat, `Seat`
+in [unified.rs](../crates/engine-sched/src/scheduler/unified.rs). The record
+starts and ends with the seat, as a pool row does.
+
+The graph's side of the contract is in
+[_request_pools.py](../../python/max/nn/_request_pools.py), and the engine's is
+in [request_pools.rs](../crates/engine-driver/src/artifact/request_pools.rs).
 
 ### Validation at load
 

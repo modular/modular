@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.collections.string.string_span import get_static_string
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import argv, size_of
 from std.ffi import (
     _get_dylib_function,

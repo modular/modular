@@ -17,7 +17,7 @@ the legacy and the HAL `DeviceContext`, and that `dump_kernel` dumps the
 kernel of a compiled `DeviceFunction`."""
 
 from std.os import listdir, makedirs
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import get_function_name
 from std.sys import get_defined_string
 from std.testing import TestSuite, assert_equal, assert_true

@@ -307,6 +307,7 @@ def _pipeline_config(
                 draft_score_source=draft_score_source,
             ),
             needs_bitmask_constraints=False,
+            artifact_export=False,
             runtime=SimpleNamespace(
                 reasoning_parser=None, prefer_module_v3=True
             ),

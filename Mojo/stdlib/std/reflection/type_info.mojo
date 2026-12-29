@@ -101,12 +101,12 @@ def get_function_name[FuncType: AnyType, //, func: FuncType]() -> StaticString:
 def _unqualified_type_name[T: AnyType]() -> StaticString:
     comptime name = reflect[T].name()
     comptime if case .some(parameter_list_start) = name.find("["):
-        comptime split = List(name[byte=:parameter_list_start].split("."))
-        comptime base_name = split[len(split) - 1]
+        comptime qualified_name = name[byte=:parameter_list_start]
+        comptime base_start = qualified_name.rfind(".").or_else(-1) + 1
+        comptime base_name = qualified_name[byte=base_start:]
         comptime parameters = name[byte=parameter_list_start:]
         return get_static_string[base_name, parameters]()
     else:
-        # HACK: Split is evaluated twice because `List[StringSpan]` cannot
-        # be materialized to runtime from a comptime context.
-        comptime n = len(List(name.split(".")))
-        return List(name.split("."))[n - 1]
+        comptime base_start = name.rfind(".").or_else(-1) + 1
+        comptime base_name = name[byte=base_start:]
+        return base_name

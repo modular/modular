@@ -154,13 +154,13 @@ mechanism.
 
 ## Benchmarking
 
-Mach serves with prefix caching on; MAX Serve leaves it off unless
+Mach always serves with prefix caching on, while MAX Serve leaves it off unless
 `--enable-prefix-caching` is passed. The reuse is not bit-exact, so the same
 prompt at temperature 0 can decode differently warm than cold, and on a
 tool-call turn that can change what the model asks for. Compare engines on
 tool-call behavior only with the cache in the same state on both sides: pass
-`--no-enable-prefix-caching` to the Mach engine, or `--enable-prefix-caching`
-to MAX Serve.
+`--enable-prefix-caching` to MAX Serve, or reset Mach's cache with
+`POST /reset_prefix_cache` before each request.
 
 ## Limits
 

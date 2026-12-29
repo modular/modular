@@ -43,7 +43,6 @@ from .topk_fi_cluster import (
     topk_topp_masked_probs_cluster,
     topk_topp_sampling_from_prob_cluster,
 )
-from .dspark_draft import dspark_draft_sample_gpu
 from .spec_glue import accept_pair, first_rejected_index
 
 
@@ -198,6 +197,12 @@ def topk_topp_sampling_from_prob[
     # Defaulted because `out_dist` is optional: when it is None there is no
     # tile argument for the engine to be inferred from.
     OutDistEngine: TensorEngine = DefaultEngine[element_width=1],
+    DistRowsLayoutType: TensorLayout = Layout[
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
+    ],
+    DistRowsEngine: TensorEngine = DefaultEngine[element_width=1],
+    dist_rows_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     ctx: DeviceContext,
     probs: TileTensor[mut=False, dtype, ...],
@@ -249,6 +254,11 @@ def topk_topp_sampling_from_prob[
             dist_dtype, DistLayoutType, MutAnyOrigin, Engine=OutDistEngine
         ]
     ] = None,
+    dist_rows: Optional[
+        TileTensor[
+            .int64, DistRowsLayoutType, dist_rows_origin, Engine=DistRowsEngine
+        ]
+    ] = {},
     num_coop_blocks: Int = 0,
 ) raises:
     """Joint top-k + top-p sampling from probability distribution.
@@ -289,6 +299,7 @@ def topk_topp_sampling_from_prob[
             temperature,
             min_p,
             out_dist,
+            dist_rows,
         )
     else:
         _topk_topp_sampling_from_prob_single[
@@ -313,5 +324,6 @@ def topk_topp_sampling_from_prob[
             temperature,
             min_p,
             out_dist,
+            dist_rows,
             num_coop_blocks=num_coop_blocks,
         )

@@ -132,31 +132,6 @@ def test_synthetic_pixel_dataset_propagates_num_frames() -> None:
         assert request.image_options.width == 480
 
 
-def test_pixel_generation_payload_routes_video_to_video_provider_options() -> (
-    None
-):
-    image_options = PixelGenerationImageOptions(
-        width=480, height=480, steps=8, num_frames=17
-    )
-    func_input = PixelGenerationRequestFuncInput(
-        model="some/model",
-        session_id=None,
-        prompt="A cat dancing",
-        input_image_paths=None,
-        api_url="http://localhost:8000/v1/responses",
-        image_options=image_options,
-    )
-    payload = _build_pixel_generation_payload(func_input)
-    assert "provider_options" in payload
-    assert "video" in payload["provider_options"]
-    assert "image" not in payload["provider_options"]
-    video = payload["provider_options"]["video"]
-    assert video["num_frames"] == 17
-    assert video["width"] == 480
-    assert video["height"] == 480
-    assert video["steps"] == 8
-
-
 def test_pixel_generation_payload_routes_image_when_no_num_frames() -> None:
     image_options = PixelGenerationImageOptions(
         width=1024, height=1024, steps=28

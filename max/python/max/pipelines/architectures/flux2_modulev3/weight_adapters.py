@@ -12,13 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 """Weight adaptation utilities for the FLUX2 transformer.
 
-Covers the NVFP4 paths the executor uses: the BFL-to-MAX renames, the
-stacked-QKV split and :func:`convert_bfl_nvfp4`. The renames and the split
-only move tensors. The BFL layout fixes are graph ops, in
+Covers the checkpoint layouts the transformer reads: the BFL-to-MAX
+renames, the stacked-QKV split and :func:`convert_bfl_nvfp4`. The renames
+and the split only move tensors. The BFL layout fixes are graph ops, in
 :func:`convert_bfl_nvfp4` and
 :class:`~max.pipelines.architectures.flux2_modulev3.layers.normalizations.AdaLayerNormContinuous`.
-The int8 W8A8 RTN paths are not here, because the executor does not
-implement Apple Metal int8 requantization.
+The int8 W8A8 weights are quantized in the graph as they load
+(:class:`~max.nn.common_layers.quant_tensor.Int8Quantizer`), so they need
+no adapter here.
 """
 
 from __future__ import annotations
@@ -139,6 +140,25 @@ def _split_stacked_qkv(
         if not matched:
             out[key] = value
     return out
+
+
+def adapt_transformer_state_dict(
+    state_dict: dict[str, WeightData],
+) -> dict[str, WeightData]:
+    """Maps a FLUX.2 transformer checkpoint onto the transformer's names.
+
+    Renames a BFL NVFP4 checkpoint (:func:`rename_bfl_state_dict`) and
+    splits stacked QKV projections (:func:`_split_stacked_qkv`). Neither
+    changes a tensor's bytes; :func:`convert_bfl_nvfp4` fixes the BFL
+    layout in the graph. The other fused projections load as stored.
+    """
+    if any(k.endswith(".weight_scale") for k in state_dict):
+        state_dict = rename_bfl_state_dict(state_dict)
+    if any(
+        ".attn.qkv_proj." in k or ".attn.add_qkv_proj." in k for k in state_dict
+    ):
+        state_dict = _split_stacked_qkv(state_dict)
+    return state_dict
 
 
 _SF_MN_GROUP_SIZE = 128

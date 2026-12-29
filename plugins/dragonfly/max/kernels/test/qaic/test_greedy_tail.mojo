@@ -20,6 +20,7 @@ row's argmax with ties to the smallest index, and each rank's logits copy must
 equal its shard.
 """
 
+from std.math import isnan, nan
 from std.sys import exit
 from extensibility import Input, Output, Tensor
 from layout.coord import Coord, CoordLike, DynamicCoord
@@ -107,7 +108,8 @@ def _greedy_on_device(
             ctx.enqueue_copy(copy_host, copy_dev)
             ctx.synchronize()
             for i in range(batch * cols):
-                if copy_host[i] != shard_host[i]:
+                # Bits, since a NaN never equals itself.
+                if copy_host[i].to_bits() != shard_host[i].to_bits():
                     copies_ok = False
         ctx.enqueue_function(
             NPUExecutionConfiguration(num_cores=1),
@@ -127,18 +129,30 @@ def _greedy_on_device(
 def _host_argmax(
     row: Pointer[Float16, MutUnsafeAnyOrigin], vocab: Int
 ) -> Int64:
+    """The first index of the largest value; a NaN never wins, and a row of
+    NaNs gives 0, as in the stock argmax."""
     var best = 0
     for j in range(1, vocab):
-        if Float32(row.unsafe_offset(j)[]) > Float32(row.unsafe_offset(best)[]):
+        var v = row.unsafe_offset(j)[]
+        var b = row.unsafe_offset(best)[]
+        if not isnan(v) and (isnan(b) or Float32(v) > Float32(b)):
             best = j
     return Int64(best)
 
 
 def check(
-    label: String, batch: Int, vocab: Int, ranks: Int, hot: List[Int]
+    label: String,
+    batch: Int,
+    vocab: Int,
+    ranks: Int,
+    hot: List[Int],
+    nans: ImmSpan[Int, _] = ImmSpan[Int, ImmStaticOrigin](),
+    hot_value: Float16 = 12.0,
+    neg_zeros: ImmSpan[Int, _] = ImmSpan[Int, ImmStaticOrigin](),
 ) raises -> Bool:
     """Random rows (or, with `hot`, the max placed at those indices of every
-    row, all else lower) through the shard kernels and the pick."""
+    row, all else lower), with a NaN at every index in `nans` and -0.0 at every
+    index in `neg_zeros`, through the shard kernels and the pick."""
     print("==", label, " batch=", batch, " vocab=", vocab, " ranks=", ranks)
     var logits = List(length=batch * vocab, fill=Float16(0))
     var rng = Rng(s=UInt32(0x7A11CAFE))
@@ -149,7 +163,11 @@ def check(
         logits[i] = v.cast[DType.float16]()
     for b in range(batch):
         for p in hot:
-            logits[b * vocab + p] = Float16(12.0)
+            logits[b * vocab + p] = hot_value
+        for p in nans:
+            logits[b * vocab + p] = nan[DType.float16]()
+        for p in neg_zeros:
+            logits[b * vocab + p] = -Float16(0)
     var ids = List(length=batch, fill=Int64(0))
     var copies_ok = _greedy_on_device(
         logits.unsafe_ptr(),
@@ -230,6 +248,26 @@ def main() raises:
         check("first-of-shard", 1, 262144, 4, [131072]),
         check("last-of-vocab", 1, 262144, 4, [262143]),
         check("single-rank", 2, 4099, 1, [4098]),
+        # NaNs on the rank of the max and on other ranks: none wins.
+        check("nan-around-max", 2, 262144, 4, [131080], [5, 131072, 196610]),
+        check("all-nan", 1, 65543, 4, [], [i for i in range(65543)]),
+        # At vocab 5000 on one rank, index 70 is in a scalar tail and 100 in
+        # a vector body. Equal fp16 maxima there tie, so the smaller index wins.
+        check("tie-tail-vs-vector", 1, 5000, 1, [100, 70], hot_value=30.0),
+        # -0.0 and +0.0 are the same maximum, in a tail against a vector body
+        # and across ranks.
+        check(
+            "signed-zero-tail", 1, 5000, 1, [100], hot_value=0.0, neg_zeros=[70]
+        ),
+        check(
+            "signed-zero-ranks",
+            1,
+            262144,
+            4,
+            [196608],
+            hot_value=0.0,
+            neg_zeros=[65536],
+        ),
     ]
     var all_ok = True
     for r in results:

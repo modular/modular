@@ -360,6 +360,13 @@ pub use engine_spec_step::PerRowVerify as SpecPerRowVerify;
 #[derive(Clone, Debug)]
 pub struct SequenceInfo {
     pub id: RequestId,
+    /// The seat the request holds on its replica, numbered from 1, until it is
+    /// released or preempted: its row in the pools of a graph that keeps
+    /// request state. 0, which no request holds, for a padding row.
+    pub seat: u32,
+    /// Whether this is the request's first step in its seat, which its row of
+    /// every pool starts as zeros.
+    pub first_in_seat: bool,
     /// Inline capacity covers a decode row and its drafts; a prefill chunk
     /// spills to the heap. `ReadyBatch` holds 32 of these inline and is moved
     /// by value through every construct, so a larger inline buffer here
@@ -388,6 +395,9 @@ pub struct SequenceInfo {
     pub replays_boundary: bool,
     pub page_ids: SmallVec<[usize; 16]>,
     pub is_prefilling: bool,
+    /// A prompt row whose chunk is the last of its prompt. False on a decode
+    /// row and on every earlier chunk.
+    pub ends_prompt: bool,
     /// Packed allowlist for grammar-constrained sampling, one bit per vocab
     /// token, LSB-first: token `t`'s bit is word `t >> 5`, bit `t & 31`. A set
     /// bit means token `t` may be sampled next. This is
@@ -437,9 +447,30 @@ pub struct SequenceInfo {
     /// prompt's last: the one row a scorer reads. Earlier prefill chunks and
     /// every decode row, including a resumed recompute, carry `None`.
     pub label_scoring: Option<Arc<LabelScoring>>,
-    /// The profile's controls and any state needed to start this slot.
-    /// Share the payload so cloning a batch does not copy recovery data.
-    pub watermark: Option<Arc<crate::watermark::RowWatermark>>,
+    /// What the host builds of the request's state, on the step that starts it:
+    /// the engine writes it to the request's pool rows before the step reads
+    /// them. `None` on every other step, and for a state that starts as zeros.
+    pub initial_state: Option<Arc<[StateSegment]>>,
+}
+
+/// Part of a request's row in the pools of `state` that the host builds:
+/// `bytes` at byte `offset` of the row.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StateSegment {
+    pub state: &'static str,
+    pub offset: usize,
+    pub bytes: Box<[u8]>,
+}
+
+impl std::fmt::Debug for StateSegment {
+    // The bytes can hold a key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateSegment")
+            .field("state", &self.state)
+            .field("offset", &self.offset)
+            .field("len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SequenceInfo {
@@ -475,6 +506,8 @@ impl Default for SequenceInfo {
     fn default() -> Self {
         Self {
             id: RequestId::default(),
+            seat: 0,
+            first_in_seat: false,
             active_tokens: SmallVec::new(),
             cached_token_count: 0,
             lookback: [-1; LOOKBACK_DEPTH],
@@ -485,6 +518,7 @@ impl Default for SequenceInfo {
             replays_boundary: false,
             page_ids: SmallVec::new(),
             is_prefilling: false,
+            ends_prompt: false,
             token_mask: None,
             is_padding: false,
             images: SmallVec::new(),
@@ -495,7 +529,7 @@ impl Default for SequenceInfo {
             diffusion: None,
             mrope: None,
             label_scoring: None,
-            watermark: None,
+            initial_state: None,
         }
     }
 }
@@ -617,11 +651,6 @@ pub struct ReadyBatch {
     /// decoder takes the M-RoPE position input; empty everywhere else,
     /// keeping other models' batches byte-identical.
     pub decoder_position_ids: Vec<i64>,
-    /// The seated requests that hold watermark state, sorted. The executor
-    /// carries the state of these requests from step to step and drops any
-    /// other's. `None` on a batch the scheduler did not build, which drops
-    /// nothing.
-    pub watermarked: Option<Arc<[RequestId]>>,
 }
 
 impl Default for ReadyBatch {
@@ -643,7 +672,6 @@ impl Default for ReadyBatch {
             spec_plan: SpecStepPlan::Plain,
             vision: None,
             decoder_position_ids: Vec::new(),
-            watermarked: None,
         }
     }
 }

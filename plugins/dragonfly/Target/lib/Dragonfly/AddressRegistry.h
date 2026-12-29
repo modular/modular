@@ -42,6 +42,7 @@ struct Allocation {
   // The qshmem communicator that allocated `buf`, or null. Such a buffer is
   // freed outright rather than pooled, since its communicator can't finalize
   // while it's allocated.
+  // A view has that of its root.
   M_driver_dragonfly_qshmem_comm *qshmem = nullptr;
 };
 

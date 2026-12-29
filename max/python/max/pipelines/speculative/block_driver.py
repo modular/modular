@@ -50,17 +50,14 @@ from max.graph import (
     ops,
 )
 from max.nn import Module as ModuleV3
-from max.nn._graph_ops import (
-    _dspark_draft_sample,
-    _is_amd_gpu,
-    _is_sm10x_gpu,
-    topk_fused_sampling_with_dist,
-)
+from max.nn._graph_ops import _is_amd_gpu, topk_fused_sampling_with_dist
 from max.nn._graph_ops.sampling import (
     AcceptanceSampler,
     AcceptanceWatermark,
     _draft_step_seed,
 )
+from max.nn._graph_ops.state_space import write_state_rows
+from max.nn._request_pools import PoolRows, RequestPool, RequestRow
 from max.nn.common_layers.kv_cache import (
     PagedCacheValues as UpstreamPagedCacheValues,
 )
@@ -69,7 +66,6 @@ from max.nn.kv_cache import (
     PagedCacheValues,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.legacy.graph_groups import Watermark
 from max.nn.legacy.layer import Module
 from max.tensor import Tensor
 from max.tensor.realization_context import current_realization_context
@@ -98,10 +94,14 @@ from .ragged_token_merger import (
     compute_host_merged_offsets,
 )
 from .spec_input_types import (
+    DRAFT_PROBS,
+    WATERMARK_STATE,
     SpecDecodeGraphSignature,
     SpecDecodeInputTypeSpec,
     draft_probs_rows_name,
     replica_leader_devices,
+    with_request_pool,
+    with_sampled_draft,
     without_mixed_step_split,
 )
 from .spec_target import Verified
@@ -778,18 +778,8 @@ class ReplicaWatermark(AcceptanceWatermark, Protocol):
     """Processes a replica's verdict and subsequent drafts on its device.
 
     A sampled draft hands each position's draw to :meth:`draw`, in order, and
-    keeps what it returns: the draft, and the distribution the next step's
-    verifier reads in place of the one the sampler drew from.
+    keeps the draft it returns.
     """
-
-    def next_state(self) -> TensorValue:
-        """Returns each row's state after this step, ``[rows, width]``.
-
-        The graph returns it as ``next_watermark_state``, and the engine
-        feeds each request's row back as its state input on the request's
-        next step, as it does with the draft distributions.
-        """
-        ...
 
     def draw(
         self,
@@ -798,8 +788,12 @@ class ReplicaWatermark(AcceptanceWatermark, Protocol):
         token: TensorValue,
         earlier: Sequence[TensorValue],
         seed: TensorValue,
-    ) -> tuple[TensorValue, TensorValue]:
-        """Returns the draft at ``position`` and its verifier's distribution.
+        into: PoolRows,
+    ) -> TensorValue:
+        """Returns the draft at ``position``.
+
+        It writes the distribution that the next step's verifier reads, in
+        place of the one the sampler drew from, to ``into``.
 
         Args:
             position: The position in the block, from 0.
@@ -809,6 +803,7 @@ class ReplicaWatermark(AcceptanceWatermark, Protocol):
             earlier: The drafts at the block's earlier positions, ``[rows]``
                 int64 each.
             seed: The replica's per-row seeds.
+            into: Each row's pool row for ``position``.
         """
         ...
 
@@ -817,10 +812,10 @@ class SpecWatermark(Protocol):
     """A text watermark a block spec-decode graph carries.
 
     A profile can select targets before verification or change the final
-    token and draft draws. The graph takes its inputs as one ``watermark``
-    group, which the driver declares from :meth:`input_types` and hands back
-    each step. Each data-parallel replica keeps its own rows' inputs on its
-    first device, where it drafts and verifies them.
+    token and draft draws. All it needs of a request, such as the parameters
+    the request sent, is in the request's :attr:`state`, whose first bytes the
+    serving engine builds. Each data-parallel replica keeps its requests' state
+    on its first device, where it drafts and verifies them.
     """
 
     @property
@@ -833,18 +828,20 @@ class SpecWatermark(Protocol):
         """Kernel packages that the profile's ops need, if not built in."""
         ...
 
-    def input_types(
-        self, devices: Sequence[DeviceRef], rows: Sequence[DimLike]
-    ) -> Watermark[TensorType | BufferType]:
-        """Returns the ``watermark`` group the graph declares.
+    @property
+    def state(self) -> RequestRow:
+        """One request's row of the state. All zeros is no watermark."""
+        ...
 
-        It holds one replica's inputs on each of ``devices``, over the
-        matching ``rows`` dim.
+    def artifact_dims(self) -> Mapping[str, int]:
+        """Returns the sizes an export records for the layout of the state.
+
+        The serving engine uses them to build the row a request starts from.
         """
         ...
 
-    def bind(self, inputs: Watermark[Value[Any]]) -> Sequence[ReplicaWatermark]:
-        """Binds one watermark to each replica's graph inputs."""
+    def bind(self, state: Sequence[RequestPool]) -> Sequence[ReplicaWatermark]:
+        """Binds one watermark to each replica's pool of the state."""
         ...
 
 
@@ -878,11 +875,6 @@ class SampledDraftSampler(DraftSampler):
     Rejection sampling is exact for any proposal the draft actually samples
     from, so saving the truncated distribution the kernel drew from as ``q``
     keeps the two consistent.
-
-    A watermark can replace both the draw and the saved proposal. Its sampling
-    distribution can differ from the proposal used for acceptance. With
-    multiple watermarks, :meth:`split_placed` must give each replica its own
-    sampler before the first draw.
     """
 
     @staticmethod
@@ -893,7 +885,8 @@ class SampledDraftSampler(DraftSampler):
         temperature: TensorValue,
         top_k: TensorValue,
         top_p: TensorValue,
-    ) -> tuple[TensorValue, TensorValue]:
+        into: PoolRows | None = None,
+    ) -> tuple[TensorValue, TensorValue | None]:
         """Draws one token per row under the row's sampling parameters.
 
         Returns the drawn column index and the float32 masked, renormalized
@@ -910,6 +903,8 @@ class SampledDraftSampler(DraftSampler):
             temperature: Per-row temperature, float32 ``[rows]``.
             top_k: Per-row top-k, int64 ``[rows]``.
             top_p: Per-row top-p, float32 ``[rows]``.
+            into: The pool row that takes each row's distribution, which is
+                then not returned.
         """
         rows = [logits.shape[0]]
         return topk_fused_sampling_with_dist(
@@ -918,6 +913,7 @@ class SampledDraftSampler(DraftSampler):
             temperature=temperature.rebind(rows),
             top_p=top_p.rebind(rows),
             seed=seed.rebind(rows),
+            into=into,
         )
 
     def __init__(
@@ -929,15 +925,12 @@ class SampledDraftSampler(DraftSampler):
         top_p: TensorValue,
         vocab_size: int,
         rows: DimLike = "batch_size",
-        watermarks: Sequence[ReplicaWatermark] | None = None,
     ) -> None:
         self._seed = seed
         self._temperature = temperature
         self._top_k = top_k
         self._top_p = top_p
         self._vocab_size = vocab_size
-        self._watermarks = watermarks
-        self._drafts: list[TensorValue] = []
         # ``batch_size``, or the drafting sequences of a step that can skip.
         # The per-row parameters carry the same count.
         self._rows = rows
@@ -945,9 +938,10 @@ class SampledDraftSampler(DraftSampler):
         self._next_dists: list[TensorValue] = []
         self._replica_dists: list[TensorValue] | None = None
 
-    @override
-    def sample_all(self, logits: TensorValue) -> TensorValue:
-        assert self._all_dists is None and not self._next_dists
+    def _draw_all(
+        self, logits: TensorValue, into: PoolRows | None = None
+    ) -> tuple[TensorValue, TensorValue | None]:
+        """Draws every position at once, as :meth:`_draw` draws each."""
         logits = as_graph_values(logits)
         n = int(logits.shape[1])
         vocab = logits.shape[2]
@@ -960,23 +954,39 @@ class SampledDraftSampler(DraftSampler):
         seeds = ops.stack(
             [_draft_step_seed(self._seed, i) for i in range(n)], axis=1
         ).reshape((-1,))
+        if into is not None:
+            into = PoolRows(into.pool, into.rows.reshape((-1,)))
         tokens, dist = self._draw(
             logits.rebind([self._rows, n, vocab]).reshape((-1, vocab)),
             seed=seeds,
             temperature=per_position(self._temperature),
             top_k=per_position(self._top_k),
             top_p=per_position(self._top_p),
+            into=into,
         )
-        tokens = tokens.reshape((self._rows, n))
-        dists = dist.reshape((self._rows, n, vocab))
-        if self._watermarks is None:
-            self._all_dists = dists
-            return tokens
-        # The positions drew independently, so each is watermarked after the
-        # drafts before it, as a sequential head's would be.
-        marked = [self._mark(i, dists[:, i, :], tokens[:, i]) for i in range(n)]
-        self._all_dists = ops.stack([d for _, d in marked], axis=1)
-        return ops.stack([t for t, _ in marked], axis=1)
+        if dist is not None:
+            dist = dist.reshape((self._rows, n, vocab))
+        return tokens.reshape((self._rows, n)), dist
+
+    def _draw_next(
+        self, logits: TensorValue, position: int, into: PoolRows | None = None
+    ) -> tuple[TensorValue, TensorValue | None]:
+        """Draws ``position`` with the seed it has in every block."""
+        logits = as_graph_values(logits)
+        return self._draw(
+            logits.rebind([self._rows, logits.shape[1]]),
+            seed=_draft_step_seed(self._seed, position),
+            temperature=self._temperature,
+            top_k=self._top_k,
+            top_p=self._top_p,
+            into=into,
+        )
+
+    @override
+    def sample_all(self, logits: TensorValue) -> TensorValue:
+        assert self._all_dists is None and not self._next_dists
+        tokens, self._all_dists = self._draw_all(logits)
+        return tokens
 
     @override
     def sample_next(
@@ -989,90 +999,14 @@ class SampledDraftSampler(DraftSampler):
         assert position == len(self._next_dists), (
             "positions must be drawn in order"
         )
-        logits = as_graph_values(logits)
+        index, dist = self._draw_next(logits, position)
+        assert dist is not None
         if token_ids is not None:
-            if self._watermarks is not None:
-                raise ValueError(
-                    "a watermarked draft must score the whole vocabulary, so"
-                    " its column is its token"
-                )
-            token_ids = as_graph_values(token_ids)
-        index, dist = self._draw(
-            logits.rebind([self._rows, logits.shape[1]]),
-            seed=_draft_step_seed(self._seed, position),
-            temperature=self._temperature,
-            top_k=self._top_k,
-            top_p=self._top_p,
-        )
-        if token_ids is not None:
-            dist = _scatter_to_vocab(dist, token_ids, self._vocab_size)
-        index, dist = self._mark(position, dist, index)
+            dist = _scatter_to_vocab(
+                dist, as_graph_values(token_ids), self._vocab_size
+            )
         self._next_dists.append(dist)
         return index
-
-    def sample_biased(
-        self,
-        logits: TensorValue,
-        bias: TensorValue,
-        position: int,
-    ) -> TensorValue:
-        """Draws one position's token from the tempered softmax of logits+bias.
-
-        One fused kernel adds the bias, scales by the row's temperature, draws
-        the token by Gumbel-max and writes the distribution it drew from,
-        reading the head logits once. A caller whose head adds a per-position
-        bias in-graph uses this instead of :meth:`sample_next`, so the bias
-        and the draw share the logits' single read. The fused kernel needs an
-        SM100 GPU. Elsewhere the bias is added in the graph and the draw goes
-        through :meth:`sample_next`.
-
-        Args:
-            logits: ``[rows, vocab_size]`` head logits, bfloat16 or float32,
-                before the bias.
-            bias: ``[rows, vocab_size]`` per-position bias, float32.
-            position: The position in the block, from 0.
-
-        Returns:
-            The ``[rows]`` drawn column index.
-        """
-        assert self._all_dists is None
-        assert position == len(self._next_dists), (
-            "positions must be drawn in order"
-        )
-        logits = as_graph_values(logits)
-        bias = as_graph_values(bias)
-        if not _is_sm10x_gpu():
-            return self.sample_next(
-                ops.cast(logits, DType.float32) + bias, position
-            )
-        index, dist = _dspark_draft_sample(
-            logits.rebind([self._rows, logits.shape[1]]),
-            bias.rebind([self._rows, bias.shape[1]]),
-            temperature=self._temperature,
-            seed=_draft_step_seed(self._seed, position),
-        )
-        index, dist = self._mark(position, dist, index)
-        self._next_dists.append(dist)
-        return index
-
-    def _mark(
-        self, position: int, dist: TensorValue, token: TensorValue
-    ) -> tuple[TensorValue, TensorValue]:
-        """Returns the draft and its verifier's distribution at ``position``.
-
-        Either the draw itself or the watermark's.
-        """
-        if self._watermarks is not None:
-            if len(self._watermarks) != 1:
-                raise ValueError(
-                    "a watermarked data-parallel draft draws per replica,"
-                    " through split_placed"
-                )
-            token, dist = self._watermarks[0].draw(
-                position, dist, token, self._drafts, self._seed
-            )
-            self._drafts.append(token)
-        return token, dist
 
     def distributions(self) -> TensorValue:
         """The ``[rows, n, vocab_size]`` proposals for the next verifier."""
@@ -1094,7 +1028,7 @@ class SampledDraftSampler(DraftSampler):
         self,
         subsets: Sequence[DraftRowParameters],
         rows: Sequence[DimLike],
-    ) -> list[SampledDraftSampler]:
+    ) -> Sequence[SampledDraftSampler]:
         """Returns samplers that each draw a subset of this one's rows.
 
         A data-parallel head takes one per replica, so each replica draws its
@@ -1110,47 +1044,161 @@ class SampledDraftSampler(DraftSampler):
             rows: Each subset's row count.
 
         Returns:
-            One sampler per subset. Their distributions come back through
-            :meth:`adopt_replica_distributions`. A watermarked sampler gives
-            each its replica's watermark.
+            One sampler per subset. What they draw comes back through
+            :meth:`adopt_replicas`.
         """
-        if self._watermarks is not None and len(self._watermarks) != len(
-            subsets
-        ):
-            raise ValueError("each draft replica needs its own watermark")
         return [
             SampledDraftSampler(
-                seed=subset.seed,
-                temperature=subset.temperature,
-                top_k=subset.top_k,
-                top_p=subset.top_p,
-                vocab_size=self._vocab_size,
-                rows=subset_rows,
-                watermarks=(
-                    (self._watermarks[replica],)
-                    if self._watermarks is not None
-                    else None
-                ),
+                **subset._asdict(), vocab_size=self._vocab_size, rows=count
             )
-            for replica, (subset, subset_rows) in enumerate(
-                zip(subsets, rows, strict=True)
-            )
+            for subset, count in zip(subsets, rows, strict=True)
         ]
 
-    def adopt_replica_distributions(self, dists: Sequence[TensorValue]) -> None:
+    def adopt_replicas(self, samplers: Sequence[DraftSampler]) -> None:
         """Takes the distributions the :meth:`split_placed` samplers drew.
 
+        Each stays on the device that drew it.
+
         Args:
-            dists: One ``[rows, n, vocab_size]`` per replica, each on the
-                device that drew it.
+            samplers: The replicas' samplers, in replica order.
         """
         assert self._all_dists is None and not self._next_dists
-        self._replica_dists = list(dists)
+        self._replica_dists = []
+        for replica, local in enumerate(samplers):
+            assert isinstance(local, SampledDraftSampler)
+            dist = local.distributions()
+            self._replica_dists.append(
+                dist.rebind([draft_probs_rows_name(replica), *dist.shape[1:]])
+            )
 
     @property
     def replica_distributions(self) -> list[TensorValue] | None:
         """The per-replica distributions, or ``None`` if it drew every row."""
         return self._replica_dists
+
+
+class PooledDraftSampler(SampledDraftSampler):
+    """Samples each position into the serving engine's pools.
+
+    A draw writes its proposal straight to its request's pool row, one entry
+    per position, so nothing is left for the graph to return. The sampler takes
+    one pool for the rows it draws, or one per data-parallel replica, which
+    :meth:`split_placed` hands out before the first draw.
+
+    A watermark can replace both the draw and the saved proposal. Its sampling
+    distribution can differ from the proposal used for acceptance.
+    """
+
+    def __init__(
+        self,
+        parameters: DraftRowParameters,
+        *,
+        vocab_size: int,
+        pools: Sequence[RequestPool],
+        watermarks: Sequence[ReplicaWatermark] | None = None,
+        rows: DimLike = "batch_size",
+    ) -> None:
+        super().__init__(
+            **parameters._asdict(), vocab_size=vocab_size, rows=rows
+        )
+        self._pools = pools
+        self._watermarks = watermarks
+        self._drafts: list[TensorValue] = []
+
+    @property
+    def _pool(self) -> RequestPool:
+        if len(self._pools) != 1:
+            raise ValueError(
+                "a data-parallel draft draws each replica's rows into that"
+                " replica's pool, through split_placed"
+            )
+        return self._pools[0]
+
+    @override
+    def sample_all(self, logits: TensorValue) -> TensorValue:
+        n = int(logits.shape[1])
+        if self._watermarks is None:
+            return self._draw_all(logits, into=self._pool.entries(n))[0]
+        tokens, dists = self._draw_all(logits)
+        assert dists is not None
+        # The positions drew independently, so each is watermarked after the
+        # drafts before it, as a sequential head's would be.
+        return ops.stack(
+            [self._mark(i, dists[:, i, :], tokens[:, i]) for i in range(n)],
+            axis=1,
+        )
+
+    @override
+    def sample_next(
+        self,
+        logits: TensorValue,
+        position: int,
+        token_ids: TensorValue | None = None,
+    ) -> TensorValue:
+        entry = self._pool.entry(position)
+        if token_ids is None and self._watermarks is None:
+            return self._draw_next(logits, position, into=entry)[0]
+        index, dist = self._draw_next(logits, position)
+        assert dist is not None
+        if token_ids is None:
+            return self._mark(position, dist, index)
+        if self._watermarks is not None:
+            raise ValueError(
+                "a watermarked draft must score the whole vocabulary, so its"
+                " column is its token"
+            )
+        write_state_rows(
+            entry.pool,
+            entry.rows,
+            _scatter_to_vocab(
+                dist, as_graph_values(token_ids), self._vocab_size
+            ),
+        )
+        return index
+
+    def _mark(
+        self, position: int, dist: TensorValue, token: TensorValue
+    ) -> TensorValue:
+        """Returns the watermark's draft at ``position``."""
+        assert self._watermarks is not None
+        assert position == len(self._drafts), "positions must be drawn in order"
+        draft = self._watermarks[0].draw(
+            position,
+            _pad_draft_vocab(dist, self._vocab_size),
+            token,
+            self._drafts,
+            self._seed,
+            into=self._pool.entry(position),
+        )
+        self._drafts.append(draft)
+        return draft
+
+    @override
+    def split_placed(
+        self,
+        subsets: Sequence[DraftRowParameters],
+        rows: Sequence[DimLike],
+    ) -> Sequence[PooledDraftSampler]:
+        """Returns a sampler per replica, each with its pool and watermark."""
+        watermarks: Sequence[ReplicaWatermark | None] = self._watermarks or [
+            None
+        ] * len(self._pools)
+        return [
+            PooledDraftSampler(
+                subset,
+                vocab_size=self._vocab_size,
+                pools=[pool],
+                watermarks=None if watermark is None else [watermark],
+                rows=count,
+            )
+            for subset, count, pool, watermark in zip(
+                subsets, rows, self._pools, watermarks, strict=True
+            )
+        ]
+
+    @override
+    def adopt_replicas(self, samplers: Sequence[DraftSampler]) -> None:
+        """Takes nothing, since each replica drew into its own pool."""
 
 
 def replica_samplers(
@@ -1536,10 +1584,8 @@ class BlockDriver(
                     "draft_proposal='sampled' requires stochastic acceptance:"
                     " greedy acceptance ignores the draft's distributions"
                 )
-            self._input_spec = replace(
-                self._input_spec,
-                enable_sampled_draft_proposal=True,
-                vocab_size=vocab_size,
+            self._input_spec = with_sampled_draft(
+                self._input_spec, num_speculative_tokens, vocab_size
             )
         # Under data parallelism each replica verifies its own rows on its
         # first device, and a sampled draft's distributions stay there
@@ -1554,7 +1600,6 @@ class BlockDriver(
             # Fail at construction rather than at the first compile.
             replica_leader_devices(self._input_spec)
         self._watermark = watermark if speculative_config.watermark else None
-        self._watermark_states = 0
         if speculative_config.watermark:
             if watermark is None:
                 raise ValueError(
@@ -1566,21 +1611,9 @@ class BlockDriver(
                     "a watermark keys its draws to every row, so the drafter"
                     " cannot skip rows"
                 )
-            # Each replica keeps its rows' state where it drafts and
-            # verifies them.
-            if self._replica_verify:
-                leaders = replica_leader_devices(self._input_spec)
-                rows: list[DimLike] = [
-                    draft_probs_rows_name(replica)
-                    for replica in range(self.data_parallel_degree)
-                ]
-            else:
-                leaders, rows = [self.devices[0]], ["batch_size"]
-            self._input_spec = replace(
-                self._input_spec,
-                watermark=watermark.input_types(leaders, rows),
+            self._input_spec = with_request_pool(
+                self._input_spec, WATERMARK_STATE, watermark.state
             )
-            self._watermark_states = len(leaders)
 
         relaxed_topk: int | None = None
         relaxed_delta: float | None = None
@@ -1665,7 +1698,6 @@ class BlockDriver(
         extra: Mapping[str, Any] | None = None,
         draft_probs_full: TensorLike | None = None,
         draft_probs_replicas: Sequence[TensorLike] | None = None,
-        watermark: Watermark[Value[Any]] | None = None,
     ) -> tuple[TensorLike, ...]:
         """Runs one block iteration at the configured proposal width.
 
@@ -1723,18 +1755,19 @@ class BlockDriver(
             draft_probs_full: ``[batch, num_speculative_tokens, vocab_size]``
                 distributions the previous iteration's draft drew its
                 proposals from. Required iff ``draft_proposal="sampled"``
-                without data parallelism.
+                without data parallelism, except in an export, which keeps
+                them in the engine's pools.
             draft_probs_replicas: The same distributions as one
                 ``[replica rows, num_speculative_tokens, vocab_size]`` tensor
                 per replica, on that replica's leader device. Required iff
-                ``draft_proposal="sampled"`` under data parallelism.
-            watermark: The watermark's inputs, when the driver was built with
-                one; taken from :meth:`decode_inputs` when not passed.
+                ``draft_proposal="sampled"`` under data parallelism, with the
+                same exception.
 
         Returns:
             ``(num_accepted, next_tokens, next_draft_tokens)``, plus
             ``next_draft_probs_full`` under ``draft_proposal="sampled"``, or
-            one such tensor per replica under data parallelism.
+            one such tensor per replica under data parallelism. An export
+            draws them into the engine's pools and returns none.
         """
         takes_tensors = isinstance(tokens, Tensor)
         signals: Sequence[BufferLike | BufferValue] | None = signal_buffers
@@ -1784,7 +1817,6 @@ class BlockDriver(
                         if draft_probs_replicas
                         else None
                     ),
-                    watermark=watermark,
                 )
             )
         )
@@ -1835,30 +1867,30 @@ class BlockDriver(
         extra: Mapping[str, Any] | None = None,
         draft_probs_full: TensorValue | None = None,
         draft_probs_replicas: list[TensorValue] | None = None,
-        watermark: Watermark[Value[Any]] | None = None,
     ) -> tuple[TensorValue, ...]:
         """Runs one block spec-decode iteration on graph values."""
+        pools = self._request_pools(DRAFT_PROBS)
         watermarks = None
         if self._watermark is not None:
-            if watermark is None:
-                watermark = getattr(self, "_decoded_watermark", None)
-            if watermark is None:
-                raise ValueError(
-                    f"{type(self).__name__} declares a watermark, so build its"
-                    " graph through decode_inputs() or pass its inputs"
-                )
-            watermarks = self._watermark.bind(watermark)
+            watermark_pools = self._request_pools(WATERMARK_STATE)
+            assert watermark_pools is not None
+            watermarks = self._watermark.bind(watermark_pools)
+        takes_probs = self._sampled and pools is None
         if (draft_probs_full is not None) != (
-            self._sampled and not self._replica_probs
+            takes_probs and not self._replica_probs
         ):
             raise ValueError(
                 "draft_probs_full is required iff the driver was built with"
-                " draft_proposal='sampled' and one data-parallel replica"
+                " draft_proposal='sampled' and one data-parallel replica, and"
+                " not for an export"
             )
-        if (draft_probs_replicas is not None) != self._replica_probs:
+        if (draft_probs_replicas is not None) != (
+            takes_probs and self._replica_probs
+        ):
             raise ValueError(
                 "draft_probs_replicas is required iff the driver was built"
-                " with draft_proposal='sampled' under data parallelism"
+                " with draft_proposal='sampled' under data parallelism, and"
+                " not for an export"
             )
         draft_slot_ids, draft_block_offsets = self._draft_rows(
             draft_slot_ids, draft_block_offsets
@@ -2040,8 +2072,10 @@ class BlockDriver(
             min_top_p=min_top_p,
             in_thinking_phase=in_thinking_phase,
             token_bitmasks=effective_bitmasks,
-            draft_probs_full=draft_probs_full,
-            draft_probs_replicas=draft_probs_replicas,
+            draft_probs_full=draft_probs_full if pools is None else pools[0],
+            draft_probs_replicas=(
+                draft_probs_replicas if pools is None else pools
+            ),
             replica_logits=verified.replica_logits,
             watermarks=watermarks,
         )
@@ -2127,14 +2161,19 @@ class BlockDriver(
                 ops.gather(param, seq_ids, axis=0)
                 for param in (seed, temperature, top_k, top_p)
             )
-        sampler = SampledDraftSampler(
-            seed=seed,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-            vocab_size=self._vocab_size,
-            rows=rows,
-            watermarks=watermarks,
+        parameters = DraftRowParameters(seed, temperature, top_k, top_p)
+        sampler = (
+            SampledDraftSampler(
+                **parameters._asdict(), vocab_size=self._vocab_size, rows=rows
+            )
+            if pools is None
+            else PooledDraftSampler(
+                parameters,
+                vocab_size=self._vocab_size,
+                pools=pools,
+                watermarks=watermarks,
+                rows=rows,
+            )
         )
         next_draft_tokens = _from_adapter(
             self._proposer,
@@ -2147,6 +2186,12 @@ class BlockDriver(
             ),
         )
         n = self.num_speculative_tokens
+        if pools is not None:
+            return (
+                accepted.num_accepted,
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
+            )
         if self._replica_probs:
             dists = sampler.replica_distributions
             assert dists is not None, (
@@ -2158,7 +2203,6 @@ class BlockDriver(
                 accepted.next_tokens.cast(DType.int32),
                 self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
                 *(_pad_draft_vocab(dist, self._vocab_size) for dist in dists),
-                *self._watermark_outputs(watermarks),
             )
         return (
             accepted.num_accepted,
@@ -2174,7 +2218,6 @@ class BlockDriver(
                 ).rebind([rows, n, self._vocab_size]),
                 fill=0,
             ),
-            *self._watermark_outputs(watermarks),
         )
 
     def _accept(
@@ -2190,8 +2233,8 @@ class BlockDriver(
         min_top_p: TensorValue,
         in_thinking_phase: TensorValue | None,
         token_bitmasks: TensorValue | None,
-        draft_probs_full: TensorValue | None,
-        draft_probs_replicas: list[TensorValue] | None = None,
+        draft_probs_full: TensorValue | RequestPool | None,
+        draft_probs_replicas: Sequence[TensorValue | RequestPool] | None = None,
         replica_logits: list[TensorValue] | None = None,
         watermarks: Sequence[AcceptanceWatermark] | None = None,
     ) -> Accepted:
@@ -2513,22 +2556,6 @@ class BlockDriver(
         return ops.concat([draft_values, skipped], axis=0).rebind(
             [batch_size, *trailing]
         )
-
-    @property
-    def watermark_states(self) -> int:
-        """How many ``next_watermark_state`` outputs the graph returns last.
-
-        One per replica that verifies, or none without a watermark.
-        """
-        return self._watermark_states
-
-    def _watermark_outputs(
-        self, watermarks: Sequence[ReplicaWatermark] | None
-    ) -> tuple[TensorValue, ...]:
-        """Each replica's state after this step, in replica order."""
-        if watermarks is None:
-            return ()
-        return tuple(watermark.next_state() for watermark in watermarks)
 
     def _verify_length_outputs(
         self, batch: BlockBatch

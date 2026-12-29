@@ -33,6 +33,7 @@ from max.gpu.host import (
     DeviceStream,
     Dim,
     FuncAttribute,
+    GPUExecutionConfiguration,
     LaunchAttribute,
     default_accelerator,
 )
@@ -435,12 +436,14 @@ struct SHMEMContext[tcp: Bool = False](ImplicitlyCopyable):
         gpu_kernel._call_with_pack_checked(
             self._ctx,
             *args,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+            ),
         )
 
         shmem_module_finalize(gpu_kernel)
@@ -580,15 +583,18 @@ struct SHMEMContext[tcp: Bool = False](ImplicitlyCopyable):
                 "Warning: cooperative launch not supported on at least one PE;"
                 " GPU-side synchronization may cause hang"
             )
-        gpu_kernel._call_with_pack_checked_stream(
-            self._priority_stream,
-            *args,
+        var config = GPUExecutionConfiguration(
             grid_dim=Dim(grid_x, grid_y, grid_z),
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        gpu_kernel._call_with_pack_checked_stream(
+            self._priority_stream,
+            *args,
+            config=config,
         )
         # Mark point in priority stream and wait for it to complete in main stream
         self._priority_stream.record_event(self._end_event)

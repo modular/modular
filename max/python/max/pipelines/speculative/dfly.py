@@ -654,13 +654,7 @@ class ReplicaDraw:
         where the driver judges its drafts.
         """
         if isinstance(self._sampler, SampledDraftSampler):
-            self._sampler.adopt_replica_distributions(
-                [
-                    local.distributions()
-                    for local in self._samplers
-                    if isinstance(local, SampledDraftSampler)
-                ]
-            )
+            self._sampler.adopt_replicas(self._samplers)
 
 
 def layer_slot(index: int) -> Tensor:

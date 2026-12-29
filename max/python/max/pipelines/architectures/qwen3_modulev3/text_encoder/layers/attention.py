@@ -17,15 +17,11 @@ from __future__ import annotations
 
 from max import functional as F
 from max.nn import Linear, Module
-from max.nn._graph_ops import (
-    masked_flash_attention_gpu as _masked_flash_attention_gpu,
-)
+from max.nn.kernels import masked_flash_attention_gpu
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 
 from .rotary_embedding import RotaryEmbedding
-
-masked_flash_attention_gpu = F.functional(_masked_flash_attention_gpu)
 
 
 class EncoderAttention(Module[..., Tensor]):

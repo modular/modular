@@ -18,10 +18,12 @@
 #include "Error.h"
 #include "HAL/M_driver_queue.h"
 #include "M_driver_dragonfly_queue.h"
+#include "MapCount.h"
 #include "Memory.h"
 #include "QAICDriver.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -240,11 +242,14 @@ private:
   // Guarded by `submitMutex`.
   std::map<std::weak_ptr<DragonflyQueueLink>, uint64_t, std::owner_less<>>
       fencedFrom;
+  // Taken before `recordingMutex` and `submitMutex`,
+  // since taking a pooled buffer can retire this queue's recordings.
+  std::mutex scratchMutex;
   // A small buffer the fences between SoCs copy, created on first use.
-  // Guarded by `submitMutex`.
-  QAicBuf *fenceScratch = nullptr;
-  // Caller holds `submitMutex`.
-  DriverResult<QAicBuf *> fenceBufferLocked();
+  // A launch with no buffer to borrow names it in its descriptors.
+  // Guarded by `scratchMutex`.
+  QAicBuf *scratch = nullptr;
+  DriverResult<QAicBuf *> scratchBuffer();
 
   struct DeferredHostCopy {
     QAicBuf *buf;
@@ -271,10 +276,13 @@ private:
   // A launch's command buffers, resubmitted whenever a later launch has the
   // same function, cores, thread masks, descriptors and inline bytes.
   struct Recording {
-    std::vector<QAicCommandBuffer *> commandBuffers;
+    // Without and with a descriptor that releases the maps so far.
+    // Either is empty until a launch needs it.
+    std::array<std::vector<QAicCommandBuffer *>, 2> commandBuffers;
     // The buffers its descriptors map.
     std::vector<QAicBuf *> buffers;
     M_driver_function_t function;
+    LaunchMaps maps;
   };
   struct RetiredCommandBuffers {
     std::vector<QAicCommandBuffer *> commandBuffers;
@@ -294,6 +302,7 @@ private:
   std::mutex recordingMutex;
   // Guarded by `recordingMutex`.
   std::map<std::vector<uint64_t>, Recording> recordings;
+  MapCount mapCount{ctx->keepsMaps};
   std::vector<RetiredCommandBuffers> retired;
   uint32_t submitsSinceFreeRetired = 0;
 };

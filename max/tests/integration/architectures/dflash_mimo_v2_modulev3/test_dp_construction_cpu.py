@@ -402,6 +402,7 @@ def _staged_text(
     *,
     data_parallel_degree: int = 1,
     speculative: SpeculativeConfig | None = None,
+    artifact_export: bool = False,
 ) -> tuple[str, Any]:
     """The fused module staged on virtual SM100 devices, and its module.
 
@@ -421,6 +422,7 @@ def _staged_text(
         kv_tree,
         structured_output=False,
         speculative=speculative,
+        artifact_export=artifact_export,
     )
     call = module.driver_call()
     staged, _registry = module.stage(
@@ -429,6 +431,24 @@ def _staged_text(
         signal_buffer_index=call.driver.input_spec.signal_buffer_index,
     )
     return str(staged), module
+
+
+def test_an_exports_replicas_draft_into_their_own_pools() -> None:
+    """A data-parallel export's sampled draft leaves each replica's proposals
+    in the pool on its device, where the replica's verdict reads them."""
+    text, _module = _staged_text(
+        N_DEVICES,
+        data_parallel_degree=N_DEVICES,
+        speculative=SpeculativeConfig(
+            speculative_method="dflash",
+            num_speculative_tokens=DRAFTS,
+            draft_proposal="sampled",
+        ),
+        artifact_export=True,
+    )
+    assert text.count("sampler.fused_token_sampling_into_pool") == N_DEVICES
+    assert text.count("sampler.accept_pair_rows") == N_DEVICES
+    assert "sampler.fused_token_sampling_with_dist" not in text
 
 
 def _collective_counts(text: str) -> tuple[int, int]:

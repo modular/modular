@@ -146,13 +146,9 @@ pub struct ContextOutputs {
     pub num_accepted: String,
     pub next_tokens: String,
     pub next_draft_tokens: String,
-    /// The outputs that stay on the device for the steps after this one, in
-    /// the order the executor keeps them: the distributions a draft that
-    /// samples its proposals drew them from, and a watermarked graph's
-    /// state, each one output for the whole batch or one per data-parallel
-    /// replica in replica order. Empty for a draft that proposes by argmax,
-    /// which a watermark cannot use.
-    pub carried: Vec<String>,
+    /// The debug outputs a launched step hands its caller on the device
+    /// ([`ChainStep::take_debug`]). Empty unless their dump is on.
+    pub debug: Vec<String>,
     /// The per-position confidence scores the graph emits beside its
     /// drafts (the ABI's fourth output): `None` on a graph that emits no
     /// scores, whose steps retire without them.
@@ -171,7 +167,7 @@ impl ContextOutputs {
             num_accepted: "output0".to_owned(),
             next_tokens: "output1".to_owned(),
             next_draft_tokens: "output2".to_owned(),
-            carried: Vec::new(),
+            debug: Vec::new(),
             draft_scores: None,
             verify_lengths: None,
         }
@@ -328,9 +324,9 @@ struct FusedStep {
     /// The per-row verified lengths a per-row step's graph chose on the
     /// device, and their readback; `None` on a step that verified nothing.
     verify_lengths: Option<(TensorHandle, ConfidenceReadback)>,
-    /// Its carried outputs on the device, one per name
-    /// [`ContextOutputs::carried`] gives, until the caller takes them.
-    carried: Vec<TensorHandle>,
+    /// Its debug outputs on the device, one per name
+    /// [`ContextOutputs::debug`] gives, until the caller takes them.
+    debug: Vec<TensorHandle>,
 }
 
 /// What a retired step's outputs read, handed straight to the commit.
@@ -505,13 +501,13 @@ impl ChainStep {
         &self.fed_rows
     }
 
-    /// Its carried outputs on the device, one per name the graph gives
-    /// them ([`ContextOutputs::carried`]), empty after the first
-    /// take. An eager step's are copies of their own, which outlive its
-    /// forward's block; a replayed step's are its capture's.
-    pub fn take_carried(&mut self) -> Vec<TensorHandle> {
+    /// Its debug outputs on the device, one per name the graph gives them
+    /// ([`ContextOutputs::debug`]), empty after the first take. An eager
+    /// step's are copies of their own, which outlive its forward's block; a
+    /// replayed step's are its capture's.
+    pub fn take_debug(&mut self) -> Vec<TensorHandle> {
         match &mut self.state {
-            State::Fused(step) => std::mem::take(&mut step.carried),
+            State::Fused(step) => std::mem::take(&mut step.debug),
             _ => Vec::new(),
         }
     }
@@ -1394,7 +1390,7 @@ impl StepChain {
         let accepted = rt.get_tensor_from_map(map, &names.num_accepted);
         let next_tokens = rt.get_tensor_from_map(map, &names.next_tokens);
         let next_drafts = rt.get_tensor_from_map(map, &names.next_draft_tokens);
-        let carried: Vec<TensorHandle> = (names.carried.iter())
+        let debug: Vec<TensorHandle> = (names.debug.iter())
             .map(|name| rt.get_tensor_from_map(map, name))
             .collect();
         let draft_scores = names
@@ -1409,7 +1405,7 @@ impl StepChain {
         if next_tokens.is_null()
             || next_drafts.is_null()
             || accepted.is_null()
-            || carried.iter().any(TensorHandle::is_null)
+            || debug.iter().any(TensorHandle::is_null)
             || draft_scores.as_ref().is_some_and(TensorHandle::is_null)
             || verify_lengths.as_ref().is_some_and(TensorHandle::is_null)
             || draft_scores
@@ -1426,7 +1422,7 @@ impl StepChain {
             accepted,
             next_tokens,
             next_drafts,
-            carried,
+            debug,
             draft_scores,
             verify_lengths,
         ))
@@ -1518,7 +1514,7 @@ impl StepChain {
             mut accepted,
             mut next_tokens,
             mut next_drafts,
-            mut carried,
+            mut debug,
             mut draft_scores,
             mut verify_lengths,
         ) = Self::context_output_tensors(rt, map, names, verified)?;
@@ -1534,7 +1530,7 @@ impl StepChain {
             let mut held: Vec<&mut TensorHandle> =
                 [&mut accepted, &mut next_tokens, &mut next_drafts]
                     .into_iter()
-                    .chain(carried.iter_mut())
+                    .chain(debug.iter_mut())
                     .chain(draft_scores.iter_mut())
                     .chain(verify_lengths.iter_mut())
                     .collect();
@@ -1597,7 +1593,7 @@ impl StepChain {
             next_drafts,
             draft_scores,
             verify_lengths,
-            carried,
+            debug,
         })
     }
 
@@ -1618,9 +1614,9 @@ impl StepChain {
             draft_scores,
             verify_lengths,
             replayed: step_replayed,
-            carried,
+            debug,
         } = step;
-        self.release_later(carried);
+        self.release_later(debug);
         {
             phase!(Phase::ExecGpuWait);
             rt.event_synchronize(&event);

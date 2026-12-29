@@ -970,7 +970,8 @@ def KGEN_TraitSymbolArrayAttr : ArrayOfAttr<KGENDialect, "TraitSymbolArray",
 //===----------------------------------------------------------------------===//
 
 def KGEN_GetWitnessAttr : KGEN_ExprAttr<"GetWitness", "get_witness",
-    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+    [DeclareAttrInterfaceMethods<ParameterAttrInterface, ["printDisplayValue"]>,
+     DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
                                  ["evaluateWithContext"]>]> {
   let summary = "Get a witness entry from a witness table.";
   let description = [{

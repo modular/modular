@@ -150,12 +150,13 @@ class GroupNorm(Module[[Tensor], Tensor]):
             weight = self.weight
             bias = self.bias
         else:
-            # Create temporary tensors of ones and zeros when affine=False
+            # Create temporary tensors of ones and zeros when affine=False,
+            # on every device that holds ``x``.
             weight = Tensor.ones(
-                [self.num_channels], dtype=x.dtype, device=x.device
+                [self.num_channels], dtype=x.dtype, device=x.mesh
             )
             bias = Tensor.zeros(
-                [self.num_channels], dtype=x.dtype, device=x.device
+                [self.num_channels], dtype=x.dtype, device=x.mesh
             )
 
         return group_norm(x, weight, bias, self.num_groups, self.eps)

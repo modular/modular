@@ -28,9 +28,9 @@ use std::{
 };
 
 use engine_core::{
-    AsyncTokenStream, CapacitySnapshot, EngineError, EngineHandle, GrammarSpec, PrefillRefusal,
-    PrefillRefusalReason, RequestId, RequestTracker, SamplerConfig, SamplerOverrides, StreamError,
-    SubmitKind,
+    AsyncTokenStream, CapacitySnapshot, EngineError, EngineHandle, GrammarSpec, KvStats,
+    PrefillRefusal, PrefillRefusalReason, RequestId, RequestTracker, SamplerConfig,
+    SamplerOverrides, StreamError, SubmitKind,
     disagg::{Disaggregation, KvExport, KvTransferError},
     engine_handle::{DisaggRoles, ExportRelease, KvExportHandle},
     media_ingest::PreparedMedia,
@@ -90,8 +90,7 @@ use tier::{CoordinatorTier, TierEvent};
 
 /// A stage tier ([`tier`], [`stage_tier`]) and a disaggregation export
 /// ([`export`]) are PP-only paths over the unified pool. The export and a dKV
-/// tier need the `dkv` build; either tier needs prefix caching, since it keys
-/// on the prefix hash chain. The in-process host/disk tier
+/// tier need the `dkv` build. The in-process host/disk tier
 /// (`--host-offload-max-gb`) is served by each stage over its own arena, driven
 /// through the same calls as a dKV tier, and the two exclude each other: one
 /// tier serves a cache. Refused at boot so no run silently serves without what
@@ -102,41 +101,20 @@ use tier::{CoordinatorTier, TierEvent};
 pub fn tier_and_export_refusal(
     disagg_export: bool,
     dkv_endpoint: Option<&str>,
-    prefix_caching: bool,
     host_tier: bool,
 ) -> Result<(), String> {
     if disagg_export && !cfg!(feature = "dkv") {
         return Err("--disagg-export needs a pipeline binary built with the `dkv` feature".into());
     }
-    if host_tier {
-        if dkv_endpoint.is_some() {
-            return Err(
-                "--host-offload-max-gb and --dkv-endpoint are mutually exclusive: one tier \
-                 serves a cache"
-                    .into(),
-            );
-        }
-        if !prefix_caching {
-            return Err(
-                "pipeline parallelism with the host tier (--host-offload-max-gb) needs \
-                 --enable-prefix-caching: the tier keys on the prefix hash chain"
-                    .into(),
-            );
-        }
+    if host_tier && dkv_endpoint.is_some() {
+        return Err(
+            "--host-offload-max-gb and --dkv-endpoint are mutually exclusive: one tier serves a \
+             cache"
+                .into(),
+        );
     }
-    if dkv_endpoint.is_some() {
-        if !cfg!(feature = "dkv") {
-            return Err(
-                "--dkv-endpoint needs a pipeline binary built with the `dkv` feature".into(),
-            );
-        }
-        if !prefix_caching {
-            return Err(
-                "pipeline parallelism with a dKV tier (--dkv-endpoint) needs \
-                 --enable-prefix-caching: the tier keys on the prefix hash chain"
-                    .into(),
-            );
-        }
+    if dkv_endpoint.is_some() && !cfg!(feature = "dkv") {
+        return Err("--dkv-endpoint needs a pipeline binary built with the `dkv` feature".into());
     }
     Ok(())
 }
@@ -453,6 +431,9 @@ fn finish_stream(
 #[allow(clippy::struct_excessive_bools, reason = "independent request phases")]
 struct RequestState {
     submission: Submission,
+    /// The seat it holds until it retires, which names its row in the state
+    /// the last stage's graph keeps (`PipelineRow.seat`).
+    seat: u32,
     /// Held until the request's export is published (or abandoned) and only
     /// its pages remain, or until it retires.
     active: Option<ActiveSeat>,
@@ -667,6 +648,16 @@ impl KvPool {
 
     fn plan(&self) -> &Plan {
         self.engine.plan()
+    }
+
+    /// Exports the pool as `max.kv.*`, the series a complete engine's pool
+    /// exports: gauges as sampled, counters as the delta since `prev`, which
+    /// this snapshot replaces. Stages 1+ run no exporter, and every stage's
+    /// pages are the ids this pool hands out, so this is the pipeline's view.
+    fn record_metrics(&self, prev: &mut Option<KvStats>) {
+        let stats = engine_kv::engine_stats(&self.engine);
+        stats.record_metrics(prev.as_ref());
+        *prev = Some(stats);
     }
 
     /// Where a prompt resumes on a hit of `hit_pages`, as admission seats it:
@@ -1565,6 +1556,7 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_millis(2));
     let diagnostics = std::env::var_os("MACH_PP_DIAGNOSTICS").is_some();
     let mut snapshot = Instant::now();
+    let mut kv_stats = None;
     let mut drains = Drains::new(snapshot);
     // Arrived requests waiting for a seat and pages, oldest first.
     let mut waiting = VecDeque::<Submission>::new();
@@ -1871,6 +1863,7 @@ async fn run(
                 engine_telemetry::metrics::record_pipeline_held_seats(
                     requests.values().filter(|r| r.hold.is_some()).count() as u64);
                 retention::record(&requests, config.shape.stages, Instant::now());
+                pool.record_metrics(&mut kv_stats);
                 record_backlog(&gauges, &mut drains, coordinator.in_flight(), &requests, &waiting, &looking_up);
                 if diagnostics {
                     let state = canceled.lock().map_err(|e| e.to_string())?;
@@ -2106,9 +2099,17 @@ fn admit(
         replay_start(config, hit, replays),
     );
     submission.queued = None;
+    // The lowest seat no request holds is one of the compiled seats, which
+    // outnumber the requests.
+    let held: BTreeSet<u32> = requests.values().map(|request| request.seat).collect();
+    let mut seat = 1;
+    while held.contains(&seat) {
+        seat += 1;
+    }
     requests.insert(
         key,
         RequestState {
+            seat,
             admitted_at: Instant::now(),
             first_dispatch: None,
             prefill_ready_at: None,
@@ -2545,6 +2546,7 @@ fn dispatch(
             },
             write_floor: u32::try_from(write_floor).map_err(|e| e.to_string())?,
             window_start: u32::try_from(window_start).map_err(|e| e.to_string())?,
+            seat: request.seat,
         });
         if verify {
             tokens.push(i64::from(request.submission.tokens[request.cached]));
@@ -2885,6 +2887,7 @@ mod prefill_timing_tests {
                 media: Vec::new(),
                 images: None,
             },
+            seat: 1,
             active: None,
             hit_pages: 0,
             cached: 0,
@@ -3097,6 +3100,40 @@ mod kv_pool_tests {
         };
         let admitted = engine.try_admit(&adm, AdmitCtx::default()).unwrap();
         admitted.cached_tokens
+    }
+
+    /// The coordinator's pool exports the `max.kv.*` series a complete
+    /// engine's pool does, by the plan's leaf names, its counters as deltas.
+    #[test]
+    fn the_pool_exports_the_kv_series_by_leaf() {
+        let telemetry = engine_telemetry::test_scope::TestTelemetry::install();
+        let registry = telemetry.registry().clone();
+        let sample = |name: &str, label: (&str, &str)| -> f64 {
+            registry
+                .gather()
+                .iter()
+                .filter(|f| f.name() == name)
+                .flat_map(|f| f.get_metric().iter())
+                .filter(|m| {
+                    m.get_label()
+                        .iter()
+                        .any(|l| l.name() == label.0 && l.value() == label.1)
+                })
+                .map(|m| m.get_counter().value() + m.get_gauge().value())
+                .sum()
+        };
+        let mut pool = KvPool::with_env(plan(), &EngineConfig::default());
+        let mut prev = None;
+        assert_eq!(continuation_hit(&mut pool.engine), 48);
+        pool.record_metrics(&mut prev);
+        // A second snapshot with nothing new adds nothing.
+        pool.record_metrics(&mut prev);
+        assert_eq!(sample("max_kv_events_total", ("event", "admits")), 2.0);
+        assert_eq!(
+            sample("max_kv_prefix_hit_tokens_total", ("source", "local")),
+            48.0
+        );
+        assert!(sample("max_kv_leaf_pages", ("leaf", "g0.full")) > 0.0);
     }
 
     #[test]

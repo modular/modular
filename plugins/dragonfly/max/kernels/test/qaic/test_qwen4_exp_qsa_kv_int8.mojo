@@ -1708,7 +1708,7 @@ def main() raises:
     with DeviceContext.qaic() as ctx:
         ok = _write_case(ctx, False) and ok
         ok = _write_case(ctx, True) and ok
-        for rows in [1, 6, 24]:
+        for rows in [1, 6, 12, 24]:
             ok = _decode_read_case(ctx, rows) and ok
         ok = _dense_case[QSA_V3_PAGES, True](ctx, 0, 1024) and ok
         ok = _dense_case[QSA_V3_PAGES, True](ctx, 4096, 1024) and ok

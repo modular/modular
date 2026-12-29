@@ -523,7 +523,8 @@ fn mixed_batch(
 }
 
 /// Claims `rows`, `batch`'s rows as the pool takes them, and attaches their
-/// steps to `batch`.
+/// steps to `batch`. Each row sits at a seat of its own, so a timed step reads
+/// and writes as many rows of request state as a served one.
 fn claim_rows(
     kv: &UnifiedKv,
     mut batch: ReadyBatch,
@@ -533,6 +534,12 @@ fn claim_rows(
     let ids: Vec<RequestId> = batch.sequences.iter().map(|seq| seq.id).collect();
     let (claimed, steps) = claim(kv, &ids, rows, reserve)?;
     batch.attach_kv_steps(steps, kv.bindings());
+    let mut seated = vec![0; kv.replicas()];
+    for (seq, row) in batch.sequences.iter_mut().zip(rows) {
+        let seat = &mut seated[row.replica as usize];
+        *seat += 1;
+        seq.seat = *seat;
+    }
     Some((batch, claimed))
 }
 
@@ -953,6 +960,9 @@ mod tests {
         let (batch, held) = claim_decode(&kv, &[3], 2 * PAGE).expect("fits");
         assert_eq!(batch.batch_size(), 3);
         assert!(batch.is_unified_kv());
+        // Each row has its own row of request state, after the padding's.
+        let seats: Vec<u32> = batch.sequences.iter().map(|seq| seq.seat).collect();
+        assert_eq!(seats, [1, 2, 3]);
         let step = batch.kv_step(0).expect("step");
         assert_eq!(step.cache_lengths.as_slice(), &[32, 32, 32]);
         assert_eq!(step.real_rows, 3);

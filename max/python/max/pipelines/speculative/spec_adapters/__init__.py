@@ -118,7 +118,6 @@ VerifyFn = Callable[[SequentialBatch | BlockBatch], Verified[Any]]
 
 _TARGET_ADAPTERS: Mapping[str, str] = {
     "BeamForCausalLM_ModuleV3": ".beam_modulev3.spec_adapters",
-    "DeepseekV3ForCausalLM": ".deepseekV3_common.spec_adapters",
     # DFly2's adapter module holds the call, since it depends on the
     # DSpark trunk's.
     "DeepseekV41ForCausalLM": ".deepseekV41.dfly_spec_adapters",
@@ -152,7 +151,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".kimi_k3_modulev3.dspark.k31_spec_adapters"
     ),
     "LagunaForCausalLM_ModuleV3": ".laguna_modulev3.spec_adapters",
-    "LlamaForCausalLM": ".llama3.spec_adapters",
     "LlamaForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "MiMoV2ForCausalLM": ".mimo_v2_modulev3.spec_adapters",
     "MistralLarge4ForConditionalGeneration_ModuleV3": (

@@ -1131,13 +1131,12 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
     "meta-llama/Llama-3.1-8B-Instruct": GenericOracle(
         model_path="meta-llama/Llama-3.1-8B-Instruct",
         weight_path_map={
-            "q4_k": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
             "float32": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-f32.gguf",
         },
         config_params={"max_length": 512},
         device_encoding_map={
             "gpu": ["float32", "bfloat16"],
-            "cpu": ["float32", "q4_k"],
+            "cpu": ["float32"],
         },
     ),
     "meta-llama/Llama-3.1-8B-Instruct-data-parallel": GenericOracle(
@@ -1153,44 +1152,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
         # prompts=test_data.DEFAULT_PROMPTS[1:2] + test_data.DEFAULT_PROMPTS[1:3],
         # Run the 4 text prompts with batch sizes 1, 2, 1.
         batch_size=[1, 2, 1],
-    ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "nvidia/Llama-3.1-8B-Instruct-NVFP4": GenericOracle(
-        model_path="nvidia/Llama-3.1-8B-Instruct-NVFP4",
-        config_params={"max_length": 512},
-        device_encoding_map={"gpu": ["float4_e2m1fnx2"]},
-    ),
-    "nvidia/Llama-3.1-405B-Instruct-NVFP4": GenericOracle(
-        model_path="nvidia/Llama-3.1-405B-Instruct-NVFP4",
-        config_params={"max_length": 512},
-        device_encoding_map={"gpu": ["float4_e2m1fnx2"]},
-    ),
-    "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "modularai/Llama-3.1-405B-Instruct-autofp8": GenericOracle(
-        model_path="modularai/Llama-3.1-405B-Instruct-autofp8",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
     ),
     "Qwen/Qwen3-VL-30B-A3B-Instruct": Qwen3VLPipelineOracle(
         "Qwen/Qwen3-VL-30B-A3B-Instruct"
@@ -1258,14 +1219,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
             "gpu": ["bfloat16"],
         },
     ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA": LoRAOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic",
-        lora_repo_id="FinGPT/fingpt-mt_llama3-8b_lora",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
     "Qwen/Qwen3-Embedding-0.6B": GenericOracle(
         model_path="Qwen/Qwen3-Embedding-0.6B",
         config_params={"max_length": 8192, "pool_embeddings": True},
@@ -1294,24 +1247,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
         device_encoding_map={
             "cpu": ["float32"],
             "gpu": ["float32", "bfloat16"],
-        },
-    ),
-    # GPTQ llama with perm_idx
-    "hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4": GenericOracle(
-        model_path="hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4",
-        auto_model_cls=transformers.AutoModelForCausalLM,
-        device_encoding_map={
-            "cpu": ["float32", "q4_k", "q4_0", "q6_k", "gptq"],
-            "gpu": ["float32", "bfloat16", "gptq"],
-        },
-    ),
-    # GPTQ llama without perm_idx
-    "kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit": GenericOracle(
-        model_path="kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit",
-        auto_model_cls=transformers.AutoModelForCausalLM,
-        device_encoding_map={
-            "cpu": ["float32", "q4_k", "q4_0", "q6_k", "gptq"],
-            "gpu": ["float32", "bfloat16", "gptq"],
         },
     ),
     "kathywu95/deepseek-v3-small-random": GenericOracle(

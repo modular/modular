@@ -63,6 +63,14 @@ tokens of each row with no expansion and writes each as its physical row of
 the MLA latent cache, `block_id * GLM53_MLA_PAGE + offset` through that
 cache's page table, -1 past the visible keys (`MlaCacheRows`), as B200's
 indexer writes them for sparse MLA (`mla_fp8_index_top_k_physical`).
+
+The stock ops that run on these launches are registered here too,
+under their own names. The stock append is in `dsa_prefill.mojo`.
+`attention.mla.indexer.ragged.float8.paged` runs the scorer
+at `key_dtype` E4M3 (`glm53_index_score_topk_fp8`),
+where keys and queries are E4M3 codes with fp32 scales.
+Both enter the fp16 dot scaled by 2^-8, exactly, so the largest dot is 392,
+and the pool's scale takes the 2^16 back in fp32.
 """
 
 from std.atomic import Atomic
@@ -77,6 +85,7 @@ import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 
 from max.gpu.host import DeviceContext, Dim
+from nn.attention.mha_mask import MaskName
 
 from qaic_max import NPUExecutionConfiguration
 
@@ -114,21 +123,29 @@ from ..attention.msa_indexer_ops import (
     F16x64,
     F32x32,
     I32x32,
+    KDT_E4M3,
     KDT_F16,
     SEL_MERGE,
     SEL_TOPK,
     UPtr,
+    _e4m3_half,
     _f16_to_f32,
     _hmax_f16,
     _vgather,
     _vshuff,
     hmx_mm,
+    msa_esz,
     msa_sel_bytes,
     q_cvt,
     select_row,
 )
 from ..rope_split_store import VW, _quant_store_i8_mxblock, _rope_one_head
-from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from ..utils import (
+    DRAGONFLY_NUM_CORES,
+    DRAGONFLY_VTCM_BYTES,
+    HVX_BESIDE_HMX,
+    require_packed_pages,
+)
 from qaic_max.dma import DMAOps
 from ..softmax.exp import exp_approx_fp32
 from .mla import GLM53_MLA_PAGE
@@ -473,6 +490,8 @@ comptime _SC_BYTES = GLM53_INDEX_PAGE * 2
 comptime _CODE_ENTRY = Float16(0.0078125)
 """2^-7: codes enter the fp16 dot scaled by it; exact for |code| <= 127."""
 comptime _CODE_EXIT = Float32(128.0)
+comptime _CODE_EXIT_E4M3 = Float32(65536.0)
+"""2^16: E4M3 keys and queries each enter the fp16 dot scaled by 2^-8."""
 
 comptime _LINE = 128
 comptime _RW_LINE = 0
@@ -486,6 +505,11 @@ comptime F32Ptr = Pointer[Float32, MutUnsafeAnyOrigin]
 comptime U32Ptr = Pointer[UInt32, MutUnsafeAnyOrigin]
 comptime I32Ptr = Pointer[Int32, MutUnsafeAnyOrigin]
 comptime I8Ptr = Pointer[Int8, MutUnsafeAnyOrigin]
+
+
+def _scale_bytes(key_dtype: DType) -> Int:
+    """Bytes of a key's scale: fp32 beside E4M3 keys, fp16 beside int8."""
+    return 4 if key_dtype == .float8_e4m3fn else 2
 
 
 @inline(.always)
@@ -641,12 +665,12 @@ def _kpool_ring_close_kernel(
 
 
 def _kpool_seed_tail_kernel(
-    tail: F16Ptr,
-    k: F16Ptr,
-    gate: F16Ptr,
-    iro: U32Ptr,
-    cache_lengths: U32Ptr,
-    slot_idx: U32Ptr,
+    tail: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    k: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    gate: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    iro: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    slot_idx: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     batch: Int,
     num_cores: Int,
 ):
@@ -983,7 +1007,48 @@ struct _ScArgs(TrivialRegisterPassable):
     var q_tiles: Int
 
 
-struct _ScVtcm[N: Int]:
+trait _ScalePages(TrivialRegisterPassable):
+    """Finds the cache page that holds a key block's scales."""
+
+    def page(self, b: Int, blk: Int, key_page: Int) -> Int:
+        """The page of block `blk` of request `b`,
+        whose codes are on page `key_page`."""
+        ...
+
+
+struct _KeyPages(_ScalePages):
+    """The scales share the keys' page table.
+    It holds nothing, so the kernels that take it get no operand for it."""
+
+    @inline(.always)
+    def __init__(out self):
+        pass
+
+    @inline(.always)
+    def page(self, b: Int, blk: Int, key_page: Int) -> Int:
+        return key_page
+
+
+@fieldwise_init
+struct _OwnPages(_ScalePages):
+    """The scales have their own page table, `[batch, max_pages]` uint32."""
+
+    var lut: Int
+    var max_pages: Int
+
+    @inline(.always)
+    def page(self, b: Int, blk: Int, key_page: Int) -> Int:
+        # SAFETY: `_unit` keeps `b` below the batch size,
+        # and `_k_issue` keeps `blk` below the pages that hold visible pools,
+        # which the row of the request in this table covers.
+        return Int(
+            U32Ptr(unsafe_from_address=self.lut).unsafe_load(
+                b * self.max_pages + blk
+            )
+        )
+
+
+struct _ScVtcm[N: Int, key_dtype: DType = .int8]:
     """The scorer's VTCM. Starts past the 256 bytes the HMX bias init
     writes at the base."""
 
@@ -995,12 +1060,14 @@ struct _ScVtcm[N: Int]:
     comptime S = _al(Self.K + _NK * Self.K_SLOT)
     comptime S_SLOT = _BS * Self.N * 2
     comptime RAW = _al(Self.S + 2 * Self.S_SLOT)
-    comptime RAW_SLOT = _KL * (_CODE_BYTES + _SC_BYTES)
+    comptime SC_BYTES = GLM53_INDEX_PAGE * _scale_bytes(Self.key_dtype)
+    comptime RAW_SLOT = _KL * (_CODE_BYTES + Self.SC_BYTES)
     comptime LN = _al(Self.RAW + _NR * Self.RAW_SLOT)
     comptime LN_W = 0
     """A lane's queries' weights: 32 fp32 each, one vector."""
     comptime LN_SC = Self.NQ * 128
-    """The lane's copy of each group page's 32 scales (times 2^7), fp32."""
+    """The lane's copy of each group page's 32 scales (times the codes'
+    exit factor), fp32."""
     comptime LN_STG = Self.LN_SC + _KL * 128
     comptime LN_SLOT = _al(Self.LN_STG + 128)
     comptime BYTES = Self.LN + _LANES * Self.LN_SLOT
@@ -1066,7 +1133,9 @@ def _unit[
 
 @inline(.always)
 def _k_issue[
-    kpool: Int = _KP
+    kpool: Int = _KP,
+    key_dtype: DType = .int8,
+    S: _ScalePages = _KeyPages,
 ](
     a: _ScArgs,
     tid: Int,
@@ -1076,12 +1145,16 @@ def _k_issue[
     kend: Int,
     dst: Int,
     mut hs: StaticTuple[UInt32, 2 * _KL],
+    scales: S = _KeyPages(),
 ) -> Int:
     """DMAs key blocks `blk0 ..` (at most `_KL`, none at or past `ce`) of
     request `b`: block `i`'s codes at `dst + i * _CODE_BYTES`, its scale rows
     after all `_KL` blocks' codes. Returns the handles' count. A block is a
-    page of pools (`kpool` 4), or a quarter page of tokens (`kpool` 1)."""
+    page of pools (`kpool` 4), or a quarter page of tokens (`kpool` 1).
+    `scales` finds a page of pools' scales."""
     comptime BPP = GLM53_INDEX_PAGE // kpool // _BS
+    comptime SE = _scale_bytes(key_dtype)
+    comptime SB = GLM53_INDEX_PAGE * SE
     var lut = U32Ptr(unsafe_from_address=a.lut)
     var nh = 0
     for i in range(min(_KL, ce - blk0)):
@@ -1101,11 +1174,13 @@ def _k_issue[
                 nh += 1
             if _copy_in(
                 tid,
-                _p(dst + _KL * _CODE_BYTES + i * _SC_BYTES),
+                _p(dst + _KL * _CODE_BYTES + i * SB),
                 _p(
-                    a.scales + page * a.scale_page_stride + a.scale_layer_offset
+                    a.scales
+                    + scales.page(b, blk, page) * a.scale_page_stride
+                    + a.scale_layer_offset
                 ),
-                valid * _KP * 2,
+                valid * _KP * SE,
                 h,
             ):
                 hs[nh] = h
@@ -1148,11 +1223,23 @@ def _k_issue[
 
 @inline(.never)
 def _scorer_matrix[
-    N: Int, kpool: Int = _KP, ratio: Int = 1
-](a: _ScArgs, vtcm: Int, sync: Int, tid: Int, core: Int, ncores: Int):
+    N: Int,
+    kpool: Int = _KP,
+    ratio: Int = 1,
+    key_dtype: DType = .int8,
+    S: _ScalePages = _KeyPages,
+](
+    a: _ScArgs,
+    vtcm: Int,
+    sync: Int,
+    tid: Int,
+    core: Int,
+    ncores: Int,
+    scales: S = _KeyPages(),
+):
     """The matrix thread: per unit, its key blocks by DMA, a group ahead,
     and each block's product `S [32 keys, N] = codes . Wq`."""
-    comptime V = _ScVtcm[N]
+    comptime V = _ScVtcm[N, key_dtype]
     _ = hmx_matmul_bias_init_16b()
     var rw = _Ring[2, _LANES, 1](sync, _RW_LINE)
     var rk = _Ring[_NK, _LANES, 1](sync, _RK_LINE)
@@ -1169,8 +1256,16 @@ def _scorer_matrix[
         var b = u[1]
         var kend = u[8]
         rr.wait_free()
-        var nh = _k_issue[kpool](
-            a, tid, b, cs, ce, kend, vtcm + V.RAW + rr.slot() * V.RAW_SLOT, hs
+        var nh = _k_issue[kpool, key_dtype](
+            a,
+            tid,
+            b,
+            cs,
+            ce,
+            kend,
+            vtcm + V.RAW + rr.slot() * V.RAW_SLOT,
+            hs,
+            scales,
         )
         _wait_all(hs, nh)
         rr.publish()
@@ -1178,7 +1273,7 @@ def _scorer_matrix[
         var wq = _p(vtcm + V.WQ + rw.slot() * V.WQ_SLOT)
         for p in range(ceildiv(T, _KL)):
             rr.wait_free()
-            nh = _k_issue[kpool](
+            nh = _k_issue[kpool, key_dtype](
                 a,
                 tid,
                 b,
@@ -1187,6 +1282,7 @@ def _scorer_matrix[
                 kend,
                 vtcm + V.RAW + rr.slot() * V.RAW_SLOT,
                 hs,
+                scales,
             )
             for c in range(_KL):
                 rk.wait_filled()
@@ -1208,18 +1304,26 @@ def _scorer_matrix[
 
 
 @inline(.always)
-def _widen_half(v: I32x32, half: Int) -> F16x64:
-    """64 of a vector's 128 int8 codes as fp16 times 2^-7 (exact)."""
-    var hh = _vunpackb(v)
-    var h = hh.slice[32, offset=0]() if half == 0 else hh.slice[32, offset=32]()
-    return _vmpy_hf_hf(
-        bitcast[DType.float16, 64](_vcvt_hf_h(h)), F16x64(_CODE_ENTRY)
-    )
+def _widen_half[key_dtype: DType = .int8](v: I32x32, half: Int) -> F16x64:
+    """64 of a vector's 128 codes as fp16, exact:
+    int8 times 2^-7, E4M3 times 2^-8."""
+    comptime if key_dtype == .float8_e4m3fn:
+        return bitcast[DType.float16, 64](_e4m3_half(v, half))
+    else:
+        var hh = _vunpackb(v)
+        var h = (
+            hh.slice[32, offset=0]() if half == 0 else hh.slice[32, offset=32]()
+        )
+        return _vmpy_hf_hf(
+            bitcast[DType.float16, 64](_vcvt_hf_h(h)), F16x64(_CODE_ENTRY)
+        )
 
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
-def _codes_cvt(klhs: Int, raw: Int, valid: Int, lane: Int):
+def _codes_cvt[
+    key_dtype: DType = .int8
+](klhs: Int, raw: Int, valid: Int, lane: Int):
     """This lane's pool pairs of a page as LHS croutons [32, 128] (the
     `k_cvt` layout); pools at or past `valid` are zero."""
     comptime KB = _D // 32
@@ -1239,8 +1343,8 @@ def _codes_cvt(klhs: Int, raw: Int, valid: Int, lane: Int):
                 r0.unsafe_offset(_D).unsafe_load[width=128, alignment=128]()
             )
         comptime for c in range(_D // 64):
-            var x = bitcast[DType.int32, 32](_widen_half(v0, c))
-            var y = bitcast[DType.int32, 32](_widen_half(v1, c))
+            var x = bitcast[DType.int32, 32](_widen_half[key_dtype](v0, c))
+            var y = bitcast[DType.int32, 32](_widen_half[key_dtype](v1, c))
             var pr = _vshuff(y, x, Int32(-2))
             _p(klhs + (2 * c) * CR * 2 + pv).unsafe_store[alignment=128](
                 bitcast[DType.uint8, 128](pr.slice[32, offset=0]())
@@ -1251,15 +1355,28 @@ def _codes_cvt(klhs: Int, raw: Int, valid: Int, lane: Int):
 
 
 @inline(.always)
-def _page_scales[kpool: Int = _KP](dst: Int, raw_scales: Int, valid: Int):
-    """A key block's 32 scales times 2^7 as one fp32 vector at `dst`; the
-    scale of key `j` is its first row's, `raw_scales[kpool j]`."""
+def _page_scales[
+    kpool: Int = _KP, key_dtype: DType = .int8
+](dst: Int, raw_scales: Int, valid: Int):
+    """A key block's 32 scales times the codes' exit factor (2^7, or 2^16
+    for E4M3) as one fp32 vector at `dst`; the scale of key `j` is its first
+    row's, `raw_scales[kpool j]`."""
     var src = F16Ptr(unsafe_from_address=raw_scales)
     var out = F32Ptr(unsafe_from_address=dst)
     for j in range(_BS):
         var s = Float32(0)
         if j < valid:
-            s = Float32(src.unsafe_load(j * kpool)) * _CODE_EXIT
+            comptime if key_dtype == .float8_e4m3fn:
+                # SAFETY: `_k_issue` copied `kpool` fp32 scales here
+                # for each of the block's `valid` keys.
+                s = (
+                    F32Ptr(unsafe_from_address=raw_scales).unsafe_load(
+                        j * kpool
+                    )
+                    * _CODE_EXIT_E4M3
+                )
+            else:
+                s = Float32(src.unsafe_load(j * kpool)) * _CODE_EXIT
         out.unsafe_store(j, s)
 
 
@@ -1346,12 +1463,16 @@ def _emit_scores[
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def _scorer_lanes[
-    N: Int, kpool: Int = _KP, ratio: Int = 1
+    N: Int, kpool: Int = _KP, ratio: Int = 1, key_dtype: DType = .int8
 ](a: _ScArgs, vtcm: Int, sync: Int, lane: Int, core: Int, ncores: Int):
     """A lane: per unit, its share of Wq and of each key block's crouton
-    widening, then its queries' scores of each block."""
-    comptime V = _ScVtcm[N]
+    widening, then its queries' scores of each block.
+    E4M3 keys come with E4M3 queries, int8 keys with fp16 ones."""
+    comptime V = _ScVtcm[N, key_dtype]
     comptime NQ = N // _H
+    comptime E4M3 = key_dtype == .float8_e4m3fn
+    comptime QDT = KDT_E4M3 if E4M3 else KDT_F16
+    comptime QB = msa_esz(QDT)
     var rw = _Ring[2, _LANES, 1](sync, _RW_LINE)
     var rk = _Ring[_NK, _LANES, 1](sync, _RK_LINE)
     var rs = _Ring[2, 1, _LANES](sync, _RS_LINE)
@@ -1371,9 +1492,11 @@ def _scorer_lanes[
         var pl = u[5]
         var kend = u[8]
         rw.wait_free()
-        q_cvt[KDT_F16, _H, _D, N](
+        # An unscaled E4M3 query against a scaled key reaches 100352,
+        # past fp16's range.
+        q_cvt[QDT, _H, _D, N, not E4M3](
             _p(vtcm + V.WQ + rw.slot() * V.WQ_SLOT),
-            _p(a.q + (i0 + u0) * _H * _D * 2),
+            _p(a.q + (i0 + u0) * _H * _D * QB),
             nq * _H,
             lane,
             _LANES,
@@ -1395,15 +1518,15 @@ def _scorer_lanes[
                 rk.wait_free()
                 if blk < ce:
                     var valid = min(_BS, kend - blk * _BS)
-                    _codes_cvt(
+                    _codes_cvt[key_dtype](
                         vtcm + V.K + rk.slot() * V.K_SLOT,
                         raw + c * _CODE_BYTES,
                         valid,
                         lane,
                     )
-                    _page_scales[kpool](
+                    _page_scales[kpool, key_dtype](
                         ln + V.LN_SC + c * 128,
-                        raw + _KL * _CODE_BYTES + c * _SC_BYTES,
+                        raw + _KL * _CODE_BYTES + c * V.SC_BYTES,
                         valid,
                     )
                 rk.publish()
@@ -1431,11 +1554,18 @@ def _scorer_lanes[
 
 @inline(.never)
 def _scorer_kernel[
-    N: Int, kpool: Int = _KP, ratio: Int = 1
-](a: _ScArgs, ncores: Int):
+    N: Int,
+    kpool: Int = _KP,
+    ratio: Int = 1,
+    key_dtype: DType = .int8,
+    S: _ScalePages = _KeyPages,
+](a: _ScArgs, ncores: Int, scales: S = _KeyPages()):
     """The scorer's device body. Thread 0 zeroes the ring counters (they
     persist across launches) before the core's threads meet."""
-    comptime assert _ScVtcm[N].BYTES <= DRAGONFLY_VTCM_BYTES - (
+    comptime assert key_dtype == .int8 or (
+        key_dtype == .float8_e4m3fn and kpool == _KP
+    ), "keys are int8 codes, or E4M3 codes of pools of 4"
+    comptime assert _ScVtcm[N, key_dtype].BYTES <= DRAGONFLY_VTCM_BYTES - (
         256 << 10
     ), "the scorer's VTCM fits"
     var sync = _sync_lines()
@@ -1452,9 +1582,13 @@ def _scorer_kernel[
     sync_threads[_SCORER_THREAD_MASK](UInt32(tid))
     var vtcm = Int(qshim_get_base_vtcm_addr())
     if tid == Int(hmx_thread_id()):
-        _scorer_matrix[N, kpool, ratio](a, vtcm, sync, tid, core, ncores)
+        _scorer_matrix[N, kpool, ratio, key_dtype](
+            a, vtcm, sync, tid, core, ncores, scales
+        )
     elif tid < _LANES:
-        _scorer_lanes[N, kpool, ratio](a, vtcm, sync, tid, core, ncores)
+        _scorer_lanes[N, kpool, ratio, key_dtype](
+            a, vtcm, sync, tid, core, ncores
+        )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1964,28 +2098,42 @@ def glm53_kpool_ring_close(
 
 def glm53_kpool_seed_tail(
     ctx: DeviceContext,
-    tail: F16Ptr,
-    k: F16Ptr,
-    gate: F16Ptr,
-    input_row_offsets: U32Ptr,
-    cache_lengths: U32Ptr,
-    slot_idx: U32Ptr,
+    tail: MutPointer[Float16, _],
+    k: ImmPointer[Float16, _],
+    gate: ImmPointer[Float16, _],
+    input_row_offsets: ImmPointer[UInt32, _],
+    cache_lengths: ImmPointer[UInt32, _],
+    slot_idx: ImmPointer[UInt32, _],
     batch: Int,
     num_cores: Int = DRAGONFLY_NUM_CORES,
 ) raises:
-    """Launches the tail seed (`attention.mla.kpool.seed_tail`)."""
+    """Launches the tail seed (`attention.mla.kpool.seed_tail`).
+
+    Safety:
+        Nothing checks these, so the caller has to ensure them:
+
+        - Every buffer stays alive until the launch completes.
+        - There are `batch` cache lengths and `batch` ring slots,
+          and each slot is one of `tail` and in use by one sequence only.
+        - There are `batch + 1` row offsets, which never decrease,
+          and none is past the rows of `k` or `gate`.
+          The last one can be less than the rows, and the rest is not read.
+        - `k`, `gate`, and `tail` are packed.
+    """
     if batch == 0:
         return
     var f = ctx.compile_function[_kpool_seed_tail_kernel]()
+    # SAFETY: the casts only drop the origins, and the docstring makes the
+    # lifetimes the duty of the caller.
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_cores=num_cores),
         f,
-        tail,
-        k,
-        gate,
-        input_row_offsets,
-        cache_lengths,
-        slot_idx,
+        tail.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        k.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gate.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        input_row_offsets.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cache_lengths.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        slot_idx.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         batch,
         num_cores,
     )
@@ -2202,6 +2350,101 @@ def glm53_scorer_units(
         ),
     )
     return Tuple[Int, Int](nch, q_tiles)
+
+
+def glm53_index_scores_fp8[
+    N: Int
+](
+    ctx: DeviceContext,
+    score: F32Ptr,
+    mnp: Int,
+    q: UPtr,
+    qs: F32Ptr,
+    k_blocks: UPtr,
+    k_scales: F32Ptr,
+    index_lut: U32Ptr,
+    scales_lut: U32Ptr,
+    input_row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    batch: Int,
+    max_seqlen_q: Int,
+    max_pages: Int,
+    scales_max_pages: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    max_pools: Int,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
+) raises:
+    """Launches `glm53_index_scores` over E4M3 queries and pooled E4M3 keys.
+
+    The keys' fp32 scales have a page table of their own,
+    `scales_lut [batch, scales_max_pages]`.
+    The int8 launch carries one page table, so this is a separate launch."""
+    var units = glm53_scorer_units(N, max_seqlen_q, max_pools, batch, num_cores)
+    var nch = units[0]
+    var q_tiles = units[1]
+    comptime SB = GLM53_INDEX_PAGE * _scale_bytes(DType.float8_e4m3fn)
+    var page_stride = num_layers * GLM53_INDEX_PAGE * GLM53_INDEX_ROW
+    var layer_offset = layer_idx * GLM53_INDEX_PAGE * GLM53_INDEX_ROW
+    var scale_page_stride = num_layers * SB
+    var scale_layer_offset = layer_idx * SB
+    var cores = num_cores
+
+    @__allow_legacy_any_origin_fields
+    def kernel() {
+        var score,
+        var q,
+        var qs,
+        var k_blocks,
+        var k_scales,
+        var index_lut,
+        var scales_lut,
+        var input_row_offsets,
+        var cache_lengths,
+        var batch,
+        var max_pages,
+        var scales_max_pages,
+        var page_stride,
+        var layer_offset,
+        var scale_page_stride,
+        var scale_layer_offset,
+        var mnp,
+        var nch,
+        var q_tiles,
+        var cores,
+    }:
+        _scorer_kernel[N, key_dtype=DType.float8_e4m3fn](
+            _ScArgs(
+                Int(q),
+                Int(qs),
+                Int(k_blocks),
+                Int(k_scales),
+                Int(index_lut),
+                Int(input_row_offsets),
+                Int(cache_lengths),
+                Int(score),
+                batch,
+                max_pages,
+                page_stride,
+                layer_offset,
+                scale_page_stride,
+                scale_layer_offset,
+                mnp,
+                nch,
+                q_tiles,
+            ),
+            cores,
+            _OwnPages(Int(scales_lut), scales_max_pages),
+        )
+
+    var func = ctx.compile_closure[type_of(kernel)]()
+    ctx.enqueue_closure(
+        func,
+        kernel,
+        grid_dim=Dim(cores),
+        block_dim=Dim(_SCORER_THREAD_MASK),
+        thread_mask=_SCORER_THREAD_MASK,
+    )
 
 
 @inline(.never)
@@ -2559,6 +2802,117 @@ def glm53_index_score_topk[
     _ = scratch^
 
 
+def glm53_index_score_topk_fp8[
+    MAXC: Int = GLM53_INDEX_SEL_MAXC
+](
+    ctx: DeviceContext,
+    pool_ids: I32Ptr,
+    q: UPtr,
+    qs: F32Ptr,
+    k_blocks: UPtr,
+    k_scales: F32Ptr,
+    index_lut: U32Ptr,
+    scales_lut: U32Ptr,
+    input_row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    batch: Int,
+    total_q: Int,
+    max_seqlen_q: Int,
+    max_cache_length: Int,
+    max_pages: Int,
+    scales_max_pages: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    score_rows: Optional[F32Ptr] = None,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
+) raises:
+    """`glm53_index_score_topk` over E4M3 queries and pooled E4M3 keys.
+
+    `q` is `[total_q, 32, 128]`,
+    `k_blocks` is `[pages, 1, num_layers, 128, 1, 32]`,
+    and `k_scales` is `[pages, 1, num_layers, 128, 1, 1]` fp32.
+    Each cache has its own page table,
+    `[batch, max_pages]` and `[batch, scales_max_pages]`.
+
+    `max_seqlen_q` and `max_cache_length` may be upper bounds.
+    When no row can see more pools than it keeps,
+    nothing is scored unless `score_rows` asks for the scores."""
+    if total_q == 0:
+        return
+    var max_pools = (max_cache_length + max_seqlen_q) // _KP
+    if ceildiv(max(max_pools, 1), MAXC) * _TOPK > MAXC:
+        raise Error(
+            "glm53 indexer: a context of ",
+            max_pools * _KP,
+            " tokens needs a second merge level",
+        )
+    var mnp = glm53_index_mnp(max_pools)
+    # The select reads no scores of a row that keeps all its pools.
+    var scored = max_pools > (0 if score_rows else _TOPK)
+    var scratch = ctx.enqueue_create_buffer[DType.float32](
+        total_q * mnp if scored and not score_rows else 1
+    )
+    var score = score_rows.or_else(scratch.unsafe_ptr().as_unsafe_any_origin())
+    if scored:
+        if max_seqlen_q >= 16:
+            glm53_index_scores_fp8[512](
+                ctx,
+                score,
+                mnp,
+                q,
+                qs,
+                k_blocks,
+                k_scales,
+                index_lut,
+                scales_lut,
+                input_row_offsets,
+                cache_lengths,
+                batch,
+                max_seqlen_q,
+                max_pages,
+                scales_max_pages,
+                num_layers,
+                layer_idx,
+                max_pools,
+                num_cores,
+            )
+        else:
+            glm53_index_scores_fp8[32](
+                ctx,
+                score,
+                mnp,
+                q,
+                qs,
+                k_blocks,
+                k_scales,
+                index_lut,
+                scales_lut,
+                input_row_offsets,
+                cache_lengths,
+                batch,
+                max_seqlen_q,
+                max_pages,
+                scales_max_pages,
+                num_layers,
+                layer_idx,
+                max_pools,
+                num_cores,
+            )
+    glm53_index_select[MAXC](
+        ctx,
+        pool_ids,
+        score,
+        mnp,
+        input_row_offsets,
+        cache_lengths,
+        batch,
+        total_q,
+        max_pools,
+        num_cores,
+    )
+    _ = scratch^
+
+
 def glm53_kpool_expand_topk(
     ctx: DeviceContext,
     selection: I32Ptr,
@@ -2811,6 +3165,81 @@ struct Glm53IndexerKpoolSeedTail:
             cache_lengths_ptr,
             slot_idx_ptr,
             Int(cache_lengths.shape()[0].value()),
+        )
+
+
+@extensibility.register("attention.mla.kpool.seed_tail", DRAGONFLY)
+struct MlaKpoolSeedTail:
+    """The stock tail seed, in fp16.
+
+    The operands are the mutated `tail [slots, 2, 4, 128]`,
+    `k` and `gate [T, 128]`, `input_row_offsets [B + 1]`,
+    `cache_lengths [B]`, and `slot_idx [B]`.
+    The offsets may cover fewer rows than `k` holds:
+    a speculative step passes all zeros to seed nothing.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+    ](
+        tail: Some[MutableInput & TileTensorable],
+        k: Some[Input & TileTensorable],
+        gate: Some[Input & TileTensorable],
+        input_row_offsets: Some[Input & TileTensorable],
+        cache_lengths: Some[Input & TileTensorable],
+        slot_idx: Some[Input & TileTensorable],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert (
+            kpool == _KP
+        ), "kpool.seed_tail on QAIC: only kpool 4 is compiled"
+        comptime assert (
+            head_dim == _D
+        ), "kpool.seed_tail on QAIC: only head_dim 128 is compiled"
+        comptime assert (
+            type_of(k).dtype == .float16 and type_of(gate).dtype == .float16
+        ), "kpool.seed_tail on QAIC: only fp16 keys and gates are compiled"
+        comptime assert type_of(tail).dtype == type_of(k).dtype, (
+            "kpool.seed_tail on QAIC: the tail ring must have the dtype of the"
+            " keys"
+        )
+        comptime assert type_of(input_row_offsets).dtype == .uint32
+        comptime assert type_of(cache_lengths).dtype == .uint32
+        comptime assert type_of(slot_idx).dtype == .uint32
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(slot_idx).rank == 1
+        comptime name = "attention.mla.kpool.seed_tail"
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                t"{name}: unsupported target {ctx.target.device_kind_label()}"
+            )
+        _check_kg(name, k, gate, input_row_offsets, cache_lengths)
+        if _dim[1](tail) != 2 or _dim[2](tail) != _KP or _dim[3](tail) != _D:
+            raise Error(t"{name}: tail must be [slots, 2, 4, 128]")
+        if _dim[0](slot_idx) != _dim[0](cache_lengths):
+            raise Error(t"{name}: slot_idx must be [batch]")
+        if _dim[0](k) == 0:
+            # A launch can't map the pointer of an empty buffer.
+            return
+        # SAFETY: the graph keeps the buffers alive until the launch completes.
+        # The caller of the op passes nondecreasing row offsets within `k`,
+        # and a ring slot of `tail` for each sequence that no other one uses.
+        glm53_kpool_seed_tail(
+            ctx,
+            tail.to_tile_tensor[.float16]().unsafe_ptr(),
+            k.to_tile_tensor[.float16]().unsafe_ptr(),
+            gate.to_tile_tensor[.float16]().unsafe_ptr(),
+            input_row_offsets.to_tile_tensor[.uint32]().unsafe_ptr(),
+            cache_lengths.to_tile_tensor[.uint32]().unsafe_ptr(),
+            slot_idx.to_tile_tensor[.uint32]().unsafe_ptr(),
+            _dim[0](cache_lengths),
         )
 
 
@@ -3233,6 +3662,236 @@ struct Glm53IndexerScoreTopk:
         )
 
 
+@extensibility.register("attention.mla.indexer.ragged.float8.paged", DRAGONFLY)
+struct MlaIndexerRaggedFloat8Paged:
+    """The stock pooled indexer: the top 512 pools of each query
+    by `k_scales[p] * sum_h qs[t, h] * relu(q[t, h] . k[p])`,
+    over the complete pools it sees.
+
+    The output `output_indices [T, 512]` holds int32 pool ids
+    by descending score, ties to the smaller pool, and -1 past them.
+    A row that sees at most 512 pools holds them in order.
+    The stock kernel writes the pools of a row in ascending order instead.
+    The expansion and the sparse attention take them in any order.
+
+    The operands are `q [T, 32, 128]` E4M3,
+    `qs [T, 32]` fp32, the head weight times the query scale,
+    `k_blocks [pages, 1, layers, 128, 1, 32]` E4M3,
+    and `k_scales [pages, 1, layers, 128, 1, 1]` fp32.
+    Both caches are only read, and each has a page table and a page stride,
+    which must be packed.
+
+    `deterministic` changes nothing, since the selection always is.
+    `mixed_step_split` steers GPU launches and is ignored."""
+
+    @staticmethod
+    def execute[
+        *,
+        num_heads: Int,
+        depth: Int,
+        k: Int,
+        quantization_granularity: Int,
+        mask_str: StaticString,
+        kpool: Int = 1,
+        deterministic: Bool = True,
+        own_group: Bool = False,
+    ](
+        output_indices: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        qs: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        k_blocks: Some[MutableInput & Tensor],
+        page_stride: Some[Input & Tensor],
+        k_cache_lengths: Some[Input & Tensor],
+        k_lookup_table: Some[Input & Tensor],
+        k_max_prompt_length: Some[Input & Tensor],
+        k_max_cache_length: Some[Input & Tensor],
+        k_scales: Some[MutableInput & Tensor],
+        scales_page_stride: Some[Input & Tensor],
+        k_scales_lookup_table: Some[Input & Tensor],
+        layer_idx: UInt32,
+        mixed_step_split: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output_indices), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(qs), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(k_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(k_cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(k_lookup_table), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_max_prompt_length), TileTensorable
+        )
+        comptime assert conforms_to(type_of(k_max_cache_length), TileTensorable)
+        comptime assert conforms_to(type_of(k_scales), TileTensorable)
+        comptime assert conforms_to(type_of(scales_page_stride), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_scales_lookup_table), TileTensorable
+        )
+        comptime assert type_of(output_indices).dtype == .int32
+        comptime assert type_of(q).dtype == .float8_e4m3fn
+        comptime assert type_of(qs).dtype == .float32
+        comptime assert type_of(input_row_offsets).dtype == .uint32
+        comptime assert type_of(k_blocks).dtype == .float8_e4m3fn
+        comptime assert type_of(page_stride).dtype == .int64
+        comptime assert type_of(k_cache_lengths).dtype == .uint32
+        comptime assert type_of(k_lookup_table).dtype == .uint32
+        comptime assert type_of(k_max_prompt_length).dtype == .uint32
+        comptime assert type_of(k_max_cache_length).dtype == .uint32
+        comptime assert type_of(k_scales).dtype == .float32
+        comptime assert type_of(scales_page_stride).dtype == .int64
+        comptime assert type_of(k_scales_lookup_table).dtype == .uint32
+        comptime assert type_of(output_indices).rank == 2
+        comptime assert type_of(q).rank == 3
+        comptime assert type_of(qs).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(k_blocks).rank == 6
+        comptime assert type_of(page_stride).rank == 1
+        comptime assert type_of(k_cache_lengths).rank == 1
+        comptime assert type_of(k_lookup_table).rank == 2
+        comptime assert type_of(k_max_prompt_length).rank == 1
+        comptime assert type_of(k_max_cache_length).rank == 1
+        comptime assert type_of(k_scales).rank == 6
+        comptime assert type_of(scales_page_stride).rank == 1
+        comptime assert type_of(k_scales_lookup_table).rank == 2
+        comptime name = "attention.mla.indexer.ragged.float8.paged"
+        comptime scales_name = name + " (scales)"
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                name, ": unsupported target ", ctx.target.device_kind_label()
+            )
+        comptime assert (
+            num_heads == _H
+        ), "indexer.ragged.float8.paged on QAIC: only 32 heads are compiled"
+        comptime assert (
+            depth == _D
+        ), "indexer.ragged.float8.paged on QAIC: only depth 128 is compiled"
+        comptime assert (
+            k == _TOPK
+        ), "indexer.ragged.float8.paged on QAIC: only k 512 is compiled"
+        comptime assert (
+            kpool == _KP
+        ), "indexer.ragged.float8.paged on QAIC: only kpool 4 is compiled"
+        comptime assert (
+            quantization_granularity >= _D
+        ), "indexer.ragged.float8.paged on QAIC: only one scale per pooled key"
+        comptime assert mask_str == MaskName.CAUSAL.name, (
+            "indexer.ragged.float8.paged on QAIC: only the causal mask is"
+            " compiled"
+        )
+        comptime assert (
+            not own_group
+        ), "indexer.ragged.float8.paged on QAIC: own_group is not compiled"
+        _ = mixed_step_split
+        require_packed_pages(page_stride.to_tile_tensor[.int64](), name)
+        require_packed_pages(
+            scales_page_stride.to_tile_tensor[.int64](), scales_name
+        )
+        var total_q = _dim[0](q)
+        var batch = _dim[0](k_cache_lengths)
+        var layers = _dim[2](k_blocks)
+        if (
+            _dim[1](q) != _H
+            or _dim[2](q) != _D
+            or _dim[0](qs) != total_q
+            or _dim[1](qs) != _H
+            or _dim[0](output_indices) != total_q
+            or _dim[1](output_indices) != _TOPK
+            or _dim[0](input_row_offsets) != batch + 1
+        ):
+            raise Error(
+                name,
+                ": q [T, 32, 128], qs [T, 32], output_indices [T, 512] and",
+                " input_row_offsets [B + 1] disagree",
+            )
+        if (
+            _dim[1](k_blocks) != 1
+            or _dim[3](k_blocks) != GLM53_INDEX_PAGE
+            or _dim[4](k_blocks) != 1
+            or _dim[5](k_blocks) != GLM53_INDEX_ROW
+            or _dim[1](k_scales) != 1
+            or _dim[2](k_scales) != layers
+            or _dim[3](k_scales) != GLM53_INDEX_PAGE
+            or _dim[4](k_scales) != 1
+            or _dim[5](k_scales) != 1
+            or Int(layer_idx) >= layers
+        ):
+            raise Error(
+                name,
+                ": k_blocks must be [pages, 1, layers, 128, 1, 32] and",
+                " k_scales [pages, 1, layers, 128, 1, 1], with layer_idx",
+                " below layers",
+            )
+        # SAFETY: both are host tensors of one element.
+        var max_prompt = Int(
+            k_max_prompt_length.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_offset(0)[]
+        )
+        var max_cache = Int(
+            k_max_cache_length.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_offset(0)[]
+        )
+        # SAFETY: an E4M3 code is one byte, so the bitcasts of `q` and
+        # `k_blocks` keep the element size and count.
+        # The launches write only `output_indices`, which is an output,
+        # so the other pointers become mutable just to match the signature.
+        glm53_index_score_topk_fp8(
+            ctx,
+            output_indices.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            q.to_tile_tensor[.float8_e4m3fn]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8]()
+            .unsafe_mut_cast[True](),
+            qs.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            k_blocks.to_tile_tensor[.float8_e4m3fn]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8]()
+            .unsafe_mut_cast[True](),
+            k_scales.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            k_lookup_table.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            k_scales_lookup_table.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            input_row_offsets.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            k_cache_lengths.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            batch,
+            total_q,
+            max_prompt,
+            max_cache,
+            _dim[1](k_lookup_table),
+            _dim[1](k_scales_lookup_table),
+            layers,
+            Int(layer_idx),
+        )
+
+
 @extensibility.register("attention.glm53.indexer.kpool_expand_topk", DRAGONFLY)
 struct Glm53IndexerKpoolExpandTopk:
     """`attention.mla.kpool.expand_topk` for dragonfly: output `[T, 2051]` int32, the
@@ -3311,6 +3970,97 @@ struct Glm53IndexerKpoolExpandTopk:
             input_row_offsets_ptr,
             cache_lengths_ptr,
             Int(cache_lengths.shape()[0].value()),
+            total_q,
+        )
+
+
+@extensibility.register("attention.mla.kpool.expand_topk", DRAGONFLY)
+struct MlaKpoolExpandTopk:
+    """The stock expansion of `pool_ids [T, 512]`
+    to `out_indices [T, 2051]` token positions, both int32.
+
+    A row holds its pools in their order,
+    then the tail that no complete pool covers, then -1.
+    The other operands are `input_row_offsets [B + 1]` and `cache_lengths [B]`.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        kpool: Int,
+        pool_topk: Int,
+        always_select_tail: Bool,
+        own_group: Bool = False,
+    ](
+        out_indices: Some[Output & Tensor],
+        pool_ids: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(out_indices), TileTensorable)
+        comptime assert conforms_to(type_of(pool_ids), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert type_of(out_indices).dtype == .int32
+        comptime assert type_of(pool_ids).dtype == .int32
+        comptime assert type_of(input_row_offsets).dtype == .uint32
+        comptime assert type_of(cache_lengths).dtype == .uint32
+        comptime assert type_of(out_indices).rank == 2
+        comptime assert type_of(pool_ids).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime name = "attention.mla.kpool.expand_topk"
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                name, ": unsupported target ", ctx.target.device_kind_label()
+            )
+        comptime assert (
+            kpool == _KP
+        ), "kpool.expand_topk on QAIC: only kpool 4 is compiled"
+        comptime assert (
+            pool_topk == _TOPK
+        ), "kpool.expand_topk on QAIC: only pool_topk 512 is compiled"
+        comptime assert (
+            always_select_tail
+        ), "kpool.expand_topk on QAIC: the tail is always selected"
+        comptime assert (
+            not own_group
+        ), "kpool.expand_topk on QAIC: own_group is not compiled"
+        var total_q = _dim[0](pool_ids)
+        var batch = _dim[0](cache_lengths)
+        if (
+            _dim[1](pool_ids) != _TOPK
+            or _dim[0](out_indices) != total_q
+            or _dim[1](out_indices) != GLM53_INDEX_SELECTION_WIDTH
+            or _dim[0](input_row_offsets) != batch + 1
+        ):
+            raise Error(
+                name,
+                ": pool_ids [T, 512], out_indices [T, 2051] and",
+                " input_row_offsets [B + 1] disagree",
+            )
+        # SAFETY: the launch writes only `out_indices`, which is an output,
+        # so the other pointers become mutable just to match its signature.
+        glm53_kpool_expand_topk(
+            ctx,
+            out_indices.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            pool_ids.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            input_row_offsets.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            cache_lengths.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            batch,
             total_q,
         )
 

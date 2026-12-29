@@ -41,7 +41,7 @@ print(info)
 from std.builtin.variadics import ParameterList
 from std.collections.string.string_span import _get_kgen_string
 from std.os import PathLike
-from std.pathlib import Path
+from std.path import Path
 from std.sys.info import CompilationTarget
 
 from std.reflection import get_linkage_name

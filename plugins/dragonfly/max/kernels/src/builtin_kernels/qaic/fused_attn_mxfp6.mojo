@@ -67,7 +67,7 @@ from .fused_batch_mxfp6 import (
     batch_rm_allreduce,
 )
 from .tile.batch_crouton import (
-    BATCH_CROUTON_ROWS,
+    batch_crouton_grid_rows,
     batch_crouton_load_row,
     batch_crouton_store_row,
 )
@@ -111,8 +111,6 @@ from .qshmem_allreduce import (
 )
 
 from .attention.fa_decode_hvx_ragged_paged import (
-    _FA_PAGED_DEC_MAX_BATCH,
-    _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
     FA_DECODE_LOAD_THREAD_ID,
     FA_DECODE_NUM_HVX,
     fa_decode_hvx_ragged_paged,
@@ -124,7 +122,6 @@ from .attention._mha_per_tile import (
     check_fa_paged_table,
     fa_paged_max_batch,
     fa_paged_max_lut_pages_per_seq,
-    fa_paged_table_fits,
 )
 from .attention.mha_ragged_paged import (
     fa_ragged_paged_thread_mask,
@@ -203,11 +200,13 @@ def _load_crouton_head[
     dst: MutPointer[Scalar[dtype], _],
     row: Int,
     col: Int,
+    cols: Int,
     size: Int,
 ):
+    """Loads one head of `row` from a batch grid `cols` columns wide."""
     for offset in range(0, size, 64):
         dst.unsafe_store[width=64](
-            offset, batch_crouton_load_row(src, row, col + offset)
+            offset, batch_crouton_load_row(src, row, col + offset, cols)
         )
 
 
@@ -220,11 +219,13 @@ def _store_crouton_head[
     src: ImmPointer[Scalar[dtype], _],
     row: Int,
     col: Int,
+    cols: Int,
     size: Int,
 ):
+    """Stores one head of `row` into a batch grid `cols` columns wide."""
     for offset in range(0, size, 64):
         batch_crouton_store_row(
-            dst, row, col + offset, src.unsafe_load[width=64](offset)
+            dst, row, col + offset, cols, src.unsafe_load[width=64](offset)
         )
 
 
@@ -397,7 +398,9 @@ def rope_norm_split_store_decode_kernel[
         var q_dst = token * q_dim + head * head_size
         var q_input = qkv
         comptime if crouton_io:
-            _load_crouton_head(qkv, hp, token, head * head_size, head_size)
+            _load_crouton_head(
+                qkv, hp, token, head * head_size, combined_dim, head_size
+            )
             q_input = hp
             q_src = 0
         _rms_norm_head(q_input, q_src, q_gamma, True, head_size, eps, sp)
@@ -405,7 +408,9 @@ def rope_norm_split_store_decode_kernel[
             _rope_one_head[interleaved=interleaved, W=VW](
                 sp, 0, hp, 0, freqs, freq_row, head_size, head_size
             )
-            _store_crouton_head(q_out, hp, token, head * head_size, head_size)
+            _store_crouton_head(
+                q_out, hp, token, head * head_size, q_dim, head_size
+            )
         else:
             _rope_one_head[interleaved=interleaved, W=VW](
                 sp, 0, q_out, q_dst, freqs, freq_row, head_size, head_size
@@ -448,7 +453,12 @@ def rope_norm_split_store_decode_kernel[
             var k_input = qkv
             comptime if crouton_io:
                 _load_crouton_head(
-                    qkv, hp, token, k_col0 + head * head_size, head_size
+                    qkv,
+                    hp,
+                    token,
+                    k_col0 + head * head_size,
+                    combined_dim,
+                    head_size,
                 )
                 k_input = hp
                 k_src = 0
@@ -543,7 +553,12 @@ def rope_norm_split_store_decode_kernel[
                     var v_input = qkv
                     comptime if crouton_io:
                         _load_crouton_head(
-                            qkv, hp, token, v_col0 + head * head_size, head_size
+                            qkv,
+                            hp,
+                            token,
+                            v_col0 + head * head_size,
+                            combined_dim,
+                            head_size,
                         )
                         v_input = hp
                         v_src = 0
@@ -598,6 +613,10 @@ def _fa_decode_paged_step[
     `cache_is_int8` picks the per-block MXINT8 read, matching what
     `attention.mha.ragged.paged.scaled` binds: a native widen followed by the
     per-block scale multiply, with the fold scales left at 1.0.
+
+    The deferred and DMA-KV bodies take the table caps of their KV mode
+    (`fa_paged_max_batch`), as the separate stages do; the pointer-mode and
+    int8 bodies keep their own.
     """
     comptime assert not (
         (deferred_kv or dma_kv) and cache_is_int8
@@ -610,6 +629,8 @@ def _fa_decode_paged_step[
             head_dim=head_dim,
             n_kv_heads=n_kv_heads,
             page_size=page_size,
+            max_batch=fa_paged_max_batch[dma_kv],
+            max_lut_pages_per_seq=fa_paged_max_lut_pages_per_seq[dma_kv],
             local_window=local_window,
             num_hvx_threads=FA_DECODE_NUM_HVX,
             load_thread_id=FA_DECODE_LOAD_THREAD_ID,
@@ -1120,9 +1141,10 @@ def fused_attn_mxfp6_batch_body[
         ), "fused_attn_mxfp6_batch_body: deferred/DMA KV is fp16 only"
     var hvx = is_hvx(npu_thread_idx())
     var thread_id = UInt32(npu_thread_idx())
+    var grid_rows = batch_crouton_grid_rows(rows)
     var a = workspace
-    var b = a.unsafe_offset(BATCH_CROUTON_ROWS * max(e, q_dim))
-    var c = b.unsafe_offset(BATCH_CROUTON_ROWS * max(e, combined))
+    var b = a.unsafe_offset(grid_rows * max(e, q_dim))
+    var c = b.unsafe_offset(grid_rows * max(e, combined))
     comptime if with_pre_norm:
         rms_norm_impl[num_cores=num_cores, multiply_before_cast=True](
             pre_norm_input,
@@ -1137,12 +1159,12 @@ def fused_attn_mxfp6_batch_body[
     if hvx:
         batch_crouton_pack[num_cores](a, normed, rows, e)
     global_barrier[num_cores]()
-    batch_crouton_matmul[num_cores,](b, a, qkv_w, e, combined)
+    batch_crouton_matmul[num_cores,](b, a, qkv_w, rows, e, combined)
     global_barrier[num_cores]()
     if hvx:
         batch_crouton_unpack[num_cores](b, qkv, rows, combined)
     if hvx:
-        batch_crouton_clear[num_cores](a, q_dim)
+        batch_crouton_clear[num_cores](a, rows, q_dim)
     rope_norm_split_store_decode_kernel[
         num_cores=num_cores,
         interleaved=interleaved,
@@ -1208,7 +1230,7 @@ def fused_attn_mxfp6_batch_body[
     if hvx:
         batch_crouton_unpack[num_cores](a, heads_out, rows, q_dim)
     global_barrier[num_cores]()
-    batch_crouton_matmul[num_cores,](c, a, o_w, q_dim, e)
+    batch_crouton_matmul[num_cores,](c, a, o_w, rows, q_dim, e)
     global_barrier[num_cores]()
     if hvx:
         batch_crouton_unpack[num_cores](c, output, rows, e)
@@ -1667,22 +1689,6 @@ def fused_norm_attn_mxfp6_decode_kernel[
 # ===-----------------------------------------------------------------------===#
 
 
-@inline(.always)
-def _fused_decode_table_fits(batch_size: Int, max_pages_per_seq: Int) -> Bool:
-    """Returns whether the fused launches' decode body holds the page table.
-
-    The fused launches run that body at its own caps (`_FA_PAGED_DEC_*`).
-    The DMA-KV ops' host check admits more, so their gates check these caps
-    and send a launch past them to the separate stages.
-    """
-    return fa_paged_table_fits(
-        batch_size,
-        max_pages_per_seq,
-        _FA_PAGED_DEC_MAX_BATCH,
-        _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
-    )
-
-
 def _attn_mxfp6_decode_unfused[
     num_cores: Int,
     n_heads: Int,
@@ -1742,9 +1748,7 @@ def _attn_mxfp6_decode_unfused[
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
 
     # Single fused launch for decode.
-    if total_seq_len == 1 and (
-        not dma_kv or _fused_decode_table_fits(batch_size, max_pages_per_seq)
-    ):
+    if total_seq_len == 1:
         comptime func = fused_attn_mxfp6_decode_kernel[
             num_cores=num_cores,
             n_heads=n_heads,
@@ -2215,7 +2219,8 @@ def _attn_mxfp6_batch_fused[
     comptime q_dim = n_heads * head_dim
     comptime combined = q_dim + (1 if k_eq_v else 2) * n_kv_heads * head_dim
     var workspace = ctx.enqueue_create_buffer[.float16](
-        BATCH_CROUTON_ROWS * (2 * max(e, q_dim) + max(e, combined))
+        batch_crouton_grid_rows(batch_size)
+        * (2 * max(e, q_dim) + max(e, combined))
     )
     var out_desc = _tensor_desc(ctx, output)
     var regions = _ar_region_descs(
@@ -2399,7 +2404,8 @@ def _attn_mxfp6_batch_fused_deferred[
     comptime q_dim = n_heads * head_dim
     comptime combined = q_dim + (1 if k_eq_v else 2) * n_kv_heads * head_dim
     var workspace = ctx.enqueue_create_buffer[.float16](
-        BATCH_CROUTON_ROWS * (2 * max(e, q_dim) + max(e, combined))
+        batch_crouton_grid_rows(batch_size)
+        * (2 * max(e, q_dim) + max(e, combined))
     )
     var index = Int(rank)
     var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
@@ -2741,8 +2747,8 @@ def attn_mxfp6_decode[
 ) raises:
     """Runs the attention block, allreducing the result when `n_ranks > 1`.
 
-    Multi-row batches that fit one Crouton tile use one HMX/Crouton launch,
-    and single decode rows the fused single-row launch, in pointer mode over
+    Multi-row decode batches use one HMX/Crouton launch, and single decode
+    rows the fused single-row launch, in pointer mode over
     the launch-mapped cache and in deferred mode over the `DeferredBuffer` the
     launch maps none of. Other shapes, a caller that runs the collective
     itself (`n_ranks == 0`), and one rank in deferred mode use separate
@@ -2752,13 +2758,12 @@ def attn_mxfp6_decode[
     # The deferred launches carry the collective regions, so a deferred
     # cache needs ranks for them; one rank runs separate stages there.
     comptime min_ranks: UInt32 = 2 if deferred_kv else 1
-    # The fused kernel's workspace holds one fixed-height Crouton tile.
+    # The host check holds the batch and its table to the caps of the KV
+    # mode, which the fused launches take whole.
     if (
         n_ranks >= min_ranks
         and batch_size > 1
-        and batch_size <= BATCH_CROUTON_ROWS
         and batch_size == total_seq_len
-        and fa_paged_table_fits(batch_size, max_pages_per_seq)
         and e % 64 == 0
         and head_dim % 64 == 0
     ):
@@ -2868,14 +2873,7 @@ def attn_mxfp6_decode[
                 ctx,
             )
         return
-    if (
-        n_ranks >= min_ranks
-        and total_seq_len == 1
-        and (
-            not dma_kv
-            or _fused_decode_table_fits(batch_size, max_pages_per_seq)
-        )
-    ):
+    if n_ranks >= min_ranks and total_seq_len == 1:
         comptime if deferred_kv:
             _attn_mxfp6_decode_fused_deferred[
                 num_cores=num_cores,
@@ -3097,8 +3095,7 @@ def attn_mxfp6_decode_norm[
     n_ranks: UInt32,
 ) raises:
     """Folds the norm chain into the attention launch for single decode rows
-    and for multi-row inputs that fit one Crouton tile, allreducing first when
-    `n_ranks > 1`.
+    and for multi-row decode inputs, allreducing first when `n_ranks > 1`.
 
     Other shapes, a caller that runs the collective itself (`n_ranks == 0`),
     and one rank in deferred mode run the norm chain after the separate
@@ -3110,13 +3107,12 @@ def attn_mxfp6_decode_norm[
     # The deferred launches carry the collective regions, so a deferred
     # cache needs ranks for them; one rank runs separate stages there.
     comptime min_ranks: UInt32 = 2 if deferred_kv else 1
-    # The fused kernel's workspace holds one fixed-height Crouton tile.
+    # The host check holds the batch and its table to the caps of the KV
+    # mode, which the fused launches take whole.
     if (
         n_ranks >= min_ranks
         and batch_size > 1
-        and batch_size <= BATCH_CROUTON_ROWS
         and batch_size == total_seq_len
-        and fa_paged_table_fits(batch_size, max_pages_per_seq)
         and e % 64 == 0
         and head_dim % 64 == 0
     ):
@@ -3228,14 +3224,7 @@ def attn_mxfp6_decode_norm[
                 ctx,
             )
         return
-    if (
-        n_ranks >= min_ranks
-        and total_seq_len == 1
-        and (
-            not dma_kv
-            or _fused_decode_table_fits(batch_size, max_pages_per_seq)
-        )
-    ):
+    if n_ranks >= min_ranks and total_seq_len == 1:
         comptime if deferred_kv:
             _attn_mxfp6_decode_fused_deferred[
                 num_cores=num_cores,

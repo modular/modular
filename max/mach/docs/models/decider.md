@@ -90,11 +90,8 @@ agree to within 1e-8.
 
 ## Limits
 
-- Prefix caching is on, as for any artifact whose architecture serves it:
-  `Qwen3_5ForCausalLM` doesn't turn it off, so the export records it and the
-  boot defaults it on. The checks under Verification ran with it on, but no
-  replay-parity run has covered these checkpoints; pass
-  `--no-enable-prefix-caching` to serve without it.
+- Prefix caching is on, as for every artifact. The checks under Verification
+  ran with it on, but no replay-parity run has covered these checkpoints.
 - One device, text only, no speculative decoding.
 - Label scoring only: the artifact's sampler scores labels and samples no
   token.

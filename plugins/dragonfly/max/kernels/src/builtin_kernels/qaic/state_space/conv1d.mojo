@@ -78,6 +78,8 @@ from qaic_max import hvx_math
 from ..topk import _core_row_range
 from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
 from qaic_max.dma import DMAOps
+from qaic_max.mapping import DeferredBuffer
+from .deferred_state import NoRegionMap, RegionMap, deferred_pool, state_at
 from .hvx import (
     COMPUTE_THREADS,
     DMA_THREAD,
@@ -420,6 +422,7 @@ def _gated_delta_conv1d_kernel[
     WRITE_STATE: Bool,
     num_cores: Int,
     SILU: Bool = False,
+    deferred: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -430,6 +433,7 @@ def _gated_delta_conv1d_kernel[
     batch_size: Int,
     conv_dim: Int,
     state_stride: Int,
+    state_elems: Int = 0,
 ):
     comptime LANES = conv1d_vector_lanes[work_dtype]()
     comptime W_BYTES = size_of[Scalar[work_dtype]]()
@@ -443,6 +447,19 @@ def _gated_delta_conv1d_kernel[
         num_cores == Int(npu_num_cores()),
         "conv1d splits rows over every core of the comptime count",
     )
+
+    # Deferred: `conv_state` is a handle, and the DMA thread maps each
+    # sequence's row from the window read to the write-back's wait.
+    comptime MapT = (
+        RegionMap[state_dtype, _MAX_EDGE_SEQS] if deferred else NoRegionMap
+    )
+    var state_map: MapT
+    comptime if deferred:
+        state_map = RegionMap[state_dtype, _MAX_EDGE_SEQS](
+            deferred_pool[state_dtype](conv_state, state_elems)
+        )
+    else:
+        state_map = NoRegionMap()
 
     var vtcm = VTCMAllocator()
     var roff = vtcm.alloc[UInt32](batch_size + 1)
@@ -518,9 +535,12 @@ def _gated_delta_conv1d_kernel[
                     windows.unsafe_offset(i * window_stride).unsafe_bitcast[
                         UInt8
                     ](),
-                    conv_state.unsafe_offset(
-                        (Int(slots.unsafe_offset(b)[]) * state_stride + e_c0)
-                        * 3
+                    state_at[deferred](
+                        conv_state,
+                        state_map,
+                        Int(slots.unsafe_offset(b)[]),
+                        state_stride * 3,
+                        e_c0 * 3,
                     ).unsafe_bitcast[UInt8](),
                     3 * e_width * S_BYTES,
                     handles,
@@ -596,12 +616,12 @@ def _gated_delta_conv1d_kernel[
                 comptime if WRITE_STATE:
                     _dma_submit(
                         thread_id,
-                        conv_state.unsafe_offset(
-                            (
-                                Int(slots.unsafe_offset(b)[]) * state_stride
-                                + e_c0
-                            )
-                            * 3
+                        state_at[deferred](
+                            conv_state,
+                            state_map,
+                            Int(slots.unsafe_offset(b)[]),
+                            state_stride * 3,
+                            e_c0 * 3,
                         ).unsafe_bitcast[UInt8](),
                         windows.unsafe_offset(i * window_stride).unsafe_bitcast[
                             UInt8
@@ -611,6 +631,8 @@ def _gated_delta_conv1d_kernel[
                         n_handles,
                     )
             _dma_wait_all(handles, n_handles)
+            comptime if deferred:
+                state_map.release()
 
     # Sequence bodies: rows whose whole window is input rows, split by row,
     # and double-buffered across tiles: the DMA thread prefetches tile N+1's
@@ -946,6 +968,7 @@ def gated_delta_conv1d_fwd_npu[
         batch_size,
         conv_dim,
         stride,
+        0,
     )
 
 

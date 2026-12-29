@@ -32,9 +32,10 @@ use std::{
 };
 
 use engine_core::{
-    AsyncTokenStream, CompiledModelHandle, Dtype, ExecutionResult, GrammarSpec, LaunchedBatch,
-    ModelHandle, OverlapError, ReadyBatch, RetireResult, SampledToken, SamplerCapabilities,
-    StreamError, Submission, SubmitKind, TensorHandle, TensorMapHandle, TextSubmit,
+    AsyncTokenStream, ExecutionResult, GrammarSpec, LaunchedBatch, OverlapError, ReadyBatch,
+    RetireResult, SampledToken, SamplerCapabilities, StreamError, Submission, SubmitKind,
+    TextSubmit,
+    test_util::FakeBridge,
     traits::{Executor as ExecutorTrait, RuntimeBridge},
 };
 use engine_driver::Engine;
@@ -284,92 +285,6 @@ impl ExecutorTrait for ScriptedExecutor {
     }
 }
 
-struct DeviceBridge {
-    device: Arc<Device>,
-}
-
-impl RuntimeBridge for DeviceBridge {
-    fn alloc_gpu_tensor(&mut self, _: &str, _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn upload_to_gpu(&mut self, _: &str, _: &[u8], _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn create_view(&self, _: &TensorHandle, _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn create_view_at(&self, _: &TensorHandle, _: usize, _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn zero_tensor_range(&mut self, _: &TensorHandle, _: usize, _: usize) {}
-    fn copy_tensor_range(
-        &mut self,
-        _: &TensorHandle,
-        _: usize,
-        _: &TensorHandle,
-        _: usize,
-        _: usize,
-    ) {
-    }
-    fn copy_to_tensor(&mut self, _: &TensorHandle, _: &[u8]) {}
-    fn create_input_map(&mut self, _: usize) -> TensorMapHandle {
-        TensorMapHandle::null()
-    }
-    fn wire_slot(&mut self, _: &mut TensorMapHandle, _: usize, _: &TensorHandle) {}
-    unsafe fn wire_scalar_slot(
-        &mut self,
-        _: &mut TensorMapHandle,
-        _: usize,
-        _: *mut u8,
-        _: &[i64],
-        _: Dtype,
-    ) {
-    }
-    fn execute_model_with(
-        &mut self,
-        _: u64,
-        _: &ModelHandle,
-        _: &mut TensorMapHandle,
-    ) -> TensorMapHandle {
-        unimplemented!()
-    }
-    fn get_tensor_from_map(&mut self, _: &mut TensorMapHandle, _: &str) -> TensorHandle {
-        unimplemented!()
-    }
-    fn copy_tensor_to_host(&mut self, _: &TensorHandle) -> TensorHandle {
-        unimplemented!()
-    }
-    fn tensor_dtype(&self, _: &TensorHandle) -> Dtype {
-        unimplemented!()
-    }
-    fn tensor_num_elements(&self, _: &TensorHandle) -> usize {
-        unimplemented!()
-    }
-    unsafe fn tensor_data(&self, _: &TensorHandle) -> *const u8 {
-        unimplemented!()
-    }
-    fn load_mef(&mut self, _: &str) -> CompiledModelHandle {
-        CompiledModelHandle::null()
-    }
-    fn init_mef(&mut self, _: &CompiledModelHandle) -> ModelHandle {
-        ModelHandle::null()
-    }
-    unsafe fn init_mef_with_weights(
-        &mut self,
-        _: &CompiledModelHandle,
-        _: &[&str],
-        _: &[*const u8],
-    ) -> ModelHandle {
-        ModelHandle::null()
-    }
-    fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
-        0
-    }
-    fn synchronize_devices(&mut self) {
-        self.device.synchronize();
-    }
-}
-
 struct Run {
     engine: Engine,
     kv: Arc<UnifiedKvCache>,
@@ -452,11 +367,12 @@ impl Run {
             None,
             Arc::new(engine_sched::SystemClock),
         );
+        let mut rt = FakeBridge::new();
+        let synced = Arc::clone(&device);
+        rt.set_device_wait_hook(move |_| synced.synchronize());
         let parts = engine_driver::EngineParts {
             settings,
-            rt: Box::new(DeviceBridge {
-                device: Arc::clone(&device),
-            }),
+            rt: Box::new(rt),
             executor: Box::new(ScriptedExecutor {
                 device: Arc::clone(&device),
                 script,

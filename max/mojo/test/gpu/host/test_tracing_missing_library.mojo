@@ -19,7 +19,7 @@ record when another library has already loaded the range API.
 """
 
 from std.ffi import OwnedDLHandle, _Global
-from std.pathlib import Path
+from std.path import Path
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from max.gpu.host import (

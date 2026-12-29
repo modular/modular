@@ -27,6 +27,9 @@ from .dim import Dim
 from .func_attribute import FuncAttribute
 from .launch_attribute import LaunchAttribute
 
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
     M_driver_queue_execute_config_gpu,
@@ -1662,10 +1665,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If adding the node fails.
         """
-        var grid = M_driver_dim.checked[
-            "DeviceGraphBuilder.add_function", "grid_dim"
-        ](grid_dim, location=call_location())
-        var block = M_driver_dim.checked[
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
+            grid_dim, location=call_location()
+        )
+        _ = M_driver_dim.checked[
             "DeviceGraphBuilder.add_function", "block_dim"
         ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
@@ -1675,18 +1678,18 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # our C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes_list=attributes,
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
             cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
         )
         f.unwrap_legacy()._legacy_call_with_pack_checked(
             enqueuer,
             *args,
             config=config,
-            constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -1742,10 +1745,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             "DeviceGraphBuilder.add_function with an external function is only"
             " available on the legacy DeviceContext"
         )
-        var grid = M_driver_dim.checked[
-            "DeviceGraphBuilder.add_function", "grid_dim"
-        ](grid_dim, location=call_location())
-        var block = M_driver_dim.checked[
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
+            grid_dim, location=call_location()
+        )
+        _ = M_driver_dim.checked[
             "DeviceGraphBuilder.add_function", "block_dim"
         ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
@@ -1755,18 +1758,18 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes_list=attributes,
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
             cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
         )
         f._impl._legacy_external_call_with_pack(
             enqueuer,
             *args,
             config=config,
-            constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -1924,10 +1927,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If compiling the closure or adding the node fails.
         """
-        var grid = M_driver_dim.checked[
-            "DeviceGraphBuilder.add_function", "grid_dim"
-        ](grid_dim, location=call_location())
-        var block = M_driver_dim.checked[
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
+            grid_dim, location=call_location()
+        )
+        _ = M_driver_dim.checked[
             "DeviceGraphBuilder.add_function", "block_dim"
         ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
@@ -1942,18 +1945,18 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes_list=attributes,
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
             cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
         )
         gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,
             func,
             config=config,
-            constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -2011,10 +2014,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If compiling the closure or adding the node fails.
         """
-        var grid = M_driver_dim.checked[
-            "DeviceGraphBuilder.add_function", "grid_dim"
-        ](grid_dim, location=call_location())
-        var block = M_driver_dim.checked[
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
+            grid_dim, location=call_location()
+        )
+        _ = M_driver_dim.checked[
             "DeviceGraphBuilder.add_function", "block_dim"
         ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
@@ -2029,18 +2032,18 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes_list=attributes,
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
             cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
         )
         gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,
             host_args=(func,),
             config=config,
-            constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()

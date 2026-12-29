@@ -23,7 +23,6 @@ import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -299,7 +298,7 @@ def test_an_architecture_gap_is_python_on_cascade(
     ("encoding", "variant"),
     [
         ("bfloat16", "LlamaForCausalLM_ModuleV3"),
-        ("float8_e4m3fn", "LlamaForCausalLM"),
+        ("float8_e4m3fn", "LlamaForCausalLM_ModuleV3"),
     ],
 )
 def test_the_pick_reads_the_architecture_the_config_resolves_to(
@@ -308,8 +307,8 @@ def test_the_pick_reads_the_architecture_the_config_resolves_to(
     encoding: str,
     variant: str,
 ) -> None:
-    # ModuleV3 Llama serves no FP8 checkpoint, so an FP8 config resolves to
-    # the graph API variant, which is what max export builds.
+    # ModuleV3 Llama is the only registered variant, so every Llama config
+    # -- bfloat16 and the FP8 it does not natively serve -- resolves to it.
     register_all_models()
     name = "LlamaForCausalLM"
     checkpoint = cast(
@@ -1011,7 +1010,6 @@ def _gap_arch(**overrides: Any) -> Any:
         "modules": {"decoder": object},
         "pipeline_model": _Decoder,
         "config": object,
-        "prefix_caching_in_artifacts": False,
         "required_arguments": {},
     }
     fields.update(overrides)
@@ -1194,6 +1192,18 @@ def test_a_spec_decode_pairing_serves_its_targets_expert_parallelism(
     )
 
 
+def test_mach_worker_gap_refuses_prefix_caching_turned_off() -> None:
+    gap = serve_engine.mach_worker_gap
+    off = _gap_config(prefix_caching=False)
+    # The serve flag asks for something Mach can't do, so max serve falls
+    # back to the Python engine.
+    assert "--no-enable-prefix-caching" in str(gap(off, _gap_arch()))
+    # Caching off that the architecture requires of the Python engine still
+    # serves on Mach.
+    required = _gap_arch(required_arguments={"enable_prefix_caching": False})
+    assert gap(off, required) is None
+
+
 def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1204,21 +1214,6 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     assert "needs host_offload_max_gb" in str(
         gap(_gap_config(connector={"type": "rust_tiered"}), arch)
     )
-    no_prefix = _gap_arch(required_arguments={"enable_prefix_caching": False})
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=tiered), no_prefix)
-    )
-    in_artifacts = _gap_arch(
-        required_arguments={"enable_prefix_caching": False},
-        prefix_caching_in_artifacts=True,
-    )
-    assert (
-        gap(_gap_config(connector=tiered, prefix_caching=False), in_artifacts)
-        is None
-    )
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=tiered, prefix_caching=False), arch)
-    )
     assert "local KV connector" in str(
         gap(_gap_config(connector={"type": "local"}), arch)
     )
@@ -1227,9 +1222,6 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch.setattr(serve_engine.sys, "platform", "linux")
     monkeypatch.setattr(serve_engine.platform, "machine", lambda: "x86_64")
     assert gap(_gap_config(connector=dkv), arch) is None
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=dkv, prefix_caching=False), arch)
-    )
     assert "block_store_endpoint" in str(
         gap(_gap_config(connector={"type": "dkv"}), arch)
     )
@@ -1258,25 +1250,11 @@ _UNNAMED = (
 )
 
 
-def _registered(name: str, *, module_v3: bool) -> SupportedArchitecture:
-    register_all_models()
-    arch = PIPELINE_REGISTRY.retrieve_architecture(
-        name, prefer_module_v3=module_v3
-    )
-    assert arch is not None
-    return arch
-
-
 def test_mach_worker_gap_needs_named_decoder_weights() -> None:
     gap = serve_engine.mach_worker_gap
-    # The graph-API Llama loads safetensors through an adapter function.
-    graph_api = _registered("LlamaForCausalLM", module_v3=False)
-    assert gap(_gap_config(), graph_api) == f"LlamaForCausalLM {_UNNAMED}"
-    rules = replace(graph_api, use_weight_rules=True, weight_rules=lambda c: ())
-    assert gap(_gap_config(), rules) is None
-    module_v3 = _registered("LlamaForCausalLM", module_v3=True)
-    assert gap(_gap_config(), module_v3) is None
-    assert _UNNAMED in str(
+    # _Decoder names the checkpoint weights, _UnnamedDecoder does not.
+    assert gap(_gap_config(), _gap_arch()) is None
+    assert f"Arch {_UNNAMED}" == str(
         gap(_gap_config(), _gap_arch(pipeline_model=_UnnamedDecoder))
     )
 

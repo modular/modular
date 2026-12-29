@@ -152,6 +152,7 @@ from qaic_max.target import (
 )
 
 from qaic_max.sync import (
+    _syncht,
     sync_hvx_threads,
     sync_hvx_threads_across_nsps,
 )
@@ -1375,8 +1376,89 @@ def _ar_put_peer(pe: Int, i: Int, n_pes: Int) -> Int:
     return p - n_pes if p >= n_pes else p
 
 
+@inline(.always)
+def _ar_put_prologue[
+    dtype: DType, entry_round: Bool
+](
+    input: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
+    signals: Pointer[UInt32, MutUnsafeAnyOrigin],
+    nelems: Int,
+) -> Tuple[UInt32, Int, Int, Pointer[Scalar[dtype], MutUnsafeAnyOrigin]]:
+    """Shared start of the put all-reduces: header, optional ENTER signals
+    (sent before staging so the round trip overlaps it), `input` staged into
+    this rank's VTCM slot. Returns `(seq, pe, n_pes, landings)`."""
+    var header = data.unsafe_bitcast[UInt32]()
+    var thread_id = Int(npu_thread_idx())
+    if thread_id == 0:
+        header[] = header[] + 1
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
+        comptime if entry_round:
+            var entry_pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+            var entry_n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
+            for i in range(1, entry_n_pes):
+                _qshmem_signal_retry(
+                    signals.as_unsafe_any_origin().unsafe_offset(
+                        _AR_SIGNAL_ENTER_BASE + entry_pe
+                    ),
+                    header[],
+                    QSHMEM_SIGNAL_SET,
+                    Int32(_ar_put_peer(entry_pe, i, entry_n_pes)),
+                )
+    sync_hvx_threads(UInt32(thread_id))
+
+    var seq = header[]
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
+    var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
+    var slots = tcm.unsafe_bitcast[Scalar[dtype]]()
+    var landings = data.unsafe_offset(
+        Int(_AR_SLOTS_OFFSET) + Int(seq & 1) * Int(_AR_SLOT_BYTES // 2)
+    ).unsafe_bitcast[Scalar[dtype]]()
+
+    var start, count = _ar_thread_span(nelems, thread_id)
+    _ar_copy(
+        slots.unsafe_offset(pe * slot_elems + start),
+        input.unsafe_offset(start),
+        count,
+    )
+    sync_hvx_threads(UInt32(thread_id))
+    return (seq, pe, n_pes, landings)
+
+
+@inline(.always)
+def _ar_wait_entered[
+    entry_round: Bool
+](
+    header: Pointer[UInt32, MutUnsafeAnyOrigin],
+    signals: Pointer[UInt32, MutUnsafeAnyOrigin],
+    pe: Int,
+    n_pes: Int,
+    seq: UInt32,
+):
+    """Thread 0: marks the slot published, then with `entry_round` waits for
+    every peer's ENTER (a put before the peer attached the region faults)."""
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
+    comptime if entry_round:
+        for i in range(1, n_pes):
+            var p = _ar_put_peer(pe, i, n_pes)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
+            _qshmem_wait_until_retry(
+                signals.unsafe_offset(
+                    _AR_SIGNAL_ENTER_BASE + p
+                ).as_unsafe_any_origin(),
+                QSHMEM_CMP_GE,
+                seq,
+            )
+
+
 def qshmem_allreduce_put_body[
-    dtype: DType, entry_round: Bool = False
+    dtype: DType, entry_round: Bool = False, local_reduce: Bool = True
 ](
     input: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1408,12 +1490,14 @@ def qshmem_allreduce_put_body[
     another phase's buffers. They alternate between two halves by call
     parity: a peer puts call `seq + 2` into the half this rank reads for
     `seq` only after this rank's READY for `seq + 1`, which follows its
-    reduce for `seq`. The reduce copies each landing into its VTCM slot
-    first, since DDR loads inside the reduce loop do not pipeline.
+    reduce for `seq` (with `local_reduce=False`, the caller's barrier after
+    `qshmem_allreduce_reduce_slice`). The reduce copies each landing into its
+    VTCM slot first, since DDR loads inside the reduce loop do not pipeline.
 
     Takes the same arguments as `qshmem_allreduce_1stage_body` and shares
     its header, READY signals and fp32 accumulation, so the output is the
-    same; `nbytes` must fit in half a slot.
+    same; `nbytes` must fit in half a slot. `local_reduce=False` returns after
+    the READY wait; the caller sums with `qshmem_allreduce_reduce_slice`.
     """
     var signals_any = signals.as_unsafe_any_origin()
     var header = data.unsafe_bitcast[UInt32]()
@@ -1430,40 +1514,12 @@ def qshmem_allreduce_put_body[
         "a put allreduce's payload must fit in half a slot",
     )
 
-    if thread_id == 0:
-        header[] = header[] + 1
-        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
-        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
-        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
-        comptime if entry_round:
-            # Sent before the staging, so the round trip overlaps it.
-            var entry_pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
-            var entry_n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
-            for i in range(1, entry_n_pes):
-                _qshmem_signal_retry(
-                    signals_any.unsafe_offset(_AR_SIGNAL_ENTER_BASE + entry_pe),
-                    header[],
-                    QSHMEM_SIGNAL_SET,
-                    Int32(_ar_put_peer(entry_pe, i, entry_n_pes)),
-                )
-    sync_hvx_threads(UInt32(thread_id))
-
-    var seq = header[]
-    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
-    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
+    var seq, pe, n_pes, landings = _ar_put_prologue[dtype, entry_round](
+        input, data, tcm, signals, nelems
+    )
     var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
     var slots = tcm.unsafe_bitcast[Scalar[dtype]]()
-    var landings = data.unsafe_offset(
-        Int(_AR_SLOTS_OFFSET) + Int(seq & 1) * Int(_AR_SLOT_BYTES // 2)
-    ).unsafe_bitcast[Scalar[dtype]]()
-
     var start, count = _ar_thread_span(nelems, thread_id)
-    _ar_copy(
-        slots.unsafe_offset(pe * slot_elems + start),
-        input.unsafe_offset(start),
-        count,
-    )
-    sync_hvx_threads(UInt32(thread_id))
 
     var t_staged: UInt64 = 0
     var t_published: UInt64 = 0
@@ -1472,20 +1528,7 @@ def qshmem_allreduce_put_body[
         t_staged = read_cycle_counter()
 
     if thread_id == 0:
-        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
-        comptime if entry_round:
-            for i in range(1, n_pes):
-                var p = _ar_put_peer(pe, i, n_pes)
-                header.unsafe_offset(
-                    _AR_PROGRESS_WORD
-                )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
-                _qshmem_wait_until_retry(
-                    signals.unsafe_offset(
-                        _AR_SIGNAL_ENTER_BASE + p
-                    ).as_unsafe_any_origin(),
-                    QSHMEM_CMP_GE,
-                    seq,
-                )
+        _ar_wait_entered[entry_round](header, signals, pe, n_pes, seq)
         var own = slots.unsafe_offset(pe * slot_elems).unsafe_bitcast[UInt8]()
         var dest = landings.unsafe_offset(pe * slot_elems).unsafe_bitcast[
             UInt8
@@ -1559,6 +1602,13 @@ def qshmem_allreduce_put_body[
         header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
     sync_hvx_threads(UInt32(thread_id))
 
+    comptime if not local_reduce:
+        # The header words the slice reduce reads on other cores must be in
+        # DDR before the cross-core barrier that follows the caller's return.
+        if thread_id == 0:
+            _syncht()
+        return
+
     for p in range(n_pes):
         if p != pe:
             _ar_copy(
@@ -1585,6 +1635,308 @@ def qshmem_allreduce_put_body[
             )
             phase.unsafe_offset(_AR_PHASE_CALLS)[] += 1
         header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
+
+
+comptime _AR_SLICE_BLOCK_ELEMS: Int = 2048
+"""Elements one worker reduces per round: its VTCM scratch holds one such
+block of every rank's slot (64 KB at 16 ranks and fp16)."""
+
+
+@inline(.never)
+def qshmem_allreduce_reduce_slice[
+    dtype: DType
+](
+    partial: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
+    nbytes: UInt32,
+):
+    """Sums the landed slots into `partial` on every core and HVX thread,
+    between barriers after `qshmem_allreduce_put_body[local_reduce=False]`.
+    `partial` is its `input`; `tcm` is its `tcm` (>= 256 KB per core)."""
+    var thread_id = Int(npu_thread_idx())
+    if thread_id >= _AR_NUM_COMPUTE_THREADS:
+        return
+    var header = data.unsafe_bitcast[UInt32]()
+    var seq = header[]
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
+    var nelems = Int(nbytes) // size_of[dtype]()
+    var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
+    var landings = data.unsafe_offset(
+        Int(_AR_SLOTS_OFFSET) + Int(seq & 1) * Int(_AR_SLOT_BYTES // 2)
+    ).unsafe_bitcast[Scalar[dtype]]()
+    debug_assert(
+        n_pes >= 2 and n_pes <= _QSHMEM_AR_MAX_RANKS,
+        "the slice reduce needs 2 to _QSHMEM_AR_MAX_RANKS ranks",
+    )
+    debug_assert(
+        UInt64(nbytes) <= _AR_SLOT_BYTES // 2,
+        "a put allreduce's payload must fit in half a slot",
+    )
+    comptime block = _AR_SLICE_BLOCK_ELEMS
+    comptime scratch_bytes = _QSHMEM_AR_MAX_RANKS * block * size_of[dtype]()
+    comptime assert (
+        _AR_NUM_COMPUTE_THREADS * scratch_bytes
+        <= _QSHMEM_AR_MAX_RANKS * Int(_AR_SLOT_BYTES)
+    ), "the slice reduce's scratch reaches past the all-reduce `tcm` region"
+    var scratch = (
+        tcm.unsafe_offset(thread_id * scratch_bytes)
+        .unsafe_bitcast[Scalar[dtype]]()
+        .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+    )
+    var worker = Int(npu_core_idx()) * _AR_NUM_COMPUTE_THREADS + thread_id
+    var n_workers = Int(npu_num_cores()) * _AR_NUM_COMPUTE_THREADS
+    var start, count = _ar_worker_span(nelems, worker, n_workers)
+    for off in range(0, count, block):
+        var n = min(block, count - off)
+        var out = partial.unsafe_offset(start + off)
+        for p in range(n_pes):
+            if p == pe:
+                _ar_copy(scratch.unsafe_offset(p * block), out, n)
+            else:
+                _ar_copy(
+                    scratch.unsafe_offset(p * block),
+                    landings.unsafe_offset(p * slot_elems + start + off),
+                    n,
+                )
+        _ar_reduce_slots(scratch, out, block, n_pes, n)
+    _syncht()
+
+
+@inline(.always)
+def _ar_rs_round[
+    dtype: DType, scatter: Bool
+](
+    slots: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    landings: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    signals: Pointer[UInt32, MutUnsafeAnyOrigin],
+    header: Pointer[UInt32, MutUnsafeAnyOrigin],
+    pe: Int,
+    n_pes: Int,
+    slot_elems: Int,
+    seq: UInt32,
+    nelems: Int,
+    part: Int,
+    dest_off: Int,
+    ready_base: Int,
+):
+    """One round of `qshmem_allreduce_rs_body` on thread 0: put, read back,
+    signal `ready_base`, wait for the peers. `scatter` sends peer `p` its
+    partition; else every peer gets this rank's sum, at `dest_off`."""
+    var signals_any = signals.as_unsafe_any_origin()
+    var own_slot = slots.unsafe_offset(pe * slot_elems)
+    var dest = landings.unsafe_offset(pe * slot_elems + dest_off)
+    for i in range(1, n_pes):
+        var p = _ar_put_peer(pe, i, n_pes)
+        var src_elems = 0
+        var count = _ar2_part_count(pe, nelems, part)
+        comptime if scatter:
+            src_elems = p * part
+            count = _ar2_part_count(p, nelems, part)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
+        if count > 0:
+            _qshmem_put_nbi_retry(
+                dest.unsafe_bitcast[UInt8]().as_unsafe_any_origin(),
+                own_slot.unsafe_offset(src_elems)
+                .unsafe_bitcast[UInt8]()
+                .as_unsafe_any_origin(),
+                UInt32(count * size_of[dtype]()),
+                Int32(p),
+            )
+    # The read-back of each peer's last landed word completes its puts; the
+    # queue is in order, so the last peer's blocking get completes them all.
+    var last = n_pes - 1 if pe != n_pes - 1 else n_pes - 2
+    for p in range(n_pes):
+        if p == pe:
+            continue
+        var count = _ar2_part_count(pe, nelems, part)
+        comptime if scatter:
+            count = _ar2_part_count(p, nelems, part)
+        var tail = dest.unsafe_bitcast[UInt8]().unsafe_offset(
+            max(count * size_of[dtype]() - 1, 0) // 4 * 4
+        )
+        var scratch = slots.unsafe_offset(p * slot_elems)
+        if p == last:
+            _qshmem_uint_get_retry(
+                scratch.unsafe_bitcast[UInt32]().as_unsafe_any_origin(),
+                tail.unsafe_bitcast[UInt32]().as_unsafe_any_origin(),
+                1,
+                Int32(p),
+            )
+        else:
+            _qshmem_get_nbi_retry(
+                scratch.unsafe_bitcast[UInt8]().as_unsafe_any_origin(),
+                tail.as_unsafe_any_origin(),
+                4,
+                Int32(p),
+            )
+    for i in range(1, n_pes):
+        var p = _ar_put_peer(pe, i, n_pes)
+        _qshmem_signal_retry(
+            signals_any.unsafe_offset(ready_base + pe),
+            seq,
+            QSHMEM_SIGNAL_SET,
+            Int32(p),
+        )
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+    for i in range(1, n_pes):
+        var p = _ar_put_peer(pe, i, n_pes)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        _qshmem_wait_until_retry(
+            signals.unsafe_offset(ready_base + p).as_unsafe_any_origin(),
+            QSHMEM_CMP_GE,
+            seq,
+        )
+
+
+def qshmem_allreduce_rs_body[
+    dtype: DType, entry_round: Bool = False
+](
+    input: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
+    signals: Pointer[UInt32, MutUnsafeAnyOrigin],
+    nbytes: UInt32,
+):
+    """Puts each peer its partition, sums this rank's, and puts the sum to all.
+    `output` gets this rank's partition (`qshmem_allreduce_rs_gather`'s
+    `partial`); `entry_round` as in the put body. Needs `n_pes >= 2`."""
+    var header = data.unsafe_bitcast[UInt32]()
+    var thread_id = Int(npu_thread_idx())
+    var nelems = Int(nbytes) // size_of[dtype]()
+    debug_assert(
+        UInt64(nbytes) <= _AR_SLOT_BYTES // 2,
+        "a put allreduce's payload must fit in half a slot",
+    )
+    var seq, pe, n_pes, landings = _ar_put_prologue[dtype, entry_round](
+        input, data, tcm, signals, nelems
+    )
+    var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
+    var slots = tcm.unsafe_bitcast[Scalar[dtype]]()
+    var part = _ar2_part_elems(nelems, n_pes)
+    var pc = _ar2_part_count(pe, nelems, part)
+
+    if thread_id == 0:
+        _ar_wait_entered[entry_round](header, signals, pe, n_pes, seq)
+        _ar_rs_round[dtype, True](
+            slots,
+            landings,
+            signals,
+            header,
+            pe,
+            n_pes,
+            slot_elems,
+            seq,
+            nelems,
+            part,
+            0,
+            _AR_SIGNAL_READY_BASE,
+        )
+    sync_hvx_threads(UInt32(thread_id))
+
+    # Sum this rank's partition: peers' pieces copied into their VTCM slots
+    # (DDR loads inside the sum loop do not pipeline), its own moved to the
+    # head of its slot, and the result left there as round 2's source.
+    var ts, tc = _ar_thread_span(pc, thread_id)
+    if tc > 0:
+        for p in range(n_pes):
+            if p != pe:
+                _ar_copy(
+                    slots.unsafe_offset(p * slot_elems + ts),
+                    landings.unsafe_offset(p * slot_elems + ts),
+                    tc,
+                )
+            elif pe != 0:
+                _ar_copy(
+                    slots.unsafe_offset(pe * slot_elems + ts),
+                    slots.unsafe_offset(pe * slot_elems + pe * part + ts),
+                    tc,
+                )
+        _ar_reduce_slots(
+            slots.unsafe_offset(ts),
+            slots.unsafe_offset(pe * slot_elems + ts),
+            slot_elems,
+            n_pes,
+            tc,
+        )
+        _ar_copy(
+            output.unsafe_offset(pe * part + ts),
+            slots.unsafe_offset(pe * slot_elems + ts),
+            tc,
+        )
+    sync_hvx_threads(UInt32(thread_id))
+
+    if thread_id == 0:
+        _ar_rs_round[dtype, False](
+            slots,
+            landings,
+            signals,
+            header,
+            pe,
+            n_pes,
+            slot_elems,
+            seq,
+            nelems,
+            part,
+            slot_elems // 4,
+            _AR_SIGNAL_DONE_BASE,
+        )
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
+    sync_hvx_threads(UInt32(thread_id))
+    # The header words the gather reads on other cores, and this thread's
+    # stores to `output`, must be in DDR before the caller's barrier.
+    _syncht()
+
+
+@inline(.never)
+def qshmem_allreduce_rs_gather[
+    dtype: DType
+](
+    partial: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    nbytes: UInt32,
+):
+    """Copies the other ranks' summed partitions into `partial` on every core
+    and HVX thread; barrier before and after, since peers then reuse the
+    landings. `partial` is `qshmem_allreduce_rs_body`'s `output`."""
+    var thread_id = Int(npu_thread_idx())
+    if thread_id >= _AR_NUM_COMPUTE_THREADS:
+        return
+    var header = data.unsafe_bitcast[UInt32]()
+    var seq = header[]
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
+    var nelems = Int(nbytes) // size_of[dtype]()
+    var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
+    var landings = data.unsafe_offset(
+        Int(_AR_SLOTS_OFFSET) + Int(seq & 1) * Int(_AR_SLOT_BYTES // 2)
+    ).unsafe_bitcast[Scalar[dtype]]()
+    var part = _ar2_part_elems(nelems, n_pes)
+    var worker = Int(npu_core_idx()) * _AR_NUM_COMPUTE_THREADS + thread_id
+    var n_workers = Int(npu_num_cores()) * _AR_NUM_COMPUTE_THREADS
+    var start, count = _ar_worker_span(nelems, worker, n_workers)
+    for k in range(n_pes):
+        if k == pe:
+            continue
+        var lo = max(start, k * part)
+        var hi = min(start + count, min((k + 1) * part, nelems))
+        if hi > lo:
+            _ar_copy(
+                partial.unsafe_offset(lo),
+                landings.unsafe_offset(
+                    k * slot_elems + slot_elems // 4 + lo - k * part
+                ),
+                hi - lo,
+            )
+    _syncht()
 
 
 def qshmem_allreduce_2stage_kernel[

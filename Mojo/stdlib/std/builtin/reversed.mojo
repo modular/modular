@@ -252,6 +252,6 @@ def reversed[
     Returns:
         An iterator over the span's elements in reverse order.
     """
-    return rebind[_SpanIter[T, value.origin, forward=False]](
+    return rebind_var[_SpanIter[T, value.origin, forward=False]](
         value.__reversed__()
     )

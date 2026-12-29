@@ -157,6 +157,9 @@ message PipelineRow {
   // Where that replay resumed, a window below write_floor: window layers read
   // nothing below it. Zero when the row does not replay.
   uint32 window_start = 11;
+  // The seat the request holds, from 1: its row in the state a stage keeps
+  // from step to step.
+  uint32 seat = 12;
   reserved 2;
   reserved "request_generation";
 }

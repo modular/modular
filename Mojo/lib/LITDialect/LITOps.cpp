@@ -575,19 +575,6 @@ StringRef SpecialFunctionInfo::getCanonicalSpelling(StringRef name) {
   return name == "__del__" ? "__deinit__" : name;
 }
 
-StringRef SpecialFunctionInfo::getLifecycleTraitName(SpecialFunctionKind kind) {
-  switch (kind) {
-  case SpecialFunctionKind::kDeinit:
-    return "Deinitable";
-  case SpecialFunctionKind::kMoveCtor:
-    return "Movable";
-  case SpecialFunctionKind::kCopyCtor:
-    return "Copyable";
-  default:
-    llvm_unreachable("special function has no lifecycle trait");
-  }
-}
-
 StringRef SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind kind) {
   switch (kind) {
   case SpecialFunctionKind::kDeinit:
@@ -739,9 +726,11 @@ static ParseResult parseLITFunctionSignature(
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  TypedAttr nestedOriginAccess;
-  if (parseOptionalNestedOriginAccess(p, nestedOriginAccess))
-    return failure();
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    nestedOriginAccess = NestedOriginAccess::ReadOnly;
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    nestedOriginAccess = NestedOriginAccess::ReadNone;
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -830,12 +819,9 @@ static ParseResult parseLITFunctionSignature(
       PogListAttr::get(p.getContext(), argNames, argPassingKinds, argVariadics,
                        defaults, origVariadicConvention,
                        /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::getChecked(
-      [&] { return p.emitError(startLoc); }, p.getContext(), originDecls.size(),
-      captureOrigins, definesInteriorOrigins, nestedOriginAccess,
-      ArrayRef(accessSets));
-  if (!metadata)
-    return failure();
+  auto metadata = FnOriginMetadataAttr::get(
+      p.getContext(), originDecls.size(), captureOrigins,
+      definesInteriorOrigins, nestedOriginAccess, accessSets);
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -870,7 +856,13 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  printNestedOriginAccess(p, originData, signature.getDefinesInteriorOrigins());
+  if (originData.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
+    if (signature.getDefinesInteriorOrigins())
+      p << ' ';
+    p << (originData.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
+  }
 
   ParameterEvaluator evaluator;
   printOptionalParameterSpec(p, params.drop_back(originDecls.size()),

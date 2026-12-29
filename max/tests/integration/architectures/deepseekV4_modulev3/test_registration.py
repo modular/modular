@@ -281,7 +281,6 @@ def test_the_arch_serves_the_artifact_through_the_weight_rules() -> None:
     # Serving and bare MEF exports keep the converter.
     assert set(arch.weight_adapters) == {WeightsFormat.safetensors}
     assert arch.required_arguments == {}
-    assert not arch.prefix_caching_in_artifacts
     # The rules rename the decoder's checkpoint scale sibling and drop
     # the draft stage's tensors.
     transform = WeightTransform(

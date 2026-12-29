@@ -263,6 +263,40 @@ trait Iterator(Deinitable, Movable):
             pass
         return n
 
+    def last(var self) -> Optional[Self.Element]:
+        """Consumes the iterator and returns its last element.
+
+        Each element before the last is advanced past and destroyed, so the
+        iterator is exhausted afterwards. An iterator that can reach its last
+        element directly, such as one over a contiguous buffer, can override
+        this method.
+
+        Returns:
+            The last element, or `None` if the iterator is empty.
+
+        Constraints:
+            `Self.Element` must conform to `Deinitable` so the earlier
+            elements can be discarded.
+
+        Performance:
+            O(n), where n is the number of remaining elements.
+
+        Examples:
+
+        ```mojo
+        var nums = [10, 20, 30]
+        if case .some(value) = iter(nums).last():
+            print(value)  # 30
+        ```
+        """
+        # Same workaround as `nth`: drop it once MOCO-3947 lets us put the
+        # bound in a `where` clause on the method.
+        comptime assert conforms_to(Self.Element, Deinitable)
+
+        # TODO(MOCO-2664): Pass a closure written here once a default trait
+        # method can define one over `Self.Element`.
+        return _last(self^)
+
     def fold[
         E: AnyType, //, Accumulator: Movable
     ](
@@ -361,6 +395,20 @@ trait Iterator(Deinitable, Movable):
 
 
 @inline(.always)
+def _last[
+    I: Iterator
+](var iterator: I) -> Optional[I.Element] where conforms_to(
+    I.Element, Deinitable
+):
+    return iterator^.reduce(_keep_newer[I.Element])
+
+
+@inline(.always)
+def _keep_newer[T: Movable & Deinitable](var _older: T, var newer: T) -> T:
+    return newer^
+
+
+@inline(.always)
 def iter(
     var iterable: Some[IterableOwned],
 ) -> type_of(iterable).IteratorOwnedType:
@@ -421,7 +469,7 @@ def next[
 
 @fieldwise_init
 struct _Empty[T: Movable](
-    ImplicitlyCopyable,
+    Copyable,
     Iterable,
     IterableOwned,
     Iterator,
@@ -562,6 +610,10 @@ struct _Enumerate[InnerIteratorType: Iterator](
     def __iter__(var self) -> Self.IteratorOwnedType:
         return self^
 
+    # Inlined so an `enumerate` loop compiles like an index loop. Otherwise the
+    # loop can call `__next__` per element or keep testing a `StopIteration`
+    # flag. `.nodebug` because `.always` keeps that flag with debug info.
+    @inline(.nodebug)
     def __next__(mut self) raises StopIteration -> Self.Element:
         # This raises on error.
         var elt = next(self._inner)

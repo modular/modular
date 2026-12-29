@@ -687,66 +687,6 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
   p << ']';
 }
 
-/// Ignore how the callee establishes its promise when reasoning about the
-/// effects of a call. For example, unchecked read-only still forbids mutation.
-NestedOriginAccess
-LIT::getEffectiveNestedOriginAccess(NestedOriginAccess mode) {
-  if (mode == NestedOriginAccess::UncheckedReadOnly)
-    return NestedOriginAccess::ReadOnly;
-  if (mode == NestedOriginAccess::UncheckedReadNone)
-    return NestedOriginAccess::ReadNone;
-  return mode;
-}
-
-TypedAttr LIT::getNestedOriginAccessConstant(MLIRContext *ctx,
-                                             NestedOriginAccess access) {
-  if (access == NestedOriginAccess::Unrestricted)
-    return {};
-  return IntegerAttr::get(IntegerType::get(ctx, 32),
-                          static_cast<uint32_t>(access));
-}
-
-ParseResult LIT::parseOptionalNestedOriginAccess(AsmParser &p,
-                                                 TypedAttr &access) {
-  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
-    access = getNestedOriginAccessConstant(p.getContext(),
-                                           NestedOriginAccess::ReadOnly);
-  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
-    access = getNestedOriginAccessConstant(p.getContext(),
-                                           NestedOriginAccess::ReadNone);
-  else if (succeeded(p.parseOptionalKeyword("nested_origin_access")))
-    return failure(
-        p.parseLParen() ||
-        parseParamValue(p, access, IntegerType::get(p.getContext(), 32)) ||
-        p.parseRParen());
-  return success();
-}
-
-void LIT::printNestedOriginAccess(AsmPrinter &p, FnOriginMetadataAttr metadata,
-                                  bool leadingSpace) {
-  auto expression = metadata.getNestedOriginAccessExpr();
-  if (!expression)
-    return;
-  if (leadingSpace)
-    p << ' ';
-  // The shorthand keywords denote checked modes. Print unchecked modes
-  // through the general expression syntax so they round-trip unchanged.
-  if (isa<IntegerAttr>(expression)) {
-    auto access = metadata.getNestedOriginAccessMode();
-    if (access == NestedOriginAccess::ReadOnly) {
-      p << "no_nested_origin_exclusivity";
-      return;
-    }
-    if (access == NestedOriginAccess::ReadNone) {
-      p << "no_nested_origin_access";
-      return;
-    }
-  }
-  p << "nested_origin_access(";
-  printParamValue(p, expression);
-  p << ')';
-}
-
 bool LIT::isEmptyOriginSet(TypedAttr attr) {
   if (!attr)
     return true;
@@ -767,7 +707,13 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   }
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  printNestedOriginAccess(p, metadata, signature.getDefinesInteriorOrigins());
+  if (metadata.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
+    if (signature.getDefinesInteriorOrigins())
+      p << ' ';
+    p << (metadata.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
+  }
 
   PogListAttr argListAttr = signature.getArgListAttrs();
   PassingKindPrinter passingKindPrinter(p, argListAttr, '|');

@@ -10,14 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Moves a batch's rows between a recurrent state leaf and a tensor.
+"""Moves a batch's rows between a pool of request state and a tensor.
 
-For state no kernel reads in place: both go through
+For state no kernel reads or writes in place: both go through
 ``state_space_copy_rows`` and a batch-sized scratch buffer, so only the
-batch's rows move. A cache leaf spans every row the cache holds, so loading it
-whole to gather a batch's rows would copy the whole leaf every step, and
-storing it whole would also rewrite rows other requests and cached prefixes
-own.
+batch's rows move. A pool, such as a recurrent cache leaf, spans every row
+its owner holds, so loading it whole to gather a batch's rows would copy the
+whole pool every step, and storing it whole would also rewrite rows other
+requests and cached prefixes own.
 """
 
 from __future__ import annotations
@@ -81,8 +81,11 @@ def write_state_rows(
     """Writes ``values[b]`` to ``pool[rows[b]]`` in place.
 
     Args:
-        pool: A state leaf, ``[num_rows, ...]``.
-        rows: ``[batch]`` uint32 rows of ``pool``, over a named dim as in
+        pool: A state leaf, ``[num_rows, ...]``. One with more axes than
+            ``values`` counts its rows over the leading ones, so a value can
+            fill one entry of a row, as
+            :meth:`~max.nn._request_pools.RequestPool.entry` names it.
+        rows: ``[batch]`` rows of ``pool``, over a named dim as in
             :func:`read_state_rows`.
         values: ``[batch, ...]`` rows at the pool's dtype.
     """

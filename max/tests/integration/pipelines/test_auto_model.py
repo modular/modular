@@ -390,8 +390,16 @@ def test_builds_the_config_once(
 
 
 def test_overlap_architecture_gets_a_synchronous_pipeline(
-    model_path: str, built_configs: list[PipelineConfig]
+    model_path: str,
+    built_configs: list[PipelineConfig],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The surviving Llama variant opts out of the overlap scheduler; the test
+    # exercises the auto-enable path, so the arch declares support back.
+    arch = PIPELINE_REGISTRY.retrieve_architecture(
+        "LlamaForCausalLM", task=PipelineTask.TEXT_GENERATION
+    )
+    monkeypatch.setattr(arch, "supports_overlap_scheduler", True)
     serve_config = PipelineConfig.from_args(
         PipelineArgs(
             model_path=model_path,

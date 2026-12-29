@@ -17,8 +17,9 @@ allreduce signal buffers, and the vision encoder inputs. Its output tree holds
 groups such as the logits. Each group class sets a ``kind`` string, and the
 serving engine looks up how to feed or read a group by that kind, so one rule
 covers the group in every model. Most kinds take a fixed set of field names.
-The vision encoder input groups and :class:`StaticBuffers` take fields of any
-name, and their kind sets how the engine packs or binds each field.
+The vision encoder input groups, :class:`StaticBuffers` and
+:class:`RequestPools` take fields of any name, and their kind sets how the
+engine packs or binds each field.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from max.nn._graph_group import (
     EPPayload,
     GraphGroup,
 )
+from max.nn._request_pools import RequestPools
 from typing_extensions import TypeVar
 
 __all__ = [
@@ -54,6 +56,7 @@ __all__ = [
     "LogitsName",
     "MRoPEPositions",
     "RaggedBatch",
+    "RequestPools",
     "SparseIndices",
     "SpecDecode",
     "SpecDecodeOutputs",
@@ -68,7 +71,6 @@ __all__ = [
     "VisionRows",
     "VisionSegments",
     "VisionSelfIndex",
-    "Watermark",
     "group_fields",
     "vision_outputs",
 ]
@@ -488,32 +490,15 @@ class TokenBitmask(GraphGroup[str, _InputLeafT]):
     kind = "token_bitmask"
 
 
-class Watermark(GraphGroup[str, tuple[_InputLeafT, ...]]):
-    """A text watermark's inputs, which a serving engine feeds every step.
-
-    Each field holds one entry per data-parallel replica, on the replica's
-    first device, over the replica's rows; a graph without data parallelism
-    holds one, over every row.
-
-    The profile declares its own field names, shapes and dtypes, and the
-    export records which profile it is. A request's state goes from step to
-    step as the draft distributions do: the graph returns it as
-    ``next_watermark_state``, and the engine feeds each request's row back on
-    the request's next step. On a restart the engine restores the state from
-    the committed tokens instead.
-    """
-
-    kind = "watermark"
-
-
 class SpecDecodeOutputs(GraphGroup[str, _TensorT | tuple[_TensorT, ...]]):
     """A speculative-decoding step's verdicts and the next step's drafts.
 
     How many drafts each row accepted, the token that follows them, the next
-    step's drafts, any distributions the draft sampled those from, and under
-    a per-row verify the next step's draft scores (`next_draft_scores`) and
-    each row's verified draft count (`verify_lengths`). A watermarked graph
-    also returns each replica's watermark state (`next_watermark_state`).
+    step's drafts, and under a per-row verify the next step's draft scores
+    (`next_draft_scores`) and each row's verified draft count
+    (`verify_lengths`). A graph that keeps the distributions the draft
+    sampled from in the engine's pools returns none; one that does not
+    returns them as `next_draft_probs`.
     """
 
     kind = "spec_decode_outputs"

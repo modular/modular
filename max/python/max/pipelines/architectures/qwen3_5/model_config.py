@@ -11,10 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # Folds in what Qwen3.5 used of Llama3Config, from
-# max/python/max/pipelines/architectures/llama3/model_config.py at main
-# 4df8111afba. VisionConfig is copied from
-# max/python/max/pipelines/architectures/qwen3vl_moe/model_config.py
-# at main 4df8111afba.
+# max/python/max/pipelines/architectures/llama3_common/model_config.py.
+# VisionConfig is copied from
+# max/python/max/pipelines/architectures/qwen3vl_moe/model_config.py.
 """Config for Qwen3.5 models (hybrid linear/full attention)."""
 
 from __future__ import annotations

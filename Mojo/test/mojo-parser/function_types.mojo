@@ -261,48 +261,28 @@ comptime mut_ship_fn_alias_from_imm: def(mut MemType) thin -> None = imm_ship_fn
 # // -----
 
 
-# CHECK-LABEL: lit.fn @"decorated_nested_origins_read_only
-# CHECK-SAME: nested_origin_access(3)
 @__unsafe_nested_origins_read_only
 def decorated_nested_origins_read_only(x: Int):
     pass
 
 
-# CHECK-LABEL: lit.fn @"decorated_nested_origins_read_none
-# CHECK-SAME: nested_origin_access(4)
 @__unsafe_nested_origins_read_none
 def decorated_nested_origins_read_none(x: Int):
     pass
 
 
 # CHECK-LABEL: lit.fn @"explicit_nested_origins_read_only
-# CHECK-SAME: nested_origin_access(3)
+# CHECK-SAME: no_nested_origin_exclusivity
 def explicit_nested_origins_read_only(x: Int)
     __accesses("__unsafe_nested_origins_read_only"):
     pass
 
 
 # CHECK-LABEL: lit.fn @"explicit_nested_origins_read_none
-# CHECK-SAME: nested_origin_access(4)
+# CHECK-SAME: no_nested_origin_access
 def explicit_nested_origins_read_none(x: Int)
     __accesses("__unsafe_nested_origins_read_none"):
     pass
-
-
-# CHECK-LABEL: lit.fn @"span_length
-# CHECK-SAME: no_nested_origin_access
-def span_length[origin: MutOrigin](
-    span: Span[Int, origin],
-) -> Int __accesses(nested_origins=Span[Int, origin].len_nested_access):
-    return len(span)
-
-
-# CHECK-LABEL: lit.fn @"sized_length
-# CHECK-SAME: nested_origin_access({{.*}}len_nested_access
-def sized_length[T: Sized](
-    value: T,
-) -> Int __accesses(nested_origins=T.len_nested_access):
-    return len(value)
 
 
 # CHECK-LABEL: lit.fn @"refined_origin_accesses
@@ -477,9 +457,9 @@ def test_nested_origins_read_only_function_conversions():
     # A function with the read-only promise converts to an unrestricted type.
     comptime unrestricted: def(Int) thin = decorated_nested_origins_read_only
     comptime unrestricted_none: def(Int) thin = decorated_nested_origins_read_none
-    # Callers see the same permission for both checked and unchecked promises.
+    # The decorator and signature clause carry the same function-type promise.
     comptime decorated: def(Int) thin __accesses(
-        nested_origins=.read_only
+        "__unsafe_nested_origins_read_only"
     ) = decorated_nested_origins_read_only
     comptime explicit: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
@@ -489,7 +469,7 @@ def test_nested_origins_read_only_function_conversions():
         "__unsafe_nested_origins_read_only"
     ) = decorated_nested_origins_read_none
     comptime decorated_none: def(Int) thin __accesses(
-        nested_origins=.read_none
+        "__unsafe_nested_origins_read_none"
     ) = decorated_nested_origins_read_none
     comptime explicit_none: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_none"
@@ -956,6 +936,8 @@ struct Struct1[x: Int](Trait1, TrivialRegisterPassable):
     ](ref[O] self) -> Self.RetType:
         pass
 
+# // -----
+
 trait MyIndexable:
     def __getitem__(ref self, idx: Int) -> ref[origin_of(self).subtree] Int:
         ...
@@ -991,24 +973,3 @@ def form_thunk():
 # CHECK-NEXT: %1 = lit.call
 # CHECK-NEXT: %2 = lit.ref.upcast %1 : <!String, imm *"0_unnamed`"> -> <!String, imm #lit.origin.subtree<#kgen.param.decl.ref<"0_unnamed`">
 # CHECK-NEXT: lit.return %2
-
-struct NestedAccessMemType:
-    pass
-
-
-def read_nested_access_mem(x: NestedAccessMemType) __accesses(
-    nested_origins=.read_none,
-):
-    pass
-
-
-def form_nested_access_thunk[mode: NestedOriginAccess]():
-    # The ref convention forces a thunk, and only the target type mentions mode.
-    comptime converted: def(mut NestedAccessMemType) thin __accesses(
-        nested_origins=mode,
-    ) = read_nested_access_mem
-
-
-# CHECK-LABEL: lit.fn @"def[::NestedOriginAccess](mut function_types::NestedAccessMemType)
-# CHECK-SAME: thunkKey = {{.*}}nested_origin_access({{.*}}!NestedOriginAccess *(0,0)
-# CHECK: lit.call tail[{{.*}}callee][muttoimm

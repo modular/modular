@@ -197,6 +197,7 @@ def _pipeline_config() -> PipelineConfig:
             draft_model=None,
             speculative=_speculative(),
             needs_bitmask_constraints=False,
+            artifact_export=False,
             runtime=SimpleNamespace(
                 reasoning_parser=None, prefer_module_v3=True
             ),

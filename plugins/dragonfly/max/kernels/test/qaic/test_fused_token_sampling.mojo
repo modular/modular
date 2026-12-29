@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Unit tests for `sampler.fused_token_sampling` (M0 argmax + M1 distribution).
 
-M0 (host + device): packed-key argmax (`_monotone_bits`/`_pack`/`_unpack_idx`)
-== naive scalar argmax, ties -> smallest index, fp16 + fp32.
+M0 (host + device): packed-key argmax (`monotone_key`/`_pack`/`_unpack_idx`)
+== naive scalar argmax, ties -> smallest index, a NaN never wins, fp16 + fp32.
 
 M1 (host + device):
   - Philox port bit-matches stdlib `Random(seed, offset).step_uniform()[0]`.
@@ -26,7 +26,7 @@ M1 (host + device):
 
 from std.sys import exit
 from max.gpu.host import DeviceContext
-from std.math import ceildiv, exp as std_exp
+from std.math import ceildiv, exp as std_exp, isnan, nan
 
 from std.random.philox import Random
 
@@ -37,7 +37,6 @@ from builtin_kernels.qaic.fused_token_sampling import (
     _NUM_SCALARS,
     _STEP_D_GATHER_CAP,
     _lanes,
-    _monotone_bits,
     _pack,
     _scalar_base,
     _unpack_idx,
@@ -45,7 +44,7 @@ from builtin_kernels.qaic.fused_token_sampling import (
     fused_token_sampling_kernel,
     philox_uniform,
 )
-from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, monotone_key
 
 
 # xorshift32 PRNG (self-contained, matches the other qaic host tests).
@@ -64,14 +63,16 @@ struct Rng(Copyable, Movable):
 
 
 # Naive scalar argmax: index of the largest value, smallest index on ties.
+# As in the stock argmax, a NaN never wins, and a row of NaNs gives 0.
 def naive_argmax[
     dtype: DType
 ](row: Pointer[Scalar[dtype], MutUnsafeAnyOrigin], n: Int) -> Int:
     var best_idx = 0
     var best_val = row.unsafe_offset(0)[]
     for i in range(1, n):
-        if row.unsafe_offset(i)[] > best_val:
-            best_val = row.unsafe_offset(i)[]
+        var v = row.unsafe_offset(i)[]
+        if not isnan(v) and (isnan(best_val) or v > best_val):
+            best_val = v
             best_idx = i
     return best_idx
 
@@ -82,7 +83,7 @@ def packed_argmax[
 ](row: Pointer[Scalar[dtype], MutUnsafeAnyOrigin], n: Int) -> Int:
     var best = UInt64(0)
     for i in range(n):
-        var packed = _pack(_monotone_bits[dtype](row.unsafe_offset(i)[]), i)
+        var packed = _pack(monotone_key[width=1](row.unsafe_offset(i)[]), i)
         if packed > best:
             best = packed
     return _unpack_idx(best)
@@ -159,6 +160,28 @@ def test_packed_argmax_negatives[dtype: DType](label: String) -> Bool:
     var want = naive_argmax[dtype](row.unsafe_ptr(), N)
     var passed = got == want and got == 5
     print("  ref=", want, " got=", got, " ->", "PASS" if passed else "FAIL")
+    return passed
+
+
+def test_packed_argmax_nan[dtype: DType](label: String) -> Bool:
+    print("== test_packed_argmax_nan", label, "==")
+    comptime N = 8
+    var row = List(length=N, fill=Scalar[dtype](-1.0))
+    row[1] = nan[dtype]()
+    row[4] = Scalar[dtype](2.0)
+    row[6] = -nan[dtype]()
+    var got = packed_argmax[dtype](row.unsafe_ptr(), N)
+    var all_nan = List(length=N, fill=nan[dtype]())
+    var got_all = packed_argmax[dtype](all_nan.unsafe_ptr(), N)
+    var passed = got == 4 and got_all == 0
+    print(
+        "  idx=",
+        got,
+        " all-nan idx=",
+        got_all,
+        " ->",
+        "PASS" if passed else "FAIL",
+    )
     return passed
 
 
@@ -273,10 +296,20 @@ def _device_argmax_row[
 
 def test_device_argmax_placed[
     dtype: DType
-](label: String, vocab: Int, hot: List[Int]) raises -> Bool:
+](
+    label: String,
+    vocab: Int,
+    hot: List[Int],
+    nans: ImmSpan[Int, _] = ImmSpan[Int, ImmStaticOrigin](),
+    hot_value: Float32 = 10.0,
+    neg_zeros: ImmSpan[Int, _] = ImmSpan[Int, ImmStaticOrigin](),
+) raises -> Bool:
     """Puts the row max at every index in `hot` (all else lower, or all equal
-    when `hot` is empty); the kernel must return the smallest of them, whether
-    each sits in a thread's vector body or in its scalar tail."""
+    when `hot` is empty), a NaN at every index in `nans` and -0.0 at every
+    index in `neg_zeros`, which ties a `hot_value` of 0. The kernel must return
+    the smallest index of the max, whether each sits in a thread's vector body
+    or in its scalar tail. With `hot` empty and `nans` covering the row, it
+    must return 0."""
     print("== test_device_argmax_placed", label, " vocab=", vocab, "==")
     var logits_host = List(length=vocab, fill=Scalar[dtype](0))
     var rng = Rng(s=UInt32(0x5EED0001))
@@ -287,8 +320,13 @@ def test_device_argmax_placed[
     if len(hot) > 0:
         want = hot[0]
         for p in hot:
-            logits_host[p] = Scalar[dtype](10.0)
+            logits_host[p] = hot_value.cast[dtype]()
             want = min(want, p)
+    for p in nans:
+        logits_host[p] = nan[dtype]()
+    for p in neg_zeros:
+        logits_host[p] = -Scalar[dtype](0)
+        want = min(want, p)
     var got = _device_argmax_row[dtype](logits_host.unsafe_ptr(), vocab)
     var passed = got == Int64(want)
     print("  want", want, "got", got, "->", "PASS" if passed else "FAIL")
@@ -650,6 +688,8 @@ def main() raises:
         test_packed_argmax_ties[.float16]("f16"),
         test_packed_argmax_negatives[.float32]("f32"),
         test_packed_argmax_negatives[.float16]("f16"),
+        test_packed_argmax_nan[.float32]("f32"),
+        test_packed_argmax_nan[.float16]("f16"),
         # Device path: small + production vocab (Gemma-4 = 262144), fp16 + fp32.
         test_device_argmax[.float16]("f16-small", batch=1, vocab=521),
         test_device_argmax[.float32]("f32-small", batch=1, vocab=521),
@@ -682,6 +722,38 @@ def main() raises:
         # The max in the row's last vector, which ends at the buffer's end.
         test_device_argmax_placed[.float32]("last-aligned", 262144, [262143]),
         test_device_argmax_placed[.float16]("all-equal", 262149, []),
+        # NaNs in a vector body, a scalar tail and another core, each before
+        # the max: none of them wins.
+        test_device_argmax_placed[.float32](
+            "nan-f32", 262149, [2 * cols + 7], [5, 2 * cols - 1, cols + 40]
+        ),
+        test_device_argmax_placed[.float16](
+            "nan-f16", 262149, [2 * cols + 7], [5, 2 * cols - 1, cols + 40]
+        ),
+        test_device_argmax_placed[.float16](
+            "all-nan", 5000, [], [i for i in range(5000)]
+        ),
+        # At vocab 5000, index 70 is in core 0 thread 0's scalar tail and 100
+        # in thread 1's vector body. Equal fp16 maxima in a tail and a vector
+        # body tie, so the smaller index wins.
+        test_device_argmax_placed[.float16](
+            "tie-tail-vs-vector-f16", 5000, [100, 70], hot_value=30.0
+        ),
+        # -0.0 and +0.0 are the same maximum, so the smaller index wins, in a
+        # tail against a vector body and across cores.
+        test_device_argmax_placed[.float32](
+            "signed-zero-tail-f32", 5000, [100], hot_value=0.0, neg_zeros=[70]
+        ),
+        test_device_argmax_placed[.float16](
+            "signed-zero-tail-f16", 5000, [100], hot_value=0.0, neg_zeros=[70]
+        ),
+        test_device_argmax_placed[.float16](
+            "signed-zero-cores-f16",
+            262149,
+            [2 * cols + 7],
+            hot_value=0.0,
+            neg_zeros=[cols + 40],
+        ),
         # M1.
         test_philox_matches_stdlib(),
         test_device_greedy_equiv[.float32]("f32"),

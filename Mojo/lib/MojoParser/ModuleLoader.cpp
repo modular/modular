@@ -1348,10 +1348,8 @@ ModuleState &ModuleLoader::createBinaryPackageState(SMLoc loc,
     if (!shared.tryRegisterConversionThunk(key, thunk))
       continue; // thunk already exists
 
-    // The thunk is registered as fully resolved, so no later body resolution
-    // will load nested regions, such as the branch after a non-returning call.
-    if (failed(bytecodeReader->materialize(thunk,
-                                           [](Operation *) { return true; })))
+    // Move the thunk into the top-level and add it as fully resolved.
+    if (failed(bytecodeReader->materialize(thunk)))
       return makeError("failed to materialize function thunk");
     thunk->remove();
     theModule.push_back(thunk);

@@ -385,13 +385,6 @@ class SupportedArchitecture:
     weight and graph contract they produce, while an architecture migrates
     to its artifact."""
 
-    prefix_caching_in_artifacts: bool = False
-    """Whether a pipeline artifact serves prefix caching that
-    :attr:`required_arguments` turns off for MAX Serve. Set by an
-    architecture whose request-private window caches
-    (:attr:`~max.nn.kv_cache.KVCacheParams.request_private`) only the
-    artifact's engine rebuilds on a prefix hit."""
-
     prefill_chunks_start_on_pages: bool = False
     """Whether every prefill chunk must start on a KV page. A pipeline
     artifact export then rounds the prefill tokens a step takes down to a

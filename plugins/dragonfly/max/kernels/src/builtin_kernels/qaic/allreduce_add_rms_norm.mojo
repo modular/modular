@@ -168,6 +168,10 @@ struct DistributedAllReduceAddRMSNormQuantFP8:
 
         var cols = Int(inputs[0].shape()[rank - 1].value())
         var rows = Int(inputs[0].shape().product()) // cols
+        # An empty tensor has no device memory for the kernels to use, and no
+        # row to normalize.
+        if rows == 0:
+            return
 
         comptime ElemPtr = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
         comptime RawPtr = Pointer[NoneType, MutAnyOrigin]

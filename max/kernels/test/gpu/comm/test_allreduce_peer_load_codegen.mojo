@@ -81,9 +81,9 @@ def _peer_load_order(asm: String) raises -> List[Int]:
                     String("s_waitcnt vmcnt between peer loads:\n", asm)
                 )
             var imm = 0
-            var parts = List(line.split("offset:"))
-            if len(parts) > 1:
-                imm = atol(List(parts[1].strip().split(" "))[0])
+            if case .some(offset) = line.split("offset:").nth(1):
+                var operand = offset.strip()
+                imm = atol(operand.split(" ").nth(0).or_else(operand))
             order.append(imm // PEER_STRIDE_BYTES)
         elif len(order) > 0 and len(order) < NGPUS:
             if "s_waitcnt" in line and "vmcnt" in line:

@@ -19,7 +19,7 @@ availability probes.
 """
 
 from std.sys import simd_width_of, size_of
-from std.pathlib import Path
+from std.path import Path
 from max.algorithm import elementwise
 from std.ffi import _get_global_or_null, external_call
 from std.ffi import _find_dylib

@@ -91,7 +91,7 @@
   },
   {
     "source": "/docs/manual/functions/",
-    "dest": "/docs/reference/function-declarations",
+    "dest": "/docs/reference/function-declarations/",
     "status": 301
   },
   {
@@ -130,6 +130,16 @@
     "status": 302
   },
   {
+    "source": "/docs/manual/reflection/",
+    "dest": "/docs/manual/metaprogramming/reflection/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/decorators/(.*)",
+    "dest": "/docs/reference/decorators/{0}",
+    "status": 301
+  },
+  {
     "source": "/docs/reference/decorators/parameter/",
     "dest": "/docs/manual/functions/closures/",
     "status": 301
@@ -157,6 +167,11 @@
   {
     "source": "/docs/std/builtin/simd/(.*)",
     "dest": "/docs/std/simd/{0}",
+    "status": 302
+  },
+  {
+    "source": "/docs/std/pathlib/path/(.*)",
+    "dest": "/docs/std/path/path/{0}",
     "status": 302
   },
   {

@@ -24,7 +24,7 @@ from std.benchmark import black_box
 from std.collections import Dict, Optional
 import std.format._utils as fmt
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import get_defined_bool
 from std.sys.arg import argv
 
@@ -539,7 +539,7 @@ struct Bench(Writable):
     )
     from std.utils import IndexList
     from max.gpu.host import DeviceContext
-    from std.pathlib import Path
+    from std.path import Path
 
     def example_kernel():
         print("example_kernel")
@@ -664,11 +664,9 @@ struct Bench(Writable):
         if case .some(out_file) = self.config.out_file:
             var stem = String(out_file)
             var current_suffix = String("")
-            var split = List(stem.split("."))
-            if len(split) > 1:
-                current_suffix = String(split[len(split) - 1])
-                var new_stem = String(".".join(split[: len(split) - 1]))
-                stem = new_stem^
+            if case .some(dot) = stem.rfind("."):
+                current_suffix = String(stem[byte = dot + 1 :])
+                stem = String(stem[byte=:dot])
 
             self.config.out_file = Path(
                 ".".join([stem + suffix, current_suffix^])

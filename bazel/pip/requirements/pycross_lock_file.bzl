@@ -164,6 +164,7 @@ PINS = {
     "tilelang": "tilelang@multiple",
     "timm": "timm@1.0.16",
     "tokenicer": "tokenicer@0.0.4",
+    "tokenizers": "tokenizers@multiple",
     "tokenspeed-triton": "tokenspeed-triton@multiple",
     "tomli": "tomli@2.0.1",
     "torch": "torch@multiple",

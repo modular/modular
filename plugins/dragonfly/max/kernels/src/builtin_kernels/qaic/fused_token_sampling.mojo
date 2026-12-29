@@ -20,7 +20,7 @@ ONLY the branches we write.
 
 The `max_k == 1` fast path computes the **argmax** of each logits row (greedy),
 mirroring the upstream op (`kernels.mojo:1859`). Argmax uses the packed-key
-trick: each logit is mapped to a monotone uint32 (`monotone_float_bits`) so an
+trick: each logit is mapped to a monotone uint32 (`monotone_key`) so an
 integer max preserves float ordering, then packed as
 `(key << 32) | (0xFFFFFFFF - idx)`. A single unsigned-integer max over the
 packed values therefore carries both the winning value and its index, and ties
@@ -79,7 +79,6 @@ from extensibility import Input, Output, Tensor, TileTensorable
 from std.collections import Array
 from max.gpu.host import DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from std.memory import bitcast
 from std.sys import simd_width_of
 
 from qaic_max import NPUExecutionConfiguration
@@ -92,7 +91,7 @@ from qaic_max.target import (
 
 from ._device import DRAGONFLY
 from .softmax.exp import exp_approx
-from .utils import global_barrier, DRAGONFLY_NUM_CORES
+from .utils import global_barrier, monotone_key, DRAGONFLY_NUM_CORES
 from std.math import ceildiv
 
 
@@ -108,9 +107,10 @@ comptime _W: Int = simd_width_of[
     DType.float32, target=default_qaic_accelerator()
 ]()
 
-# Sentinel packed key for "no candidate": key 0 (smallest monotone key) with
-# index field all-ones (largest sentinel index). A real candidate always beats
-# it because real keys are computed from finite logits.
+# Packed key for "no candidate": key 0, which `monotone_key` gives only a NaN,
+# and the index field of index 0xFFFFFFFF. Any real candidate beats it, a NaN
+# too, so a row of NaNs gives index 0.
+# Unlike the stock argmax, a row of only NaN and -inf gives the first -inf.
 comptime _PACKED_EMPTY: UInt64 = 0
 
 
@@ -134,44 +134,6 @@ def _work_split(thread: UInt32, start: Int, size: Int) -> Tuple[Int, Int, Int]:
 # ===-----------------------------------------------------------------------===#
 # Packed-key helpers (argmax via integer max)
 # ===-----------------------------------------------------------------------===#
-
-
-@inline(.always)
-def _monotone_bits[dtype: DType](x: Scalar[dtype]) -> UInt32:
-    """Maps a float to a uint32 whose unsigned order matches float order.
-
-    IEEE-754: flip all bits for negatives, set the sign bit for non-negatives.
-    NaN is not expected here (the M0 argmax row is finite); a NaN would map to
-    a very large key and could win, which is acceptable for the greedy proof.
-
-    Parameters:
-        dtype: Float element type of the logits (fp16 or fp32).
-
-    Args:
-        x: The scalar logit value.
-
-    Returns:
-        A uint32 key that is monotonically increasing in `x`.
-    """
-    var bits = bitcast[.uint32](x.cast[.float32]())
-    # Arithmetic shift of the sign bit: 0xFFFFFFFF if negative, else 0.
-    var sign_mask = UInt32(Int32(bitcast[.int32](bits)) >> 31)
-    return bits ^ (sign_mask | UInt32(0x80000000))
-
-
-@inline(.always)
-def _monotone_bits_vec[
-    dtype: DType, width: Int
-](x: SIMD[dtype, width]) -> SIMD[DType.uint32, width]:
-    """`_monotone_bits` lane-wise."""
-    # TODO(HWB-1294): For an fp16 input, the vector cast can give fp32 bits
-    # one above the scalar cast's (30.0 gives 0x41F00001), so the key is one
-    # above `_monotone_bits`'s. A tie between a vector loop and a scalar tail
-    # then goes to the vector element, also when its index is larger. Make the
-    # two keys equal.
-    var bits = bitcast[.uint32](x.cast[.float32]())
-    var sign_mask = bitcast[.uint32](bitcast[.int32](bits) >> 31)
-    return bits ^ (sign_mask | SIMD[DType.uint32, width](0x80000000))
 
 
 @inline(.always)
@@ -211,11 +173,11 @@ def _max_key[
     var vkeys = SIMD[DType.uint32, _W](0)
     var i = start
     while i < vec_end:
-        vkeys = max(vkeys, _monotone_bits_vec(row.unsafe_load[width=_W](i)))
+        vkeys = max(vkeys, monotone_key(row.unsafe_load[width=_W](i)))
         i += _W
     var key = vkeys.reduce_max()
     while i < end:
-        key = max(key, _monotone_bits[dtype](row.unsafe_offset(i)[]))
+        key = max(key, monotone_key[width=1](row.unsafe_offset(i)[]))
         i += 1
     return key
 
@@ -233,14 +195,14 @@ def _first_with_key[
     """The smallest index in `row[start:end]` whose monotone key is `key`."""
     var i = start
     while i < vec_end:
-        var hit = _monotone_bits_vec(row.unsafe_load[width=_W](i)).eq(key)
+        var hit = monotone_key(row.unsafe_load[width=_W](i)).eq(key)
         if hit.reduce_or():
             for lane in range(_W):
                 if hit[lane]:
                     return i + lane
         i += _W
     while i < end:
-        if _monotone_bits[dtype](row.unsafe_offset(i)[]) == key:
+        if monotone_key[width=1](row.unsafe_offset(i)[]) == key:
             return i
         i += 1
     return end

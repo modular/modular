@@ -658,7 +658,6 @@ Serve with:
 | `--enable-device-vision-cache`   | off         | Keep repeated images' encoder output on the GPU in the KV arena's embedding leaf; see [GPU vision cache](#gpu-vision-cache).                             |
 | `--max-image-embedding-rows`     | *(derived)* | Inject-buffer row capacity, the hard per-step ceiling on vision rows. Ignored without a `vision` graph.                                                  |
 | `--encoder-pull-mode`            | `preferred` | `required` never runs the tower and refuses images it cannot pull; see [encoder-only engines](vision-encoder-offload.md#encoder-only-engines).           |
-| `--no-enable-prefix-caching`     | *(unset)*   | Not required with vision: media requests share the prefix cache safely via media-aware page hashes.                                                      |
 
 Vision needs the model's media metadata: the layout profile its items are sized
 by and each modality's placeholder and optional begin and end token ids. The

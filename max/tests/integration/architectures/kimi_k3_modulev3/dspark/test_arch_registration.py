@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import pytest
-from max._artifact.export import serves_prefix_caching
 from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.architectures.kimi_k3_modulev3.arch import (
     kimi_k31_modulev3_arch,
@@ -109,4 +108,3 @@ def test_k31_declares_the_same_checkpointed_state() -> None:
     arch = kimi_k31_modulev3_arch
     assert arch.checkpoints_recurrent_state
     assert "enable_prefix_caching" not in arch.required_arguments
-    assert serves_prefix_caching(arch)

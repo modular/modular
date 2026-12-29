@@ -370,9 +370,9 @@ def _build_arm(
         # expert's rows in the dispatch (`fused_shared_expert`; the plain
         # block-scaled `dispatch_wait` asserts NVFP4 packing, so that is the
         # only cuda MXFP8 chain). NVFP4 serving roles fuse the combine send
-        # into the MegaFFN epilogue (`ep_fuse_ffn_combine_send_for_pipeline`),
-        # an NVFP4-only op. The fused MoE is qualified with an unfused shared
-        # expert only (`_can_fuse_megaffn_ep`).
+        # into the MegaFFN epilogue (`fuse_ffn_combine_send`), an NVFP4-only
+        # op. The fused MoE is qualified with an unfused shared expert only
+        # (`_can_fuse_megaffn_ep`).
         fused_shared_expert=(fmt == "mxfp8" and not fused and shared),
         fuse_ffn_combine_send=_ship_combine_send(fmt),
         moe_dim=MOE_DIM,

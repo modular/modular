@@ -12,15 +12,3 @@
 # ===----------------------------------------------------------------------=== #
 
 """Qwen3 text encoder for the FLUX.2-Klein pipeline."""
-
-from .model import (
-    Qwen3TextEncoderKleinModel,
-    Qwen3TextEncoderModel,
-    Qwen3TextEncoderZImageModel,
-)
-
-__all__ = [
-    "Qwen3TextEncoderKleinModel",
-    "Qwen3TextEncoderModel",
-    "Qwen3TextEncoderZImageModel",
-]

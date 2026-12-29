@@ -108,6 +108,7 @@ _QSHMEM4_TESTS = [
     "test_grouped_collectives_4pe.mojo",
     "test_qshmem_allgather_concat_4pe.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
+    "test_qshmem_allreduce_rs_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",
     "test_qshmem_ep_4pe.mojo",
     "test_qshmem_ep_race_rate.mojo",
@@ -139,6 +140,7 @@ _DEFERRED_TP4_TESTS = [
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
 # `-D QSHMEM_TEST_PES=8`. Same tags as the 4-rank targets.
 _QSHMEM8_TESTS = [
+    "test_qshmem_allreduce_rs_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",
 ]
 
@@ -269,7 +271,9 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_glm53_kda_prefill_stages.mojo",
     "test_glm53_kda_recurrence.mojo",
     "test_glm53_indexer.mojo",
+    "test_glm53_stock_indexer.mojo",
     "test_glm53_sparse_layer.mojo",
+    "test_glm53_mhc_gates.mojo",
     "test_glm53_mhc_mapping.mojo",
     "test_glm53_mhc_write_back.mojo",
     "test_glm53_mla.mojo",
@@ -281,6 +285,7 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_glm53_moe_decode.mojo",
     "test_glm53_moe_prefill_bodies.mojo",
     "test_glm53_router_matmul.mojo",
+    "test_glm53_stock_mla.mojo",
     "test_glm53_token_indexer.mojo",
     "test_glm53_token_indexer_ml4.mojo",
     "bench_mhc_mapping_shifted_norm.mojo",
@@ -298,10 +303,11 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_moe_softmax_prefill_rows.mojo",
 ]
 
-# Tests that import a numpy golden other than the GLM-5.3-Flash ones.
+# Tests that import a numpy golden other than `glm53_golden.py`.
 _GOLDEN_DATA = {
     "test_csa_compress_store.mojo": ["csa_compress_golden.py"],
     "test_csa_indexer.mojo": ["csa_indexer_golden.py"],
+    "test_quantize_fp8.mojo": ["glm53_indexer_golden.py"],
     "test_rope_tail.mojo": ["rope_tail_golden.py"],
     "test_sparse_two_cache.mojo": ["sparse_two_cache_golden.py"],
     "test_ssmax_scale.mojo": ["ssmax_golden.py"],
@@ -696,6 +702,43 @@ test_suite(name = "suite")
     ]
 ]
 
+# The stock sparse MLA test's other builds.
+# The default target runs 16 heads, with the weight products on HMX
+# from 32 rows on.
+# The `hvx` one keeps them on HVX, the path of 64 heads at any row count,
+# over the cases that otherwise take HMX.
+[
+    mojo_dragonfly_test(
+        name = "test_glm53_stock_mla_%s.mojo.test" % variant,
+        srcs = ["test_glm53_stock_mla.mojo"],
+        copts = [
+            "-D",
+            define,
+        ],
+        data = ["glm53_golden.py"],
+        env = env,
+        deps = _KERNEL_TEST_DEPS + [requirement("numpy")],
+    )
+    for variant, define, env in [
+        ("h8", "GLM53_STOCK_MLA_HEADS=8", {}),
+        ("h64", "GLM53_STOCK_MLA_HEADS=64", {}),
+        (
+            "hvx",
+            "GLM53_STOCK_MLA_HMX_MIN_ROWS=1000000",
+            {
+                "GLM53_STOCK_MLA_CASES": ",".join([
+                    "decode_32",
+                    "prefill_128",
+                    "prefill_128_ctx2000",
+                    "ragged",
+                    "ragged_2048",
+                    "rope_tail",
+                ]),
+            },
+        ),
+    ]
+]
+
 # The non-causal attention test at the FLUX.2 VAE attention shapes. The default
 # target runs one D=512 case per path.
 mojo_dragonfly_test(
@@ -957,6 +1000,10 @@ dragonfly_py_test(
     # passes the default 300 s.
     timeout = "long",
     srcs = ["test_glm53_ops_graph.py"],
+    args = [
+        "-k",
+        "'not test_unsupported'",
+    ],
     mojo_deps = [
         "//max:extensibility",
         "//max:layout",
@@ -973,7 +1020,43 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# The configurations of the stock ops that must fail to compile.
+dragonfly_py_test(
+    name = "test_glm53_ops_graph_rejects",
+    timeout = "long",
+    srcs = ["test_glm53_ops_graph.py"],
+    args = [
+        "-k",
+        "test_unsupported",
+    ],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    needs_device = False,
+    shard_count = 4,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
+        ":glm53_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
         requirement("numpy"),
     ],
 )
@@ -991,19 +1074,54 @@ modular_py_library(
     ],
 )
 
+# One case of the stock ops in a graph, for presubmit.
+# Its steps close pools and open new ones.
 dragonfly_py_test(
-    name = "test_glm53_indexer_graph",
-    timeout = "long",
+    name = "test_glm53_stock_indexer_graph_smoke",
     srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "'test_stock_chain and ragged'",
+    ],
     mojo_deps = [
         "//max:extensibility",
         "//max:layout",
         "//max:linalg",
         "//max:max_mojo",
     ],
+    precompile_mefs = True,
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_glm53_indexer_graph",
+    timeout = "long",
+    srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "'not test_unsupported'",
+    ],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    precompile_mefs = True,
     tags = [
-        "manual",
         "no-mypy",
+        "postsubmit",
     ],
     deps = [
         ":glm53_indexer_golden",
@@ -1011,6 +1129,73 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# The configurations of the stock ops that must fail to compile.
+dragonfly_py_test(
+    name = "test_glm53_stock_indexer_rejects",
+    timeout = "long",
+    srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "test_unsupported",
+    ],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    needs_device = False,
+    shard_count = 4,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# The six stock ops of one GLM-5.3-Flash sparse attention layer in one graph.
+dragonfly_py_test(
+    name = "test_glm53_stock_dsa_graph",
+    timeout = "long",
+    srcs = ["test_glm53_stock_dsa_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
+        ":glm53_golden",
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
         requirement("numpy"),
     ],
 )
@@ -1187,6 +1372,32 @@ dragonfly_py_test(
     ],
     deps = [
         ":glm53_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# fp32 `mo.matmul` (`x @ W^T`) on one SoC, at the stock `glm5_next`'s fp32
+# projections.
+dragonfly_py_test(
+    name = "test_qaic_matmul_f32_graph",
+    timeout = "long",
+    srcs = ["test_qaic_matmul_f32_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",

@@ -720,9 +720,10 @@ def _route_phase[
     """Phase 2: every core routes all `rows` rows and sorts the slots by
     expert in its own VTCM; core 0 writes the routing tables out, and the
     workers of every core gather the expert-order rows `expert_in[p] =
-    x[token_expert_order[p] // TOP_K]`, one transfer per row, each waited
-    (see `gemma4_moe_route._route_phase_gather`). With `softmax` the scores
-    are logits (`_route_row`). HVX threads only."""
+    x[token_expert_order[p] // TOP_K]`, one transfer per row, each waited,
+    since a wait covers only its own transfer (see
+    `gemma4_moe_route._burst_copy`). With `softmax` the scores are logits
+    (`_route_row`). HVX threads only."""
     var tid = Int(npu_thread_idx())
     if tid >= NUM_COMPUTE_THREADS:
         return

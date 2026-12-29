@@ -48,7 +48,7 @@ fn rule_kind() -> impl Strategy<Value = RuleKind> {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_hit.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_hit.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 

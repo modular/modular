@@ -11,8 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # Folds in what Qwen3.5 used of Llama3BatchProcessorBase, from
-# max/python/max/pipelines/architectures/llama3/batch_processor.py at main
-# 4df8111afba.
+# max/python/max/pipelines/architectures/llama3_common/batch_processor.py.
 """Input batching for Qwen3.5 pipeline models."""
 
 from __future__ import annotations

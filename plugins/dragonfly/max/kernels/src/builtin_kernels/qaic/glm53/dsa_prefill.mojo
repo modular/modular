@@ -28,6 +28,9 @@ dsa_pool_store_body       ring close, compress, int8 quantize and store of the
                           `store_pooled`, `kpool_compress`, `kpool_seed_tail`,
                           `store_pooled` and the `ape` cast, with no `pooled`
                           or `closed` buffer
+_kpool_append_kernel      the same ring close, compress and store with E4M3
+                          keys and fp32 scales, and no tail seed: the stock
+                          `attention.mla.kpool.append.paged`
 dsa_select_expand_body    top-512 select, chunk merge and expand to the
                           2051-wide selection: `index_select` (and its merge)
                           and `kpool_expand_topk`, with no `pool_ids` buffer;
@@ -53,16 +56,23 @@ not hold VTCM across a call) and uses the launch's HVX threads, and
 passes. Cross-core ordering between two stages is the layer's global barrier.
 """
 
-from std.math import ceildiv, iota
+import extensibility
+from extensibility import Input, MutableInput, Tensor, TileTensorable
+
+from std.math import ceildiv, divmod, iota
 from std.math import min as vmin
+from std.memory import bitcast
 from std.utils import StaticTuple
+
+from internal_utils.fp8_utils import compute_dynamic_fp8_scale
 
 from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_max.sync import sync_threads
+from qaic_max.sync import _syncht, sync_threads
 from qaic_max.target import (
+    HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
@@ -70,16 +80,24 @@ from qaic_max.target import (
 )
 from qaic_max.vtcm import VTCMAllocator
 
+from .._device import DRAGONFLY
 from ..attention.msa_indexer_ops import (
     F32x32,
     I32x32,
     SEL_MERGE,
     SEL_TOPK,
+    _f16_to_f32,
     msa_sel_bytes,
     select_row,
 )
 from ..layer_norm import _layer_norm
-from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from ..quantize_fp8 import e4m3_codes, pack_codes
+from ..utils import (
+    DRAGONFLY_NUM_CORES,
+    DRAGONFLY_VTCM_BYTES,
+    HVX_BESIDE_HMX,
+    require_packed_pages,
+)
 from qaic_max.dma import DMAOps
 from .common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .dsa_decode_core import _close_pool, _copy, _dma, _vt, token_selection
@@ -101,6 +119,8 @@ from .indexer import (
     SelectionRows,
     TokenPositions,
     U32Ptr,
+    _check_kg,
+    _dim,
     _owner,
     _quantize_pool,
     physical_row,
@@ -141,6 +161,8 @@ comptime _PS_APE = _PS_APE16 + _KP * _D * _F16
 """`[4, 128]` fp32."""
 comptime _PS_QUANT = _PS_APE + _KP * _D * _F32
 """`_quantize_pool`'s stage: key, codes at +256, scale at +384."""
+comptime _PS_CODES = _PS_QUANT + _D * _F16
+"""The E4M3 codes, past the fp16 key."""
 comptime _PS_SCALES = _PS_QUANT + 512
 comptime _PS_SLOT = _up(_PS_SCALES + 128, 2048)
 """One HVX thread's VTCM."""
@@ -521,6 +543,464 @@ def glm53_dsa_pool_store[
         num_layers,
         layer_idx,
     )
+
+
+# ===----------------------------------------------------------------------=== #
+# The stock append: E4M3 keys, fp32 scales, no tail seed.
+# ===----------------------------------------------------------------------=== #
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _quantize_pool_e4m3(slot: Int, scale_ub: Float32):
+    """Quantizes the pool key in the slot's stage to E4M3 codes
+    at `_PS_CODES`, with its fp32 scale once per member row at `_PS_SCALES`.
+
+    The scale and the product with its reciprocal follow `_store_pool_key`
+    (`mla_index_kpool.mojo`).
+    A division by the scale would round some ties the other way.
+    """
+    # SAFETY: `slot` is `_PS_SLOT` bytes of this thread's VTCM.
+    # It and the three offsets used here are multiples of 128,
+    # so the accesses have the alignment they name,
+    # and the slot has 128 bytes at `_PS_SCALES` for the `_KP` fp32 scales.
+    comptime WIDTH = Int(F32x32.length)
+    comptime assert _D == 4 * WIDTH, "`pack_codes` takes four vectors"
+    var key = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
+        unsafe_from_address=slot + _PS_QUANT
+    )
+    var x = StaticTuple[F32x32, _D // WIDTH](fill=F32x32(0))
+    var peak = I32x32(0)
+    comptime for g in range(_D // WIDTH):
+        x[g] = _f16_to_f32(
+            key.unsafe_load[width=WIDTH, alignment=WIDTH * _F16](g * WIDTH)
+        )
+        # Magnitudes order as their bits, so the integer max is exact.
+        peak = max(peak, bitcast[DType.int32](x[g]) & I32x32(0x7FFFFFFF))
+    var scale, recip = compute_dynamic_fp8_scale[DType.float8_e4m3fn](
+        bitcast[DType.float32](peak.reduce_max()), scale_ub
+    )
+    var recip_vec = F32x32(recip)
+    var codes = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=slot + _PS_CODES
+    )
+    codes.unsafe_store[alignment=HVX_VECTOR_SIZE](
+        pack_codes(
+            e4m3_codes(x[0] * recip_vec),
+            e4m3_codes(x[1] * recip_vec),
+            e4m3_codes(x[2] * recip_vec),
+            e4m3_codes(x[3] * recip_vec),
+        )
+    )
+    var rows = MutPointer[Float32, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=slot + _PS_SCALES
+    )
+    comptime for m in range(_KP):
+        rows.unsafe_store(m, scale)
+
+
+@inline(.always)
+def _stage_pool(
+    slot: Int,
+    members: Int,
+    ring: Int,
+    k: ImmPointer[Float16, _],
+    gate: ImmPointer[Float16, _],
+    row: Int,
+    tid: Int,
+):
+    """Loads a pool into the thread's VTCM slot:
+    its first `members` tokens from the ring slot at `ring`,
+    and the rest from the step's rows at `row`."""
+    var held_bytes = members * _D * _F16
+    var fresh_bytes = _KP * _D * _F16 - held_bytes
+    var src = row * _D * _F16
+    var h0 = _dma(tid, slot + _PS_KEYS + held_bytes, Int(k) + src, fresh_bytes)
+    var h1 = _dma(
+        tid, slot + _PS_GATES + held_bytes, Int(gate) + src, fresh_bytes
+    )
+    if members != 0:
+        _copy(tid, slot + _PS_KEYS, ring, held_bytes)
+        _copy(tid, slot + _PS_GATES, ring + _KP * _D * _F16, held_bytes)
+    _ = DMAOps.wait(h0)
+    _ = DMAOps.wait(h1)
+
+
+@inline(.always)
+def _page_id(
+    table: ImmPointer[UInt32, _], b: Int, columns: Int, column: Int
+) -> UInt32:
+    """The page id of sequence `b` in `column` of its table.
+    A column past the table gives an id past every cache,
+    since the load would return a page of the next sequence."""
+    if column >= columns:
+        return UInt32.max
+    # SAFETY: `b` is a sequence of the batch, `column` is in its row,
+    # and the caller's table has `columns` ids for every sequence.
+    return table.unsafe_load(b * columns + column)
+
+
+@inline(.always)
+def _store_pool_rows(
+    tid: Int,
+    src: Int,
+    cache: Int,
+    page: UInt32,
+    num_pages: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    entry: Int,
+    row_bytes: Int,
+):
+    """Writes the cache rows of a pool, entry `entry` of its page.
+    A page id past the cache is skipped, as the stock store does."""
+    if page >= UInt32(num_pages):
+        return
+    var row = (
+        Int(page) * num_layers + layer_idx
+    ) * GLM53_INDEX_PAGE + entry * _KP
+    _copy(tid, cache + row * row_bytes, src, _KP * row_bytes)
+
+
+def _kpool_append_kernel(
+    k: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    gate: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    ape: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    tail: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    slot_idx: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    codes: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    index_lut: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    scales_lut: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    scale_ub: Float32,
+    batch: Int,
+    max_pages: Int,
+    scales_max_pages: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    num_pages: Int,
+    scales_num_pages: Int,
+):
+    """`kpool_append_ragged_paged` (`mla_index_kpool.mojo`):
+    every pool the step completes, pooled, quantized to E4M3,
+    and stored with its fp32 scale.
+
+    The pools of a step are numbered in sequence order and dealt to the HVX
+    threads of all cores in turn.
+    Each thread finds its own from a running count over the batch,
+    so no thread waits for another and there is no barrier.
+    A sequence with cached tokens in an open pool closes that pool first,
+    from the ring and its first new tokens.
+    The ring is only read, as the graph seeds it in a later op.
+
+    Eight pools share a 128-byte line of the scales and can belong to
+    different cores, so the scales are written only by DMA, as the codes are.
+    """
+    comptime assert (
+        _PS_BASE + NUM_COMPUTE_THREADS * _PS_SLOT <= DRAGONFLY_VTCM_BYTES
+    ), "the append's VTCM fits"
+    var tid = npu_thread_idx()
+    if tid >= NUM_COMPUTE_THREADS:
+        return
+    var workers = npu_num_cores() * NUM_COMPUTE_THREADS
+    var worker = npu_core_idx() * NUM_COMPUTE_THREADS + tid
+    var slot = _vt(_PS_BASE + tid * _PS_SLOT)
+    var has_ape = False
+    var seen = 0
+    # SAFETY: the launch passes `batch` cache lengths and ring slots,
+    # and `batch + 1` row offsets.
+    for b in range(batch):
+        var cache_len = Int(cache_lengths.unsafe_load(b))
+        var row_start = Int(row_offsets.unsafe_load(b))
+        var n = Int(row_offsets.unsafe_load(b + 1)) - row_start
+        var first, held = divmod(cache_len, _KP)
+        var completed = (cache_len + n) // _KP - first
+        var mine = (worker - seen) % workers
+        # SAFETY: `_page_id` checks the column,
+        # and the check of the page id skips an unmapped page.
+        # `slot_idx` and the rows are in bounds as `glm53_kpool_append` asks.
+        for j in range(mine, completed, workers):
+            if not has_ape:
+                _copy(tid, slot + _PS_APE, Int(ape), _KP * _D * _F32)
+                has_ape = True
+            var pool = first + j
+            _stage_pool(
+                slot,
+                held if j == 0 else 0,
+                Int(tail) + Int(slot_idx.unsafe_load(b)) * _RING_BYTES,
+                k,
+                gate,
+                row_start + max(pool * _KP - cache_len, 0),
+                tid,
+            )
+            _pool_of_slot(slot)
+            _quantize_pool_e4m3(slot, scale_ub)
+            # The stores land before the DMA reads them back.
+            _syncht()
+            var column, entry = divmod(pool, _PPP)
+            _store_pool_rows(
+                tid,
+                slot + _PS_CODES,
+                Int(codes),
+                _page_id(index_lut, b, max_pages, column),
+                num_pages,
+                num_layers,
+                layer_idx,
+                entry,
+                GLM53_INDEX_ROW,
+            )
+            _store_pool_rows(
+                tid,
+                slot + _PS_SCALES,
+                Int(scales),
+                _page_id(scales_lut, b, scales_max_pages, column),
+                scales_num_pages,
+                num_layers,
+                layer_idx,
+                entry,
+                _F32,
+            )
+        seen += completed
+
+
+def glm53_kpool_append(
+    ctx: DeviceContext,
+    k: ImmPointer[Float16, _],
+    gate: ImmPointer[Float16, _],
+    ape: ImmPointer[Float32, _],
+    tail: ImmPointer[Float16, _],
+    slot_idx: ImmPointer[UInt32, _],
+    cache_lengths: ImmPointer[UInt32, _],
+    row_offsets: ImmPointer[UInt32, _],
+    codes: MutPointer[UInt8, _],
+    scales: MutPointer[Float32, _],
+    index_lut: ImmPointer[UInt32, _],
+    scales_lut: ImmPointer[UInt32, _],
+    scale_ub: Float32,
+    batch: Int,
+    max_pages: Int,
+    scales_max_pages: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    num_pages: Int,
+    scales_num_pages: Int,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
+) raises:
+    """Launches `_kpool_append_kernel` over `num_cores` NSPs.
+
+    `codes` is `[num_pages, 1, num_layers, 128, 1, 32]` E4M3 bytes,
+    and `scales` is `[scales_num_pages, 1, num_layers, 128, 1, 1]` fp32,
+    each with its own page table of `max_pages` or `scales_max_pages` columns.
+    A pool whose page id is past the cache, or whose column is past the table,
+    is not stored there.
+
+    Safety:
+        Nothing checks these, so the caller has to ensure them:
+
+        - Every buffer stays alive until the launch completes.
+        - `layer_idx` is in `[0, num_layers)`.
+        - There are `batch` cache lengths and `batch` ring slots,
+          and each slot is one of `tail`.
+        - There are `batch + 1` row offsets, which never decrease,
+          and none is past the rows of `k` or `gate`.
+        - `ape` is `[4, 128]`.
+        - `k`, `gate`, `ape`, and `tail` are packed.
+        - Each table is packed and has `batch` rows.
+        - No two pools that the step completes share a row of a cache,
+          since the threads write in no fixed order.
+    """
+    if batch == 0:
+        return
+    var f = ctx.compile_function[_kpool_append_kernel]()
+    # SAFETY: the casts only drop the origins, and the docstring makes the
+    # lifetimes the duty of the caller.
+    ctx.enqueue_function(
+        NPUExecutionConfiguration(num_cores=num_cores),
+        f,
+        k.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gate.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        ape.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        tail.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        slot_idx.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cache_lengths.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        row_offsets.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        codes.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scales.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        index_lut.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        scales_lut.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        scale_ub,
+        batch,
+        max_pages,
+        scales_max_pages,
+        num_layers,
+        layer_idx,
+        num_pages,
+        scales_num_pages,
+    )
+
+
+@extensibility.register("attention.mla.kpool.append.paged", DRAGONFLY)
+struct MlaKpoolAppendPaged:
+    """The stock `attention.mla.kpool.append.paged` op for fp16 keys.
+
+    The operands are those of the stock op (`MLAKPoolAppendPaged`):
+    `tail [slots, 2, 4, 128]`, `k` and `gate [T, 128]` fp16,
+    `ape [4, 128]` fp32, and an index cache of `float8_e4m3fn` keys
+    `[pages, 1, layers, 128, 1, 32]` with fp32 scales
+    `[pages, 1, layers, 128, 1, 1]`, each with its own page table.
+    `max_prompt_length` and `max_cache_length` are not read.
+
+    Known limits: pools of 4, keys of 128 channels,
+    and packed pages of 128 tokens.
+    The keys have to be finite, since the pooling can lose a NaN.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+        quantization_granularity: Int,
+    ](
+        # Read only. It is mutable to order this op before the tail seed.
+        tail: Some[MutableInput & TileTensorable],
+        k: Some[Input & TileTensorable],
+        gate: Some[Input & TileTensorable],
+        ape: Some[Input & TileTensorable],
+        input_row_offsets: Some[Input & TileTensorable],
+        slot_idx: Some[Input & TileTensorable],
+        scale_ub: Float32,
+        kv_blocks: Some[MutableInput & TileTensorable],
+        page_stride: Some[Input & TileTensorable],
+        cache_lengths: Some[Input & TileTensorable],
+        kv_lookup_table: Some[Input & TileTensorable],
+        max_prompt_length: Some[Input & Tensor],
+        max_cache_length: Some[Input & Tensor],
+        k_scales_blocks: Some[MutableInput & TileTensorable],
+        scales_page_stride: Some[Input & TileTensorable],
+        k_scales_lookup_table: Some[Input & TileTensorable],
+        layer_idx: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime name = "attention.mla.kpool.append.paged"
+        comptime scales_name = "attention.mla.kpool.append.paged (scales)"
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(ape).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(kv_blocks).rank == 6
+        comptime assert type_of(page_stride).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(kv_lookup_table).rank == 2
+        comptime assert type_of(k_scales_blocks).rank == 6
+        comptime assert type_of(scales_page_stride).rank == 1
+        comptime assert type_of(k_scales_lookup_table).rank == 2
+        comptime assert (
+            kpool == _KP
+        ), "kpool.append.paged on QAIC: only kpool 4 is compiled"
+        comptime assert (
+            head_dim == _D
+        ), "kpool.append.paged on QAIC: only head_dim 128 is compiled"
+        comptime assert (
+            type_of(k).dtype == .float16 and type_of(gate).dtype == .float16
+        ), "kpool.append.paged on QAIC: only fp16 keys and gates are compiled"
+        comptime assert type_of(tail).dtype == type_of(k).dtype, (
+            "kpool.append.paged on QAIC: the tail ring must have the dtype of"
+            " the keys"
+        )
+        comptime assert type_of(ape).dtype == .float32
+        comptime assert type_of(input_row_offsets).dtype == .uint32
+        comptime assert type_of(slot_idx).dtype == .uint32
+        comptime assert type_of(page_stride).dtype == .int64
+        comptime assert type_of(cache_lengths).dtype == .uint32
+        comptime assert type_of(kv_lookup_table).dtype == .uint32
+        comptime assert type_of(scales_page_stride).dtype == .int64
+        comptime assert type_of(k_scales_lookup_table).dtype == .uint32
+        comptime assert (
+            type_of(kv_blocks).dtype == .float8_e4m3fn
+            and type_of(k_scales_blocks).dtype == .float32
+        ), "kpool.append.paged on QAIC: only e4m3fn keys with fp32 scales"
+        comptime assert (
+            quantization_granularity >= _D
+        ), "kpool.append.paged on QAIC: only one scale per pooled key"
+        comptime assert (
+            type_of(kv_blocks)._shape_types[3].static_value == GLM53_INDEX_PAGE
+        ), "kpool.append.paged on QAIC: only pages of 128 tokens"
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                t"{name}: unsupported target {ctx.target.device_kind_label()}"
+            )
+        require_packed_pages(page_stride.to_tile_tensor[.int64](), name)
+        require_packed_pages(
+            scales_page_stride.to_tile_tensor[.int64](), scales_name
+        )
+        _check_kg(name, k, gate, input_row_offsets, cache_lengths)
+        var batch = _dim[0](cache_lengths)
+        var num_layers = _dim[2](kv_blocks)
+        if _dim[1](tail) != 2 or _dim[2](tail) != _KP or _dim[3](tail) != _D:
+            raise Error(t"{name}: tail must be [slots, 2, 4, 128]")
+        if _dim[0](ape) != _KP or _dim[1](ape) != _D:
+            raise Error(t"{name}: ape must be [4, 128]")
+        if (
+            _dim[0](slot_idx) != batch
+            or _dim[0](kv_lookup_table) != batch
+            or _dim[0](k_scales_lookup_table) != batch
+        ):
+            raise Error(
+                t"{name}: slot_idx and the page tables need a row per sequence"
+            )
+        if (
+            _dim[1](kv_blocks) != 1
+            or _dim[4](kv_blocks) != 1
+            or _dim[5](kv_blocks) != GLM53_INDEX_ROW
+            or _dim[1](k_scales_blocks) != 1
+            or _dim[2](k_scales_blocks) != num_layers
+            or _dim[3](k_scales_blocks) != GLM53_INDEX_PAGE
+            or _dim[4](k_scales_blocks) != 1
+            or _dim[5](k_scales_blocks) != 1
+        ):
+            raise Error(
+                t"{name}: the cache must be [pages, 1, layers, 128, 1, 32]"
+                t" with scales [pages, 1, layers, 128, 1, 1]"
+            )
+        if Int(layer_idx) >= num_layers:
+            raise Error(t"{name}: layer_idx is past the cache's layers")
+        if _dim[0](k) == 0:
+            # An empty `k` has no address to launch with.
+            return
+        # SAFETY: an E4M3 code is one byte, so the bitcast of `kv_blocks`
+        # keeps the element size and count.
+        # The graph keeps the buffers alive until the launch completes,
+        # and the caller of the op passes the offsets, slots, and page tables
+        # that `glm53_kpool_append` asks for.
+        glm53_kpool_append(
+            ctx,
+            k.to_tile_tensor[.float16]().unsafe_ptr(),
+            gate.to_tile_tensor[.float16]().unsafe_ptr(),
+            ape.to_tile_tensor[.float32]().unsafe_ptr(),
+            tail.to_tile_tensor[.float16]().unsafe_ptr(),
+            slot_idx.to_tile_tensor[.uint32]().unsafe_ptr(),
+            cache_lengths.to_tile_tensor[.uint32]().unsafe_ptr(),
+            input_row_offsets.to_tile_tensor[.uint32]().unsafe_ptr(),
+            kv_blocks.to_tile_tensor[.float8_e4m3fn]()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8](),
+            k_scales_blocks.to_tile_tensor[.float32]().unsafe_ptr(),
+            kv_lookup_table.to_tile_tensor[.uint32]().unsafe_ptr(),
+            k_scales_lookup_table.to_tile_tensor[.uint32]().unsafe_ptr(),
+            scale_ub,
+            batch,
+            _dim[1](kv_lookup_table),
+            _dim[1](k_scales_lookup_table),
+            num_layers,
+            Int(layer_idx),
+            _dim[0](kv_blocks),
+            _dim[0](k_scales_blocks),
+        )
 
 
 # ===----------------------------------------------------------------------=== #

@@ -115,6 +115,24 @@ class _SideStream(Module[[Tensor], Tensor]):
         return y
 
 
+class _CondOnSideStream(Module[[Tensor], Tensor]):
+    """Runs a linear layer in a ``cond`` inside a side stream's body."""
+
+    def __init__(self) -> None:
+        self.linear = Linear(_DIM, _DIM, bias=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        step = Tensor.zeros([1], dtype=DType.int64, device=CPU())
+        pred = (step < 1).reshape([])
+
+        def body(x: Tensor) -> Tensor:
+            (y,) = F.cond(pred, [x.type], lambda: self.linear(x), lambda: x)
+            return y
+
+        (y,) = F.side_stream([x], body, result_types=[x.type])
+        return y
+
+
 def _trace(module_type: type[Module[[Tensor], Tensor]]) -> str:
     with F.lazy(), default_device(Accelerator()), default_dtype(DType.float32):
         module = module_type()
@@ -164,5 +182,16 @@ def test_weight_used_in_a_sequence_body_stays_in_it() -> None:
     mlir = _trace(_SideStream)
     _, body = mlir.split("mo.sequence", 1)
     body = body.split("mo.yield", 1)[0]
+    assert "mo.constant.external" in body
+    assert "mo.transfer" in body
+
+
+def test_weight_used_in_a_cond_on_a_sequence_body_stays_in_that_body() -> None:
+    # The cond's branches are built before its op, so the weight leaves
+    # them; the ``mo.sequence`` is already in the graph, so it stays in the
+    # sequence body, ahead of the ``mo.if``.
+    mlir = _trace(_CondOnSideStream)
+    _, body = mlir.split("mo.sequence", 1)
+    body = body.split("mo.if", 1)[0]
     assert "mo.constant.external" in body
     assert "mo.transfer" in body

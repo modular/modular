@@ -2189,6 +2189,48 @@ def main() raises:
             )
             and t_hmx_sparse
         )
+        # GLM-5.3 at TP1 spans two full row blocks over one KV head,
+        # which unit slots take as one head group, not one per block.
+        t_hmx_sparse = (
+            run_paged_shape[
+                num_cores=num_cores,
+                n_heads=64,
+                n_kv_heads=1,
+                head_dim=128,
+                page_size=128,
+                fa_decode_hmx_kv_split=True,
+                selected_block_count=16,
+                selection=SELECT_ROW_SUBSETS,
+                hmx_dec_unit_cores=1,
+            ](
+                ctx,
+                [1, 1, 1, 1],
+                [8191, 2047, 299, 4095],
+                UInt32(1543503890),
+                String("hmx M3 two blocks rows b4 g=1"),
+            )
+            and t_hmx_sparse
+        )
+        t_hmx_sparse = (
+            run_paged_shape[
+                num_cores=num_cores,
+                n_heads=64,
+                n_kv_heads=1,
+                head_dim=128,
+                page_size=128,
+                fa_decode_hmx_kv_split=True,
+                selected_block_count=16,
+                selection=SELECT_HOLES,
+                hmx_dec_unit_cores=2,
+            ](
+                ctx,
+                [1, 1, 1, 1],
+                [8191, 2047, 299, 4095],
+                UInt32(1543503891),
+                String("hmx M3 two blocks holes b4 g=2"),
+            )
+            and t_hmx_sparse
+        )
         # -1 at every core count, with draft tokens, and rows with nothing
         # selected (the output row must be 0).
         t_hmx_sparse = (

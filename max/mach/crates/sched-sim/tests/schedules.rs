@@ -291,7 +291,7 @@ fn prefix_aware_prefill() {
         &[
             default(),
             arm(
-                "--no-enable-prefix-caching",
+                "(prefix caching off)",
                 json!({"engine": {"enable_prefix_caching": false}}),
             ),
         ],
@@ -317,7 +317,7 @@ fn multi_turn_prefix_reuse() {
         &[
             default(),
             arm(
-                "--no-enable-prefix-caching",
+                "(prefix caching off)",
                 json!({"engine": {"enable_prefix_caching": false}}),
             ),
         ],

@@ -255,6 +255,10 @@ struct NoPageMap(PageMap):
         pass
 
 
+comptime KV_BLOCK_MAP_GRANULES: Int = 2
+"""Granules a `KVBlockMapping` holds: two when its block crosses a boundary."""
+
+
 struct KVBlockMapping[dtype: DType](Movable):
     """One storing thread's deferred-KV mapping state: one granule window,
     replaced only for a block outside it, and unmapped by the span's deinit.

@@ -12,6 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Placeholder configuration to start to prototype the API with."""
 
+from std.collections.optional import OptionalReg
+
 from max.gpu.host import (
     BlockExecutionConfig,
     ClusterExecutionConfig,
@@ -27,8 +29,35 @@ from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
+from ..plugins import M_driver_dim, M_driver_queue_execute_config_gpu
 from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
 from . import ConstantMemoryMappingExecutionConfig
+
+
+@fieldwise_init
+struct _DriverGPULaunchConfig(Movable):
+    """A launch in the driver's terms, owning the attributes it launches with.
+    """
+
+    var grid: M_driver_dim
+    var block: M_driver_dim
+    var shared_mem_bytes: UInt32
+    var attributes: List[LaunchAttribute]
+
+    def driver_config_gpu(
+        self,
+    ) -> M_driver_queue_execute_config_gpu[origin_of(self.attributes[0])]:
+        """Gets the driver's launch config, which borrows from this object.
+
+        Returns:
+            The driver config.
+        """
+        return M_driver_queue_execute_config_gpu(
+            grid=self.grid,
+            block=self.block,
+            shared_mem_bytes=self.shared_mem_bytes,
+            attributes=Optional(Span(self.attributes)),
+        )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -139,13 +168,17 @@ struct GPUExecutionConfiguration[
         self = Self(grid_dim=Dim(1, 1, 1), block_dim=block_dim)
 
     def __init__(
-        out self,
+        out self: GPUExecutionConfiguration[
+            has_cluster_dim=Self.has_cluster_dim,
+            has_launch_attributes=True,
+            has_constant_memory=Self.has_constant_memory,
+        ],
         *,
         var grid_dim: Dim,
         var block_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_launch_attributes and Self.has_shared_memory:
+    ) where Self.has_shared_memory:
         """Creates a configuration with launch attributes.
 
         Args:
@@ -157,7 +190,7 @@ struct GPUExecutionConfiguration[
                 `pdl_launch_attributes()`. A cluster dimension isn't allowed
                 here; a launch with one raises.
         """
-        self = Self(
+        self = type_of(self)(
             grid_dim=grid_dim,
             block_dim=block_dim,
             shared_mem_bytes=shared_mem_bytes,
@@ -218,9 +251,40 @@ struct GPUExecutionConfiguration[
             grid_dim=grid_dim,
             block_dim=block_dim,
             shared_mem_bytes=shared_mem_bytes,
+        )
+        self.attributes = attributes^
+        self.cluster_dim = cluster_dim
+
+    @doc_hidden
+    @inline(.always)
+    def __init__(
+        out self: GPUExecutionConfiguration[
+            has_cluster_dim=True,
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ],
+        *,
+        grid_dim: Dim,
+        block_dim: Dim,
+        cluster_dim: Optional[Dim],
+        shared_mem_bytes: OptionalReg[Int],
+        var attributes: List[LaunchAttribute],
+        var constant_memory: List[ConstantMemoryMapping],
+    ):
+        """Constructs a GPU launch config from loose launch arguments."""
+        debug_assert(
+            shared_mem_bytes.or_else(0) >= 0,
+            "shared_mem_bytes must be non-negative",
+        )
+        self = type_of(self)(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes.or_else(0),
             attributes=attributes^,
         )
-        self.cluster_dim = cluster_dim
+        if case .some(cluster_dim) = cluster_dim:
+            self.cluster_dim = cluster_dim
+        self.constant_memory = constant_memory^
 
     # ===-------------------------------------------------------------------===#
     # Normalization
@@ -246,6 +310,27 @@ struct GPUExecutionConfiguration[
 
         Raises:
             If `U` refuses a value, such as a shared memory size it cannot hold.
+        """
+        return self._normalize_to[U, strict=True]()
+
+    def _normalize_to[
+        U: Defaultable & Deinitable & Movable, *, strict: Bool
+    ](self) raises HALError -> U:
+        """Does the work of `normalize_to()`, optionally accepting a `U` that
+        lacks a field this configuration does not use.
+
+        Parameters:
+            U: The type of the destination configuration.
+            strict: If true, `U` must have a field for the cluster dimension,
+                the launch attributes and the constant memory mappings when
+                this type declares one. If false, `U` can lack any of them, and
+                this raises when the value is set.
+
+        Returns:
+            The destination configuration, filled in.
+
+        Raises:
+            If `U` cannot hold a value of this configuration.
         """
         comptime assert conforms_to(
             U, GridBlockExecutionConfig
@@ -275,48 +360,168 @@ struct GPUExecutionConfiguration[
                     )
 
         comptime if Self.has_cluster_dim:
-            comptime assert conforms_to(U, ClusterExecutionConfig), (
-                "the destination launch configuration does not support cluster"
-                " dimensions"
-            )
-            canonical.set_cluster_dim(self.get_cluster_dim())
+            comptime if conforms_to(U, ClusterExecutionConfig):
+                canonical.set_cluster_dim(self.get_cluster_dim())
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " cluster dimensions"
+                )
+                # A 1x1x1 cluster is the same as no cluster.
+                var cluster_dim = self.get_cluster_dim()
+                if (
+                    cluster_dim.x() != 1
+                    or cluster_dim.y() != 1
+                    or cluster_dim.z() != 1
+                ):
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take cluster dims",
+                    )
 
         comptime if Self.has_launch_attributes:
-            comptime assert conforms_to(
-                U, LaunchAttributeHolderExecutionConfig
-            ), (
-                "the destination launch configuration does not support launch"
-                " attributes"
-            )
-            # When one config converts to another, the cluster dimension goes
-            # through `ClusterExecutionConfig`, with `get_cluster_dim()` and
-            # `set_cluster_dim()`. It never goes as a launch attribute. A
-            # cluster attribute in this list would skip that conversion, and
-            # `Queue.execute_grid_block()` would add a second one for the
-            # cluster field.
-            if _holds_cluster_dim_attribute(self.get_launch_attributes()):
-                raise HALError(
-                    STATUS_INVALID_ARG,
-                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+            comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
+                # When one config converts to another, the cluster dimension
+                # goes through `ClusterExecutionConfig`, with
+                # `get_cluster_dim()` and `set_cluster_dim()`. It never goes as
+                # a launch attribute. A cluster attribute in this list would
+                # skip that conversion, and `Queue.execute_grid_block()` would
+                # add a second one for the cluster field.
+                if _holds_cluster_dim_attribute(self.get_launch_attributes()):
+                    raise HALError(
+                        STATUS_INVALID_ARG,
+                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                    )
+                canonical.set_launch_attributes(
+                    List(self.get_launch_attributes())
                 )
-            canonical.set_launch_attributes(List(self.get_launch_attributes()))
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " launch attributes"
+                )
+                if self.get_launch_attributes():
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take launch attributes",
+                    )
 
         comptime if Self.has_constant_memory:
-            comptime assert conforms_to(
-                U, ConstantMemoryMappingExecutionConfig
-            ), (
-                "the destination launch configuration does not support constant"
-                " memory"
-            )
-            canonical.set_constant_memory_mappings(
-                List(self.get_constant_memory_mappings())
-            )
+            comptime if conforms_to(U, ConstantMemoryMappingExecutionConfig):
+                canonical.set_constant_memory_mappings(
+                    List(self.get_constant_memory_mappings())
+                )
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " constant memory"
+                )
+                if self.get_constant_memory_mappings():
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message=(
+                            "the destination launch configuration does not"
+                            " support constant memory"
+                        ),
+                    )
 
         return canonical^
 
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
+
+    def _to_full_config(
+        self,
+    ) -> GPUExecutionConfiguration[
+        has_cluster_dim=True,
+        has_launch_attributes=True,
+        has_constant_memory=True,
+    ]:
+        """Copies this configuration into one that has every field.
+
+        Returns:
+            The same launch, with the cluster dimension, launch attributes and
+            constant memory mappings that this type lacks left empty.
+        """
+        var cluster_dim: Optional[Dim] = None
+        comptime if Self.has_cluster_dim:
+            cluster_dim = self.get_cluster_dim()
+        var shared_mem_bytes: OptionalReg[Int] = None
+        comptime if Self.has_shared_memory:
+            shared_mem_bytes = self.get_near_compute_scratchpad_usage()
+        var attributes = List[LaunchAttribute]()
+        comptime if Self.has_launch_attributes:
+            attributes = List(self.get_launch_attributes())
+        var constant_memory = List[ConstantMemoryMapping]()
+        comptime if Self.has_constant_memory:
+            constant_memory = List(self.get_constant_memory_mappings())
+        return GPUExecutionConfiguration(
+            grid_dim=self.grid_dim,
+            block_dim=self.block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
+        )
+
+    def into_driver_gpu_launch_config(
+        self,
+    ) raises HALError -> Tuple[
+        _DriverGPULaunchConfig, List[ConstantMemoryMapping]
+    ]:
+        """Converts this config into a launch in the driver's terms.
+
+        The driver config has no field for constant memory mappings, so they
+        come back next to the launch.
+
+        Returns:
+            The launch, which owns its launch attributes, and the constant
+            memory mappings.
+
+        Raises:
+            If this config sets a cluster dimension both directly and as a
+            launch attribute.
+        """
+        var grid_dim = self.get_grid_dim()
+        var block_dim = self.get_block_dim()
+
+        var attributes = List[LaunchAttribute]()
+        comptime if Self.has_launch_attributes:
+            attributes.extend(self.get_launch_attributes())
+        comptime if Self.has_cluster_dim:
+            var config_cluster_dim = self.get_cluster_dim()
+            if (
+                config_cluster_dim.x() != 1
+                or config_cluster_dim.y() != 1
+                or config_cluster_dim.z() != 1
+            ):
+                # The driver takes a cluster as a launch attribute, so the
+                # config's own attributes must not already hold one.
+                if _holds_cluster_dim_attribute(attributes):
+                    raise HALError(
+                        STATUS_INVALID_ARG,
+                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                    )
+                attributes.append(
+                    LaunchAttribute.from_cluster_dim(config_cluster_dim)
+                )
+
+        var shared_mem_bytes = UInt32(0)
+        comptime if Self.has_shared_memory:
+            shared_mem_bytes = UInt32(self.get_near_compute_scratchpad_usage())
+
+        var constant_memory = List[ConstantMemoryMapping]()
+        comptime if Self.has_constant_memory:
+            constant_memory = List(self.get_constant_memory_mappings())
+
+        var launch = _DriverGPULaunchConfig(
+            grid=M_driver_dim(unchecked=grid_dim),
+            block=M_driver_dim(unchecked=block_dim),
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+        )
+        return (launch^, constant_memory^)
 
     def get_grid_dim(self) -> Dim:
         """Gets the grid dimensions for the kernel launch.

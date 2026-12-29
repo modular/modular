@@ -23,6 +23,7 @@ Its own target (not a case in `test_ops`) because a rule-level `env` wins over
 because claiming four devices is not free on a shared box.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -256,9 +257,19 @@ def _rms_norm_ref(x: np.ndarray, gamma: np.ndarray, eps: float) -> np.ndarray:
 
 
 @pytest.mark.parametrize("scaled", [False, True])
-@pytest.mark.parametrize("tokens", [_TOKENS, 2 * _TOKENS])
+@pytest.mark.parametrize(
+    ("tokens", "static_rows"),
+    [
+        # A step with no tokens on this rank, with the row count in the graph
+        # and known only at execute time.
+        (0, True),
+        (0, False),
+        (_TOKENS, True),
+        (2 * _TOKENS, True),
+    ],
+)
 def test_qaic_tp4_sandwich_norm(
-    scaled: bool, tokens: int, tmp_path: Path
+    scaled: bool, tokens: int, static_rows: bool, tmp_path: Path
 ) -> None:
     """The allreduce and the two norms after it, fused into one composite.
 
@@ -278,15 +289,16 @@ def test_qaic_tp4_sandwich_norm(
     gamma2_np = rng.uniform(0.5, 1.5, _HIDDEN).astype(np.float16)
     scale_np = np.array([0.5], dtype=np.float16)
 
-    def per_device(dims: tuple[int, ...]) -> list[TensorType]:
+    def per_device(dims: Sequence[int | str]) -> list[TensorType]:
         return [TensorType(DType.float16, dims, device=d) for d in dev_refs]
 
+    graph_shape = [tokens if static_rows else "tokens", _HIDDEN]
     with Graph(
         "qaic_tp4_sandwich_norm",
         input_types=[
-            *per_device(shape),
+            *per_device(graph_shape),
             *_signal_types(dev_refs),
-            *per_device(shape),
+            *per_device(graph_shape),
             *per_device((_HIDDEN,)),
             *per_device((_HIDDEN,)),
             *(per_device((1,)) if scaled else []),

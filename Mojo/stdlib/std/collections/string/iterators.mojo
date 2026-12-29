@@ -32,7 +32,7 @@ from std.collections.span import _SpanIter
 struct CodepointSliceIter[
     origin: ImmOrigin,
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized):
+](Copyable, Iterable, IterableOwned, Iterator, Sized):
     """Iterator for `StringSpan` over substring slices containing a single
     Unicode codepoint.
 
@@ -286,7 +286,7 @@ struct CodepointSliceIter[
 
 
 struct CodepointsIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized
+    Copyable, Iterable, IterableOwned, Iterator, Sized
 ):
     """Iterator over the `Codepoint`s in a string slice, constructed by
     `StringSpan.codepoints()`.
@@ -440,7 +440,7 @@ struct CodepointsIter[origin: ImmOrigin](
 struct GraphemeSliceIter[
     origin: ImmOrigin,
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized):
+](Copyable, Iterable, IterableOwned, Iterator, Sized):
     """Iterator over grapheme clusters in a string, yielding each cluster as a
     `StringSpan`.
 
@@ -816,7 +816,7 @@ struct GraphemeSliceIter[
 
 
 struct GraphemeIndicesIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, IterableOwned, Iterator
+    Copyable, Iterable, IterableOwned, Iterator
 ):
     """Iterator over grapheme clusters paired with their starting byte offset.
 
@@ -1180,7 +1180,7 @@ def _unsafe_byte_range(
 
 
 struct BytesIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized
+    Copyable, Iterable, IterableOwned, Iterator, Sized
 ):
     """Iterator over the raw UTF-8 bytes of a string slice, constructed by
     `StringSpan.bytes()`.
@@ -1227,7 +1227,7 @@ struct BytesIter[origin: ImmOrigin](
         Returns:
             This iterator.
         """
-        return self
+        return self.copy()
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:

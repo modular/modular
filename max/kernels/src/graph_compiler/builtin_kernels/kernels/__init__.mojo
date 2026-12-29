@@ -62,6 +62,7 @@ from layout import (
     CoordLike,
     TileTensor,
     coord_to_index_list,
+    flatten_leading,
     row_major,
 )
 from layout.coord import DynamicCoord
@@ -143,7 +144,6 @@ from nn.argmaxmin_gpu import argmax_with_bias_gpu
 from nn.topk import gumbel_sampling_fused_gpu
 from nn.sampling import (
     accept_pair,
-    dspark_draft_sample_gpu,
     first_rejected_index,
     topk_topp_masked_probs,
     topk_topp_sampling_from_prob,
@@ -4239,6 +4239,80 @@ struct Struct_fused_token_sampling_with_dist:
         )
 
 
+@extensibility.register("sampler.fused_token_sampling_into_pool")
+struct Struct_fused_token_sampling_into_pool:
+    """Registers the `sampler.fused_token_sampling_into_pool` graph op.
+
+    `sampler.fused_token_sampling_with_dist`, writing each row's distribution
+    to a row of a pool rather than to an output: `pool` is `[rows, K, vocab]`,
+    viewed as `[rows * K, vocab]`, and `dist_rows` names each sampled row's
+    row of that view. A speculative step writes the next step's proposals
+    straight to the rows the requests hold, with no copy.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        _trace_name: StaticString,
+        deterministic: Bool = True,
+    ](
+        out_tokens: Some[Output & Tensor],
+        pool: Some[MutableInput & Tensor],
+        dist_rows: Some[Input & Tensor],
+        K: Some[Input & Tensor],
+        max_k: Scalar,
+        temperature: Some[Input & Tensor],
+        top_p: Some[Input & Tensor],
+        seed: Some[Input & Tensor],
+        input: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(out_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(pool), TileTensorable)
+        comptime assert conforms_to(type_of(dist_rows), TileTensorable)
+        comptime assert conforms_to(type_of(K), TileTensorable)
+        comptime assert conforms_to(type_of(temperature), TileTensorable)
+        comptime assert conforms_to(type_of(top_p), TileTensorable)
+        comptime assert conforms_to(type_of(seed), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime assert type_of(out_tokens).rank == 1
+        comptime assert type_of(pool).rank == 3
+        comptime assert type_of(dist_rows).rank == 1
+        comptime assert type_of(K).rank == 1
+        comptime assert type_of(temperature).rank == 1
+        comptime assert type_of(top_p).rank == 1
+        comptime assert type_of(seed).rank == 1
+        comptime assert type_of(input).rank == 2
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "sampler.fused_token_sampling_into_pool is GPU-only"
+        topk_topp_sampling_from_prob[
+            from_logits=True, emit_dist=True, dist_dtype=.float32
+        ](
+            ctx,
+            input.to_tile_tensor(),
+            out_tokens.to_tile_tensor[.int64](),
+            Int(max_k),
+            deterministic=deterministic,
+            top_k_arr=K.to_tile_tensor[.int64]()
+            .as_unsafe_any_origin()
+            .as_imm(),
+            top_p_arr=top_p.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .as_imm(),
+            temperature=temperature.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .as_imm(),
+            rng_seed=seed.to_tile_tensor[.uint64]()
+            .as_unsafe_any_origin()
+            .as_imm(),
+            out_dist=flatten_leading(
+                pool.to_tile_tensor[.float32]().as_unsafe_any_origin()
+            ),
+            dist_rows=dist_rows.to_tile_tensor[.int64]().as_imm(),
+        )
+
+
 @extensibility.register("sampler.topk_topp_masked_probs")
 struct Struct_topk_topp_masked_probs:
     """Registers the `sampler.topk_topp_masked_probs` graph op.
@@ -4288,63 +4362,6 @@ struct Struct_topk_topp_masked_probs:
             temperature=temperature.to_tile_tensor[.float32]()
             .as_unsafe_any_origin()
             .as_imm(),
-        )
-
-
-@extensibility.register("sampler.dspark_draft_sample")
-struct Struct_dspark_draft_sample:
-    """Registers the `sampler.dspark_draft_sample` graph op.
-
-    Draws one draft token per row by Gumbel-max over the tempered softmax of
-    `(logits + bias) / T` and returns that softmax as the distribution the
-    token was drawn from. The draft proposal is temperature-only by
-    construction: the request's top-k and top-p shape the target's
-    distribution, not the draft's, so the draw and the `q` the verifier reads
-    stay full-support and cannot disagree.
-    """
-
-    @inline(.always)
-    @staticmethod
-    def execute[
-        _trace_name: StaticString,
-    ](
-        out_tokens: Some[Output & Tensor],
-        out_dist: Some[Output & Tensor],
-        logits: Some[Input & Tensor],
-        bias: Some[Input & Tensor],
-        temperature: Some[Input & Tensor],
-        seed: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert (
-            ctx.target.is_gpu()
-        ), "sampler.dspark_draft_sample is GPU-only"
-        comptime assert conforms_to(type_of(out_tokens), TileTensorable)
-        comptime assert conforms_to(type_of(out_dist), TileTensorable)
-        comptime assert conforms_to(type_of(logits), TileTensorable)
-        comptime assert conforms_to(type_of(bias), TileTensorable)
-        comptime assert conforms_to(type_of(temperature), TileTensorable)
-        comptime assert conforms_to(type_of(seed), TileTensorable)
-        comptime dtype = type_of(logits).dtype
-        comptime assert type_of(out_tokens).dtype == .int64
-        comptime assert type_of(out_dist).dtype == .float32
-        comptime assert type_of(bias).dtype == .float32
-        comptime assert type_of(temperature).dtype == .float32
-        comptime assert type_of(seed).dtype == .uint64
-        comptime assert type_of(out_tokens).rank == 1
-        comptime assert type_of(out_dist).rank == 2
-        comptime assert type_of(logits).rank == 2
-        comptime assert type_of(bias).rank == 2
-        comptime assert type_of(temperature).rank == 1
-        comptime assert type_of(seed).rank == 1
-        dspark_draft_sample_gpu(
-            ctx,
-            logits.to_tile_tensor[dtype](),
-            bias.to_tile_tensor[.float32](),
-            temperature.to_tile_tensor[.float32, mut=False](),
-            seed.to_tile_tensor[.uint64, mut=False](),
-            out_tokens.to_tile_tensor[.int64](),
-            out_dist.to_tile_tensor[.float32](),
         )
 
 
@@ -4447,6 +4464,69 @@ struct Struct_gumbel_argmax_from_residual:
             seed=seed.to_tile_tensor[.uint64]().as_unsafe_any_origin().as_imm(),
             sub=sub_tt.as_unsafe_any_origin().as_imm(),
             fallback=fallback_tt.as_unsafe_any_origin().as_imm(),
+        )
+
+
+@extensibility.register("sampler.gumbel_argmax_from_pool_residual")
+struct Struct_gumbel_argmax_from_pool_residual:
+    """Registers the `sampler.gumbel_argmax_from_pool_residual` graph op.
+
+    `sampler.gumbel_argmax_from_residual`, with each row's proposal read from
+    a row of a pool rather than from a `[rows, vocab]` input: `pool` is
+    `[rows, K, vocab]`, viewed as `[rows * K, vocab]`, and `sub_rows` names
+    each row's row of that view. A negative entry has no proposal, and the
+    row draws from its target alone. The op takes the pool as a mutable input
+    for its order, as `sampler.accept_pair_rows` does.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        _trace_name: StaticString,
+    ](
+        out_tokens: Some[Output & Tensor],
+        pool: Some[MutableInput & Tensor],
+        seed: Some[Input & Tensor],
+        probs: Some[Input & Tensor],
+        sub_rows: Some[Input & Tensor],
+        fallback: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(out_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(pool), TileTensorable)
+        comptime assert conforms_to(type_of(seed), TileTensorable)
+        comptime assert conforms_to(type_of(probs), TileTensorable)
+        comptime assert conforms_to(type_of(sub_rows), TileTensorable)
+        comptime assert conforms_to(type_of(fallback), TileTensorable)
+        comptime assert type_of(out_tokens).rank == 1
+        comptime assert type_of(pool).rank == 3
+        comptime assert type_of(seed).rank == 1
+        comptime assert type_of(probs).rank == 2
+        comptime assert type_of(sub_rows).rank == 1
+        comptime assert type_of(fallback).rank == 1
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "sampler.gumbel_argmax_from_pool_residual is GPU-only"
+        var sub_tt = flatten_leading(pool.to_tile_tensor[.float32]())
+        var fallback_tt = fallback.to_tile_tensor[.int64]()
+        var rows_tt = sub_rows.to_tile_tensor[.int64]()
+        gumbel_sampling_fused_gpu[
+            from_probs=False,
+            subtract=True,
+            SubLayoutType=sub_tt.LayoutType,
+            SubEngine=sub_tt.Engine,
+            FallbackLayoutType=fallback_tt.LayoutType,
+            FallbackEngine=fallback_tt.Engine,
+            SubRowsLayoutType=rows_tt.LayoutType,
+            SubRowsEngine=rows_tt.Engine,
+        ](
+            ctx,
+            probs.to_tile_tensor[.float32](),
+            out_tokens.to_tile_tensor[.int64](),
+            seed=seed.to_tile_tensor[.uint64]().as_unsafe_any_origin().as_imm(),
+            sub=sub_tt.as_unsafe_any_origin().as_imm(),
+            fallback=fallback_tt.as_unsafe_any_origin().as_imm(),
+            sub_rows=rows_tt.as_imm(),
         )
 
 
@@ -4628,6 +4708,65 @@ struct Struct_accept_pair:
             rejected.to_tile_tensor[.bool](),
             fallback.to_tile_tensor[.int64](),
             ctx,
+        )
+
+
+@extensibility.register("sampler.accept_pair_rows")
+struct Struct_accept_pair_rows:
+    """Registers the `sampler.accept_pair_rows` graph op.
+
+    `sampler.accept_pair`, with each position's proposal read from a row of
+    a pool: `pool` is `[rows, K, vocab]`, viewed as `[rows * K, vocab]`, and
+    `dist_rows` names each `(request, position)`'s row of that view. A
+    negative entry has no proposal. The op only reads the pool; taking it as a
+    mutable input orders it before the draws that write the next proposals.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        _trace_name: StaticString,
+    ](
+        rejected: Some[Output & Tensor],
+        fallback: Some[Output & Tensor],
+        pool: Some[MutableInput & Tensor],
+        probs: Some[Input & Tensor],
+        dist_rows: Some[Input & Tensor],
+        tokens: Some[Input & Tensor],
+        coins: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(rejected), TileTensorable)
+        comptime assert conforms_to(type_of(fallback), TileTensorable)
+        comptime assert conforms_to(type_of(pool), TileTensorable)
+        comptime assert conforms_to(type_of(probs), TileTensorable)
+        comptime assert conforms_to(type_of(dist_rows), TileTensorable)
+        comptime assert conforms_to(type_of(tokens), TileTensorable)
+        comptime assert conforms_to(type_of(coins), TileTensorable)
+        comptime assert type_of(rejected).rank == 2
+        comptime assert type_of(fallback).rank == 2
+        comptime assert type_of(pool).rank == 3
+        comptime assert type_of(probs).rank == 3
+        comptime assert type_of(dist_rows).rank == 2
+        comptime assert type_of(rejected).dtype == DType.bool
+        comptime assert type_of(fallback).dtype == DType.int64
+        comptime assert type_of(pool).dtype == DType.float32
+        comptime assert type_of(probs).dtype == DType.float32
+        comptime assert type_of(dist_rows).dtype == DType.int64
+        comptime assert type_of(tokens).dtype == DType.int64
+        comptime assert type_of(coins).dtype == DType.float32
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "sampler.accept_pair_rows is GPU-only"
+        accept_pair(
+            probs.to_tile_tensor[.float32]().as_imm(),
+            pool.to_tile_tensor[.float32]().as_imm(),
+            tokens.to_tile_tensor[.int64]().as_imm(),
+            coins.to_tile_tensor[.float32]().as_imm(),
+            rejected.to_tile_tensor[.bool](),
+            fallback.to_tile_tensor[.int64](),
+            ctx,
+            dist_rows=dist_rows.to_tile_tensor[.int64]().as_imm(),
         )
 
 
@@ -8761,8 +8900,10 @@ struct Sleep:
 struct StateSpaceCopyRows:
     """Copies selected state rows into a separately addressed scratch pool.
 
-    Only the active batch's rows move; the pool may be much larger. Both
-    operands are mutable to order this snapshot with the verify and replay.
+    Only the active batch's rows move; the pool may be much larger. A `dst`
+    with more axes than `src` counts its rows over the leading ones, so a row
+    of `src` can fill part of a pool row. Both operands are mutable to order
+    this snapshot with the verify and replay.
     """
 
     @staticmethod
@@ -8780,9 +8921,10 @@ struct StateSpaceCopyRows:
         comptime assert conforms_to(type_of(dst_rows), TileTensorable)
         comptime assert conforms_to(type_of(src_rows), TileTensorable)
         comptime dtype = type_of(dst).dtype
-        comptime rank = type_of(dst).rank
+        comptime rank = type_of(src).rank
+        comptime leading = type_of(dst).rank - rank
         comptime assert type_of(src).dtype == dtype
-        comptime assert type_of(src).rank == rank
+        comptime assert leading >= 0
         comptime assert type_of(dst_rows).dtype == .uint32
         comptime assert type_of(src_rows).dtype == .uint32
         comptime assert type_of(dst_rows).rank == 2
@@ -8803,7 +8945,9 @@ struct StateSpaceCopyRows:
             raise Error("state_space_copy_rows: row tables must match")
         var row_size = 1
         comptime for axis in range(1, rank):
-            if Int(dst.shape()[axis].value()) != Int(src.shape()[axis].value()):
+            if Int(dst.shape()[leading + axis].value()) != Int(
+                src.shape()[axis].value()
+            ):
                 raise Error("state_space_copy_rows: row shapes must match")
             row_size *= Int(src.shape()[axis].value())
         var rows = Int(src_rows.shape().product())

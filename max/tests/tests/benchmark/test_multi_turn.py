@@ -1062,7 +1062,8 @@ def test_prerun_warmup_turns_respects_chat_length_budget() -> None:
     driver = CapturingDriver()
 
     _run_prerun_warmup([session], driver, max_chat_len=15)
-    assert len(driver.calls) == 1
+    (call,) = driver.calls
+    assert len(call.prompt) == 1
 
 
 def _make_chat_judge_session(

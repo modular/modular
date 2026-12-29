@@ -17,7 +17,7 @@ and that nothing dumps until `DUMP_ACCEL` turns dumps on. The hook tests pass
 their forms directly and the targets are named, so no GPU is needed."""
 
 from std.os import getenv, listdir, makedirs
-from std.pathlib import Path
+from std.path import Path
 from std.sys import get_defined_string, is_defined
 from std.sys._assembly import inlined_assembly
 from std.testing import (

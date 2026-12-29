@@ -54,15 +54,14 @@ from std.sys import size_of
 from comm import Signal, group_end, group_start
 from comm.allreduce import (
     _allreduce_naive_single,
+    _plain_allreduce_config,
     allreduce,
-    allreduce_tuning_table,
 )
 from comm.allreduce_lamport_rmsnorm import lamport_allreduce_rmsnorm
 from comm.allreduce_residual_rmsnorm import (
     allreduce_residual_rmsnorm,
     allreduce_rmsnorm,
 )
-from comm.device_query import dispatch_select_comm_config
 from comm.sync import enable_p2p, init_signal_buffer
 from layout import Coord, Idx, TileTensor, row_major
 from max.gpu.host import DeviceBuffer, DeviceContext
@@ -239,9 +238,7 @@ def allreduce_determinism_test[
     # log documents that both the one-stage and two-stage regimes are covered.
     comptime sm_version = DeviceContext[].default_device_info.version
     var num_bytes = length * size_of[dtype]()
-    var cfg = dispatch_select_comm_config[
-        ngpus, sm_version, allreduce_tuning_table
-    ](num_bytes)
+    var cfg = _plain_allreduce_config[ngpus, sm_version, False](num_bytes)
     print(
         (
             t"  ngpus={ngpus} dtype={dtype} length={length} bytes={num_bytes}"

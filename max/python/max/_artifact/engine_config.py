@@ -509,11 +509,9 @@ class EngineConfig:
         sampling: The sampling graphs' optional inputs.
         speculative: The speculative-decoding settings, or ``None`` for a
             pipeline that doesn't decode speculatively.
-        prefix_caching: Whether the architecture serves prefix caching:
-            ``False`` where the checkpoint's architecture requires it off,
-            and an engine then serves without it. A speculative pairing's
-            own requirement, which MAX Serve adds for its recurrent-state
-            checkpoints, is not recorded.
+        prefix_caching: Whether an engine may serve the artifact with prefix
+            caching. ``max export`` always records ``True``; an artifact
+            exported before then may record ``False``.
         prefill_context_parallel: When a prefill step takes the PCP path,
             or ``None`` for graphs without one. Recorded exactly when
             ``parallel.pcp`` is above 1.

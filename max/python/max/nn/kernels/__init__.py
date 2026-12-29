@@ -27,6 +27,7 @@ from .attention import (
     fused_k_rope_v_store_ragged,
     fused_qk_ragged_rope,
     fused_rope_qkv_store_ragged,
+    masked_flash_attention_gpu,
     rms_norm_key_cache,
     rope_ragged,
     rope_ragged_with_position_ids,
@@ -97,6 +98,8 @@ from .moe import (
 )
 from .norm import mtp_eh_norm
 from .quant import (
+    apple_int8_w8a8_matmul,
+    apple_weight_only_block_scaled_matmul,
     block_scales_interleave,
     dynamic_block_scaled_matmul,
     dynamic_block_scaled_matmul_amd,
@@ -149,6 +152,8 @@ from .state_space import (
 from .vision import spatial_merge
 
 __all__ = [
+    "apple_int8_w8a8_matmul",
+    "apple_weight_only_block_scaled_matmul",
     "block_scales_interleave",
     "cp_merge_partials",
     "cp_merge_topk",
@@ -207,6 +212,7 @@ __all__ = [
     "kv_cache_row_bytes",
     "kv_cache_unpack_prefix_rows",
     "layer_norm_quantize_dynamic_scaled_float8",
+    "masked_flash_attention_gpu",
     "mega_mhc",
     "mega_mhc_shifted",
     "mhc_post",

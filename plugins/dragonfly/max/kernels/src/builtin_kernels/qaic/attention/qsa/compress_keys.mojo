@@ -59,6 +59,8 @@ from ...utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
 from qaic_max.dma import DMAOps
 from ...kv_cache.deferred import (
     KV_PAGE_MAP_MAX_GRANULES,
+    KV_MAP_GRANULE_BUDGET,
+    KV_MAP_GRANULE_BYTES,
     KV_PAGE_MAP_WINDOW_BYTES,
     KVCacheArg,
     KVPageMap,
@@ -66,7 +68,9 @@ from ...kv_cache.deferred import (
     PageMap,
     check_page_map_in_flight,
 )
+from ...kv_cache.row_map import RowRunMap
 from qaic_max.mapping import DeferredBuffer
+from ...state_space.deferred_state import deferred_pool
 
 
 comptime QSA_VECTOR_WIDTH: Int = simd_width_of[
@@ -74,6 +78,8 @@ comptime QSA_VECTOR_WIDTH: Int = simd_width_of[
 ]()
 comptime QSA_RING_STAGES: Int = 3
 comptime QSA_NUM_HVX_THREADS: Int = num_hvx_threads()
+comptime QSA_POOL_MAP_BLOCKS: Int = 512
+"""Pooled blocks a lane maps at once when a deferred pool row is written."""
 comptime QSA_DMA_THREAD: UInt32 = UInt32(dma_thread_id())
 
 
@@ -252,6 +258,17 @@ page whose DMA has been waited."""
 comptime QSA_SCALES_MAP_SLOTS: Int = 2 * QSA_NUM_HVX_THREADS + 1
 """The scales pool's page-map slots: one page per block (a block never
 straddles a page), two ring waves in flight, one past that bound."""
+
+
+def qsa_compress_map_granules[
+    kv_map_budget_bytes: Int = KV_PAGE_MAP_WINDOW_BYTES,
+    POOL_DEFERRED: Bool = False,
+]() -> Int:
+    """Returns the granules the deferred compressor holds on one core at once:
+    the DMA thread's page maps and a two-granule pool window per HVX lane."""
+    comptime pool = 2 * QSA_NUM_HVX_THREADS if POOL_DEFERRED else 0
+    return kv_map_budget_bytes // KV_MAP_GRANULE_BYTES + pool
+
 
 # AI200 check: 8 HVX threads give 33 codes slots, 66 granules at two a window,
 # past KV_PAGE_MAP_MAX_GRANULES, so the deferred compressor fails to compile
@@ -773,6 +790,11 @@ def _qsa_compress_keys_impl[
     INCREMENTAL: Bool,
     deferred_kv: Bool = False,
     codes_dtype: DType = DType.float16,
+    # Per-core bytes of mapping granules the deferred page maps share. The int8
+    # cache splits it between the codes and scales maps; the fp16 cache's empty
+    # scales map takes none.
+    kv_map_budget_bytes: Int = KV_PAGE_MAP_WINDOW_BYTES,
+    POOL_DEFERRED: Bool = False,
 ](
     block_keys: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     out_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -793,17 +815,11 @@ def _qsa_compress_keys_impl[
     rope_base: Pointer[Int32, MutUnsafeAnyOrigin],
     idx_scales: KVCacheArg[DType.float16, deferred_kv],
     i8: Bool,
+    pool_elems: Int = 0,
 ):
-    """Compresses each sequence's blocks `[first, valid)` into its output row
-    (`out_rows[b]` with `POOLED`); `first` is `cache_lengths[b] // ratio` with
-    `INCREMENTAL`, else 0.
-
-    In deferred-KV mode the raw-key pool arrives as a `DeferredBuffer` the
-    launch maps none of, and the DMA thread maps the pages its block DMAs
-    read through a `KVPageMap`, LRU-evicted with more slots than the two ring
-    waves of in-flight DMAs can hold; on the int8 cache the scales pool maps
-    the same way. `codes_dtype` names the codes' element size (int8 on the
-    one-plane cache) and must agree with `i8`.
+    """Compresses blocks `[first, valid)` of each sequence into its output row.
+    With `deferred_kv` the DMA thread maps the raw-key (and scales) pages via a
+    `KVPageMap`; with `POOL_DEFERRED` each HVX lane maps the pool run it writes.
     """
     comptime assert dtype == .float16, "QSA compression requires fp16"
     comptime assert (
@@ -832,25 +848,38 @@ def _qsa_compress_keys_impl[
         num_layers * page_size * head_dim * (2 if codes_dtype == dtype else 1)
     )
     var scales_page_elems = num_layers * page_size * nblk
-    # Slots x max-run bytes stay within the per-core window. The int8 cache
-    # splits it between the codes and scales maps; the fp16 cache never maps
-    # a scales page, so its codes map takes the whole window.
     comptime I8_CODES = codes_dtype == DType.int8
-    comptime codes_budget = (
-        KV_PAGE_MAP_WINDOW_BYTES // 2 if I8_CODES else KV_PAGE_MAP_WINDOW_BYTES
+    comptime map_granules = kv_map_budget_bytes // KV_MAP_GRANULE_BYTES
+    comptime scales_granules = map_granules // 3 if I8_CODES else 0
+    comptime codes_granules = map_granules - scales_granules
+    comptime codes_max_run_bytes = (
+        codes_granules * KV_MAP_GRANULE_BYTES // QSA_CODES_MAP_SLOTS
     )
-    comptime codes_max_run_bytes = codes_budget // QSA_CODES_MAP_SLOTS
     comptime scales_max_run_bytes = (
-        KV_PAGE_MAP_WINDOW_BYTES - codes_budget
-    ) // QSA_SCALES_MAP_SLOTS
+        scales_granules * KV_MAP_GRANULE_BYTES // QSA_SCALES_MAP_SLOTS
+    )
+    comptime assert not deferred_kv or (
+        qsa_compress_map_granules[kv_map_budget_bytes, POOL_DEFERRED]()
+        <= KV_MAP_GRANULE_BUDGET
+    ), "qsa compress: the maps exceed the core's granule budget"
+    comptime assert not deferred_kv or (
+        codes_granules >= 2 * QSA_CODES_MAP_SLOTS
+        and (not I8_CODES or scales_granules >= 2 * QSA_SCALES_MAP_SLOTS)
+    ), "qsa compress: a page map cannot hold its blocks in flight"
     comptime CodesMapT = (
         KVPageMap[
-            codes_dtype, QSA_CODES_MAP_SLOTS, codes_max_run_bytes
+            codes_dtype,
+            QSA_CODES_MAP_SLOTS,
+            codes_max_run_bytes,
+            codes_granules,
         ] if deferred_kv else NoPageMap
     )
     comptime ScalesMapT = (
         KVPageMap[
-            DType.float16, QSA_SCALES_MAP_SLOTS, scales_max_run_bytes
+            DType.float16,
+            QSA_SCALES_MAP_SLOTS,
+            scales_max_run_bytes,
+            max(scales_granules, 2),
         ] if deferred_kv else NoPageMap
     )
     comptime if deferred_kv:
@@ -859,32 +888,46 @@ def _qsa_compress_keys_impl[
     var codes_map: CodesMapT
     var scales_map: ScalesMapT
     comptime if deferred_kv:
-        # A page bigger than one run would break the budget the run cap
-        # enforces; the pool's dims are runtime here, so the check is an
-        # early abort.
+        # A page and its boundary crossing must fit the map's granules; the
+        # pool's dims are runtime here, so the check is an early abort.
         if (
-            codes_page_elems * size_of[Scalar[codes_dtype]]()
-            > codes_max_run_bytes
+            codes_page_elems
+            * size_of[Scalar[codes_dtype]]()
+            // KV_MAP_GRANULE_BYTES
+            + 2
+            > codes_granules
         ):
             abort("qsa compress: one codes page exceeds the map budget")
         comptime if I8_CODES:
             if (
-                scales_page_elems * size_of[Scalar[DType.float16]]()
-                > scales_max_run_bytes
+                scales_page_elems
+                * size_of[Scalar[DType.float16]]()
+                // KV_MAP_GRANULE_BYTES
+                + 2
+                > scales_granules
             ):
                 abort("qsa compress: one scales page exceeds the map budget")
         codes_map = KVPageMap[
-            codes_dtype, QSA_CODES_MAP_SLOTS, codes_max_run_bytes
+            codes_dtype,
+            QSA_CODES_MAP_SLOTS,
+            codes_max_run_bytes,
+            codes_granules,
         ](kv_blocks, codes_page_elems)
         # Read only on the i8 path; the fp16 cache passes no scales pool.
         scales_map = KVPageMap[
-            DType.float16, QSA_SCALES_MAP_SLOTS, scales_max_run_bytes
+            DType.float16,
+            QSA_SCALES_MAP_SLOTS,
+            scales_max_run_bytes,
+            max(scales_granules, 2),
         ](idx_scales, scales_page_elems)
     else:
         codes_map = NoPageMap()
         scales_map = NoPageMap()
     var codes_map_ptr = Pointer(to=codes_map).as_unsafe_any_origin()
     var scales_map_ptr = Pointer(to=scales_map).as_unsafe_any_origin()
+    var pool_map = RowRunMap[dtype](
+        deferred_pool[dtype](block_keys, pool_elems)
+    )
 
     var thread_id = UInt32(npu_thread_idx())
     var hvx = is_hvx(Int(thread_id))
@@ -1114,6 +1157,27 @@ def _qsa_compress_keys_impl[
                     )
                     + lane_block
                 )
+                var keys_ptr = block_keys
+                comptime if POOL_DEFERRED:
+                    var first_elem = UInt64(out_block) * UInt64(head_dim)
+                    # Drain this lane's stores before its run can be replaced.
+                    if not pool_map.covers(first_elem, head_dim):
+                        _syncht()
+                    var left = (
+                        _qsa_span_blocks[ratio, INCREMENTAL](
+                            key_counts, cache_lengths, lane_batch, max_blocks
+                        )
+                        - lane_block
+                    )
+                    var va = pool_map.address(
+                        first_elem,
+                        head_dim,
+                        min(QSA_POOL_MAP_BLOCKS, left) * head_dim,
+                    )
+                    keys_ptr = Pointer[Scalar[dtype], MutUnsafeAnyOrigin](
+                        unsafe_from_address=va
+                    )
+                    out_block = 0
                 if i8:
                     _qsa_compute_block_i8[
                         dtype,
@@ -1130,7 +1194,7 @@ def _qsa_compress_keys_impl[
                         deq_ring.unsafe_offset(lane * block_bytes),
                         freq_stage,
                         gamma_ptr,
-                        block_keys,
+                        keys_ptr,
                         out_block,
                         eps,
                     )
@@ -1145,7 +1209,7 @@ def _qsa_compress_keys_impl[
                         raw_stage,
                         freq_stage,
                         gamma_ptr,
-                        block_keys,
+                        keys_ptr,
                         out_block,
                         eps,
                     )
@@ -1179,6 +1243,10 @@ def _qsa_compress_keys_impl[
         if dma:
             codes_map.release()
             scales_map.release()
+    # The lanes' stores drained above.
+    comptime if POOL_DEFERRED:
+        if hvx:
+            pool_map.release()
 
 
 def qsa_compress_keys_npu[
@@ -1263,6 +1331,7 @@ def qsa_compress_keys_pool_npu[
     INCREMENTAL: Bool,
     deferred_kv: Bool = False,
     codes_dtype: DType = DType.float16,
+    POOL_DEFERRED: Bool = False,
 ](
     pool: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     pool_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -1286,12 +1355,12 @@ def qsa_compress_keys_pool_npu[
     rope_base: Pointer[Int32, MutUnsafeAnyOrigin],
     idx_scales: KVCacheArg[DType.float16, deferred_kv],
     i8: Bool,
+    pool_elems: Int = 0,
 ):
-    """Compresses into the persistent pool, sequence `b` into row `pool_rows[b]`.
-    With `INCREMENTAL` only blocks completed by this forward are compressed;
-    otherwise every complete block is rewritten. `deferred_kv` passes the
-    codes pool as a `DeferredBuffer` the launch maps none of, with
-    `codes_dtype` naming its element size (int8 on the one-plane cache)."""
+    """Compresses into the persistent pool, sequence `b` into `pool_rows[b]`;
+    `INCREMENTAL` compresses only the blocks this forward completed.
+    `deferred_kv` and `POOL_DEFERRED` pass the codes pool and the pool unmapped.
+    """
     _qsa_compress_keys_impl[
         dtype,
         freq_dtype,
@@ -1303,6 +1372,8 @@ def qsa_compress_keys_pool_npu[
         INCREMENTAL,
         deferred_kv,
         codes_dtype,
+        KV_PAGE_MAP_WINDOW_BYTES,
+        POOL_DEFERRED,
     ](
         pool,
         pool_rows,
@@ -1323,6 +1394,7 @@ def qsa_compress_keys_pool_npu[
         rope_base,
         idx_scales,
         i8,
+        pool_elems,
     )
 
 

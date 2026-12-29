@@ -71,7 +71,12 @@ from .rms_norm import NUM_COMPUTE_THREADS, RMSNorm2Pass
 from .softmax.only_softmax import Softmax3Pass, get_unroll_factor
 from .softmax.reduce import reduce, reduce_add, reduce_max
 from .topk import _core_row_range, _topk_row
-from .utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from .utils import (
+    DRAGONFLY_NUM_CORES,
+    DRAGONFLY_VTCM_BYTES,
+    fmac_sf_hf,
+    global_barrier,
+)
 from qaic_max.dma import DMAOps, DMAPointer
 
 # Rows the in-kernel router GEMV serves. Bound to the fp16 batched-GEMV band
@@ -1095,6 +1100,14 @@ def _counting_sort_distinct[
             expert_ids.unsafe_store[width=W](e0, e)
 
 
+def _route_sort_vtcm_bytes(n: Int, num_experts: Int) -> Int:
+    """Returns a bound on the VTCM `_route_phase_indices` takes to sort `n`
+    slots there."""
+    return 3 * align_up(n * 4, HVX_VECTOR_SIZE) + 4 * align_up(
+        (num_experts + 1) * 4, HVX_VECTOR_SIZE
+    )
+
+
 @inline(.never)
 def _route_phase_indices(
     token_expert_order: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -1106,26 +1119,108 @@ def _route_phase_indices(
     n: Int,
     num_experts: Int,
 ):
-    """`_counting_sort` on core 0, thread 0, into DDR with a VTCM cursor."""
+    """`_counting_sort` on core 0, thread 0. When the slots and tables fit
+    VTCM, it sorts VTCM copies, which DMA moves in and out, since its scalar
+    loads and stores cost far more in DDR; otherwise it sorts in DDR."""
     if Int(npu_core_idx()) != 0 or Int(npu_thread_idx()) != 0:
         return
     var vtcm = VTCMAllocator()
+    var cursor = vtcm.alloc[UInt32](num_experts)
+    var staged = _route_sort_vtcm_bytes(n, num_experts) <= DRAGONFLY_VTCM_BYTES
+    var idx = router_idx
+    var order = token_expert_order
+    var restore = restore_token_order
+    var starts = expert_start_indices
+    var ids = expert_ids
+    var usage = expert_usage_stats
+    if staged:
+        idx = vtcm.alloc[Int32](n)
+        order = vtcm.alloc[UInt32](n)
+        restore = vtcm.alloc[UInt32](n)
+        starts = vtcm.alloc[UInt32](num_experts + 1)
+        ids = vtcm.alloc[Int32](num_experts)
+        usage = vtcm.alloc[UInt32](2)
+        _ = DMAOps.wait(
+            DMAOps.submit_linear_copy(
+                0,
+                router_idx.unsafe_bitcast[UInt8](),
+                n * 4,
+                idx.unsafe_bitcast[UInt8](),
+                0,
+            )
+        )
     _counting_sort(
-        token_expert_order,
-        expert_start_indices,
-        restore_token_order,
-        expert_ids,
-        expert_usage_stats,
-        vtcm.alloc[UInt32](num_experts),
-        router_idx,
-        n,
-        num_experts,
+        order, starts, restore, ids, usage, cursor, idx, n, num_experts
+    )
+    if not staged:
+        return
+    _ = DMAOps.submit_linear_burst(
+        0,
+        order.unsafe_bitcast[UInt8](),
+        n * 4,
+        token_expert_order.unsafe_bitcast[UInt8](),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        0,
+        restore.unsafe_bitcast[UInt8](),
+        n * 4,
+        restore_token_order.unsafe_bitcast[UInt8](),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        0,
+        starts.unsafe_bitcast[UInt8](),
+        (num_experts + 1) * 4,
+        expert_start_indices.unsafe_bitcast[UInt8](),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        0,
+        ids.unsafe_bitcast[UInt8](),
+        num_experts * 4,
+        expert_ids.unsafe_bitcast[UInt8](),
+        False,
+    )
+    _ = DMAOps.wait(
+        DMAOps.submit_linear_burst(
+            0,
+            usage.unsafe_bitcast[UInt8](),
+            2 * 4,
+            expert_usage_stats.unsafe_bitcast[UInt8](),
+            True,
+        )
     )
 
 
 # ===----------------------------------------------------------------------=== #
 # Phase E: the expert-order gather.
 # ===----------------------------------------------------------------------=== #
+
+
+@inline(.always)
+def _burst_copy(
+    thread_id: Int,
+    dst: Pointer[Float16, MutUnsafeAnyOrigin],
+    src: Pointer[Float16, MutUnsafeAnyOrigin],
+    length: Int,
+    last: Bool,
+):
+    """Copies `length` halves from `src` to `dst`, one copy of the calling
+    HVX thread's burst; `last` marks its final copy. The qshim API does not
+    guarantee that DMAs execute in order, and `qshimUDmaWait` blocks only on
+    its own transfer, so the final copy takes the only handle and is an
+    ordering point (`DMAOps.submit_linear_burst`): waiting on it covers the
+    burst."""
+    var h = DMAOps.submit_linear_burst(
+        UInt32(thread_id),
+        src.unsafe_bitcast[UInt8](),
+        length * 2,
+        dst.unsafe_bitcast[UInt8](),
+        last,
+    )
+    if last:
+        _ = DMAOps.wait(h)
 
 
 @inline(.never)
@@ -1139,25 +1234,22 @@ def _route_phase_gather[
     length: Int,
 ):
     """`expert_in[p] = expert_x[token_expert_order[p] // TOP_K]`, rows dealt
-    across cores, one DMA per row from thread 0, each waited before the next
-    is submitted. The qshim API does not guarantee that DMAs execute in
-    order, and `qshimUDmaWait` blocks only on its own transfer, so one wait
-    on the last submit would not cover the rows before it."""
-    if Int(npu_thread_idx()) != 0:
+    across the HVX threads of every core, each copying its rows as one
+    burst (`_burst_copy`)."""
+    var thread_id = Int(npu_thread_idx())
+    if thread_id >= NUM_COMPUTE_THREADS:
         return
-    var nsp_id = Int(npu_core_idx())
-    var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
-    for p in range(nsp_id, total_rows, effective_num_cores):
+    var lanes = min(num_cores, Int(npu_num_cores())) * NUM_COMPUTE_THREADS
+    var lane = Int(npu_core_idx()) * NUM_COMPUTE_THREADS + thread_id
+    for p in range(lane, total_rows, lanes):
         var t = Int(token_expert_order.unsafe_load(p)) // TOP_K
-        var h = DMAOps.submit_linear(
-            0,
-            expert_x.unsafe_offset(t * length).unsafe_bitcast[UInt8](),
-            UInt32(length * 2),
-            expert_in.unsafe_offset(p * length).unsafe_bitcast[UInt8](),
-            True,
-            0,
+        _burst_copy(
+            thread_id,
+            expert_in.unsafe_offset(p * length),
+            expert_x.unsafe_offset(t * length),
+            length,
+            p + lanes >= total_rows,
         )
-        _ = DMAOps.wait(h)
 
 
 # ===----------------------------------------------------------------------=== #

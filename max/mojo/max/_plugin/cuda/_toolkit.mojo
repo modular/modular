@@ -15,7 +15,7 @@
 import std.subprocess
 import std.tempfile
 from std.os import getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys.info import CompilationTarget
 
 from max.gpu.host.info import default_accelerator

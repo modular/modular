@@ -13,7 +13,7 @@
 
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
-from std.pathlib import Path
+from std.path import Path
 from std.sys import llvm_intrinsic, size_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import CompilationTarget

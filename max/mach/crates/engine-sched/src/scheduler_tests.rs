@@ -25,7 +25,7 @@ use engine_core::{
     pipeline_artifact::{KVCacheLayout, test_support::kv_layout},
     ready_batch::{ExecutionResult, ReadyBatch, SpecStepPlan},
     request::{PrefixCachePolicy, Request, RequestId},
-    watermark::{RowWatermark, WatermarkSession, dual_key},
+    watermark::{WatermarkSession, dual_key},
 };
 use engine_kv::{
     LayoutBounds, UnifiedKvCache,
@@ -9135,9 +9135,8 @@ fn a_mask_timeout_cannot_open_a_watermark_with_a_discarded_delimiter() {
     let mut sched = make_sched(spec_config_with_mef(2, true));
     sched.set_overlap_active(true);
     let mut req = make_req(1, &[10, 11]);
-    req.watermark = Some(WatermarkSession::DualKey(dual_key::Session {
-        marker: Some(999),
-    }));
+    let session = WatermarkSession::DualKey(dual_key::Session::for_test(Some(999)));
+    req.watermark = Some(session.clone());
     sched.enqueue(req);
     advance_to_decode(&mut sched, 1);
     sched
@@ -9153,14 +9152,11 @@ fn a_mask_timeout_cannot_open_a_watermark_with_a_discarded_delimiter() {
     let replay = sched
         .construct_batch()
         .expect("retry without the delimiter");
-    let row = &replay.sequences[0];
-    assert!(matches!(
-        row.watermark.as_deref(),
-        Some(RowWatermark::DualKey(dual_key::Row {
-            start: Some(dual_key::Start::Waiting),
-            ..
-        }))
-    ));
+    assert_eq!(
+        replay.sequences[0].initial_state.as_deref(),
+        Some(&session.start(&Request::default())[..]),
+        "the state waits for the marker again"
+    );
 }
 
 #[test]
@@ -9169,7 +9165,8 @@ fn a_discarded_grammar_step_restores_only_committed_watermark_history() {
         let mut sched = make_sched(spec_config_with_mef(2, true));
         sched.set_overlap_active(overlap);
         let mut req = make_req(1, &[10, 11]);
-        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+        let session = WatermarkSession::DualKey(dual_key::Session::for_test(None));
+        req.watermark = Some(session.clone());
         sched.enqueue(req);
         advance_to_decode(&mut sched, 1);
         let mut constraint = seq_constraint(&[50, 51, 52]);
@@ -9191,12 +9188,13 @@ fn a_discarded_grammar_step_restores_only_committed_watermark_history() {
         assert!(row.is_prefilling);
         let history = generated_of(&sched);
         assert!(history.ends_with(&[40, 50]));
-        let Some(RowWatermark::DualKey(watermark)) = row.watermark.as_deref() else {
-            panic!("expected a dual-key row");
+        let committed = Request {
+            generated_tokens: history.into_iter().collect(),
+            ..Request::default()
         };
         assert_eq!(
-            watermark.start,
-            Some(dual_key::Start::History(Arc::from(history)))
+            row.initial_state.as_deref(),
+            Some(&session.start(&committed)[..])
         );
     }
 }
@@ -12768,6 +12766,16 @@ fn bd_sched_with_row(
     max_seq_len: usize,
     eos: &[i64],
 ) -> (Scheduler, RequestId) {
+    bd_sched_with_policy(max_new_tokens, max_seq_len, eos, None)
+}
+
+/// [`bd_sched_with_row`] under `policy`.
+fn bd_sched_with_policy(
+    max_new_tokens: usize,
+    max_seq_len: usize,
+    eos: &[i64],
+    policy: Option<DefaultSchedulingPolicy>,
+) -> (Scheduler, RequestId) {
     let params = engine_core::block_diffusion::BlockDiffusionParams::parse(serde_json::json!({
         "canvas_length": 8,
         "max_denoising_steps": 4,
@@ -12788,7 +12796,7 @@ fn bd_sched_with_row(
         block_diffusion: Some(params),
         ..SchedulerConfig::default()
     };
-    let sched = new_sched(cfg, m, Arc::new(FakeKV::new(64, 128)), None);
+    let sched = new_sched(cfg, m, Arc::new(FakeKV::new(64, 128)), policy);
     let mut req = make_req(1, &[7, 11, 13]);
     req.max_new_tokens = max_new_tokens;
     req.eos_token_ids = eos.iter().copied().collect();
@@ -12872,15 +12880,15 @@ fn a_canvas_cut_at_capacity_keeps_what_fits() {
 #[test]
 fn a_prefilling_row_completes_its_prefill_and_keeps_the_canvas() {
     let (mut sched, id) = bd_sched_with_row(64, 256, &[]);
-    // A prefilling row: the advance marks the prefill complete and the
-    // whole canvas becomes the uncomputed tail. The batch construction
-    // activates the request first.
+    // A row whose chunk ends the prompt: the advance marks the prefill
+    // complete and the whole canvas becomes the uncomputed tail. The batch
+    // construction activates the request first.
     let _ = sched.construct_batch().expect("a prefill batch");
     let (seq, lifecycle) = sched
         .requests
         .get_mut(id)
         .map(|req| {
-            let seq = super::make_sequence_info(req, 1, true, false, false);
+            let seq = super::make_sequence_info(req, 3, true, false, false);
             (
                 seq,
                 AdvanceLifecycle {
@@ -12905,6 +12913,52 @@ fn a_prefilling_row_completes_its_prefill_and_keeps_the_canvas() {
         .expect("the request lives");
     assert_eq!(window, vec![5, 6, 7]);
     assert!(prefilled, "the prefill is marked complete");
+}
+
+/// A block-diffusion prompt over the prefill budget chunks. The chunk that
+/// leaves prompt tokens samples nothing and recycles; the chunk that ends
+/// the prompt denoises the first canvas.
+#[test]
+fn a_chunked_block_diffusion_prompt_denoises_on_its_last_chunk() {
+    let policy = DefaultSchedulingPolicy::new(DefaultSchedulingConfig {
+        enable_chunked_prefill: true,
+        prefill_token_budget: 2,
+        ..DefaultSchedulingConfig::default()
+    });
+    let (mut sched, id) = bd_sched_with_policy(64, 256, &[], Some(policy));
+
+    let first = sched.construct_batch().expect("the first chunk");
+    let row = &first.sequences[0];
+    assert_eq!(row.active_tokens.as_slice(), &[7, 11]);
+    assert!(row.is_prefilling && !row.ends_prompt);
+    assert_eq!(
+        sched.canvas_width(row),
+        0,
+        "a non-final chunk carries no canvas"
+    );
+    sched.advance(&ExecutionResult {
+        sampled_tokens: smallvec![SmallVec::new()],
+        batch: first,
+        ..Default::default()
+    });
+    let queued = sched.requests.get_seated_or_queued(id).expect("recycled");
+    assert!(queued.generated_tokens.is_empty(), "no canvas yet");
+    assert_eq!(queued.processed_prompt_tokens, 2);
+
+    let last = sched.construct_batch().expect("the last chunk");
+    let row = &last.sequences[0];
+    assert_eq!(row.active_tokens.as_slice(), &[13]);
+    assert!(row.is_prefilling && row.ends_prompt);
+    assert_eq!(
+        sched.canvas_width(row),
+        8,
+        "the last chunk carries the canvas"
+    );
+    sched.advance(&commit_result(last, &[5, 6, 7]));
+    assert_eq!(generated_of(&sched), vec![5, 6, 7]);
+    let prefilled = (sched.requests.get(id))
+        .is_some_and(|req| req.processed_prompt_tokens >= req.prompt_tokens.len());
+    assert!(prefilled, "the last chunk completes the prefill");
 }
 
 /// The reason must already be on the tracker when the terminal token's push

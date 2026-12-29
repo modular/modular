@@ -11,9 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # Folds in what the graph-API Llama3 and its subclasses used of the
-# Llama3*BatchProcessor classes, from
-# max/python/max/pipelines/architectures/llama3/batch_processor.py at main
-# 3fbdb108a6d.
+# Llama3*BatchProcessor classes.
 """Input batching shared by the graph-API Llama3-family models."""
 
 from __future__ import annotations
