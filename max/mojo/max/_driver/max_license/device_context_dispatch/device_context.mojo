@@ -97,7 +97,6 @@ from max.gpu.host._legacy.func_attribute import Attribute, FuncAttribute
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host._legacy.device_context import (
     LegacyDeviceContext,
-    LegacyDeviceFunction,
     _LegacyDeviceContextScope,
 )
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -3127,21 +3126,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _ = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-
-            var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__, target=Self.target
-            ](
-                self._impl,
-                func_attribute=func_attribute,
-            )
-            gpu_kernel._dump()
-
-            gpu_kernel._legacy_call_with_pack_checked(
-                self._impl,
-                func,
-                config=config,
-                location=location.or_else(call_location()),
-            )
         else:
             comptime assert conforms_to(
                 FuncType, ImplicitlyCopyable & RegisterPassable
@@ -3149,14 +3133,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the HAL backend launches only copyable, register-passable"
                 " closures"
             )
-            self._enqueue_closure_hal(
-                func,
-                execution_config=config._normalize_to[
-                    Self.MaxPlugin.ExecutionConfigType, strict=False
-                ](),
-                func_attribute=func_attribute,
-                location=location,
-            )
+        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
+            self, func_attribute=func_attribute
+        )
+        gpu_kernel._dump()
+        gpu_kernel._call_with_pack_checked(
+            self,
+            func,
+            config=config,
+            location=location.or_else(call_location()),
+        )
 
     def enqueue_closure[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
@@ -3214,30 +3200,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _ = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-
-            var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__, target=Self.target
-            ](
-                self._impl,
-                func_attribute=func_attribute,
-            )
-            gpu_kernel._dump()
-
-            gpu_kernel._legacy_call_with_pack_checked(
-                self._impl,
-                host_args=(func,),
-                config=config,
-                location=location.or_else(call_location()),
-            )
-        else:
-            self._enqueue_closure_hal(
-                func,
-                execution_config=config._normalize_to[
-                    Self.MaxPlugin.ExecutionConfigType, strict=False
-                ](),
-                func_attribute=func_attribute,
-                location=location,
-            )
+        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
+            self, func_attribute=func_attribute
+        )
+        gpu_kernel._dump()
+        gpu_kernel._call_with_pack_checked(
+            self,
+            host_args=(func,),
+            config=config,
+            location=location.or_else(call_location()),
+        )
 
     @inline(.always)
     def _enqueue_closure_hal[
