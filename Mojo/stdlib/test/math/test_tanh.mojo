@@ -187,34 +187,30 @@ def test_tanh_float64_known_values() raises:
 def test_tanh_worst_cases() raises:
     # Keep the larger allowances local to the inputs that need them.
     _check_known_values[.float32](
-        [-4.304742336273193], [-0.9996353387832642], ulp_bound=4
+        [-4.304742336273193], [-0.9996353387832642], ulp_bound=1
     )
     _check_known_values[.float32](
-        [3.754955530166626], [0.9989053606987], ulp_bound=5
+        [3.754955530166626], [0.9989053606987], ulp_bound=1
     )
     _check_known_values[.float64](
         [-2.9663618268918874], [-0.9947115189788971], ulp_bound=2
     )
 
 
-# TODO(modular/modular#8051): float32 `tanh` is up to 104 ulp from exact for
-# |x| below about 1e-36, where the numerator of its rational approximation is
-# subnormal. Once that is fixed, enable this test and start the float32 sweep
-# at the subnormals (`min_exponent=-127`).
-# def test_tanh_float32_tiny_known_values() raises:
-#     var inputs: List[Float32] = [
-#         1.401298464324817e-45,
-#         9.99994610111476e-41,
-#         8.945384928802475e-39,
-#         1.1754943508222875e-38,
-#         1.9828409703956234e-38,
-#         4.2036022413357145e-38,
-#         9.404659939965548e-38,
-#         2.635715061390543e-37,
-#         6.188933094894689e-37,
-#     ]
-#     # tanh(x) rounds to x for inputs this small.
-#     _check_known_values(inputs, inputs, ulp_bound=1)
+def test_tanh_float32_tiny_known_values() raises:
+    var inputs: List[Float32] = [
+        1.401298464324817e-45,
+        9.99994610111476e-41,
+        8.945384928802475e-39,
+        1.1754943508222875e-38,
+        1.9828409703956234e-38,
+        4.2036022413357145e-38,
+        9.404659939965548e-38,
+        2.635715061390543e-37,
+        6.188933094894689e-37,
+    ]
+    # tanh(x) rounds to x for inputs this small.
+    _check_known_values(inputs, inputs, ulp_bound=1)
 
 
 def test_tanh_simd_matches_scalar() raises:
@@ -223,15 +219,14 @@ def test_tanh_simd_matches_scalar() raises:
 
 
 def test_tanh_float32_sweep() raises:
-    # TODO(modular/modular#8051): Check the range once tanh stops exceeding 1.
     _check_sweep(
         inputs_across_magnitudes[.float32](
-            min_exponent=-119, max_exponent=3, per_power_of_two=128
+            min_exponent=-127, max_exponent=3, per_power_of_two=128
         ),
-        ulp_bound=4,
-        check_range=False,
+        ulp_bound=1,
+        check_range=True,
     )
-    _check_sweep(_dense_inputs[.float32](10), ulp_bound=4, check_range=False)
+    _check_sweep(_dense_inputs[.float32](10), ulp_bound=1, check_range=True)
 
 
 def test_tanh_float64_sweep() raises:
@@ -256,14 +251,12 @@ def test_tanh_float64_range() raises:
     )
 
 
-# TODO(modular/modular#8051): float32 `tanh` is up to 2 ulp above 1 for about
-# 6% of the inputs from 8.13 up to 9. Enable this test once that is fixed.
-# def test_tanh_float32_range() raises:
-#     _check_sweep(
-#         inputs_across_magnitudes[.float32](3, 5, 2048),
-#         ulp_bound=4,
-#         check_range=True,
-#     )
+def test_tanh_float32_range() raises:
+    _check_sweep(
+        inputs_across_magnitudes[.float32](3, 5, 2048),
+        ulp_bound=1,
+        check_range=True,
+    )
 
 
 def _check_16bit_exhaustive[

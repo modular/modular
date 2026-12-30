@@ -1123,6 +1123,11 @@ def _tanh_impl[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     comptime assert dtype in (DType.float32, DType.float64)
+    comptime if dtype == .float32 and not is_gpu():
+        # Evaluate float32 on the accurate float64 expm1 path and round back.
+        # The float32 rational approximation is up to 104 ulp off for tiny
+        # inputs and can exceed 1 near saturation.
+        return _tanh_impl(x.cast[.float64]()).cast[dtype]()
     comptime if dtype == .float64 and not is_gpu():
         # For float64 on CPU, use the expm1-based identity for full accuracy:
         #   tanh(x) = -expm1(-2|x|) / (expm1(-2|x|) + 2)
