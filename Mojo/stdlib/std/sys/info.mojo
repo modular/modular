@@ -913,6 +913,13 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     #
 
     @inline(.nodebug)
+    def _is_sm_75_or_newer(self) -> Bool:
+        return (
+            self._is_nvidia_gpu_any[_sm_75x_archs]()
+            or self._is_sm_8x_or_newer()
+        )
+
+    @inline(.nodebug)
     def _is_sm_8x_or_newer(self) -> Bool:
         return self._is_sm_8x() or self._is_sm_9x_or_newer()
 
@@ -1038,6 +1045,7 @@ def _accelerator_arch() -> StaticString:
     return StringLiteral[arch]().as_string_slice()
 
 
+comptime _sm_75x_archs: List[StaticString] = ["sm_75"]
 comptime _sm_80x_archs: List[StaticString] = ["sm_80", "sm_86", "sm_89"]
 comptime _sm_90x_archs: List[StaticString] = ["sm_90", "sm_90a"]
 comptime _sm_100x_archs: List[StaticString] = ["sm_100", "sm_100a"]
