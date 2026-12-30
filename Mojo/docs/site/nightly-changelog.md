@@ -364,3 +364,7 @@ This version is still a work in progress.
 - Fixed a double-free when the owning iterator of an `Array` is moved, for
   example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
   array's elements, which were then used and destroyed again.
+
+- `os.path.splitroot()` and `os.path.normpath()` no longer abort on a path that
+  starts with a non-ASCII character, or has one right after one or two leading
+  slashes, such as `"é"` or `"/é"`.

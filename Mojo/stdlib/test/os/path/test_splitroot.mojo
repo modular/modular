@@ -62,5 +62,14 @@ def test_empty_path() raises:
     _splitroot_test("", "", "", "")
 
 
+def test_non_ascii_path() raises:
+    _splitroot_test("é", "", "", "é")
+    _splitroot_test("日本/a", "", "", "日本/a")
+    _splitroot_test("/é", "", "/", "é")
+    _splitroot_test("/🔥/a", "", "/", "🔥/a")
+    _splitroot_test("//é", "", "//", "é")
+    _splitroot_test("///é", "", "/", "//é")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -81,6 +81,14 @@ def test_root_directory() raises:
     assert_equal("/foo", normpath("/./foo"))
 
 
+def test_non_ascii_paths() raises:
+    assert_equal("é", normpath("é"))
+    assert_equal("日本/a", normpath("日本//a/"))
+    assert_equal("/é", normpath("/🔥/../é"))
+    assert_equal("//é", normpath("//é/."))
+    assert_equal("/é", normpath("///é"))
+
+
 def test_two_leading_slashes() raises:
     assert_equal("//", normpath("//"))
     assert_equal("//foo", normpath("//foo"))
