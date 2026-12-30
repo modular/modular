@@ -661,18 +661,13 @@ def splitroot[
     """
     var p = path.__fspath__()
     comptime empty = ""
-    var length = p.byte_length()
 
     # Relative path, e.g.: 'foo'
-    if length < 1 or p[byte=:1] != StringSpan(sep):
+    if not p.startswith(sep):
         return empty, empty, p
 
     # Absolute path, e.g.: '/foo', '///foo', '////foo', etc.
-    elif (
-        length < 2
-        or p[byte=1:2] != StringSpan(sep)
-        or (length >= 3 and p[byte=2:3] == StringSpan(sep))
-    ):
+    elif not p.startswith(sep, 1) or p.startswith(sep, 2):
         return empty, String(sep), String(p[byte=1:])
 
     # Precisely two leading slashes, e.g.: '//foo'. Implementation defined per POSIX, see
