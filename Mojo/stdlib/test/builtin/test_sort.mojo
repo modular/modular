@@ -466,6 +466,62 @@ def test_sort_stress() raises:
         test(length, _lt, _leq)
 
 
+def test_heap_sort() raises:
+    seed(0)
+    for length in [0, 1, 2, 3, 5, 10, 31, 32, 33, 100, 1000]:
+        var list = List[Int](capacity=length)
+        for _ in range(length):
+            # A small range so the list has many duplicates.
+            list.append(Int(random_si64(0, 20)))
+
+        def _lt(lhs: Int, rhs: Int) -> Bool:
+            return lhs < rhs
+
+        _heap_sort(list, _lt)
+
+        for i in range(length - 1):
+            assert_true(list[i] <= list[i + 1])
+
+
+def test_quicksort_adversarial_input() raises:
+    # McIlroy's "A Killer Adversary for Quicksort" (1999): the comparator fixes
+    # each item's value only when it must, so every pivot lands near an
+    # extreme. Without a fallback, quicksort takes about n^2 / 4 comparisons.
+    comptime n = 2000
+    comptime gas = n  # An item whose value is not fixed yet.
+    var val = List[Int](length=n, fill=gas)
+    var num_solid = 0
+    var candidate = 0
+    var comparisons = 0
+
+    def adversary(
+        x: Int, y: Int
+    ) {mut val, mut num_solid, mut candidate, mut comparisons} -> Bool:
+        comparisons += 1
+        if val[x] == gas and val[y] == gas:
+            if x == candidate:
+                val[x] = num_solid
+            else:
+                val[y] = num_solid
+            num_solid += 1
+        if val[x] == gas:
+            candidate = x
+        elif val[y] == gas:
+            candidate = y
+        return val[x] < val[y]
+
+    var items = List[Int](capacity=n)
+    for i in range(n):
+        items.append(i)
+    _quicksort(items, adversary)
+
+    for i in range(n - 1):
+        assert_true(val[items[i]] <= val[items[i + 1]])
+    # Plain quicksort needs over 1,000,000 comparisons here. The heap sort
+    # fallback keeps it within a small multiple of n * log2(n) (about 22,000).
+    assert_true(comparisons < 8 * n * 11)
+
+
 @fieldwise_init
 struct MyStruct(ImplicitlyCopyable):
     var val: Int
