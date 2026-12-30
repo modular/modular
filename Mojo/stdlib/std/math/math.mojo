@@ -479,7 +479,7 @@ def ldexp[
 
     The ldexp function multiplies a floating point value x by the number 2
     raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    2^{exp}$, rounded once, including subnormal and overflowing results.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
@@ -492,7 +492,20 @@ def ldexp[
     Returns:
         Vector containing elementwise result of ldexp on x and exp.
     """
-    return _ldexp_impl(x, exp.cast[dtype]())
+    comptime if bit_width_of[dtype]() < 32:
+        # float32 holds any result of these types exactly, so only the
+        # narrowing rounds.
+        return _narrow_from_f32[dtype](_scalbn_impl(x.cast[.float32](), exp))
+
+    comptime if (
+        CompilationTarget.has_avx512f()
+        and dtype == .float32
+        and width >= simd_width_of[dtype]()
+    ):
+        # `scalef` computes x * 2^exp directly, without building 2^exp.
+        return _ldexp_impl(x, exp.cast[dtype]())
+
+    return _scalbn_impl(x, exp)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -691,11 +704,9 @@ def _exp2_approx_f32[
         ],
     ](r)
 
-    # 5) exponent as int lanes (no extra clamp needed due to early float clamp)
-    var n = SIMD[.int32, width](vi)
-
-    # result: 2^x ≈ 2^n * p
-    return ldexp(p, n)
+    # 5) result: 2^x ≈ 2^vi * p. `_ldexp_impl` is what `ldexp` used to call,
+    # so this fast path keeps its codegen without the range handling.
+    return _ldexp_impl(p, vi)
 
 
 # ---------- e^x helpers ----------
