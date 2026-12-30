@@ -89,6 +89,9 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `FastMathFlag` is now an `enum`. It now conforms to `Hashable` and
+  `TrivialRegisterPassable`, and can no longer be built from an integer.
+
 - `split()` on `String`, `StringSpan`, and `StringLiteral` now returns an
   iterator that yields each piece as a `StringSpan`, instead of allocating a
   `List`. Loops such as `for field in line.split(",")` work as before. To
