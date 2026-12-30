@@ -11,10 +11,28 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.math import modf
+from std.math import inf, modf
 
 from std.testing import TestSuite
 from std.testing import assert_almost_equal, assert_equal
+
+
+def test_modf_infinity() raises:
+    var pos = modf(inf[DType.float64]())
+    assert_equal(pos[0], inf[DType.float64]())
+    assert_equal(pos[1], 0.0)
+
+    var neg = modf(-inf[DType.float64]())
+    assert_equal(neg[0], -inf[DType.float64]())
+    assert_equal(neg[1], 0.0)
+
+    var pos32 = modf(inf[DType.float32]())
+    assert_equal(pos32[0], inf[DType.float32]())
+    assert_equal(pos32[1], 0.0)
+
+    var neg32 = modf(-inf[DType.float32]())
+    assert_equal(neg32[0], -inf[DType.float32]())
+    assert_equal(neg32[1], 0.0)
 
 
 def test_modf() raises:
