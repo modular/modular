@@ -14,21 +14,23 @@
 #ifndef SUPPORT_TELEMETRY_INSTRUMENTS_H
 #define SUPPORT_TELEMETRY_INSTRUMENTS_H
 
+#include "Support/SymbolExport.h"
 #include "Support/Telemetry/ForwardDecls.h"
-#include "opentelemetry/common/attribute_value.h"
-#include "opentelemetry/context/context.h"
-#include "opentelemetry/metrics/sync_instruments.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include <chrono>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <variant>
 
 namespace M::Telemetry {
+
+template <typename T, typename DurationT>
+class Timer;
 
 // -------- Counter --------
 
@@ -39,123 +41,94 @@ using MetricAttributeMap =
     std::unordered_map<std::string, MetricAttributeValue>;
 
 template <typename T>
-class Counter {
+class MODULAR_CXX_EXPORT Counter {
 public:
   void
   add(T value,
       std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
-          additionalAttributes = {}) {
-    std::unordered_map<std::string, opentelemetry::common::AttributeValue>
-        attrs;
-    for (auto &attr : owned_attributes) {
-      std::visit([&](auto &v) { attrs[attr.first] = v; }, attr.second);
-    }
+          additionalAttributes = {});
 
-    for (auto &attr : additionalAttributes) {
-      std::visit([&](auto &v) { attrs[attr.first.str()] = v; }, attr.second);
-    }
-
-    counter->Add(value, attrs);
-  }
-
-  Counter(Counter &&) = default;
-  Counter &operator=(Counter &&) = default;
+  ~Counter();
+  Counter(Counter &&) noexcept;
+  Counter &operator=(Counter &&) noexcept;
 
 private:
   friend class TelemetryContext;
+  struct Impl;
 
-  Counter(std::unique_ptr<opentelemetry::metrics::Counter<T>> counter,
-          const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
-      : counter(std::move(counter)) {
-    for (auto &attr : additionalAttributes) {
-      owned_attributes[attr.first().str()] = attr.second;
-    }
-  }
+  Counter(std::unique_ptr<Impl> impl,
+          const llvm::StringMap<MetricAttributeValue> &additionalAttributes);
 
-  std::unique_ptr<opentelemetry::metrics::Counter<T>> counter;
+  std::unique_ptr<Impl> impl;
   MetricAttributeMap owned_attributes;
 };
+
+extern template class Counter<uint64_t>;
+extern template class Counter<double>;
 
 // -------- Gauges ---------
 
 template <typename T>
-class Gauge {
+class MODULAR_CXX_EXPORT Gauge {
 public:
   void
   add(T value,
       std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
-          additionalAttributes = {}) {
-    std::unordered_map<std::string, opentelemetry::common::AttributeValue>
-        attrs;
-    for (auto &attr : owned_attributes) {
-      std::visit([&](auto &v) { attrs[attr.first] = v; }, attr.second);
-    }
+          additionalAttributes = {});
 
-    for (auto &attr : additionalAttributes) {
-      std::visit([&](auto &v) { attrs[attr.first.str()] = v; }, attr.second);
-    }
-
-    gauge->Add(value, attrs);
-  }
-
-  Gauge(Gauge &&) = default;
-  Gauge &operator=(Gauge &&) = default;
+  ~Gauge();
+  Gauge(Gauge &&) noexcept;
+  Gauge &operator=(Gauge &&) noexcept;
 
 private:
   friend class TelemetryContext;
+  struct Impl;
 
-  Gauge(std::unique_ptr<opentelemetry::metrics::UpDownCounter<T>> counter,
-        const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
-      : gauge(std::move(counter)) {
-    for (auto &attr : additionalAttributes) {
-      owned_attributes[attr.first().str()] = attr.second;
-    }
-  }
+  Gauge(std::unique_ptr<Impl> impl,
+        const llvm::StringMap<MetricAttributeValue> &additionalAttributes);
 
-  std::unique_ptr<opentelemetry::metrics::UpDownCounter<T>> gauge;
+  std::unique_ptr<Impl> impl;
   MetricAttributeMap owned_attributes;
 };
+
+extern template class Gauge<int64_t>;
+extern template class Gauge<double>;
 
 // -------- Histogram and Timer --------
 
 template <typename T>
-class Histogram {
+class MODULAR_CXX_EXPORT Histogram {
 public:
   void
   record(T value,
          std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
-             additionalAttributes = {}) {
-    std::unordered_map<std::string, opentelemetry::common::AttributeValue>
-        attrs;
-    for (auto &attr : owned_attributes) {
-      std::visit([&](auto &v) { attrs[attr.first] = v; }, attr.second);
-    }
+             additionalAttributes = {});
 
-    for (auto &attr : additionalAttributes) {
-      std::visit([&](auto &v) { attrs[attr.first.str()] = v; }, attr.second);
-    }
-
-    histogram->Record(value, attrs, context);
-  }
-
-  Histogram(Histogram &&) = default;
-  Histogram &operator=(Histogram &&) = default;
+  ~Histogram();
+  Histogram(Histogram &&) noexcept;
+  Histogram &operator=(Histogram &&) noexcept;
 
 private:
   friend class TelemetryContext;
+  template <typename, typename>
+  friend class Timer;
+  struct Impl;
 
-  Histogram(std::unique_ptr<opentelemetry::metrics::Histogram<T>> histogram,
-            const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
-      : histogram(std::move(histogram)) {
-    for (auto &attr : additionalAttributes) {
-      owned_attributes[attr.first().str()] = attr.second;
-    }
+  Histogram(std::unique_ptr<Impl> impl,
+            const llvm::StringMap<MetricAttributeValue> &additionalAttributes);
+
+  explicit operator bool() const { return impl != nullptr; }
+
+  void setAttribute(const std::string &key, const MetricAttributeValue &value) {
+    owned_attributes[key] = value;
   }
 
-  std::unique_ptr<opentelemetry::metrics::Histogram<T>> histogram;
-  opentelemetry::context::Context context{};
+  std::unique_ptr<Impl> impl;
   MetricAttributeMap owned_attributes;
 };
+
+extern template class Histogram<uint64_t>;
+extern template class Histogram<double>;
 
 template <typename T, typename DurationT>
 class Timer {
@@ -164,21 +137,16 @@ class Timer {
 
 public:
   void setAttribute(const std::string &key, const MetricAttributeValue &value) {
-    owned_attributes[key] = value;
+    histogram.setAttribute(key, value);
   }
 
   ~Timer() {
-    // The histogram pointer in the destructor may be null if the Timer was
-    // moved.
+    // The histogram's impl pointer in the destructor may be null if the Timer
+    // was moved.
     if (histogram) {
       auto end = ClockType::now();
       auto duration = std::chrono::duration_cast<DurationT>(end - start);
-      std::unordered_map<std::string, opentelemetry::common::AttributeValue>
-          attrs;
-      for (auto &attr : owned_attributes) {
-        std::visit([&](auto &v) { attrs[attr.first] = v; }, attr.second);
-      }
-      histogram->Record(duration.count(), attrs, context);
+      histogram.record(duration.count());
     }
   }
 
@@ -188,22 +156,10 @@ public:
 private:
   friend class TelemetryContext;
 
-  Timer(std::unique_ptr<opentelemetry::metrics::Histogram<T>> histogram,
-        const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
-      : histogram(std::move(histogram)) {
-    for (auto &attr : additionalAttributes) {
-      owned_attributes[attr.first().str()] = attr.second;
-    }
+  explicit Timer(Histogram<T> histogram)
+      : histogram(std::move(histogram)), start(ClockType::now()) {}
 
-    start = ClockType::now();
-  }
-
-  std::unique_ptr<opentelemetry::metrics::Histogram<T>> histogram;
-  opentelemetry::context::Context context{};
-
-  // We need to take ownership of these attributes, and the expected
-  // `AttributeValue` does not work for this since those are all references.
-  std::unordered_map<std::string, MetricAttributeValue> owned_attributes;
+  Histogram<T> histogram;
   /// The start time.
   TimePointType start;
 };

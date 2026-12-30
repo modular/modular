@@ -15,6 +15,7 @@
 #include "Support/Configuration.h"
 #include "Support/FileSystemExtras.h"
 #include "Support/Telemetry/Logs.h"
+#include "Support/lib/Telemetry/OtelExporters.h"
 #include "opentelemetry/exporters/otlp/otlp_http_log_record_exporter_options.h"
 #include "opentelemetry/exporters/otlp/otlp_http_metric_exporter_options.h"
 #include "llvm/Support/FileSystem.h"
