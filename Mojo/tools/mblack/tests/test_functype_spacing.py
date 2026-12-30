@@ -116,3 +116,16 @@ def test_accesses_clause_on_function_type():
         '    pass\n'
     )
     assert_mojo_format(source, expected)
+
+def test_conditional_argument_type():
+    """Unparenthesized conditional argument types should format correctly."""
+    source = "def foo[present:Bool=True](value:Int if present else NoneType): pass"
+    expected = "def foo[present: Bool = True](value: Int if present else NoneType):\n    pass\n"
+    assert_mojo_format(source, expected)
+
+
+def test_chained_conditional_argument_type():
+    """Chained conditional argument types should format correctly."""
+    source = "def f[n:Int](x:Int if n>0 else Int8 if n<0 else Int16, y:Int=0): pass"
+    expected = "def f[n: Int](x: Int if n > 0 else Int8 if n < 0 else Int16, y: Int = 0):\n    pass\n"
+    assert_mojo_format(source, expected)
