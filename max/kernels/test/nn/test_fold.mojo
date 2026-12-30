@@ -53,6 +53,7 @@ run_fold((5,6), (3,2), stride=1, dilation=1, padding=0)
 from max.gpu.host import DeviceContext
 from layout import Coord, TileTensor, row_major
 from nn.fold import fold
+from std.testing import assert_equal
 
 
 from std.utils.index import Index, IndexList
@@ -111,34 +112,21 @@ def test[
         ctx=DeviceContext.cpu(),
     )
 
-    # Check results, return on the first failed comparison.
+    # Check results, raise on the first failed comparison.
     for n in range(output_shape[0]):
         for c in range(output_shape[1]):
             for h in range(output_shape[2]):
                 for w in range(output_shape[3]):
-                    var expected_val = expected[n, c, h, w]
-                    var output_val = output[n, c, h, w]
-                    if expected_val != output_val:
-                        print("Input shape: ", input_shape)
-                        print("Output shape: ", output_shape)
-                        print("Output size: ", output_size)
-                        print("Kernel size: ", kernel_size)
-                        print("Stride: ", stride[0], stride[1])
-                        print("Dilation: ", dilation[0], dilation[1])
-                        print("Padding: ", padding[0], padding[1])
-                        print(
-                            "Test failed at index: ",
-                            Index(n, c, h, w),
-                        )
-                        print(
-                            "Golden value: ",
-                            expected_val,
-                        )
-                        print(
-                            "Actual value: ",
-                            output_val,
-                        )
-                        return
+                    assert_equal(
+                        output[n, c, h, w],
+                        expected[n, c, h, w],
+                        msg=String(
+                            t"fold mismatch at {Index(n, c, h, w)} with"
+                            t" stride=({stride[0]}, {stride[1]}),"
+                            t" dilation=({dilation[0]}, {dilation[1]}),"
+                            t" padding=({padding[0]}, {padding[1]})"
+                        ),
+                    )
 
     # CHECK: Succeed
     print("Succeed")
@@ -267,6 +255,29 @@ def main() raises:
             18., 47.,  5., 40.,  4., 26.,
             44., 35., 54., 33., 87., 33.,
             21., 42., 29.,  4., 18., 34.
+        ],
+    )
+
+    # Test with asymmetric padding, stride and dilation.
+    test[
+        input_shape = (1, 4, 12),
+        output_shape = (1, 1, 3, 4),
+        stride=(2, 1),
+        dilation=(1, 2),
+        padding=(2, 1),
+    ](
+        output_size=Index(3, 4),
+        kernel_size=Index(2, 2),
+        input_values=[
+            Scalar[dtype](12.), 39., 43., 24., 16., 17., 42., 46.,  5., 34., 17., 43.,
+            23., 20., 17.,  5.,  5., 45., 12., 24., 21.,  3., 47.,  3.,
+            40., 19., 30., 25., 30., 12., 23., 29.,  5., 13., 18., 26.,
+            25., 31.,  9., 19., 19., 22.,  8., 34., 42.,  5., 34., 12.
+        ],
+        expected_output=[
+            Scalar[dtype](17.), 47., 91., 12.,
+            12., 42., 51.,  8.,
+            34., 38., 46., 47.
         ],
     )
 

@@ -106,8 +106,10 @@ def fold[
 
         var batch = Int(idx[0])
         var channel = Int(idx[1])
-        var h_out = Int(idx[2])
-        var w_out = Int(idx[3])
+        # The sliding blocks are laid out on the padded output, so shift the
+        # output position by the padding to get its padded coordinates.
+        var h_pad = Int(idx[2]) + padding[0]
+        var w_pad = Int(idx[3]) + padding[1]
 
         var output_val = Scalar[dtype](0)
 
@@ -115,19 +117,19 @@ def fold[
         var kernel_span_w = (kernel_w - 1) * dilation_w + 1
         var kernel_span_h = (kernel_h - 1) * dilation_h + 1
 
-        # Given the position in the output tensor (h_out, w_out), compute the
-        # start and end of the kernel patches that might overlap with this position.
-        var h_start = max(((h_out - kernel_span_h) // stride_h + 1), 0)
-        var w_start = max(((w_out - kernel_span_w) // stride_w + 1), 0)
-        var h_end = min(h_out // stride_h + 1, height_col)
-        var w_end = min(w_out // stride_w + 1, width_col)
+        # Given the padded position (h_pad, w_pad), compute the start and end
+        # of the kernel patches that might overlap with this position.
+        var h_start = max(((h_pad - kernel_span_h) // stride_h + 1), 0)
+        var w_start = max(((w_pad - kernel_span_w) // stride_w + 1), 0)
+        var h_end = min(h_pad // stride_h + 1, height_col)
+        var w_end = min(w_pad // stride_w + 1, width_col)
 
         for h in range(h_start, h_end):
             for w in range(w_start, w_end):
                 # compute the relative position of current position in the
                 # kernel patch.
-                var h_offset = h_out - h * stride_h
-                var w_offset = w_out - w * stride_w
+                var h_offset = h_pad - h * stride_h
+                var w_offset = w_pad - w * stride_w
 
                 # Check if the current position is covered by the patch.
                 if h_offset % dilation_h == 0 and w_offset % dilation_w == 0:
