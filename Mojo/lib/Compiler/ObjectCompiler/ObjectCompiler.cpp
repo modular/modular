@@ -1042,6 +1042,13 @@ ObjectCompiler::emitArchiveSlices(
     symbolLinkageTypes.insert(
         {name.getValue(), llvm::GlobalValue::InternalLinkage});
 
+  // And of each function that several slices clone: `plan` made those clones
+  // linkonce_odr so per-slice optimization cannot infer caller attributes on
+  // them, and the emitted definition goes back to its original linkage.
+  for (auto [name, linkage] : splitter->getSharedClonedLinkages())
+    symbolLinkageTypes.insert(
+        {name.getValue(), convertLinkageToLLVM(linkage)});
+
   SmallVector<AsyncRT::AnyAsyncValueRef> results;
   size_t numSlices = splitter->getNumSlices();
   std::shared_ptr<SharedFunctionOwners> owners;

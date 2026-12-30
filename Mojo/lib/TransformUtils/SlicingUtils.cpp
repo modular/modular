@@ -449,6 +449,35 @@ LogicalResult LLVMDialectModuleSplitter::plan(
     for (unsigned member : set)
       ++numSlicesUsing[member];
 
+  // A function that several slices hold is cloned into each of them, and the
+  // one clone that is code-generated serves every slice's callers. Each clone
+  // is optimized with only its own slice's callers visible, but LLVM infers
+  // attributes from a function's callers, such as nofpclass from the floats
+  // they pass, only while the function's linkage promises that no caller can
+  // appear at link time. Cloning breaks that promise, so give the clones
+  // linkonce_odr: not internal, so no caller-derived inference, but the
+  // inliner still treats a clone with `likely_module_local` as local for its
+  // sole-call bonus, and `MCLinker` restores the recorded linkage in the
+  // definition it emits.
+  for (unsigned idx = 0, e = symbols.size(); idx != e; ++idx) {
+    if (!splitSymbols[idx].isFunction || splitSymbols[idx].isDeclaration ||
+        numSlicesUsing[idx] < 2)
+      continue;
+    auto func = cast<mlir::LLVM::LLVMFuncOp>(symbols[idx]);
+    if (func.getLinkage() != mlir::LLVM::Linkage::Internal &&
+        func.getLinkage() != mlir::LLVM::Linkage::Private)
+      continue;
+    sharedClonedLinkages.push_back({func.getSymNameAttr(), func.getLinkage()});
+    func.setLinkage(mlir::LLVM::Linkage::LinkonceODR);
+    func.setDsoLocal(true);
+    mlir::Builder b(func.getContext());
+    llvm::SmallVector<mlir::Attribute> passthrough;
+    if (mlir::ArrayAttr existing = func.getPassthroughAttr())
+      llvm::append_range(passthrough, existing.getValue());
+    passthrough.push_back(b.getStringAttr("likely_module_local"));
+    func.setPassthroughAttr(b.getArrayAttr(passthrough));
+  }
+
   constexpr unsigned kNone = ~0u;
   std::vector<unsigned> heldBy(symbols.size(), kNone);
   std::vector<unsigned> declaredBy(symbols.size(), kNone);
