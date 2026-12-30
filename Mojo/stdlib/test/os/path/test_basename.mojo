@@ -49,6 +49,11 @@ def test_basename() raises:
     # Multiple slashes
     assert_equal("file", basename("/path/to//file"))
     assert_equal("to", basename("/path//to"))
+    assert_equal("", basename("//"))
+    assert_equal("file", basename("///file"))
+
+    # Non-ASCII
+    assert_equal("🔥.txt", basename("/café/文//🔥.txt"))
 
     # Paths with spaces
     assert_equal("file", basename("/path to/file"))

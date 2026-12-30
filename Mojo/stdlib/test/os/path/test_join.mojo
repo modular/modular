@@ -39,6 +39,15 @@ def test_join() raises:
     assert_equal("", join(""))
     assert_equal("path", join("", "path"))
 
+    # Built at run time, so that `base` owns a heap buffer
+    var base = String("/home/user/a-long-directory-") + "name"
+    assert_equal(
+        "/home/user/a-long-directory-name/café/file",
+        join(base, "café", "file"),
+    )
+    # `join` got a copy that shares the buffer, so `base` must not change
+    assert_equal("/home/user/a-long-directory-name", base)
+
     assert_equal("/path/to/file", join("ignored", "/path/to", "file"))
     # assert_equal("/path/to/file", join(Path("ignored"), Path("/path/to/file")))
     assert_equal(

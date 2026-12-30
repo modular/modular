@@ -231,7 +231,7 @@ struct Path(
         Returns:
           True if the paths are equal and False otherwise.
         """
-        return String(self) == String(other)
+        return self.path == other.path
 
     def __eq__(self, other: StringSpan) -> Bool:
         """Returns True if the two paths are equal.

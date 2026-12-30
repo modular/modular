@@ -241,6 +241,19 @@ def test_parts() raises:
     assert_equal(root_path.parts(), List(root_path.path.split("/")))
 
 
+def test_path_equality() raises:
+    assert_true(Path("") == Path(""))
+    assert_true(Path("/café/🔥.txt") == Path("/café/🔥.txt"))
+    assert_false(Path("/café/🔥.txt") == Path("/cafe/🔥.txt"))
+    assert_true(Path("a") != Path("b"))
+    assert_true(Path("a") != Path("a/"))
+
+    # Built at run time, so that the two paths don't share a buffer
+    var path = Path(String("/home/user/a-long-directory-") + "name")
+    assert_true(path == Path("/home/user/a-long-directory-name"))
+    assert_false(path == Path("/home/user/a-long-directory-nam"))
+
+
 def test_path_comparable() raises:
     assert_true(Path("a") < Path("b"))
     assert_true(Path("b") > Path("a"))

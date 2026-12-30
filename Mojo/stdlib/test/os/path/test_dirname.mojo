@@ -47,6 +47,15 @@ def test_dirname() raises:
     assert_equal("/path/to", dirname("/path/to//file"))
     assert_equal("/path", dirname("/path//to"))
 
+    # A head made only of separators is kept
+    assert_equal("//", dirname("//"))
+    assert_equal("//", dirname("//file"))
+    assert_equal("///", dirname("///file"))
+    assert_equal("///path", dirname("///path///file"))
+
+    # Non-ASCII
+    assert_equal("/café/文", dirname("/café/文//🔥.txt"))
+
     # Paths with spaces
     assert_equal("/path to", dirname("/path to/file"))
     assert_equal("/path to/dir", dirname("/path to/dir/file"))

@@ -254,10 +254,9 @@ def dirname[PathLike: stdPathLike, //](path: PathLike) -> String:
     var i = 0
     if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
-    var head = String(fspath[byte=:i])
-    if head and head != sep * head.byte_length():
-        return String(head.rstrip(sep))
-    return head
+    var head = fspath[byte=:i]
+    # Keep a head made only of separators, as it is the root.
+    return String(head.rstrip(sep) or head)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -466,7 +465,7 @@ def join(var path: String, *paths: String) -> String:
         elif not joined_path or joined_path.endswith(sep):
             joined_path += cur_path
         else:
-            joined_path += sep + cur_path
+            joined_path.write(sep, cur_path)
 
     return joined_path^
 
@@ -508,9 +507,8 @@ def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head, tail = fspath[byte=:i], fspath[byte=i:]
-    if head and head != String(sep) * head.byte_length():
-        head = head.rstrip(sep)
-    return String(head), String(tail)
+    # Keep a head made only of separators, as it is the root.
+    return String(head.rstrip(sep) or head), String(tail)
 
 
 def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
@@ -536,10 +534,7 @@ def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
     var i = 0
     if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
-    var head = fspath[byte=i:]
-    if head and head != sep * head.byte_length():
-        return String(head.rstrip(sep))
-    return String(head)
+    return String(fspath[byte=i:])
 
 
 # TODO uncomment this when unpacking is supported
