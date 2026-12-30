@@ -2471,6 +2471,64 @@ def test_from_bytes_as_bytes() raises:
     assert_equal(reconstructed_be, int32_vals)
 
 
+def _check_float_endian_bytes[dtype: DType, length: Int]() raises:
+    comptime V = SIMD[dtype, length]
+    comptime element_size = size_of[Scalar[dtype]]()
+    var value = V()
+    for i in range(length):
+        value[i] = Scalar[dtype](0.5 * Float64(i + 1))
+
+    var big = value.as_bytes[endian=.big]()
+    var little = value.as_bytes[endian=.little]()
+    for i in range(length):
+        for j in range(element_size):
+            assert_equal(
+                big[i * element_size + j],
+                little[(i + 1) * element_size - 1 - j],
+            )
+
+    var bits = value.to_bits()
+    assert_equal(V.from_bytes[endian=.big](big).to_bits(), bits)
+    assert_equal(V.from_bytes[endian=.little](little).to_bits(), bits)
+
+
+def test_float_from_bytes_as_bytes_endian() raises:
+    assert_equal(Float32.from_bytes[endian=.big]([0x3F, 0x80, 0, 0]), 1.0)
+    assert_equal(Float32.from_bytes[endian=.little]([0, 0, 0x80, 0x3F]), 1.0)
+    assert_equal(Float32(1).as_bytes[endian=.big](), [0x3F, 0x80, 0, 0])
+    assert_equal(Float32(1).as_bytes[endian=.little](), [0, 0, 0x80, 0x3F])
+
+    comptime for dtype in [
+        DType.float8_e4m3fn,
+        DType.float8_e5m2,
+        DType.float16,
+        DType.bfloat16,
+        DType.float32,
+        DType.float64,
+    ]:
+        comptime for length in [1, 2, 4, 8]:
+            _check_float_endian_bytes[dtype, length]()
+
+    # An element of one byte or less has no byte order.
+    comptime for dtype in [DType._uint4, DType.float4_e2m1fn]:
+        comptime V = SIMD[dtype, 2]
+        var bytes = V(1, 2).as_bytes()
+        assert_equal(V(1, 2).as_bytes[endian=.big](), bytes)
+        assert_equal(V.from_bytes[endian=.big](bytes).as_bytes(), bytes)
+
+    # The payload of a signaling NaN is kept.
+    var nan_bytes: Array[Byte, 4] = [0x7F, 0xA0, 0, 0x01]
+    var nan = Float32.from_bytes[endian=.big](nan_bytes)
+    assert_equal(nan.to_bits[.uint32](), 0x7FA00001)
+    assert_equal(nan.as_bytes[endian=.big](), nan_bytes)
+
+    # Both directions also work at compile time.
+    comptime one = Float32.from_bytes[endian=.big]([0x3F, 0x80, 0, 0])
+    comptime assert one == 1.0
+    comptime one_bytes = Float32(1).as_bytes[endian=.big]()
+    comptime assert one_bytes[0] == 0x3F and one_bytes[1] == 0x80
+
+
 @fieldwise_init
 struct _OffsetBytes:
     var pad: Byte
