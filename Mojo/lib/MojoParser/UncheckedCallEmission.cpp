@@ -1594,7 +1594,16 @@ void ExclusivityChecker::checkCall() {
                               .findOriginsIn({}, calleeType.getCaptureOrigins())
                               .empty();
 
-  EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder);
+  FuncType formal;
+  if (!calleeType.getFnOriginMetadata().getAccessSets().empty()) {
+    if (auto direct = dyn_cast<LIT::CallOp>(call))
+      if (auto symbol = FuncSymbolGenerator::dynCast(direct.getCallee()))
+        if (auto *decl =
+                getDeclResolver().getDeclForFuncSymbol(symbol.getSymbol()))
+          formal = decl->getOp().getFullSignature().getBody();
+  }
+  EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder,
+                                          formal);
   // Check a moved-from slot against the other arguments' accesses just as for
   // an OwnedMem operand. Otherwise a sibling argument could borrow the same
   // slot without conflicting with the ownership transfer into the register.

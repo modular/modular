@@ -35,6 +35,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Support/DebugStringHelper.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace M;
 using namespace KGEN;
@@ -1076,6 +1077,28 @@ LogicalResult FnOp::verify() {
            << " implicit origins and "
            << getFuncTypeGenerator().getInputParamTypes().size()
            << " input params";
+  }
+
+  // Function types do not carry the enclosing declarations needed to check
+  // named access roots. Check them here while that scope is available.
+  std::optional<llvm::SmallPtrSet<StringAttr, 8>> parameterNames;
+  for (OriginAccessSetAttr set :
+       getFuncTypeGenerator().getFnOriginMetadata().getAccessSets()) {
+    TypedAttr root =
+        OriginType::stripMutCastAndRebind(getCanonicalAttr(set.getRoot()));
+    while (TypedAttr base = OriginType::getProjectionBase(root))
+      root = OriginType::stripMutCastAndRebind(base);
+    auto ref = dyn_cast<ParamDeclRefAttr>(root);
+    if (!ref)
+      continue;
+    if (!parameterNames) {
+      parameterNames.emplace();
+      for (ParamDeclAttr param : collectAllParams(/*includeImplOrigins=*/true))
+        parameterNames->insert(param.getName());
+    }
+    if (!parameterNames->contains(ref.getName()))
+      return emitOpError("access root references undeclared parameter ")
+             << ref.getName();
   }
 
   return success();

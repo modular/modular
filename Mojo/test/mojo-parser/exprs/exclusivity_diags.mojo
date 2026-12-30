@@ -514,6 +514,78 @@ def no_pointee_access_with_aliasing_args[origin: MutOrigin](
     pass
 
 
+def refine_one_pointee[ignored: MutOrigin, written: MutOrigin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, written],
+    mut value: Int,
+) __accesses(none ignored):
+    rhs[] = 1
+
+
+def refine_both_pointees[ignored: MutOrigin, written: MutOrigin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, written],
+) __accesses(none ignored, mut written):
+    rhs[] = 1
+
+
+def refine_parametric_pointee[ignored: MutOrigin, inferred: Origin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, inferred],
+    mut value: Int,
+) __accesses(none ignored):
+    pass
+
+
+def read_and_write[reader: MutOrigin, writer: MutOrigin](
+    lhs: Pointer[Int, reader], rhs: Pointer[Int, writer]
+) __accesses(imm reader, mut writer):
+    pass
+
+
+struct GenericOriginPair[origin: MutOrigin, T: Copyable & Deinitable](Copyable):
+    var first: Pointer[Int, Self.origin]
+    var second: Self.T
+
+    @__unsafe_nested_origins_read_none
+    def __init__(
+        out self, first: Pointer[Int, Self.origin], var second: Self.T
+    ):
+        self.first = first
+        self.second = second^
+
+
+def refine_generic_pair[ignored: MutOrigin, T: Copyable & Deinitable](
+    pair: GenericOriginPair[ignored, T],
+    mut value: Int,
+) __accesses(none ignored):
+    pass
+
+
+struct WithCallback[callback: def[o: MutOrigin](ref[o] x: Int) thin -> None]:
+    pass
+
+
+def callback[o: MutOrigin](ref[o] x: Int):
+    pass
+
+
+def inspect_callback(
+    mut x: Int, value: WithCallback[callback]
+) __accesses(none x):
+    pass
+
+
+# The callback's origin index belongs to its own signature, not to either callee.
+def test_callback_origin_scope(
+    f: def(mut x: Int, value: WithCallback[callback]) thin __accesses(none x),
+    value: WithCallback[callback],
+):
+    var x = 0
+    f(x, value)
+    inspect_callback(x, value)
+
+
 def immutable_pointer_storage[origin: MutOrigin](
     mut ptr: Pointer[Int, origin],
     mut value: Int,
@@ -531,6 +603,28 @@ def read_first_field(
 def test_refined_exclusivity():
     var value = 0
     no_pointee_access(Pointer(to=value), Pointer(to=value), value)
+
+    var other = 0
+    refine_one_pointee(Pointer(to=value), Pointer(to=value), other)
+    refine_both_pointees(Pointer(to=value), Pointer(to=value))
+    # Binding a parametric origin to mutable storage still only grants a read.
+    # expected-error @below {{aliasing values passed immutably to 'rhs' argument and passed mutably to 'value' argument in 'refine_parametric_pointee' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_parametric_pointee(Pointer(to=value), Pointer(to=value), value)
+    # expected-error @below {{aliasing values passed mutably to 'rhs' argument and passed mutably to 'value' argument in 'refine_one_pointee' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_one_pointee(Pointer(to=value), Pointer(to=value), value)
+
+    # Merging permissions for the bound type must not hide a conflict
+    # between separate arguments of the same call.
+    # expected-error @below {{aliasing values passed immutably to 'lhs' argument and passed mutably to 'rhs' argument in 'read_and_write' call}}
+    # expected-note @below {{'origin_of(value)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(value)]'}}
+    read_and_write(Pointer(to=value), Pointer(to=value))
+
+    var pair = GenericOriginPair(Pointer(to=value), Pointer(to=value))
+    # expected-error @below {{aliasing values passed mutably to 'pair' argument and passed mutably to 'value' argument in 'refine_generic_pair' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_generic_pair(pair, value)
 
     # Refining the pointee origin does not refine either argument's storage.
     # expected-error @below {{aliasing values passed mutably to 'lhs' argument and passed mutably to 'rhs' argument in 'no_pointee_access_with_aliasing_args' call}}

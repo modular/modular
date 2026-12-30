@@ -125,3 +125,24 @@ lit.fn @non_origin() {
   }
   hlcf.return
 }
+
+// -----
+
+// expected-error @below {{access root references undeclared parameter "missing"}}
+lit.fn @invalid_access_root<origin: origin<true>>(%arg: index) accesses[mut missing: []] {
+  hlcf.return
+}
+
+// -----
+
+// expected-error @below {{origin has multiple refined access sets}}
+lit.fn @conflicting_access_sets<origin: origin<true>>(%arg: index) accesses[mut origin: [], mut origin: [mut origin]] {
+  hlcf.return
+}
+
+// -----
+
+// expected-error @below {{origin has multiple refined access sets}}
+lit.fn @duplicate_access_sets<origin: origin<true>>(%arg: index) accesses[mut origin: [], mut origin: []] {
+  hlcf.return
+}

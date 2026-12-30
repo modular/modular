@@ -722,6 +722,17 @@ Type ParameterEvaluator::doReplace(Type type, size_t depth) {
       });
   if (failed)
     return nullptr;
+  if (changed && isa<FuncType>(type)) {
+    auto metadata = cast<FnMetadataAttr>(newAttrs.front());
+    if (auto dialectMetadata = metadata.getMetadata()) {
+      auto rebound = dialectMetadata.rebindFuncMetadata(cast<FuncType>(type),
+                                                        *this, depth);
+      if (!rebound)
+        return nullptr;
+      if (rebound != dialectMetadata)
+        newAttrs.front() = metadata.getWithMetadata(rebound);
+    }
+  }
   if (changed)
     result = type.replaceImmediateSubElements(newAttrs, newTypes);
 

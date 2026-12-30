@@ -1679,7 +1679,7 @@ struct Pointer[
     @always_inline("nodebug")
     def __eq__(
         self, rhs: Pointer[Self.T, _, address_space=Self.address_space]
-    ) -> Bool __accesses(none Self.origin):
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         return True
 
     @always_inline("nodebug")

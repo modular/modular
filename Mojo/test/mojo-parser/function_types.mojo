@@ -368,6 +368,21 @@ def specialize_duplicate_refined_origins[origin: Origin](
     duplicate_refined_origins(lhs, rhs)
 
 
+def ignore_first[a: MutOrigin, b: MutOrigin](
+    lhs: Pointer[Int, a], rhs: Pointer[Int, b]
+) __accesses(none a):
+    pass
+
+
+# The bound function type must retain b's default write, even without the
+# original declaration available to the caller.
+# CHECK-LABEL: lit.fn @"bind_refined_origins
+def bind_refined_origins[origin: MutOrigin](ptr: Pointer[Int, origin]):
+    # CHECK: lit.call {{.*}}@"ignore_first
+    # CHECK-SAME: accesses[mut [[ROOT:[^:]+]]: [mut [[ROOT]]]]
+    ignore_first(ptr, ptr)
+
+
 struct RefinedAccessPoint:
     var x: Int
     var y: Int

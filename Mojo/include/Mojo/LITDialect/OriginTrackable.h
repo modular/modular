@@ -35,6 +35,13 @@ private:
   llvm::DenseSet<const void *> typesAndAttrsWithoutOrigins;
 };
 
+/// Visit the grants for each embedded origin before coalescing aliases.
+/// Pass a null evaluator when the function type is already bound.
+/// A null set denotes an unrefined origin with its default mutability.
+LogicalResult visitBoundOriginAccesses(
+    FuncType formal, ParameterEvaluator *evaluator, size_t depth,
+    llvm::function_ref<void(size_t, TypedAttr, OriginAccessSetAttr)> visit);
+
 /// A single origin decomposed into its root and the path to the accessed
 /// storage. Expand origin unions before comparing individual accesses.
 class OriginPath {
@@ -125,7 +132,8 @@ struct EffectiveCallAccess {
 /// access set replaces the default access to `b` with the second entry.
 class EffectiveCallAccesses {
 public:
-  EffectiveCallAccesses(Operation &call, CachedOriginFinder &originFinder);
+  EffectiveCallAccesses(Operation &call, CachedOriginFinder &originFinder,
+                        FuncType formal = {});
 
   ArrayRef<EffectiveCallAccess> getAccesses() const { return accesses; }
 

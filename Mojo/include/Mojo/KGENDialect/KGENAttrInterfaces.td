@@ -276,6 +276,11 @@ def FnMetadataAttrInterface : AttrInterface<"FnMetadataAttrInterface"> {
       "ArrayRef<ArgConvention>":$argConventions,
       "FnEffects":$effects)>,
     InterfaceMethod<[{
+      Reconcile metadata with the formal signature when binding parameters
+      changes the identity of the arguments' types or their components.
+    }], "FnMetadataAttrInterface", "rebindFuncMetadata", (ins
+      "FuncType":$formal, "ParameterEvaluator &":$evaluator, "size_t":$depth)>,
+    InterfaceMethod<[{
       Request the custom metadata attribute print the provided FuncType.
     }], "void", "printFuncTypeBody", (ins "AsmPrinter &":$p,
                                            "FuncType":$sig)>,

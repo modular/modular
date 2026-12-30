@@ -25,7 +25,9 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 
@@ -190,15 +192,70 @@ LogicalResult FnOriginMetadataAttr::verifyFuncType(
     }
   }
 
-  // Distinct generic origins can specialize to the same origin. Accept
-  // duplicate promises in that case, but reject conflicting refinements.
-  for (auto [index, accessSet] : llvm::enumerate(getAccessSets()))
-    for (OriginAccessSetAttr previous : getAccessSets().take_front(index))
-      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()) &&
-          accessSet.getAccesses() != previous.getAccesses())
-        return emitError() << "origin has multiple refined access sets";
+  llvm::SmallPtrSet<Attribute, 4> roots;
+  for (OriginAccessSetAttr set : getAccessSets())
+    if (!roots.insert(getCanonicalAttr(set.getRoot())).second)
+      return emitError() << "origin has multiple refined access sets";
 
   return success();
+}
+
+FnMetadataAttrInterface FnOriginMetadataAttr::rebindFuncMetadata(
+    FuncType formal, ParameterEvaluator &evaluator, size_t depth) const {
+  if (getAccessSets().empty())
+    return *this;
+
+  // Replacing parameters can merge two previously distinct roots. Keep
+  // the union of their grants: `none a` must not cancel a write through b.
+  SmallVector<OriginAccessSetAttr> sets;
+  llvm::SmallDenseMap<TypedAttr, unsigned, 4> positions;
+  auto add = [&](TypedAttr root, ArrayRef<TypedAttr> grants) {
+    auto [it, inserted] =
+        positions.try_emplace(getCanonicalAttr(root), sets.size());
+    if (inserted) {
+      sets.push_back(OriginAccessSetAttr::get(getContext(), root, grants));
+      return;
+    }
+    auto &set = sets[it->second];
+    SmallVector<TypedAttr> combined(set.getAccesses());
+    for (TypedAttr grant : grants) {
+      auto covers = [](TypedAttr lhs, TypedAttr rhs) {
+        return isSpecializedOriginWithin(rhs, lhs) &&
+               (OriginType::isMutableKnown(lhs, true) ||
+                OriginType::isMutableKnown(rhs, false));
+      };
+      if (llvm::any_of(combined,
+                       [&](TypedAttr old) { return covers(old, grant); }))
+        continue;
+      llvm::erase_if(combined,
+                     [&](TypedAttr old) { return covers(grant, old); });
+      combined.push_back(grant);
+    }
+    set = OriginAccessSetAttr::get(getContext(), set.getRoot(), combined);
+  };
+  for (auto set : getAccessSets())
+    add(set.getRoot(), set.getAccesses());
+
+  llvm::SmallMapVector<TypedAttr, TypedAttr, 4> defaults;
+  auto addDefault = [&](size_t, TypedAttr origin, OriginAccessSetAttr set) {
+    if (set)
+      return;
+    auto root = getCanonicalAttr(OriginType::stripMutCastAndRebind(origin));
+    auto &grant = defaults[root];
+    if (!grant || OriginType::isMutableKnown(origin, true))
+      grant = origin;
+  };
+  if (failed(visitBoundOriginAccesses(formal, &evaluator, depth, addDefault)))
+    return {};
+
+  // Leave defaults implicit unless they collide with a refinement or
+  // binding would strengthen a formal read to a write.
+  for (auto [root, grant] : defaults)
+    if (positions.contains(root) || (OriginType::isMutableKnown(root, true) &&
+                                     OriginType::isMutableKnown(grant, false)))
+      add(root, {grant});
+  return get(getContext(), getNumImplicitOriginDecls(), getCaptureOrigins(),
+             getDefinesInteriorOrigins(), getNestedOriginAccess(), sets);
 }
 
 FnOriginMetadataAttr
