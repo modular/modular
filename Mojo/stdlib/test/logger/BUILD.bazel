@@ -52,7 +52,6 @@ _EXPECT_CRASH = [
     )
     for src in glob(
         ["*.mojo"],
-        allow_empty = True,  # No non-FileCheck tests yet
         exclude = _FILECHECK_TESTS,
     )
 ]

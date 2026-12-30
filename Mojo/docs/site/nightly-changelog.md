@@ -89,6 +89,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `logger.Level` is now an `enum`. Its cases and their ordering are unchanged,
+  and it is now `Hashable`. A `match` over `Level` is exhaustive, so remove any
+  `case _` arm. A `Level` can no longer be built from an integer, and its
+  `_value` field is gone.
+
 - `split()` on `String`, `StringSpan`, and `StringLiteral` now returns an
   iterator that yields each piece as a `StringSpan`, instead of allocating a
   `List`. Loops such as `for field in line.split(",")` work as before. To
