@@ -108,6 +108,37 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return StringSpan(self) * n
 
+    @always_inline("builtin")
+    def __eq__(self, rhs: StringLiteral) -> Bool:
+        """Compares two string literals for equality at compile time.
+
+        Args:
+            rhs: The string literal to compare.
+
+        Returns:
+            True if they are equal.
+
+        Examples:
+
+        ```mojo
+        comptime assert "hello" == "hello"
+        comptime assert not ("hello" == "world")
+        ```
+        """
+        return self._is_identical(rhs)
+
+    @always_inline("builtin")
+    def __ne__(self, rhs: StringLiteral) -> Bool:
+        """Compares two string literals for inequality at compile time.
+
+        Args:
+            rhs: The string literal to compare.
+
+        Returns:
+            True if they are not equal.
+        """
+        return not self._is_identical(rhs)
+
     @inline(.nodebug)
     def __eq__(self, rhs: StringSpan) -> Bool:
         """Compares two string literals for equality.

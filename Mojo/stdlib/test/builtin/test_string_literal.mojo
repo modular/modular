@@ -60,6 +60,43 @@ def test_equality() raises:
     assert_true(StringLiteral.__eq__("hello", hello_ref))
 
 
+def test_comptime_equality() raises:
+    comptime assert "a" == "a"
+    comptime assert "a" != "b"
+    comptime assert not ("a" == "b")
+    comptime assert not ("a" != "a")
+
+    # A concatenated literal compares by its bytes, not by how it was built.
+    comptime assert ("a" + "b") == "ab"
+    comptime assert ("a" + "b") != "ba"
+    comptime assert not (("a" + "b") == "ba")
+
+    # Comparing against a `StringSpan` still compares bytes at run time.
+    assert_true("ab" == StaticString("ab"))
+    assert_false("ab" == StaticString("ba"))
+
+
+comptime _TypeMap[name: StringLiteral] = (
+    Int32 if name == "i32" else Float32 if name == "f32" else NoneType
+)
+
+
+def _identity[name: StringLiteral](x: _TypeMap[name]) -> _TypeMap[name]:
+    return x
+
+
+def test_equality_folds_at_parse_time() raises:
+    var i: _TypeMap["i32"] = 5
+    var f: _TypeMap["f32"] = 1.5
+    assert_equal(i, Int32(5))
+    assert_equal(f, Float32(1.5))
+
+    # `name` is symbolic inside `_identity`, and is bound by the caller.
+    assert_equal(_identity["i32"](5), Int32(5))
+    assert_equal(_identity["f32"](1.5), Float32(1.5))
+    assert_equal(_identity["i" + "32"](7), Int32(7))
+
+
 def test_len() raises:
     assert_equal(0, "".byte_length())
     assert_equal(4, "four".byte_length())
