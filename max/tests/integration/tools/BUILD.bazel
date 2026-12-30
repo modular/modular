@@ -46,6 +46,7 @@ modular_py_library(
         ":run_models",
         "//max/python/max/_entrypoints",
         "//max/python/max/driver",
+        "//max/python/max/nn/legacy/hooks",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/architectures/qwen3vl:generate_utils",

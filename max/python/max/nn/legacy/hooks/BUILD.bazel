@@ -7,6 +7,7 @@ modular_py_library(
     srcs = [
         "base_print_hook.py",
     ],
+    visibility = ["//max/python/max/nn/legacy:legacy_consumers"],
     deps = [
         "//max/python/max:tree",
         "//max/python/max/nn:core",
@@ -17,6 +18,7 @@ modular_py_library(
 modular_py_library(
     name = "print_hook",
     srcs = ["print_hook.py"],
+    visibility = ["//max/python/max/nn/legacy:legacy_consumers"],
     deps = [
         ":base_print_hook",
         "//max/python/max:tensor",
@@ -32,6 +34,7 @@ modular_py_library(
     srcs = [
         "__init__.py",
     ],
+    visibility = ["//max/python/max/nn/legacy:legacy_consumers"],
     deps = [
         ":print_hook",
     ],

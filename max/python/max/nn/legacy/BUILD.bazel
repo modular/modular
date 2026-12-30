@@ -2,6 +2,131 @@ load("//bazel:api.bzl", "modular_py_library", "requirement")
 
 package(default_visibility = ["//max:consumers"])
 
+# The remaining users of max.nn.legacy. This list may only shrink: new code
+# uses max.nn. The end state is //max_private plus packaging and the API docs.
+package_group(
+    name = "legacy_consumers",
+    packages = [
+        "//max/python/max/nn/legacy/...",
+
+        # Permanent: private models, packaging and the API reference.
+        "//max_private/...",
+        "//bazel/internal",  # Sphinx, in the open source workspace
+        "//max",  # repl
+        "//oss/modular/bazel/internal",  # Sphinx
+        "//utils/packaging/conda",
+        "//utils/packaging/wheel",
+        # Legacy FLUX.2 and the legacy pieces it uses, until its removal.
+        "//max/python/max/pipelines/architectures/autoencoders",
+        "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/qwen3_common",
+
+        # To migrate: delete each entry once its package stops using legacy.
+        # graph_groups batch and vision input types.
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/hy_v4",
+        "//max/python/max/pipelines/architectures/hy_v4_flash",
+        "//max/python/max/pipelines/architectures/inkling",
+        "//max/python/max/pipelines/architectures/inkling2",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/architectures/lfm2_vl",
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
+        "//max/python/max/pipelines/architectures/muse_glimmer",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen3vl_moe",
+        "//max/tests/integration/architectures/deepseekV41/assembly",
+        "//max/tests/integration/architectures/gemma4_modulev3",
+        "//max/tests/integration/architectures/hy_v4",
+        "//max/tests/integration/architectures/hy_v4_flash/dfly",
+        "//max/tests/integration/architectures/mimo_v2_modulev3",
+        "//max/tests/tests/pipelines/registered_v3_gemma4",
+        "//max/tests/tests/pipelines/registered_v3_inkling",
+
+        # QuantConfig, MHAMaskVariant, GatedActivation and float8 helpers.
+        "//max/python/max/pipelines/architectures/diffusion_gemma",
+        "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
+        "//max/python/max/pipelines/architectures/ricursiveforcausallm",
+        "//max/python/max/pipelines/weights",
+        "//max/tests/integration/architectures/kimi_k3_modulev3",
+        "//max/tests/integration/architectures/kimi_k3_modulev3/dspark",
+        "//max/tests/integration/architectures/mistral_large4",
+
+        # ReturnLogits and legacy_modes output selection.
+        "//max/python/max/pipelines/architectures/llama3_common",
+        "//max/python/max/pipelines/architectures/mamba",
+
+        # Signals, Allreduce, MulticastPool and the EP managers.
+        "//max/kernels/benchmarks/misc/comparison",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/tests/integration/architectures/deepseekV41/dspark",
+        "//max/tests/integration/architectures/dflash_mimo_v2_modulev3",
+        "//max/tests/integration/architectures/dspine_modulev3",
+        "//max/tests/integration/graph/multi_gpu",
+        "//max/tests/integration/nn/ep",
+        "//max/tests/integration/tensor/distributed",
+        "//max/tests/integration/unorganized",
+        "//max/tests/tests/driver",
+        "//max/tests/tests/engine",
+        "//max/tests/tests/graph",
+        "//utils/benchmarking/kepler",
+
+        # The PipelineModel path in max.pipelines and its tests.
+        "//max/python/max/pipelines/diffusion",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/sampling",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines",
+        "//max/tests/tests/pipelines/lib",
+
+        # PrintHook and layer.Module in debugging tools.
+        "//max/tests/integration/accuracy",
+        "//max/tests/integration/nn/module_v3",
+        "//max/tests/integration/test_common",
+        "//max/tests/integration/tools",
+
+        # Tests, benchmarks and examples of legacy layers.
+        "//max/examples/modules",
+        "//max/internal/benchmarks/nn",
+        "//max/python/layer_benchmarks",
+        "//max/tests/integration/architectures/deepseekV41/dfly",
+        "//max/tests/integration/architectures/glm",
+        "//max/tests/integration/architectures/glm5_1",
+        "//max/tests/integration/architectures/gpt-oss",
+        "//max/tests/integration/architectures/llama3_modulev3",
+        "//max/tests/integration/architectures/qwen3",
+        "//max/tests/integration/graph",
+        "//max/tests/integration/kv_cache",
+        "//max/tests/integration/kv_cache/attention",
+        "//max/tests/integration/nn",
+        "//max/tests/integration/nn/kv_cache",
+        "//max/tests/integration/nn/norm",
+        "//max/tests/tests",
+        "//max/tests/tests/kv_cache",
+        "//max/tests/tests/nn",
+        "//max/tests/tests/nn/parallel",
+
+        # Hardware plugin models and tests.
+        "//plugins/dragonfly/internal/max/pipelines/architectures/gemma4_qaic",
+        "//plugins/dragonfly/internal/max/pipelines/architectures/glm5_next_qaic",
+        "//plugins/dragonfly/internal/max/pipelines/architectures/gpt_oss_qaic",
+        "//plugins/dragonfly/internal/max/pipelines/architectures/minimax_m3_qaic",
+        "//plugins/dragonfly/internal/max/pipelines/architectures/qwen4_exp_qaic",
+        "//plugins/dragonfly/internal/max/tests/qaic",
+        "//plugins/dragonfly/internal/max/tests/qaic/qwen4_exp/gdn",
+        "//plugins/dragonfly/internal/max/tests/qaic/qwen4_exp/ple",
+        "//plugins/dragonfly/internal/max/tests/qaic/qwen4_exp/qsa",
+        "//plugins/dragonfly/internal/max/tests/qaic/qwen4_exp/real_checkpoint",
+        "//plugins/dragonfly/max/collectives",
+        "//plugins/dragonfly/max/pipelines/architectures/moe_shared",
+        "//plugins/dragonfly/max/tests/qaic",
+        "//plugins/internal/trainium/max/tests/integration/nn",
+        "//plugins/internal/trainium/max/tests/tests/graph",
+    ],
+)
+
 modular_py_library(
     name = "legacy",
     srcs = glob(["**/*.py"]),
@@ -15,6 +140,7 @@ modular_py_library(
         requirement("rich"),
     ],
     test_docstring_examples = True,
+    visibility = [":legacy_consumers"],
     deps = [
         requirement("numpy"),
         requirement("rich"),

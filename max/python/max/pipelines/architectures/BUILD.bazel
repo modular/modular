@@ -5,10 +5,6 @@ package(default_visibility = ["//max:consumers"])
 modular_py_library(
     name = "architectures",
     srcs = glob(["*.py"]),
-    ignore_extra_deps = [
-        # Hooks added for convenience for when we want to print the model layers
-        "//max/python/max/nn/legacy/hooks",
-    ],
     ignore_unresolved_imports = [
         # Community architectures ship in a separate distribution (`max[contrib]`)
         "max_contrib",
@@ -24,7 +20,5 @@ modular_py_library(
     deps = [
         requirement("transformers"),  # Used in hf_config_shims.py
         "//max/python/max/pipelines/lib",
-        # Hooks added for convenience for when we want to print the model layers
-        "//max/python/max/nn/legacy/hooks",
     ],
 )
