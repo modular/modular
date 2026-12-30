@@ -102,13 +102,13 @@ def bench_lt[size: Int](mut b: Bencher) raises:
     b.iter(call_fn)
 
 
-def bench_contains_miss[size: Int](mut b: Bencher) raises:
+def bench_contains_miss[dtype: DType, size: Int](mut b: Bencher) raises:
     """Searches for an absent value, which never short-circuits."""
-    var array = Array[Int, size](fill=0)
+    var array = Array[Scalar[dtype], size](fill=0)
 
     @inline(.always)
     def call_fn() {imm array}:
-        var res = black_box(1) in black_box(array)
+        var res = black_box(Scalar[dtype](1)) in black_box(array)
         keep(res)
 
     b.iter(call_fn)
@@ -179,8 +179,16 @@ def main() raises:
             BenchId(String(t"array_lt/trivial/{size}")),
         )
         m.bench_function(
-            bench_contains_miss[size],
+            bench_contains_miss[DType.int, size],
             BenchId(String(t"array_contains_miss/trivial/{size}")),
+        )
+        m.bench_function(
+            bench_contains_miss[DType.uint8, size],
+            BenchId(String(t"array_contains_miss/byte/{size}")),
+        )
+        m.bench_function(
+            bench_contains_miss[DType.int32, size],
+            BenchId(String(t"array_contains_miss/int32/{size}")),
         )
         m.bench_function(
             bench_iter[size],
