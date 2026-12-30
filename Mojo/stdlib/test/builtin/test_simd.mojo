@@ -2079,6 +2079,16 @@ def test_pow_large_integer_exponent() raises:
     assert_equal(UInt64(3) ** UInt64.max, 12297829382473034411)
 
 
+def test_pow_negative_exponent_subnormal() raises:
+    # The negative power of a base is representable only after the reciprocal;
+    # compute from the reciprocal so intermediate overflow does not flush it.
+    assert_equal(Float64(2.0) ** Float64(-1024.0), 5.562684646268003e-309)
+    assert_equal(Float64(2.0) ** Float64(-1074.0), 5e-324)
+    assert_equal(Float64(2.0) ** Int32(-1074), 5e-324)
+    assert_equal(Float32(10.0) ** Float32(-39.0), 1.000002e-39)
+    assert_equal(Float16(10.0) ** Float16(-5.0), Float16(1e-5))
+
+
 def test_rpow() raises:
     comptime F32x4 = SIMD[.float32, 4]
     comptime I32x4 = SIMD[.int32, 4]
