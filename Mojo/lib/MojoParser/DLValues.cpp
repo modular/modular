@@ -533,3 +533,46 @@ CValue ListPatternDLValue::emitStore(ASTExprAnd<CValue> value,
 
   return bvalue;
 }
+
+//===----------------------------------------------------------------------===//
+// RebindDLValue
+//===----------------------------------------------------------------------===//
+
+RebindDLValue::RebindDLValue(ASTExprAnd<DLValue> baseVal, ASTType elementType)
+    : BaseDLValue(elementType), baseVal(baseVal) {}
+
+void RebindDLValue::print(raw_ostream &os) const {
+  os << "(rebind): " << elementType << " ";
+  baseVal.ir->print(os);
+}
+
+CValue RebindDLValue::emitLoad(ExprDest &dest, IREmitter &emitter) const {
+  if (dest.getExpectedTypeIfSpecified() && !dest.getIfInitializerType() &&
+      baseVal.ir->elementType &&
+      baseVal.ir->elementType.isEqualCanon(elementType))
+    return baseVal.ir->emitLoad(dest, emitter);
+
+  ExprDest loadDest(dest.getContext());
+  CValue result = baseVal.ir->emitLoad(loadDest, emitter);
+  if (!result) {
+    dest.resetForError(emitter);
+    return {};
+  }
+  assert(!result.getIfDLValue() && "emitLoad must not return a DLValue");
+  if (result.getRValueType().mlirType != elementType.mlirType) {
+    Type rebindType = elementType;
+    if (result.isMValue())
+      rebindType = result.getMValueType().getWithElement(elementType);
+    result = emitter.rebindValue({result, baseVal.expr}, rebindType);
+    if (!result) {
+      dest.resetForError(emitter);
+      return {};
+    }
+  }
+  return emitter.emitCResult(result, baseVal.expr, dest);
+}
+
+CValue RebindDLValue::emitStore(ASTExprAnd<CValue> value,
+                                IREmitter &emitter) const {
+  return baseVal.ir->emitStore(value, emitter);
+}

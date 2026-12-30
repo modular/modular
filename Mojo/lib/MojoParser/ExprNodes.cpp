@@ -4481,13 +4481,15 @@ AnyValue BinOpNode::emitAndOr(ExprDest &dest, IREmitter &emitter) const {
   auto resultType = lhsV.getRValueType();
   if (resultType.isRegisterPassable(lhs->getLoc(), emitter.shared)) {
     emitter.builder = trueBuilder;
-    auto rhsSR = emitter.emitSRValue({rhsV, rhs}, EC_OperatorOperandValue);
+    auto rhsSR =
+        emitter.emitSRValue({rhsV, rhs}, EC_OperatorOperandValue, resultType);
     if (!rhsSR)
       return {};
     HLCF::YieldOp::create(*emitter.builder, ifLoc, rhsSR);
     // Emit the false side.
     emitter.builder = falseBuilder;
-    auto lhsSR = emitter.emitSRValue({lhsV, rhs}, EC_OperatorOperandValue);
+    auto lhsSR =
+        emitter.emitSRValue({lhsV, rhs}, EC_OperatorOperandValue, resultType);
     if (!lhsSR)
       return {};
     HLCF::YieldOp::create(*emitter.builder, ifLoc, lhsSR);
