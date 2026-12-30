@@ -1236,6 +1236,19 @@ def test_high_load_still_doubles() raises:
     assert_equal(d._reserved(), 32)
 
 
+def test_growth_beyond_16_bit_slots() raises:
+    """Insertion order holds when slot indices need more than 16 bits."""
+    var d = Dict[Int, Int]()
+    for i in range(60_000):
+        d[i] = -i
+    var expected = 0
+    for entry in d.items():
+        assert_equal(entry.key, expected)
+        assert_equal(entry.value, -expected)
+        expected += 1
+    assert_equal(expected, 60_000)
+
+
 def test_growth_drops_deleted_entries() raises:
     """Growing with deleted slots in the order array keeps insertion order."""
     var d = Dict[String, List[Int]]()
@@ -1264,13 +1277,42 @@ def test_growth_drops_deleted_entries() raises:
 def test_growth_reserves_order() raises:
     """Growing leaves room in the order array for a full table."""
     var d = Dict[Int, Int]()
-    for i in range(14):
+    d[0] = 0
+    assert_equal(d._order.capacity(), 14)
+    for i in range(1, 14):
         d[i] = i
+    # Without these, the array would double to the right size by itself.
     for i in range(3):
         _ = d.pop(i)
     d[14] = 14
     assert_equal(d._reserved(), 32)
-    assert_true(d._order.capacity() >= 28)
+    assert_equal(d._order.capacity(), 28)
+
+
+def test_rehash_and_compaction_keep_order_capacity() raises:
+    """Dropping stale entries leaves room in the order array."""
+    var d = Dict[Int, Int]()
+    for i in range(14):
+        d[i] = i
+    for i in range(10):
+        _ = d.pop(i)
+    # The table is full of deleted slots, so this rehashes it in place.
+    d[14] = 14
+    assert_equal(d._reserved(), 16)
+    assert_equal(len(d._order), 5)
+    assert_equal(d._order.capacity(), 14)
+
+    d = Dict[Int, Int](capacity=100)
+    for i in range(50):
+        d[i] = i
+    for i in range(40):
+        _ = d.pop(i)
+    # There is room left, so this only compacts the order array.
+    d[50] = 50
+    assert_equal(d._reserved(), 128)
+    assert_equal(len(d._order), 11)
+    assert_equal(d._order.capacity(), 112)
+    assert_equal(List(d.keys()), [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50])
 
 
 def test_inplace_rehash_string_keys() raises:

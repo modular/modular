@@ -50,11 +50,10 @@ from std.hash import (
 )
 import std.format._utils as fmt
 
-from std.memory import dealloc
+from std.memory import Allocation, dealloc
 
 from ._swisstable import (
     ctrl_deleted,
-    initial_capacity,
     SwissTable,
     SwissTableEntry,
     h2,
@@ -2035,60 +2034,58 @@ struct Dict[
     def _grow_slow(mut self):
         """Grows or rehashes the table. See `_ensure_capacity`."""
         # First allocation from the lazy empty state: no entries to rehash and
-        # no `_order` to rebuild. Allocate initial_capacity directly.
+        # no `_order` to rebuild. Any capacity gives the initial table.
         if self._table._capacity == 0:
-            self._table.resize(initial_capacity, self._order)
+            var empty = self._table^
+            self._table = SwissTable[Self.K, Self.V](capacity=1)
+            empty^._deallocate_storage()
+            self._order.reserve(self._table._capacity * 7 // 8)
             return
+
+        # Drop stale entries while the ctrl bytes still identify them.
+        if len(self._order) > self._table._len:
+            self._compact_order()
 
         # If table is sparse (occupancy <= 7/16 ~ 44% of capacity), tombstones
         # dominate. Rehash in-place to reclaim them without doubling memory.
-        if self._table.is_sparse():
-            self._rehash_in_place()
-            return
+        var is_sparse = self._table.is_sparse()
+        var new_capacity = self._table._capacity * (1 if is_sparse else 2)
 
-        # Double capacity and rehash
-        self._table.resize(self._table._capacity * 2, self._order)
+        # Make room for a full table before allocating the bigger one, which
+        # lets the allocator reuse more memory when large dicts are rebuilt.
+        self._order.reserve(new_capacity * 7 // 8)
 
-        assert (
-            len(self._order) == self._table._len
-        ), "order length doesn't match _len after resize"
-
-    @inline(.never)
-    def _rehash_in_place(mut self):
-        """Rehashes the table in place without changing capacity."""
-        # Compact _order to remove stale entries before we lose
-        # track of which slots are occupied vs deleted.
-        var compacted = List[Int32](capacity=self._table._len)
-        for j in range(len(self._order)):
-            var slot = Int(self._order[j])
-            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
-                compacted.append(self._order[j])
-        self._order = compacted^
-
-        # Delegate the actual rehash to the table, get slot mapping back
-        var slot_map_alloc = self._table.rehash_in_place()
+        var slot_map_alloc: Allocation[Int32]
+        if is_sparse:
+            slot_map_alloc = self._table.rehash_in_place()
+        else:
+            slot_map_alloc = self._table.resize(new_capacity)
         var slot_map = slot_map_alloc.unsafe_ptr()
-
-        # Update _order with new slot indices
-        for j in range(len(self._order)):
-            self._order[j] = slot_map.unsafe_offset(Int(self._order[j]))[]
+        # SAFETY: `_order` has no stale entries left, so each one is the old slot
+        # of a live entry, which `slot_map` covers.
+        for i in range(len(self._order)):
+            ref slot = self._order.unsafe_get(i)
+            slot = slot_map.unsafe_offset(Int(slot))[]
+        dealloc(slot_map_alloc^)
 
         assert (
             len(self._order) == self._table._len
-        ), "order length doesn't match _len after in-place rehash"
-
-        dealloc(slot_map_alloc^)
+        ), "order length doesn't match _len after rehash"
 
     def _maybe_compact_order(mut self):
         """Compacts the order array if it has too many stale entries."""
-        if len(self._order) <= 2 * self._table._len:
-            return
-        var new_order = List[Int32](capacity=self._table._len)
+        if len(self._order) > 2 * self._table._len:
+            self._compact_order()
+
+    def _compact_order(mut self):
+        """Drops the stale entries of the order array, keeping its capacity."""
+        var kept = 0
         for i in range(len(self._order)):
-            var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
-                new_order.append(self._order[i])
-        self._order = new_order^
+            var slot = self._order.unsafe_get(i)
+            if is_occupied(self._table._ctrl.unsafe_offset(Int(slot))[]):
+                self._order.unsafe_get(kept) = slot
+                kept += 1
+        self._order.shrink(kept)
 
 
 struct StringDict[V: Movable](
