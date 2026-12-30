@@ -115,6 +115,14 @@ struct Interval[T: IntervalElement](
         Args:
             interval: A tuple containing the start and end values.
         """
+        debug_assert(
+            interval[0] <= interval[1],
+            "invalid interval '(",
+            interval[0],
+            ", ",
+            interval[1],
+            ")'",
+        )
         self.start = interval[0].copy()
         self.end = interval[1].copy()
 

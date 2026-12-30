@@ -156,6 +156,13 @@ struct MyType(
         writer.write(self.value)
 
 
+def test_interval_tuple_constructor() raises:
+    var interval = Interval[Int]((1, 10))
+    assert_equal(interval.start, 1)
+    assert_equal(interval.end, 10)
+    assert_equal(len(interval), 9)
+
+
 def test_interval_floating() raises:
     # Create an interval with floating point values using MyType wrapper.
     var interval = Interval(MyType(2.4), MyType(3.5))
