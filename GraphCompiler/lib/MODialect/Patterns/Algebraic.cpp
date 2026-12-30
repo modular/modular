@@ -311,6 +311,8 @@ struct ConvToMatmulPattern
     TensorType filterTy = filter.getType();
     if (inputTy.getRank() != 4)
       return rewriter.notifyMatchFailure(op, "input rank must be 4");
+    if (op.getInputLayout() != "NHWC")
+      return rewriter.notifyMatchFailure(op, "input layout must be NHWC");
 
     // Detect filter layout: FCRS has spatial dims at [2,3], RSCF at [0,1].
     LayoutAttr filterLayout = filterTy.getLayoutAttr();
