@@ -113,6 +113,44 @@ mo.graph @reduce_sinking_success_add_on_new_bcasted_dim<A, B, P1, P2, P3>(
 // CHECK-NEXT: [[V4:%.*]] = mo.static.broadcast_to([[V3]]) : !mo.tensor<[[[A]], [[B]]], f32> -> !mo.tensor<[1, [[P2]], [[P3]], [[A]], [[B]]], f32>
 // CHECK-NEXT: mo.output [[V4]] : !mo.tensor<[1, [[P2]], [[P3]], [[A]], [[B]]], f32>
 
+// On a GPU, a symbolic axis length is read on the host and copied over.
+mo.graph @reduce_sinking_success_add_on_new_bcasted_dim_gpu<A, P1>(
+  %arg0: !mo.tensor<[A], f32, gpu:0>
+) -> (!mo.tensor<[1, A], f32, gpu:0>) {
+  %broadcasted_arg0 = mo.static.broadcast_to(%arg0) : !mo.tensor<[A], f32, gpu:0> -> !mo.tensor<[P1, A], f32, gpu:0>
+  %reduce_axis0 = mo.reduce.add(%broadcasted_arg0) : (!mo.tensor<[P1, A], f32, gpu:0>) -> !mo.tensor<[1, A], f32, gpu:0>
+  mo.output %reduce_axis0 : !mo.tensor<[1, A], f32, gpu:0>
+}
+// CHECK-LABEL: mo.graph
+// CHECK-SAME: @reduce_sinking_success_add_on_new_bcasted_dim_gpu<[[A:[A-Z0-9]*]], [[P1:[A-Z0-9]*]]>
+// CHECK-SAME: ([[INPUT:%.*]]: !mo.tensor<[[[A]]], f32, gpu:0>) -> !mo.tensor<[1, [[A]]], f32, gpu:0> {
+// CHECK-NEXT: [[INDEX:%.*]] = mosh.param.to_value = <[[P1]]>
+// CHECK-NEXT: [[V0:%.*]] = mo.index.to_tensor([[INDEX]]) -> !mo.tensor<[], ui64>
+// CHECK-NEXT: [[CHAIN:%.*]] = mo.chain.create()
+// CHECK-NEXT: [[V1:%.*]], {{%.*}} = mo.transfer[[[CHAIN]]] [[V0]] : !mo.tensor<[], ui64> to <"gpu", 0>
+// CHECK-NEXT: [[V2:%.*]] = mo.cast([[V1]]) : (!mo.tensor<[], ui64, gpu:0>) -> !mo.tensor<[], f32, gpu:0>
+// CHECK-NEXT: [[V3:%.*]] = mo.static.broadcast_to([[V2]]) : !mo.tensor<[], f32, gpu:0> -> !mo.tensor<[[[A]]], f32, gpu:0>
+// CHECK-NEXT: [[V4:%.*]] = mo.mul([[INPUT]], [[V3]]) : !mo.tensor<[[[A]]], f32, gpu:0>
+// CHECK-NEXT: [[V5:%.*]] = mo.static.reshape([[V4]]) : !mo.tensor<[[[A]]], f32, gpu:0> -> !mo.tensor<[1, [[A]]], f32, gpu:0>
+// CHECK-NEXT: mo.output [[V5]] : !mo.tensor<[1, [[A]]], f32, gpu:0>
+
+// Same with a static axis length, which is a constant on the GPU.
+mo.graph @reduce_sinking_success_add_on_static_bcasted_dim_gpu<A>(
+  %arg0: !mo.tensor<[A], f32, gpu:0>
+) -> (!mo.tensor<[1, A], f32, gpu:0>) {
+  %broadcasted_arg0 = mo.static.broadcast_to(%arg0) : !mo.tensor<[A], f32, gpu:0> -> !mo.tensor<[5, A], f32, gpu:0>
+  %reduce_axis0 = mo.reduce.add(%broadcasted_arg0) : (!mo.tensor<[5, A], f32, gpu:0>) -> !mo.tensor<[1, A], f32, gpu:0>
+  mo.output %reduce_axis0 : !mo.tensor<[1, A], f32, gpu:0>
+}
+// CHECK-LABEL: mo.graph
+// CHECK-SAME: @reduce_sinking_success_add_on_static_bcasted_dim_gpu<[[A:[A-Z0-9]*]]>
+// CHECK-SAME: ([[INPUT:%.*]]: !mo.tensor<[[[A]]], f32, gpu:0>) -> !mo.tensor<[1, [[A]]], f32, gpu:0> {
+// CHECK-NEXT: [[V0:%.*]] = mo.constant <#M.dense_array<5.0{{.*}}> : {{.*}}> : !mo.tensor<[], f32, gpu:0>
+// CHECK-NEXT: [[V1:%.*]] = mo.static.broadcast_to([[V0]]) : !mo.tensor<[], f32, gpu:0> -> !mo.tensor<[[[A]]], f32, gpu:0>
+// CHECK-NEXT: [[V2:%.*]] = mo.mul([[INPUT]], [[V1]]) : !mo.tensor<[[[A]]], f32, gpu:0>
+// CHECK-NEXT: [[V3:%.*]] = mo.static.reshape([[V2]]) : !mo.tensor<[[[A]]], f32, gpu:0> -> !mo.tensor<[1, [[A]]], f32, gpu:0>
+// CHECK-NEXT: mo.output [[V3]] : !mo.tensor<[1, [[A]]], f32, gpu:0>
+
 // Reduce.mul on an axis that was broadcasted => input scaled with mo.pow.
 mo.graph @reduce_sinking_success_mul_on_new_bcasted_dim<A, B, P1, P2, P3>(
   %arg0: !mo.tensor<[A, B], f32>

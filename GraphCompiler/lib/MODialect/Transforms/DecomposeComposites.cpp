@@ -40,11 +40,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MODialect/Transforms/MOTransforms.h"
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOSHDialect/MOSHDialect.h"
-#include "GraphCompiler/MOSHDialect/MOSHOps.h"
 #include "Support/MDialect/MAttrs.h"
 
 #include "mlir/IR/PatternMatch.h"
@@ -121,36 +121,6 @@ TensorValue onDevice(RewriterBase &rewriter, Location loc, TensorValue value,
       .getResult();
 }
 
-// The extent of `type`'s last dim as a rank-0 `dtype` tensor on its device: a
-// constant when static, else read from the shape on the host and copied over.
-TensorValue lastDimExtent(RewriterBase &rewriter, Location loc,
-                          MO::TensorType type, DType dtype) {
-  DeviceRefAttr device = type.getDeviceRef();
-  int64_t extent = type.getIntDim(type.getRank() - 1);
-  if (!ShapedType::isDynamic(extent))
-    return castTo(
-        rewriter, loc,
-        ConstantOp::create(rewriter, loc, static_cast<float>(extent), device),
-        dtype);
-
-  // A tensor with no device stays without one.
-  DeviceRefAttr host =
-      device ? getHostDevice(rewriter.getContext()) : DeviceRefAttr();
-  Value index = MOSH::ParamToValueOp::create(rewriter, loc,
-                                             type.getDim(type.getRank() - 1));
-  TensorValue value =
-      castTo(rewriter, loc,
-             IndexToTensorOp::create(
-                 rewriter, loc,
-                 MO::TensorType::get(ArrayRef<int64_t>{},
-                                     IntegerType::get(rewriter.getContext(), 64,
-                                                      IntegerType::Unsigned),
-                                     host, type.getMetadata()),
-                 index),
-             dtype);
-  return onDevice(rewriter, loc, value, device);
-}
-
 bool hasKernel(const MOGG::MojoRegistry &registry, Operation *op) {
   return registry.resolvesKernel(op->getName().getStringRef(),
                                  MOGG::MojoRegistry::getDeviceRefForOp(op));
@@ -165,10 +135,10 @@ TensorValue normalizeRows(RewriterBase &rewriter, Location loc, TensorValue xa,
   TensorValue sum = ReduceAddOp::create(
       rewriter, loc, MulOp::create(rewriter, loc, xa, xa), /*axis=*/-1);
   MOSH::ShapeAttr rowShape = sum.getType().getShape();
+  TensorValue axisLength =
+      createAxisLength(rewriter, loc, type, type.getRank() - 1, accum);
   TensorValue meanSquare = DivOp::create(
-      rewriter, loc, sum,
-      broadcastTo(rewriter, loc, lastDimExtent(rewriter, loc, type, accum),
-                  rowShape));
+      rewriter, loc, sum, broadcastTo(rewriter, loc, axisLength, rowShape));
   TensorValue variance = AddOp::create(
       rewriter, loc, meanSquare,
       broadcastTo(rewriter, loc, scalar(rewriter, loc, epsilon, accum, type),

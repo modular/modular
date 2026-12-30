@@ -79,10 +79,10 @@ mo.graph @f32Dynamic<M, N>(%x: !mo.tensor<[M, N], f32>, %w: !mo.tensor<[N], f32>
 // CHECK-LABEL: mo.graph @gpuDynamic
 // CHECK:         %[[D:.*]] = mosh.param.to_value = <N>
 // CHECK:         %[[DT:.*]] = mo.index.to_tensor(%[[D]]) -> !mo.tensor<[], ui64>
-// CHECK:         %[[DF:.*]] = mo.cast(%[[DT]]) : (!mo.tensor<[], ui64>) -> !mo.tensor<[], f32>
 // CHECK:         %[[C:.*]] = mo.chain.create()
-// CHECK:         %[[DG:.*]], %{{.*}} = mo.transfer[%[[C]]] %[[DF]] : !mo.tensor<[], f32> to <"gpu", 0>
-// CHECK:         mo.static.broadcast_to(%[[DG]]) : !mo.tensor<[], f32, gpu:0> -> !mo.tensor<[M, 1], f32, gpu:0>
+// CHECK:         %[[DG:.*]], %{{.*}} = mo.transfer[%[[C]]] %[[DT]] : !mo.tensor<[], ui64> to <"gpu", 0>
+// CHECK:         %[[DF:.*]] = mo.cast(%[[DG]]) : (!mo.tensor<[], ui64, gpu:0>) -> !mo.tensor<[], f32, gpu:0>
+// CHECK:         mo.static.broadcast_to(%[[DF]]) : !mo.tensor<[], f32, gpu:0> -> !mo.tensor<[M, 1], f32, gpu:0>
 mo.graph @gpuDynamic<M, N>(%x: !mo.tensor<[M, N], f32, gpu:0>, %w: !mo.tensor<[N], f32, gpu:0>) -> !mo.tensor<[M, N], f32, gpu:0> {
   %y = mo.composite.reduce.rms_norm(%x, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false} : (!mo.tensor<[M, N], f32, gpu:0>, !mo.tensor<[N], f32, gpu:0>) -> !mo.tensor<[M, N], f32, gpu:0>
   mo.output %y : !mo.tensor<[M, N], f32, gpu:0>

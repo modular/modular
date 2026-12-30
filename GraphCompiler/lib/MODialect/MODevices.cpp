@@ -13,6 +13,7 @@
 
 #include "GraphCompiler/MODialect/MODevices.h"
 
+#include "GraphCompiler/MOSHDialect/MOSHOps.h"
 #include "Support/AssertStream.h"
 
 using namespace M;
@@ -101,6 +102,39 @@ bool MO::isOnHost(Operation *op) {
 
 bool MO::isOnHost(Type type) {
   return getDeviceOrDefaultAny(type) == getHostDevice(type.getContext());
+}
+
+TensorValue MO::createAxisLength(mlir::RewriterBase &rewriter, Location loc,
+                                 TensorType type, int64_t axis, DType dtype) {
+  DeviceRefAttr device = type.getDeviceRef();
+  int64_t length = type.getIntDim(axis);
+  if (!mlir::ShapedType::isDynamic(length)) {
+    if (dtype == DType::f32)
+      return ConstantOp::create(rewriter, loc, static_cast<float>(length),
+                                device);
+    // Other dtypes may hold lengths that f32 would round.
+    auto constant = ConstantOp::create(rewriter, loc, length, device);
+    return CastOp::create(rewriter, loc, constant, dtype);
+  }
+
+  // A tensor with no device stays without one.
+  MLIRContext *ctx = type.getContext();
+  DeviceRefAttr host = device ? getHostDevice(ctx) : DeviceRefAttr();
+  auto index = MOSH::ParamToValueOp::create(rewriter, loc, type.getDim(axis));
+  TensorValue lengthT = IndexToTensorOp::create(
+      rewriter, loc,
+      TensorType::get(ArrayRef<int64_t>({}),
+                      IntegerType::get(ctx, 64, IntegerType::Unsigned), host,
+                      type.getMetadata()),
+      index);
+  // Copy before the cast: the host may not support `dtype`.
+  if (device != host) {
+    auto chain = ChainCreateOp::create(rewriter, loc, ValueRange{});
+    lengthT = TransferOp::create(rewriter, loc, lengthT, device, chain,
+                                 /*alwaysElideSameDeviceCopy=*/false)
+                  .getResult();
+  }
+  return CastOp::create(rewriter, loc, lengthT, dtype);
 }
 
 //===----------------------------------------------------------------------===//

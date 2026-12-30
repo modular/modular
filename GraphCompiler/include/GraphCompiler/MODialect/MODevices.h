@@ -59,6 +59,12 @@ bool isOnHost(Operation *op);
 /// Return true if a value of type should be stored on the 'host'.
 bool isOnHost(Type type);
 
+/// Returns the length of `type`'s dim `axis` as a rank-0 `dtype` tensor on
+/// `type`'s device. `mo.index.to_tensor` only runs on the host, so a symbolic
+/// length is read there and copied over.
+TensorValue createAxisLength(mlir::RewriterBase &rewriter, Location loc,
+                             TensorType type, int64_t axis, DType dtype);
+
 //===----------------------------------------------------------------------===//
 // DeviceAnnots
 //===----------------------------------------------------------------------===//
