@@ -24,6 +24,11 @@ constraint_value(
 )
 
 constraint_value(
+    name = "cfl",
+    constraint_setting = ":opencl_device",
+)
+
+constraint_value(
     name = "pocl_cpu",
     constraint_setting = ":opencl_device",
 )
@@ -77,6 +82,7 @@ config_setting(
     )
     for name, device in [
         ("b580-platform", ":bmg_g21"),
+        ("uhd630-platform", ":cfl"),
         ("pocl-platform", ":pocl_cpu"),
         ("intel-cpu-platform", ":intel_cpu"),
     ]

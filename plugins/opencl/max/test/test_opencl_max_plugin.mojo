@@ -22,6 +22,7 @@ from max._plugin._overlay import TARGETS
 from max._plugin.opencl import OpenCLMaxPluginHooks
 from max._plugin.opencl.targets import (
     INTEL_ARC_B580,
+    INTEL_UHD_630,
     INTEL_CPU,
     POCL_CPU,
 )
@@ -31,6 +32,8 @@ from max.gpu.host import Dim, GridBlockLaunchConfig
 def test_targets_select_opencl_max_plugin() raises:
     comptime bmg = INTEL_ARC_B580
     comptime assert MaxPluginForTarget[bmg] == OpenCLMaxPluginHooks[bmg]
+    comptime cfl = INTEL_UHD_630
+    comptime assert MaxPluginForTarget[cfl] == OpenCLMaxPluginHooks[cfl]
     comptime pocl = POCL_CPU
     comptime assert MaxPluginForTarget[pocl] == OpenCLMaxPluginHooks[pocl]
     comptime intel_cpu = INTEL_CPU
@@ -41,6 +44,7 @@ def test_targets_select_opencl_max_plugin() raises:
 
 def test_warp_size_per_target() raises:
     assert_equal(OpenCLMaxPluginHooks[INTEL_ARC_B580].warp_size, 32)
+    assert_equal(OpenCLMaxPluginHooks[INTEL_UHD_630].warp_size, 32)
     assert_equal(OpenCLMaxPluginHooks[POCL_CPU].warp_size, 1)
     assert_equal(OpenCLMaxPluginHooks[INTEL_CPU].warp_size, 16)
 
@@ -55,7 +59,7 @@ def test_warp_size_of_built_target() raises:
     print("warp_size:", warp_size)
     comptime if arch == "pocl-cpu":
         assert_equal(warp_size, 1)
-    elif arch == "bmg-g21":
+    elif arch == "bmg-g21" or arch == "cfl":
         assert_equal(warp_size, 32)
     elif arch == "intel-cpu":
         assert_equal(warp_size, 16)

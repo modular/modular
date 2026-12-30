@@ -78,6 +78,8 @@ def main() raises:
         var is_graphics = "Graphics" in name
         comptime if expected_arch == "bmg-g21":
             assert_true(is_graphics, String("not the B580: ", name))
+        elif expected_arch == "cfl":
+            assert_true("630" in name, String("not the UHD 630: ", name))
         elif expected_arch == "intel-cpu":
             assert_false(is_graphics, String("not the CPU: ", name))
         print("selected", expected_arch, "only")

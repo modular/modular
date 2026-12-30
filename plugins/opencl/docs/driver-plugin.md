@@ -58,6 +58,9 @@ classification (`classify` in `Arch.cpp`):
   `CL_DEVICE_IP_VERSION_INTEL`.
 - Vendor `0x8086` that lists `cl_intel_device_attribute_query` (exact token)
   and whose `CL_DEVICE_IP_VERSION_INTEL` decodes to 20.4 is `bmg-g21`.
+- The same, with an IP version of 9.8.9, is `cfl`. That is the raw value
+  `0x02408009` read with the `CL_VERSION_*` macros. Before Xe, the Intel
+  runtime packs the fields differently, and Intel's own name for it is 9.2.9.
 - Nothing else is claimed. There is no family fallback: an arch picks a
   compile target, and a near miss compiles kernels for the wrong device.
 
@@ -69,13 +72,13 @@ reports both, the B580 first, so a build for the CPU got the B580 as device 0.
 A build compiles kernels for exactly one device, so the driver keeps only that
 one:
 
-- `Target/BUILD.bazel` gives `OpenCLDriverPlugin` a `local_defines`
-  `select()` on the platform's `opencl_device` value. It defines
-  `MODULAR_OPENCL_DEVICE_ARCH` as `"bmg-g21"`, `"intel-cpu"` or `"pocl-cpu"`,
-  and `MODULAR_OPENCL_DEVICE_FILTER` as 1 with it, 0 when the platform is not
-  an OpenCL one, and 2 for an OpenCL platform with no arm. On 2, `Arch.cpp`
-  stops the build with an `#error`, so a new device cannot silently expose
-  every device.
+- `Target/BUILD.bazel` gives `OpenCLDriverPlugin` a `local_defines` `select()`
+  on the platform's `opencl_device` value. It defines
+  `MODULAR_OPENCL_DEVICE_ARCH` as `"bmg-g21"`, `"cfl"`, `"intel-cpu"` or
+  `"pocl-cpu"`, and `MODULAR_OPENCL_DEVICE_FILTER` as 1 with it, 0 when the
+  platform is not an OpenCL one, and 2 for an OpenCL platform with no arm. On 2,
+  `Arch.cpp` stops the build with an `#error`, so a new device cannot silently
+  expose every device.
 - `supportedDevices()` passes the classified list through `filterByArch()`
   (`Target/lib/OpenCLDriver/DeviceFilter.h`), which keeps the devices whose
   arch equals the define, in enumeration order. With no define, it keeps
@@ -124,6 +127,27 @@ TOTAL DEVICES: 1
 Its extensions include `cl_intel_device_attribute_query`,
 `cl_intel_unified_shared_memory`, `cl_intel_subgroups`, `cl_khr_fp64`,
 `cl_khr_fp16` and `cl_khr_il_program`.
+
+The Intel UHD Graphics 630 of a Core i7-8750H, through Intel's `legacy1`
+OpenCL runtime, reported:
+
+```output
+CL_DEVICE_NAME: Intel(R) UHD Graphics 630
+CL_DEVICE_VENDOR_ID: 0x8086
+CL_DEVICE_MAX_COMPUTE_UNITS: 24
+CL_DEVICE_MAX_WORK_GROUP_SIZE: 256
+CL_DEVICE_LOCAL_MEM_SIZE: 65536
+CL_DEVICE_GLOBAL_MEM_SIZE: 15174922240
+CL_DEVICE_VERSION: OpenCL 3.0 NEO
+CL_DRIVER_VERSION: 24.35.30872.36
+CL_DEVICE_IL_VERSION: SPIR-V_1.3 SPIR-V_1.2 SPIR-V_1.1 SPIR-V_1.0
+CL_DEVICE_SUB_GROUP_SIZES_INTEL: 8 16 32
+CL_DEVICE_IP_VERSION_INTEL: 0x02408009
+```
+
+It lists SPIR-V only up to 1.3, but it loads and runs the 1.4 modules the
+plugin emits. Current Intel runtimes no longer support this GPU generation, so
+the device needs a `legacy1` release.
 
 The PoCL CPU device (name `cpu`, vendor `0x10006`) reported 14 compute units,
 a maximum work-group size of 4096, 65536 bytes of local memory, 47244640256
