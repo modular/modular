@@ -2727,7 +2727,7 @@ def gcd(s: Span[Int, _], /) -> Int:
     """
     if len(s) == 0:
         return 0
-    var result = s[0]
+    var result = abs(s[0])
     for item in s[1:]:
         result = gcd(item, result)
         if result == 1:
@@ -2747,7 +2747,7 @@ def gcd(*values: Int) -> Int:
     # TODO: Deduplicate when VariadicList is iterable.
     if len(values) == 0:
         return 0
-    var result = values[0]
+    var result = abs(values[0])
     for i in range(1, len(values)):
         result = gcd(values[i], result)
         if result == 1:
