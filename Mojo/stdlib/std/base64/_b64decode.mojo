@@ -22,27 +22,28 @@ from std.bit import count_trailing_zeros, pop_count
 from std.builtin.globals import global_constant
 from std.math import iota
 from std.memory import bitcast, pack_bits
-from std.sys import CompilationTarget, Endian, compressed_store, simd_byte_width
+from std.sys import simd_byte_width
 
 
 def _count_base64_chars(input: ImmSpan[Byte, _]) -> Int:
     """Counts non-whitespace bytes without validating the alphabet."""
-    comptime width = simd_byte_width()
-    var pos = 0
-    var count = 0
-    while len(input) - pos >= width:
-        var chars = (
-            input.unsafe_ptr().unsafe_offset(pos).unsafe_load[width=width]()
+    return input.count(
+        lambda [w: SIMDLength](chars: SIMD[.uint8, w]) -> SIMD[.bool, w]: ~(
+            chars.eq(32) | (chars.ge(9) & chars.le(13))
         )
-        var whitespace = chars.eq(32) | (chars.ge(9) & chars.le(13))
-        count += width - whitespace.reduce_bit_count()
-        pos += width
-    while pos < len(input):
-        var char = input[pos]
-        if not (char == 32 or (char >= 9 and char <= 13)):
-            count += 1
-        pos += 1
-    return count
+    )
+
+
+@inline(.always)
+def _load_base64_values[
+    width: SIMDLength
+](input: ImmSpan[Byte, _]) -> SIMD[.uint8, width]:
+    """Loads a block from an equally sized span using a checked copy."""
+    # TODO: Replace this array bridge with a checked span-to-SIMD load when
+    # available. SIMD.from_bytes() currently accepts only an Array.
+    var bytes = Array[Byte, width]()
+    bytes[:].copy_from(input)
+    return SIMD[.uint8, width].from_bytes(bytes)
 
 
 @inline(.always)
@@ -79,23 +80,14 @@ def _pack_base64_values[
     comptime assert width >= 4, "Base64 blocks must contain whole quartets"
     # Merge adjacent 6-bit values into 12-bit pairs, then 24-bit quartets.
     var pairs = bitcast[.uint16, width // 2](values)
-    comptime if Endian.native() == .little:
-        pairs = ((pairs & 0x3F) << 6) | (pairs >> 8)
-    else:
-        pairs = ((pairs >> 8) << 6) | (pairs & 0x3F)
+    pairs = ((pairs & 0x3F) << 6) | (pairs >> 8)
     var quads = bitcast[.uint32, width // 4](pairs)
-    comptime if Endian.native() == .little:
-        quads = ((quads & 0xFFF) << 12) | (quads >> 16)
-    else:
-        quads = ((quads >> 16) << 12) | (quads & 0xFFF)
+    quads = ((quads & 0xFFF) << 12) | (quads >> 16)
 
     def packing_mask() -> Array[SIMDLength, width]:
         var mask = Array[SIMDLength, width](fill=0)
         for i in range(3 * width // 4):
-            comptime if Endian.native() == .little:
-                mask[i] = 4 * (i // 3) + 2 - i % 3
-            else:
-                mask[i] = 4 * (i // 3) + 1 + i % 3
+            mask[i] = 4 * (i // 3) + 2 - i % 3
         return mask^
 
     return bitcast[.uint8, width](quads).shuffle[mask=packing_mask()]()
@@ -124,29 +116,11 @@ def _base64_compaction_masks() -> Array[SIMD[.uint8, 8], 256]:
     return masks^
 
 
-@inline(.always)
-def _compact_base64_values[
-    use_compress: Bool = CompilationTarget._has_feature["avx512vbmi2"]()
-](
-    values: SIMD[.uint8, 64],
-    whitespace: SIMD[.bool, 64],
-    output: MutPointer[Byte, _],
-) -> Int:
-    """Compacts non-whitespace values into at least 64 bytes of stack space."""
-    comptime if use_compress:
-        compressed_store(values, output, ~whitespace)
-        return 64 - whitespace.reduce_bit_count()
-    else:
-        return _compact_base64_values_portable(
-            values, pack_bits(whitespace), output
-        )
-
-
 @inline(.never)
-def _compact_base64_values_portable(
-    values: SIMD[.uint8, 64], mask: UInt64, output: MutPointer[Byte, _]
+def _compact_base64_values(
+    values: SIMD[.uint8, 64], mask: UInt64, output: MutSpan[Byte, _]
 ) -> Int:
-    """Compacts using 16-byte shuffles, with a scalar mask at the call boundary.
+    """Compacts into a 64-byte span using 16-byte shuffles.
 
     Keep mask processing out of the clean loop without passing a boolean
     vector across a function boundary, which can require lane-wise unpacking.
@@ -169,41 +143,44 @@ def _compact_base64_values_portable(
                     * Byte(removed)
                 ) & 15
                 chunk = chunk._dynamic_shuffle(indices)
-            output.unsafe_offset(count).unsafe_store(chunk)
+            output[count : count + 16].copy_from(chunk.as_bytes())
             count += 16 - removed
         return count
 
     # Eight-lane table lookups avoid an exponentially large 64-lane table.
     # Full stores may overlap, but stay within the 64-byte scratch space.
     ref masks = global_constant[_base64_compaction_masks()]()
-    comptime for part in range(8):
-        var part_mask = Int((mask >> UInt64(8 * part)) & 255)
-        var indices = masks[part_mask] + Byte(8 * (part % 2))
-        var chunk = values.slice[16, offset=16 * (part // 2)]()
-        output.unsafe_offset(count).unsafe_store(
-            chunk._dynamic_shuffle(indices)
-        )
-        count += 8 - Int(pop_count(UInt8(part_mask)))
+    comptime for part in range(4):
+        var part_mask = UInt16(mask >> UInt64(16 * part))
+        var low = Int(part_mask & 255)
+        var high = Int(part_mask >> 8)
+        var kept_low = 8 - Int(pop_count(UInt8(low)))
+        var indices = masks[low].join(masks[high] + 8)
+        # Place the retained high-half indices immediately after the low half,
+        # so each sixteen-byte chunk needs only one checked output copy.
+        var lanes = iota[.uint8, 16]()
+        var merge = (
+            lanes + lanes.ge(Byte(kept_low)).cast[.uint8]() * Byte(8 - kept_low)
+        ) & 15
+        indices = indices._dynamic_shuffle(merge)
+        var chunk = values.slice[16, offset=16 * part]()
+        var chunk_shuffled = chunk._dynamic_shuffle(indices)
+        output[count : count + 16].copy_from(chunk_shuffled.as_bytes())
+        count += 16 - Int(pop_count(part_mask))
     return count
 
 
 @inline(.always)
-def _store_base64_values[
+def _append_base64_values[
     width: SIMDLength
-](values: SIMD[.uint8, width], output: MutPointer[Byte, _]):
-    """Packs and stores exactly three bytes per quartet without overrun."""
-    var decoded = _pack_base64_values(values)
-    # Two partial-vector stores cover exactly the packed prefix, including
-    # the final block of an exactly sized output allocation.
-    output.unsafe_store(decoded.slice[width // 2]())
-    output.unsafe_offset(width // 2).unsafe_store(
-        decoded.slice[width // 4, offset=width // 2]()
-    )
+](values: SIMD[.uint8, width], mut output: List[Byte]):
+    """Packs and appends exactly three bytes per quartet."""
+    output.extend(_pack_base64_values(values), count=3 * width // 4)
 
 
 @inline(.never)
 def _decode_base64_run(
-    input: ImmSpan[Byte, _], output: MutSpan[Byte, _]
+    input: ImmSpan[Byte, _], mut output: List[Byte]
 ) -> Tuple[Int, Int]:
     """Decodes blocks with fused whitespace removal using a fixed stack buffer.
 
@@ -214,7 +191,7 @@ def _decode_base64_run(
 
     Args:
         input: The encoded bytes.
-        output: Space for three bytes per significant quartet in `input`.
+        output: The list to append decoded bytes to.
 
     Returns:
         The input bytes consumed and output bytes written. Any incomplete
@@ -222,40 +199,51 @@ def _decode_base64_run(
     """
     comptime width = 64
     comptime capacity = 384
-    var buffer = Array[Byte, capacity](uninitialized=True)
+    var buffer = Array[Byte, capacity]()
     var buffered = 0
     var pos = 0
     var out_pos = 0
-    while len(input) - pos >= width:
-        var chars = (
-            input.unsafe_ptr().unsafe_offset(pos).unsafe_load[width=width]()
+    # Larger clean batches amortize bounds checks using portable SIMD code.
+    comptime batch_width = 4 * width
+    while len(input) - pos >= batch_width:
+        var decoded, valid = _decode_base64_block(
+            _load_base64_values[batch_width](input[pos : pos + batch_width])
         )
+        if not valid:
+            break
+        output.extend(decoded, count=3 * batch_width // 4)
+        pos += batch_width
+        out_pos += 3 * batch_width // 4
+
+    while len(input) - pos >= width:
+        var chars = _load_base64_values[width](input[pos : pos + width])
         var values, non_alphabet = _translate_base64_block(chars)
         if any(non_alphabet):
             var whitespace = chars.eq(32) | (chars.ge(9) & chars.le(13))
             if any(non_alphabet & ~whitespace):
                 break
             buffered += _compact_base64_values(
-                values, whitespace, buffer.unsafe_ptr().unsafe_offset(buffered)
+                values,
+                pack_bits(whitespace),
+                buffer[buffered : buffered + width],
             )
         elif buffered == 0:
-            _store_base64_values(
-                values, output.unsafe_ptr().unsafe_offset(out_pos)
-            )
+            _append_base64_values(values, output)
             out_pos += 3 * width // 4
         else:
-            buffer.unsafe_ptr().unsafe_offset(buffered).unsafe_store(values)
+            var bytes = values.as_bytes()
+            buffer[buffered : buffered + width].copy_from(bytes)
             buffered += width
         pos += width
 
         if buffered > capacity - width:
             var consumed = 0
             while buffered - consumed >= width:
-                _store_base64_values(
-                    buffer.unsafe_ptr()
-                    .unsafe_offset(consumed)
-                    .unsafe_load[width=width](),
-                    output.unsafe_ptr().unsafe_offset(out_pos),
+                _append_base64_values(
+                    _load_base64_values[width](
+                        buffer[consumed : consumed + width]
+                    ),
+                    output,
                 )
                 consumed += width
                 out_pos += 3 * width // 4
@@ -267,18 +255,16 @@ def _decode_base64_run(
 
     var consumed = 0
     while buffered - consumed >= width:
-        _store_base64_values(
-            buffer.unsafe_ptr()
-            .unsafe_offset(consumed)
-            .unsafe_load[width=width](),
-            output.unsafe_ptr().unsafe_offset(out_pos),
+        _append_base64_values(
+            _load_base64_values[width](buffer[consumed : consumed + width]),
+            output,
         )
         consumed += width
         out_pos += 3 * width // 4
     while buffered - consumed >= 4:
-        _store_base64_values(
-            buffer.unsafe_ptr().unsafe_offset(consumed).unsafe_load[width=4](),
-            output.unsafe_ptr().unsafe_offset(out_pos),
+        _append_base64_values(
+            _load_base64_values[4](buffer[consumed : consumed + 4]),
+            output,
         )
         consumed += 4
         out_pos += 3
@@ -356,6 +342,8 @@ def _is_ascii_whitespace(char: Byte) -> Bool:
     comptime `\t` = Byte(ord("\t"))
     comptime `\r` = Byte(ord("\r"))
 
+    # TODO: Unify whitespace detection with Codepoint.is_posix_space() so
+    # Base64 does not need its own predicate for the six ASCII whitespace bytes.
     # \t, \n, \v, \f and \r occupy the contiguous range 0x09-0x0D.
     return char == ` ` or (char >= `\t` and char <= `\r`)
 
@@ -406,7 +394,7 @@ def _b64decode(input: ImmSpan[Byte, _]) raises -> List[Byte]:
             t" divisible by 4"
         )
 
-    var result = List[Byte](unsafe_uninit_length=(n // 4) * 3)
+    var result = List[Byte](capacity=(n // 4) * 3)
 
     # Keep the counting pass to preserve length-error precedence and allocate
     # exactly the maximum decoded size. Whitespace removal and translation are
@@ -414,26 +402,19 @@ def _b64decode(input: ImmSpan[Byte, _]) raises -> List[Byte]:
     comptime width = simd_byte_width()
     var pos = 0
     var remaining = n
-    var output_pos = 0
     if len(input) >= 64:
-        pos, output_pos = _decode_base64_run(input, result)
-        remaining -= 4 * (output_pos // 3)
+        var consumed, written = _decode_base64_run(input, result)
+        pos = consumed
+        remaining -= 4 * (written // 3)
     while remaining > 0:
         # Avoid repeatedly probing whitespace-heavy input with the SIMD path.
         if len(input) - pos >= width and not _is_ascii_whitespace(input[pos]):
-            var chars = (
-                input.unsafe_ptr().unsafe_offset(pos).unsafe_load[width=width]()
-            )
+            var chars = _load_base64_values[width](input[pos : pos + width])
             var decoded, valid = _decode_base64_block(chars)
             if valid:
-                # Store only the packed prefix, never past the output buffer.
-                var decoded_bytes = decoded.as_bytes()
-                result[output_pos : output_pos + 3 * width // 4].copy_from(
-                    decoded_bytes[: 3 * width // 4]
-                )
+                result.extend(decoded, count=3 * width // 4)
                 pos += width
                 remaining -= width
-                output_pos += 3 * width // 4
                 continue
 
         # Consume one significant quartet before retrying SIMD. This preserves
@@ -450,16 +431,12 @@ def _b64decode(input: ImmSpan[Byte, _]) raises -> List[Byte]:
         var c = _ascii_to_value(c_byte)
         var d = _ascii_to_value(d_byte)
 
-        result[output_pos] = (a << 2) | (b >> 4)
-        output_pos += 1
+        result.append((a << 2) | (b >> 4))
         if c_byte == `=`:
             break
-        result[output_pos] = ((b & 0x0F) << 4) | (c >> 2)
-        output_pos += 1
+        result.append(((b & 0x0F) << 4) | (c >> 2))
         if d_byte == `=`:
             break
-        result[output_pos] = ((c & 0x03) << 6) | d
-        output_pos += 1
+        result.append(((c & 0x03) << 6) | d)
 
-    result.shrink(output_pos)
     return result^

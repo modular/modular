@@ -19,7 +19,8 @@ from std.base64._b64decode import (
     _decode_base64_block,
 )
 from std.math import iota
-from std.sys import CompilationTarget, simd_byte_width
+from std.memory import pack_bits
+from std.sys import simd_byte_width
 
 
 from std.testing import assert_equal, assert_raises
@@ -200,18 +201,20 @@ def test_b64decode_blocks() raises:
     check_b64decode_blocks[16]()
     check_b64decode_blocks[32]()
     check_b64decode_blocks[64]()
+    check_b64decode_blocks[256]()
 
 
 def test_b64decode_boundaries() raises:
     comptime width = simd_byte_width()
-    for length in range(3 * width + 5):
+    # Cover several clean batches, including every tail and padding length.
+    for length in range(1029):
         var data = List[Byte](capacity=length)
         for i in range(length):
             data.append(Byte((73 * i + 19) % 256))
         var encoded = b64encode(data)
         assert_equal(b64decode(encoded), data)
         # The decoder must honor the bounds and alignment of a borrowed slice.
-        var framed = "!" + encoded + "!"
+        var framed = String(t"!{encoded}!")
         assert_equal(
             b64decode(framed[byte = 1 : framed.byte_length() - 1]), data
         )
@@ -219,33 +222,35 @@ def test_b64decode_boundaries() raises:
     var encoded = "QUJD" * width
     var expected = bytes_of("ABC" * width)
     for pos in range(2 * width + 1):
-        var wrapped = (
-            String(encoded[byte=:pos]) + " \t\n\r\v\f" + encoded[byte=pos:]
+        var wrapped = String(
+            t"{encoded[byte=:pos]} \t\n\r\v\f{encoded[byte=pos:]}"
         )
         assert_equal(b64decode(wrapped), expected)
 
 
 def test_b64decode_simd_errors_and_padding() raises:
     comptime width = simd_byte_width()
-    for pos in range(2 * width):
-        var invalid = "A" * (2 * width)
-        invalid.unsafe_as_bytes_mut()[pos] = Byte(ord("!"))
+    comptime length = 1024
+    for pos in range(length):
+        var invalid = String(t"{'A' * pos}!{'A' * (length - pos - 1)}")
         with assert_raises(contains="Unexpected character '!' encountered"):
             _ = b64decode(invalid)
 
-    for pos in range(0, 2 * width, 4):
+    for pos in range(0, length + 4, 4):
         var prefix = "AAAA" * (pos // 4)
         var expected = List[Byte]()
         for _ in range(3 * pos // 4):
             expected.append(0)
         expected.append(Byte(ord("a")))
         # Padding terminates decoding even with invalid bytes in a later block.
-        assert_equal(b64decode(prefix + "YQ==" + "!!!!" * width), expected)
+        assert_equal(
+            b64decode(String(t"{prefix}YQ=={'!!!!' * width}")), expected
+        )
         with assert_raises(contains="Unexpected character '!' encountered"):
-            _ = b64decode(prefix + "YQ=!" + "AAAA" * width)
+            _ = b64decode(String(t"{prefix}YQ=!{'AAAA' * width}"))
         # Significant length is checked before any alphabet validation.
         with assert_raises(contains="must be divisible by 4"):
-            _ = b64decode(prefix + "!" + "AAAA" * width)
+            _ = b64decode(String(t"{prefix}!{'AAAA' * width}"))
 
     # Preserve the existing permissive handling of padding positions.
     assert_equal(b64decode("===="), bytes_of("\x00"))
@@ -271,17 +276,17 @@ def test_b64decode_count() raises:
         assert_equal(_count_base64_chars(whitespace), 0)
 
 
-def check_b64decode_compaction[use_compress: Bool]() raises:
+def test_b64decode_compaction() raises:
     var values = iota[.uint8, 64]()
     var output = Array[Byte, 66](fill=255)
-    # Every eight-lane mask, repeated across all table groups, including the
-    # all-whitespace case. Sentinels catch stores outside the scratch space.
-    for mask in range(256):
+    # Every sixteen-lane mask exercises all pairs of eight-lane table entries,
+    # including all whitespace. Sentinels catch stores outside the scratch space.
+    for mask in range(1 << 16):
         var whitespace = SIMD[.bool, 64]()
         for lane in range(64):
-            whitespace[lane] = mask & (1 << (lane % 8)) != 0
-        var count = _compact_base64_values[use_compress](
-            values, whitespace, output.unsafe_ptr().unsafe_offset(1)
+            whitespace[lane] = mask & (1 << (lane % 16)) != 0
+        var count = _compact_base64_values(
+            values, pack_bits(whitespace), output[1:65]
         )
         var expected = 0
         for lane in range(64):
@@ -300,8 +305,8 @@ def check_b64decode_compaction[use_compress: Bool]() raises:
             var whitespace = values.ge(Byte(start)) & values.lt(
                 Byte(start + length)
             )
-            var count = _compact_base64_values[use_compress](
-                values, whitespace, output.unsafe_ptr().unsafe_offset(1)
+            var count = _compact_base64_values(
+                values, pack_bits(whitespace), output[1:65]
             )
             assert_equal(count, 64 - length)
             for lane in range(count):
@@ -312,15 +317,8 @@ def check_b64decode_compaction[use_compress: Bool]() raises:
             assert_equal(output[65], Byte(255))
 
 
-def test_b64decode_compaction() raises:
-    # Always test the table fallback, even on machines with byte compression.
-    check_b64decode_compaction[False]()
-    comptime if CompilationTarget._has_feature["avx512vbmi2"]():
-        check_b64decode_compaction[True]()
-
-
 def test_b64decode_buffered_whitespace() raises:
-    var whitespace = StringSpan(" \t\n\r\v\f").as_bytes()
+    var whitespace = StringSpan(" \t\n\r\v\f")
     # Cross both 64-byte block and 384-byte buffer boundaries, with every
     # final quartet remainder and padding length.
     var lengths: List[Int] = [
@@ -348,9 +346,9 @@ def test_b64decode_buffered_whitespace() raises:
             for pos in range(encoded.byte_length()):
                 wrapped += encoded[byte = pos : pos + 1]
                 if pos % spacing == 0:
-                    wrapped._unsafe_append_byte(whitespace[pos % 6])
+                    wrapped += whitespace[byte = pos % 6 : pos % 6 + 1]
             assert_equal(b64decode(wrapped), data)
-            var framed = "!" + wrapped + "!"
+            var framed = String(t"!{wrapped}!")
             assert_equal(
                 b64decode(framed[byte = 1 : framed.byte_length() - 1]), data
             )
@@ -360,8 +358,8 @@ def test_b64decode_buffered_whitespace() raises:
     var gaps: List[Int] = [1, 2, 3, 63, 64, 65, 383, 384, 385, 1024]
     for gap in gaps:
         for pos in range(4):
-            var wrapped = (
-                String(encoded[byte=:pos]) + " " * gap + encoded[byte=pos:]
+            var wrapped = String(
+                t"{encoded[byte=:pos]}{' ' * gap}{encoded[byte=pos:]}"
             )
             assert_equal(b64decode(wrapped), expected)
     assert_equal(b64decode(" \t\n\r\v\f" * 256), List[Byte]())
@@ -383,22 +381,22 @@ def test_b64decode_buffered_errors_and_padding() raises:
                 or 9 <= bad <= 13
             ):
                 continue
-            var input = bytes_of(" " + "A" * 192)
+            var input = bytes_of(String(t" {'A' * 192}"))
             input[pos + 1] = Byte(bad)
             with assert_raises(contains="Unexpected character"):
                 _ = _b64decode(input)
 
     for prefix_length in range(4, 520, 4):
-        var prefix = " " + "AAAA" * (prefix_length // 4)
-        var expected = List[Byte](unsafe_uninit_length=3 * prefix_length // 4)
-        for i in range(len(expected)):
-            expected[i] = 0
+        var prefix = String(t" {'AAAA' * (prefix_length // 4)}")
+        var expected = List[Byte](length=3 * prefix_length // 4, fill=0)
         expected.append(Byte(ord("a")))
-        assert_equal(b64decode(prefix + "Y Q= =" + "!!!!" * 32), expected)
+        assert_equal(
+            b64decode(String(t"{prefix}Y Q= ={'!!!!' * 32}")), expected
+        )
         with assert_raises(contains="Unexpected character '!' encountered"):
-            _ = b64decode(prefix + "Y Q= !" + "AAAA" * 32)
+            _ = b64decode(String(t"{prefix}Y Q= !{'AAAA' * 32}"))
         with assert_raises(contains="must be divisible by 4"):
-            _ = b64decode(prefix + "Y Q= =!")
+            _ = b64decode(String(t"{prefix}Y Q= =!"))
 
 
 def test_b16encode() raises:
