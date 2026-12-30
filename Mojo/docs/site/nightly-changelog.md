@@ -80,6 +80,12 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- `value in list` on a `List` of scalars now uses the SIMD search of
+  `Span.__contains__`. On AVX2 it is up to 40x faster for `UInt8` and 8x for
+  `Int32`.
+  Contributed by [@msaelices](https://github.com/msaelices) in
+  [#8005](https://github.com/modular/modular/pull/8005).
+
 - [#8136](https://github.com/modular/modular/issues/8136) -
   `Set.symmetric_difference_update()` and `^=` now change the set in place
   instead of building a new set, so their cost depends on the size of the

@@ -14,14 +14,15 @@
 # Covers the `List` mutation paths whose cost is dominated by reallocation and
 # element movement: growth from empty, repeated `extend` of an owned list,
 # front insertion, back removal, iteration, reversal, a byte fill via `resize`,
-# and repeated `resize` growth.
+# and repeated `resize` growth. Also covers `in` on scalar lists.
 #
 # Element counts go through `black_box` so the compiler sees each length as a
 # runtime value; a compile-time-constant count lets it hoist or unroll the work
 # and stop measuring the dynamic behavior these paths actually have. Every
 # closure builds its `List` inside the body — the list must be destroyed each
 # iteration, otherwise growth is measured against an ever-larger allocation —
-# and ends in `keep` so the stores are not dead-code eliminated.
+# and ends in `keep` so the stores are not dead-code eliminated. The `in`
+# benchmarks don't mutate, so they reuse one list.
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 
@@ -108,6 +109,18 @@ def bench_reverse[size: Int](mut b: Bencher) raises:
     _ = list^
 
 
+def bench_contains[dtype: DType, size: Int](mut b: Bencher) raises:
+    # The value is absent, so every call scans the whole list.
+    var list = List(length=black_box(size), fill=Scalar[dtype](1))
+
+    @inline(.always)
+    def call_fn() {imm list}:
+        keep(black_box(Scalar[dtype](0)) in black_box(list))
+
+    b.iter(call_fn)
+    _ = list^
+
+
 def bench_resize_grow[size: Int](mut b: Bencher) raises:
     # Growing by a fixed increment is the `resize` shape an exact reserve turns
     # quadratic. `bench_byte_resize_fill` reaches its length in one step, where
@@ -160,6 +173,18 @@ def main() raises:
         m.bench_function(
             bench_reverse[size],
             BenchId(String(t"reverse/{size}")),
+        )
+        m.bench_function(
+            bench_contains[DType.uint8, size],
+            BenchId(String(t"contains_uint8/{size}")),
+        )
+        m.bench_function(
+            bench_contains[DType.int32, size],
+            BenchId(String(t"contains_int32/{size}")),
+        )
+        m.bench_function(
+            bench_contains[DType.int, size],
+            BenchId(String(t"contains_int/{size}")),
         )
         m.bench_function(
             bench_resize_grow[size],
