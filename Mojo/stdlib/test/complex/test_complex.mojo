@@ -83,6 +83,18 @@ def test_abs() raises:
     assert_equal(abs(ComplexFloat32(0, 1)), 1)
     assert_almost_equal(abs(ComplexFloat32(-1, -1)), 1.41421)
     assert_almost_equal(abs(ComplexFloat32(-93, -23)), 95.801)
+    assert_almost_equal(
+        abs(ComplexFloat64(1e308, 1e308)),
+        1.4142135623730951e308,
+        atol=0,
+        rtol=1e-15,
+    )
+    assert_almost_equal(
+        abs(ComplexFloat64(1e-300, 1e-300)),
+        1.4142135623730952e-300,
+        atol=0,
+        rtol=1e-15,
+    )
 
 
 def test_complex_str() raises:
