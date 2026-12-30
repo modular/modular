@@ -1,0 +1,55 @@
+# gazelle:default_visibility //visibility:public
+
+package(default_visibility = ["//visibility:public"])
+
+# The device this plugin drives. Toolchains, the `max` overlay and tests key on
+# this constraint, so a build selects the plugin by targeting a platform that
+# carries it.
+constraint_setting(name = "accelerator")
+
+constraint_value(
+    name = "vulkan_accelerator",
+    constraint_setting = ":accelerator",
+)
+
+# The Vulkan archs this plugin compiles for. The arch picks the Mojo warp size
+# and the driver's runtime arch filter, so each device has its own value.
+constraint_setting(name = "vulkan_device")
+
+[
+    constraint_value(
+        name = device,
+        constraint_setting = ":vulkan_device",
+    )
+    for device in [
+        "rdna",
+        "lavapipe",
+    ]
+]
+
+# The plugin's `max` overlay is HAL-only. Over the constraint and the HAL flag,
+# so it specializes `//:hal_device_context_enabled`.
+config_setting(
+    name = "hal_enabled_setting",
+    constraint_values = [":vulkan_accelerator"],
+    flag_values = {"//:hal_device_context": "true"},
+)
+
+# Each platform carries the plugin constraint and one device value, and turns
+# on the HAL DeviceContext. Parents `@platforms//host`, not
+# `@mojo_host_platform`, for the reason in plugins/docs/bring-up.md.
+[
+    platform(
+        name = device + "-platform",
+        constraint_values = [
+            ":vulkan_accelerator",
+            ":" + device,
+        ],
+        flags = ["--//:hal_device_context=true"],
+        parents = ["@platforms//host"],
+    )
+    for device in [
+        "rdna",
+        "lavapipe",
+    ]
+]

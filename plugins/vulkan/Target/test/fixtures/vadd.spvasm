@@ -1,0 +1,78 @@
+; Vulkan compute vector-add fixture for the Vulkan hardware plugin's driver
+; tests. It mirrors the kernel ABI the compiler plugin emits for a one-kernel
+; module: pointer arguments become storage-buffer bindings 0..2, scalars go in
+; the i64 params buffer at binding 3, the workgroup size is spec constants 0-2,
+; and the launch description is an OpModuleProcessed string.
+OpCapability Shader
+OpCapability Int64
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %a %b %c %params %gid
+OpExecutionMode %main LocalSize 64 1 1
+OpModuleProcessed "mojo.vulkan.abi {\"abi\":\"mojo-vulkan-1\",\"entry\":\"main\",\"kernel\":\"vadd\",\"workgroup_size\":{\"default\":[64,1,1],\"spec_ids\":[0,1,2]},\"args\":[{\"bytes\":8,\"byval\":false},{\"bytes\":8,\"byval\":false},{\"bytes\":8,\"byval\":false},{\"bytes\":4,\"byval\":false}],\"buffers\":[{\"binding\":0,\"arg\":0,\"offset\":0,\"element\":\"f32\",\"access\":\"read\"},{\"binding\":1,\"arg\":1,\"offset\":0,\"element\":\"f32\",\"access\":\"read\"},{\"binding\":2,\"arg\":2,\"offset\":0,\"element\":\"f32\",\"access\":\"write\"}],\"params\":{\"binding\":3,\"slots\":[{\"arg\":3,\"offset\":0,\"type\":\"i32\"},{\"value\":\"block_dim.x\"},{\"value\":\"block_dim.y\"},{\"value\":\"block_dim.z\"}]}}"
+OpDecorate %a DescriptorSet 0
+OpDecorate %a Binding 0
+OpDecorate %b DescriptorSet 0
+OpDecorate %b Binding 1
+OpDecorate %c DescriptorSet 0
+OpDecorate %c Binding 2
+OpDecorate %params DescriptorSet 0
+OpDecorate %params Binding 3
+OpDecorate %Buf Block
+OpDecorate %RTFloat ArrayStride 4
+OpMemberDecorate %Buf 0 Offset 0
+OpDecorate %ParamsBlock Block
+OpDecorate %RTI64 ArrayStride 8
+OpMemberDecorate %ParamsBlock 0 Offset 0
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %sx SpecId 0
+OpDecorate %sy SpecId 1
+OpDecorate %sz SpecId 2
+OpDecorate %wg_size BuiltIn WorkgroupSize
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%i64 = OpTypeInt 64 1
+%float = OpTypeFloat 32
+%v3uint = OpTypeVector %uint 3
+%ptr_input_v3 = OpTypePointer Input %v3uint
+%RTFloat = OpTypeRuntimeArray %float
+%Buf = OpTypeStruct %RTFloat
+%ptr_sb_buf = OpTypePointer StorageBuffer %Buf
+%ptr_sb_float = OpTypePointer StorageBuffer %float
+%RTI64 = OpTypeRuntimeArray %i64
+%ParamsBlock = OpTypeStruct %RTI64
+%ptr_sb_params = OpTypePointer StorageBuffer %ParamsBlock
+%ptr_sb_i64 = OpTypePointer StorageBuffer %i64
+%gid = OpVariable %ptr_input_v3 Input
+%a = OpVariable %ptr_sb_buf StorageBuffer
+%b = OpVariable %ptr_sb_buf StorageBuffer
+%c = OpVariable %ptr_sb_buf StorageBuffer
+%params = OpVariable %ptr_sb_params StorageBuffer
+%c0 = OpConstant %uint 0
+%sx = OpSpecConstant %uint 64
+%sy = OpSpecConstant %uint 1
+%sz = OpSpecConstant %uint 1
+%wg_size = OpSpecConstantComposite %v3uint %sx %sy %sz
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%g = OpLoad %v3uint %gid
+%i = OpCompositeExtract %uint %g 0
+%sptr = OpAccessChain %ptr_sb_i64 %params %c0 %c0
+%slot = OpLoad %i64 %sptr
+%n = OpUConvert %uint %slot
+%cond = OpULessThan %bool %i %n
+OpSelectionMerge %end None
+OpBranchConditional %cond %body %end
+%body = OpLabel
+%pa = OpAccessChain %ptr_sb_float %a %c0 %i
+%pb = OpAccessChain %ptr_sb_float %b %c0 %i
+%pc = OpAccessChain %ptr_sb_float %c %c0 %i
+%va = OpLoad %float %pa
+%vb = OpLoad %float %pb
+%sum = OpFAdd %float %va %vb
+OpStore %pc %sum
+OpBranch %end
+%end = OpLabel
+OpReturn
+OpFunctionEnd

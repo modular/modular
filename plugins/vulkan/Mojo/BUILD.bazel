@@ -1,0 +1,127 @@
+load("@llvm-project//llvm:dylib.bzl", "llvm_dylib_deps")
+load("//bazel:api.bzl", "modular_cc_library", "modular_cc_test", "modular_shared_library", "lit_tests")
+
+package(default_visibility = ["//plugins/vulkan:__subpackages__"])
+
+# The Mojo compiler plugin, `dlopen`'d through `MODULAR_COMPILER_PLUGINS`. It
+# exports `M_KGEN_getTargetTraits`, `M_KGEN_getTargetLowering` and
+# `M_KGEN_getTargetBackend`, which claim logical SPIR-V triples in the Vulkan
+# shader environment and compile Mojo kernels to Vulkan compute SPIR-V through
+# LLVM's optional SPIR-V backend. The kernel ABI rewrite and backend are ported
+# from adityaGoCT/modular's `adreno-spirv-target` prototype.
+modular_shared_library(
+    name = "mojo-compiler-plugin",
+    srcs = glob(["lib/**/*.cpp"]),
+    hdrs = glob([
+        "include/Mojo/**/*.h",
+        "lib/Compiler/**/*.h",
+    ]),
+    copts = [
+        # The `Plugin enabled` announcement is a file-static object, which the
+        # monorepo's warning set otherwise rejects.
+        "-Wno-global-constructors",
+    ],
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    dynamic_deps = [
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        "//Mojo:KGENPassCLOptions",
+        "//Mojo:TargetTraitsShared",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    includes = ["include"],
+    deps = [
+        ":init_gate",
+        ":spirv_backend",
+        "//Mojo:HostBackend",
+        "//Mojo:KGENToLLVM",
+        "//Mojo:Support",
+        "//Mojo:TargetBackend.headers",
+        "//Mojo:TargetLowering",
+        "//Mojo:TargetTraits",
+        "//Mojo:ToolCommon",
+        "//Support:Buffer",
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Analysis",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//llvm:TransformUtils",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:Support",
+    ],
+)
+
+# One-time SPIR-V target registration plus the plugin's shared traits accessor.
+# Headers only, so the gate's unit test links no LLVM or SPIR-V code.
+modular_cc_library(
+    name = "init_gate",
+    hdrs = [
+        "lib/Target/Vulkan/InitGate.h",
+        "lib/Target/Vulkan/SPIRVInit.h",
+        "lib/Target/Vulkan/VulkanTraits.h",
+    ],
+    strip_include_prefix = "lib/Target/Vulkan",
+)
+
+# LLVM's SPIR-V backend and its four initializers. Each image that links it
+# registers its own targets and options, so it stays private: the plugin is the
+# only image in a mojo process that carries it.
+modular_cc_library(
+    name = "spirv_backend",
+    hdrs = ["lib/Target/Vulkan/SPIRVTargets.h"],
+    strip_include_prefix = "lib/Target/Vulkan",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:SPIRVCodeGen",
+        "@llvm-project//llvm:SPIRVInfo",
+        "@llvm-project//llvm:SPIRVUtilsAndDesc",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_test(
+    name = "InitGateTest",
+    size = "small",
+    srcs = ["test/InitGateTest.cpp"],
+    deps = [":init_gate"],
+)
+
+modular_cc_test(
+    name = "PluginLifecycleTest",
+    size = "small",
+    srcs = ["test/PluginLifecycleTest.cpp"],
+    data = [":mojo-compiler-plugin"],
+    dynamic_deps = llvm_dylib_deps(),
+    env = {
+        "VULKAN_COMPILER_PLUGIN": "$(rootpath :mojo-compiler-plugin)",
+    },
+    deps = [
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:IRReader",
+        "@llvm-project//llvm:MC",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
+    ],
+)
+
+lit_tests(
+    name = "lit",
+    srcs = ["test/plugin_enabled.mojo"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/vulkan/Mojo:mojo-compiler-plugin)",
+    },
+    mojo_deps = ["@mojo//:std"],
+    tools = [
+        "//Mojo/tools/mojo",
+        "//plugins/vulkan/Mojo:mojo-compiler-plugin",
+    ],
+)
