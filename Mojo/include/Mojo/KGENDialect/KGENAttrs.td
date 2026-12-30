@@ -2371,9 +2371,9 @@ def KGEN_UntaggedUnionAttr : KGENAttr<"UntaggedUnion", "untagged_union", [
     or a symbolic value. Keeping interpreted pointers as attributes lets the
     interpreter externalize them without guessing which member is active.
   }];
-  let parameters = (ins ArrayRefParameter<"TypedAttr">:$fragments,
+  let parameters = (ins OptionalArrayRefParameter<"TypedAttr">:$fragments,
                         AttributeSelfTypeParameter<"", "UntaggedUnionType">:$type);
-  let assemblyFormat = "`<` `[` $fragments `]` `>`";
+  let assemblyFormat = "`<` `[` (`]`) : ($fragments^ `]`)? `>`";
   let genVerifyDecl = 1;
 }
 
