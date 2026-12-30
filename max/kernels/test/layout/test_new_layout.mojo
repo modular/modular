@@ -54,6 +54,27 @@ def test_size_cosize() raises:
     assert_equal(layout2.cosize(), 12)
 
 
+def test_static_cosize_zero_extent() raises:
+    # A layout with a zero-extent mode is empty and spans no memory, so its
+    # `static_cosize` is 0 rather than the negative `(0 - 1) * 8 + 1 = -7`.
+    comptime empty = Layout(shape=(Idx[0], Idx[1]), stride=(Idx[8], Idx[1]))
+    comptime assert type_of(empty).static_product == 0
+    comptime assert type_of(empty).static_cosize == 0
+    comptime assert (
+        type_of(
+            Layout(shape=(Idx[4], Idx[0]), stride=(Idx[1], Idx[4]))
+        ).static_cosize
+        == 0
+    )
+    # Non-empty layouts keep their span, including padded ones.
+    comptime assert (
+        type_of(
+            Layout(shape=(Idx[2], Idx[4]), stride=(Idx[6], Idx[1]))
+        ).static_cosize
+        == 10
+    )
+
+
 def test_crd2idx() raises:
     var layout = Layout(
         shape=(Idx[4], Idx[2]),

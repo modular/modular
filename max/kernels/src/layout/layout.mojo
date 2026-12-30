@@ -821,12 +821,19 @@ comptime _AddReducer[a: Int, b: Int]: Int = a + b
 comptime _StaticCosize[
     Shapes: TypeList[Trait=CoordLike, ...],
     Strides: TypeList[Trait=CoordLike, ...],
-] = ParameterList.Tabulate[
-    Shapes.length, _StaticCosizeTabulator[Shapes, Strides, _]
-]().reduce[
-    1, _AddReducer
-]
-"""The compile-time size of the memory region spanned by the layout."""
+] = (
+    ParameterList.Tabulate[
+        Shapes.length, _StaticCosizeTabulator[Shapes, Strides, _]
+    ]()
+    .reduce[1, _AddReducer] if Coord[*Shapes]
+    .static_product
+    > 0 else 0
+)
+"""The compile-time size of the memory region spanned by the layout.
+
+An empty layout spans no memory. The guard keeps a zero-extent mode from
+making `(extent - 1) * stride` negative.
+"""
 
 
 comptime _UnwrapSingleTuple[*element_types: CoordLike] = TypeList[
