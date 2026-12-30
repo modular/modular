@@ -80,6 +80,12 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- `value in span` is now vectorized for scalar types whose native SIMD vector
+  holds fewer than 8 lanes: 64-bit types on AVX2, and 32- and 64-bit types on
+  128-bit targets such as NEON. On AVX2, `Int64` and `Float64` lookups are up
+  to 5x faster. Contributed by [@msaelices](https://github.com/msaelices) in
+  [#8004](https://github.com/modular/modular/pull/8004).
+
 - [#8136](https://github.com/modular/modular/issues/8136) -
   `Set.symmetric_difference_update()` and `^=` now change the set in place
   instead of building a new set, so their cost depends on the size of the
