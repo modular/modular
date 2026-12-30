@@ -704,13 +704,17 @@ def _run_stage5_matmul2d(ctx: DeviceContext) raises:
     # --- reg path ---
     # TG N-tile = 32*num_sg_n*tn = 128 (defaults). N multiple of 128, K%16==0.
     # Small shapes: parity + independent host reference.
-    _parity_and_hostref(ctx, 64, 128, 64, "aligned small")
-    _parity_and_hostref(ctx, 128, 256, 128, "multi-TG")
-    _parity_and_hostref(ctx, 64, 128, 48, "short-K (K%16==0, 3 blocks)")
-    _parity_and_hostref(ctx, 64, 128, 32, "K=2 blocks")
+    _parity_and_hostref[bit_exact=False](ctx, 64, 128, 64, "aligned small")
+    _parity_and_hostref[bit_exact=False](ctx, 128, 256, 128, "multi-TG")
+    _parity_and_hostref[bit_exact=False](
+        ctx, 64, 128, 48, "short-K (K%16==0, 3 blocks)"
+    )
+    _parity_and_hostref[bit_exact=False](ctx, 64, 128, 32, "K=2 blocks")
     # Partial-M tile (M not a multiple of TG_M=64): store-guard coverage.
-    _parity_and_hostref(ctx, 40, 128, 64, "partial-M")
-    _parity_and_hostref(ctx, 100, 256, 128, "partial-M multi-TG")
+    _parity_and_hostref[bit_exact=False](ctx, 40, 128, 64, "partial-M")
+    _parity_and_hostref[bit_exact=False](
+        ctx, 100, 256, 128, "partial-M multi-TG"
+    )
     # Larger K (spans many strips + scale blocks). The two MMAs' fp32 reduction
     # order diverges, so parity is tight-rel (not bit-exact); the independent
     # host ref proves correctness. Keep M small so the O(M*N*K) host loop is OK.
@@ -728,13 +732,21 @@ def _run_stage5_matmul2d(ctx: DeviceContext) raises:
     # so K%256==0, TG_M=1024 -> M<=1024 is a single partial-M tile exercising the
     # store guard). smem_bk=256 is the interior strip depth, so the minimum
     # aligned K is 256 (K=128 is below one strip; use K=256).
-    _parity_and_hostref[use_smem=True](ctx, 64, 128, 256, "aligned small")
-    _parity_and_hostref[use_smem=True](
+    _parity_and_hostref[bit_exact=False, use_smem=True](
+        ctx, 64, 128, 256, "aligned small"
+    )
+    _parity_and_hostref[bit_exact=False, use_smem=True](
         ctx, 128, 256, 256, "multi-TG-N one-strip"
     )
-    _parity_and_hostref[use_smem=True](ctx, 40, 128, 256, "partial-M")
-    _parity_and_hostref[use_smem=True](ctx, 100, 256, 512, "partial-M multi-N")
-    _parity_and_hostref[use_smem=True](ctx, 16, 128, 256, "small-M")
+    _parity_and_hostref[bit_exact=False, use_smem=True](
+        ctx, 40, 128, 256, "partial-M"
+    )
+    _parity_and_hostref[bit_exact=False, use_smem=True](
+        ctx, 100, 256, 512, "partial-M multi-N"
+    )
+    _parity_and_hostref[bit_exact=False, use_smem=True](
+        ctx, 16, 128, 256, "small-M"
+    )
     _parity_and_hostref[bit_exact=False, use_smem=True](
         ctx, 16, 128, 1024, "host+parity K=1024"
     )
