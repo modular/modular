@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.sys.info import size_of
+from std.sys.info import simd_width_of, size_of
 
 from test_utils import (
     CopyCountedStruct,
@@ -1068,6 +1068,42 @@ def test_list_count() raises:
 
     var list2 = List[Int]()
     assert_equal(0, list2.count(1))
+
+    var names: List = ["a", "b", "a"]
+    assert_equal(2, names.count("a"))
+    assert_equal(0, names.count("c"))
+
+
+def _check_list_count_every_position[dtype: DType]() raises:
+    # Lengths and match positions on both sides of the SIMD width, so the
+    # vector loop and the scalar tail are both covered.
+    for length in range(2 * simd_width_of[dtype]() + 2):
+        var list = List(length=length, fill=Scalar[dtype](1))
+        var expected = 0
+        for i in range(0, length, 3):
+            list[i] = 7
+            expected += 1
+        assert_equal(list.count(7), expected)
+        assert_equal(list.count(5), 0)
+        assert_equal(list.count(1), length - expected)
+
+
+def test_list_count_scalar() raises:
+    _check_list_count_every_position[DType.uint8]()
+    _check_list_count_every_position[DType.int32]()
+    _check_list_count_every_position[DType.int64]()
+    _check_list_count_every_position[DType.float32]()
+    _check_list_count_every_position[DType.float64]()
+
+    # Same float semantics as `==`: NaN never matches, and -0.0 equals 0.0.
+    comptime nan = FloatLiteral.nan
+    var floats = List(length=40, fill=Float32(1))
+    floats[3] = nan
+    floats[30] = nan
+    floats[31] = -0.0
+    floats[32] = 0.0
+    assert_equal(floats.count(nan), 0)
+    assert_equal(floats.count(0.0), 2)
 
 
 def test_list_add() raises:

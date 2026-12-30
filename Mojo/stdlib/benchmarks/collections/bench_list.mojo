@@ -14,14 +14,15 @@
 # Covers the `List` mutation paths whose cost is dominated by reallocation and
 # element movement: growth from empty, repeated `extend` of an owned list,
 # front insertion, back removal, iteration, reversal, a byte fill via `resize`,
-# and repeated `resize` growth.
+# and repeated `resize` growth. Also covers `count` on scalar lists.
 #
 # Element counts go through `black_box` so the compiler sees each length as a
 # runtime value; a compile-time-constant count lets it hoist or unroll the work
 # and stop measuring the dynamic behavior these paths actually have. Every
 # closure builds its `List` inside the body — the list must be destroyed each
 # iteration, otherwise growth is measured against an ever-larger allocation —
-# and ends in `keep` so the stores are not dead-code eliminated.
+# and ends in `keep` so the stores are not dead-code eliminated. The `count`
+# benchmarks don't mutate, so they reuse one list.
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 
@@ -134,6 +135,17 @@ def bench_byte_resize_fill[size: Int](mut b: Bencher) raises:
     b.iter(call_fn)
 
 
+def bench_count[dtype: DType, size: Int](mut b: Bencher) raises:
+    """Counts an absent value."""
+    var list = List(length=black_box(size), fill=Scalar[dtype](1))
+
+    @inline(.always)
+    def call_fn() {imm list}:
+        keep(black_box(list).count(black_box(Scalar[dtype](0))))
+
+    b.iter(call_fn)
+
+
 def main() raises:
     var m = Bench(BenchConfig(min_runtime_secs=0.01, max_iters=1_000_000))
     comptime for size in SIZES:
@@ -168,5 +180,27 @@ def main() raises:
         m.bench_function(
             bench_byte_resize_fill[size],
             BenchId(String(t"byte_resize_fill/{size}")),
+        )
+        m.bench_function(
+            bench_count[DType.uint8, size],
+            BenchId(String(t"count_uint8/{size}")),
+        )
+        m.bench_function(
+            bench_count[DType.int32, size],
+            BenchId(String(t"count_int32/{size}")),
+        )
+        m.bench_function(
+            bench_count[DType.int, size],
+            BenchId(String(t"count_int/{size}")),
+        )
+    # Sizes that aren't a multiple of the SIMD width, to measure the tail.
+    comptime for size in [7, 31]:
+        m.bench_function(
+            bench_count[DType.uint8, size],
+            BenchId(String(t"count_uint8/{size}")),
+        )
+        m.bench_function(
+            bench_count[DType.int, size],
+            BenchId(String(t"count_int/{size}")),
         )
     m.dump_report()

@@ -80,6 +80,11 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- `List.count()` on a `List` of scalars now counts with SIMD, and on AVX2 is
+  up to 30x faster for `UInt8`, 7x for `Int32` and 4x for `Int`.
+  Contributed by [@msaelices](https://github.com/msaelices) in
+  [#8007](https://github.com/modular/modular/pull/8007).
+
 - [#8136](https://github.com/modular/modular/issues/8136) -
   `Set.symmetric_difference_update()` and `^=` now change the set in place
   instead of building a new set, so their cost depends on the size of the
