@@ -196,9 +196,9 @@ def test_list_comprehension():
     # CHECK-NEXT: %a_collection = lit.var.decl{{.*}}#List <:!AnyType_Copyable_Movable !Int>
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__{{.*}} = lit.var.decl
-    # CHECK-NEXT: %i1 = lit.var.decl "i1"
     # CHECK-NEXT: %__call_result_tmp__ = lit.var.decl
     # CHECK-NEXT: lit.call {{.*}}SimpleIntRange::@"__next__{{.*}}(%$ITER, %__try_error__, %__call_result_tmp__)
+    # CHECK: %i1 = lit.var.decl "i1" ref
     # CHECK: [[RES:%.*]] = lit.call {{.*}}@SIMD::@"__mul__
     # CHECK:      lit.call {{.*}}@List::@"append
     # CHECK-NEXT: lit.loop.continue
@@ -208,12 +208,12 @@ def test_list_comprehension():
     # CHECK: %b_collection = lit.var.decl{{.*}}#List <:!AnyType_Copyable_Movable !Int>
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__{{.*}} = lit.var.decl
-    # CHECK-NEXT: %i2 = lit.var.decl
     # CHECK: lit.call {{.*}}SimpleIntRange::@"__next__
+    # CHECK: %i2 = lit.var.decl "i2" ref
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__{{.*}} = lit.var.decl
-    # CHECK-NEXT: %i3 = lit.var.decl
     # CHECK: lit.call {{.*}}SimpleIntRange::@"__next__
+    # CHECK: %i3 = lit.var.decl "i3" ref
     # CHECK: [[RES:%.*]] = lit.call {{.*}}@SIMD::@"__mul__
     # CHECK:      lit.call {{.*}}@List::@"append
     var b_collection = [
@@ -224,8 +224,8 @@ def test_list_comprehension():
     # CHECK: %c_collection = lit.var.decl{{.*}}!lit.ref<!IntList,
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__{{.*}} = lit.var.decl
-    # CHECK-NEXT: %i4 = lit.var.decl
     # CHECK:     lit.call {{.*}}SimpleIntRange::@"__next__
+    # CHECK: %i4 = lit.var.decl "i4" ref
     # CHECK:    @SIMD::@"__bool__
     # CHECK-NEXT:    @Bool::@"__mlir_bool__
     # CHECK-NEXT:    hlcf.if %{{.*}} {
@@ -321,8 +321,8 @@ def test_dict_comprehension():
     # CHECK-NEXT: %a_collection = lit.var.decl{{.*}}#Dict <:!AnyType_Copyable_Deinitable_Movable !Int, :!AnyType_Copyable_Deinitable_Movable !String>
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__{{.*}} = lit.var.decl
-    # CHECK-NEXT: %i = lit.var.decl "i"
     # CHECK:     lit.call {{.*}}SimpleIntRange::@"__next__
+    # CHECK: %i = lit.var.decl "i" ref
     # CHECK:      [[STRING_TMP:%.*]] = lit.var.decl "__call_result_tmp__" synth : !lit.ref<!String
     # CHECK:      lit.call {{.*}}String::@"__init__(){{.*}}([[STRING_TMP]])
     # CHECK:      [[TMP:%.*]] = lit.ref.immut [[STRING_TMP]]
@@ -371,8 +371,8 @@ def test_set_comprehension():
     # CHECK-NEXT: %a_collection = lit.var.decl{{.*}}#Set <:!AnyType !Int>
     # CHECK: lit.loop {
     # CHECK-NEXT: %__try_error__ = lit.var.decl
-    # CHECK-NEXT: %i1 = lit.var.decl "i1"
     # CHECK:   lit.call {{.*}}SimpleIntRange::@"__next__
+    # CHECK: %i1 = lit.var.decl "i1" ref
     # CHECK: [[RES:%.*]] = lit.call {{.*}}@SIMD::@"__mul__
     # CHECK:      lit.call {{.*}}@Set::@"add
     # CHECK-NEXT: lit.loop.continue
