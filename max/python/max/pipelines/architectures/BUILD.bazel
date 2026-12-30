@@ -16,10 +16,6 @@ modular_py_library(
         "tool_parsers",
         # Private MiniMax-M3 archs are imported at runtime, not directly
         "minimax_m3",
-        # Private Qwen4-Exp arch is imported at runtime, not directly
-        "qwen4_exp",
-        # Private Qwen4-Exp spec-decode family and MTP head, imported at runtime
-        "qwen4_exp_spec",
         # Private moccl EP backend, imported at runtime
         "moccl_backend",
         # Private graph-API (legacy Module) architectures, imported at runtime

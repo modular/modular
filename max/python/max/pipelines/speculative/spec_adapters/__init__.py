@@ -165,7 +165,7 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "Qwen3_5ForConditionalGeneration_ModuleV3": (
         ".qwen3_5_modulev3.spec_adapters"
     ),
-    "Qwen4ExpForConditionalGeneration": "qwen4_exp_spec",
+    "Qwen4ExpForConditionalGeneration": ("legacy_architectures.qwen4_exp_spec"),
 }
 
 
