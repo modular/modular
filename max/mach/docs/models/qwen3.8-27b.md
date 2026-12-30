@@ -7,8 +7,8 @@ change to any of them is made knowingly.
 The model is a hybrid of gated-DeltaNet and full-attention layers with head
 dimension 256 and a built-in MTP draft head. Mach serves it, and the two BF16
 checkpoints of the same architecture (`Qwen/Qwen3.8-27B` and
-`Qwen/Qwen3.6-27B`), from a `max export` pipeline artifact of MAX's `qwen3_5`
-architecture, through `engine-executor`
+`Qwen/Qwen3.6-27B`), from a `max export` pipeline artifact of MAX's
+`qwen3_5_modulev3` architecture, through `engine-executor`
 ([serving a pipeline artifact](../serving.md#serving-a-pipeline-artifact)).
 The artifact records every model fact the engine needs, including the
 vision graph the checkpoints ship. The deployment serves an artifact exported

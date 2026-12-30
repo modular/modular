@@ -94,8 +94,9 @@ pub const GEMMA4: &str = include_str!(
 /// document from raw token ids must set that field; the chat-template origins
 /// resolve from the document's own contract and need nothing extra. Pinned by
 /// `qwen3_5_pretokenized_reasoning_needs_an_explicit_initial_state`.
-pub const QWEN3_5: &str =
-    include_str!("../../../../max/python/max/pipelines/architectures/qwen3_5/formatspec.json");
+pub const QWEN3_5: &str = include_str!(
+    "../../../../max/python/max/pipelines/architectures/qwen3_5_modulev3/formatspec.json"
+);
 
 /// Qwen3-VL: the JSON-in-tags tool-call surface the checkpoints' own chat
 /// template writes. The call markers frame one JSON object per call,

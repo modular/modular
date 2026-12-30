@@ -51,7 +51,7 @@ from max.dtype import DType
 from max.pipelines.lib import PipelineConfig
 from max.support.math import ceildiv
 
-from ..qwen3_5.state_cache import ring_len_for_window
+from .state_cache import ring_len_for_window
 
 __all__ = [
     "kimi_k3_mla_buffer_size",

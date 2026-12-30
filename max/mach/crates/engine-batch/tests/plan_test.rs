@@ -744,8 +744,7 @@ fn vision_inputs_plan_by_their_packing_kind_whatever_their_names() {
         (Kind::VisionHostMax, Binding::HostScalar)
     );
     let qwen = plan_unbounded(&trees["qwen3_5"]).expect("plan qwen3_5");
-    assert_eq!(slot(&qwen, "signals.signal.0").binding, Binding::Persistent);
-    assert_eq!(slot(&qwen, "grids.grid_thw.0").kind, Kind::VisionRows);
+    assert_eq!(slot(&qwen, "grids.grid_thw").kind, Kind::VisionRows);
 }
 
 #[test]

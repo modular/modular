@@ -33,9 +33,6 @@ MACH_GRAPH_NAMES = {
     "MistralLarge4ForConditionalGeneration": {
         "dspark": "UnifiedDSparkMistralLarge4Module"
     },
-    "Qwen3_5ForConditionalGeneration": {
-        "dflash2": "qwen3_5_with_dflash2_graph",
-    },
     "Qwen3_5ForConditionalGeneration_ModuleV3": {
         "dflash2": "qwen3_5_with_dflash2_graph",
         "mtp": "qwen3_5_with_mtp_graph",

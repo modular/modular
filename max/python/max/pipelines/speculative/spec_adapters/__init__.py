@@ -157,9 +157,11 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "MuseSparkForConditionalGeneration_ModuleV3": ".muse_spark.spec_adapters",
     "NemotronHForCausalLM": ".nemotron_h_modulev3.spec_adapters",
     "NemotronHForCausalLM_ModuleV3": ".nemotron_h_modulev3.spec_adapters",
-    "Qwen3_5ForCausalLM": ".qwen3_5.spec_adapters",
+    "Qwen3_5ForCausalLM": "legacy_architectures.qwen3_5.spec_adapters",
     "Qwen3_5ForCausalLM_ModuleV3": ".qwen3_5_modulev3.spec_adapters",
-    "Qwen3_5ForConditionalGeneration": ".qwen3_5.spec_adapters",
+    "Qwen3_5ForConditionalGeneration": (
+        "legacy_architectures.qwen3_5.spec_adapters"
+    ),
     "Qwen3_5ForConditionalGeneration_ModuleV3": (
         ".qwen3_5_modulev3.spec_adapters"
     ),

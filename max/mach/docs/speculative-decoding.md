@@ -871,8 +871,8 @@ shape, TP1 included; on 64 real chat prompts they match exactly for Gemma 4
 A block-diffusion drafter proposes a whole block of `K + 1` tokens in one
 draft forward rather than `K` autoregressive steps, from hidden states tapped
 at target layers. Qwen3.8-27B's (`z-lab/Qwen3.8-27B-DFlash2`, MAX's
-`dflash2_qwen3_5`, TP1 only) and Beam 1.0's (TP4/EP4) serve from their
-`max export` artifacts ([Qwen3.8-27B](models/qwen3.8-27b.md#export),
+`dflash2_qwen3_5_modulev3`, TP1 only) and Beam 1.0's (TP4/EP4) serve from
+their `max export` artifacts ([Qwen3.8-27B](models/qwen3.8-27b.md#export),
 [Beam](models/beam.md#dflash2)), where a mixed step verifies under
 `--enable-in-flight-batching`. Qwen3.8-27B's decode verify steps also
 capture, and under overlap they launch behind the step in flight through the

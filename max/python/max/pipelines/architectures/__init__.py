@@ -120,9 +120,6 @@ def register_all_models() -> None:
             "dflash2_beam_modulev3_draft_arch",
         ),
         _LazyArch(
-            "DFlash2DraftModel", ".dflash2_qwen3_5", "dflash2_qwen3_5_arch"
-        ),
-        _LazyArch(
             "DFlash2DraftModel_ModuleV3",
             ".dflash2_qwen3_5_modulev3",
             "dflash2_qwen3_5_modulev3_draft_arch",
@@ -421,10 +418,6 @@ def register_all_models() -> None:
             "qwen2_modulev3_arch",
         ),
         _LazyArch(
-            "Qwen3_5ForConditionalGeneration", ".qwen3_5", "qwen3_5_arch"
-        ),
-        _LazyArch("Qwen3_5ForCausalLM", ".qwen3_5", "qwen3_5_text_arch"),
-        _LazyArch(
             "Qwen3_5ForConditionalGeneration_ModuleV3",
             ".qwen3_5_modulev3",
             "qwen3_5_modulev3_arch",
@@ -509,18 +502,19 @@ def register_all_models() -> None:
 
     # Optional: the private graph-API (legacy Module) architectures, selected
     # only with `--no-prefer-module-v3`. Registered lazily like the entries
-    # above.
+    # above. A binary with only some of its packages sees the directory as a
+    # namespace package without the tuple, and registers none.
     try:
-        from legacy_architectures import (  # type: ignore[import-not-found]
-            LAZY_ARCHITECTURES as legacy_lazy_architectures,
-        )
-
-        for name, module, symbol in legacy_lazy_architectures:
+        import legacy_architectures  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        pass
+    else:
+        for name, module, symbol in getattr(
+            legacy_architectures, "LAZY_ARCHITECTURES", ()
+        ):
             PIPELINE_REGISTRY._register_builtin_lazy(
                 name, module, symbol, package="legacy_architectures"
             )
-    except ModuleNotFoundError:
-        pass
 
     _MODELS_ALREADY_REGISTERED = True
 

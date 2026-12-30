@@ -70,13 +70,14 @@ def _registered() -> None:
     register_all_models()
 
 
-def test_the_flag_selects_the_module_v3_build() -> None:
+def test_both_flag_values_select_the_module_v3_build() -> None:
+    # The graph-API build registers only in private binaries, so without it
+    # `--no-prefer-module-v3` falls back to ModuleV3.
     for arch in (qwen3_5_modulev3_arch, qwen3_5_text_modulev3_arch):
         name = arch.name.removesuffix("_ModuleV3")
-        found = find_architecture(name, prefer_module_v3=True)
-        assert found is not None and found.name == arch.name
-        legacy = find_architecture(name, prefer_module_v3=False)
-        assert legacy is not None and legacy.name == name
+        for prefer_module_v3 in (True, False):
+            found = find_architecture(name, prefer_module_v3=prefer_module_v3)
+            assert found is not None and found.name == arch.name
 
 
 def test_the_decoder_and_tower_register_by_role() -> None:

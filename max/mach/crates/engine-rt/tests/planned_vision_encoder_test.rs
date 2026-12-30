@@ -935,22 +935,19 @@ fn qwen_request_image(content_key: i64) -> RequestImage {
 }
 
 #[test]
-fn qwen_encoder_sizes_the_signal_buffer_from_the_plan_on_device_0() {
+fn qwen_encoder_allocates_no_signal_buffer_for_a_one_device_tower() {
     let (bridge, _encoder) = setup_qwen();
-    let plan = test_plans::plan("qwen3_5", HIDDEN);
-    let alloc = bridge
-        .alloc_calls()
-        .into_iter()
-        .find(|c| c.name == "_vision_signal_buffer")
-        .expect("signal buffer allocated at construction");
-    let bytes = plan.static_bytes(8).expect("a static signal buffer");
-    assert_eq!(alloc.shape, vec![i64::try_from(bytes).unwrap()]);
-    assert_eq!(alloc.dtype, Dtype::Uint8);
-    assert_eq!(alloc.device_index, 0, "encoder is a device-0 submodel");
+    assert!(
+        bridge
+            .alloc_calls()
+            .iter()
+            .all(|c| c.name != "_vision_signal_buffer"),
+        "the tower runs on device 0 and takes no collective signals"
+    );
 }
 
 #[test]
-fn qwen_encode_wires_nine_inputs_in_graph_order_with_shapes_and_dtypes() {
+fn qwen_encode_wires_eight_inputs_in_graph_order_with_shapes_and_dtypes() {
     let (mut bridge, mut encoder) = setup_qwen();
     let expected = install_output_tokens(&bridge, 0xAB, 1);
     let cache = Mutex::new(VisionEmbeddingCache::new(1024));
@@ -958,45 +955,30 @@ fn qwen_encode_wires_nine_inputs_in_graph_order_with_shapes_and_dtypes() {
 
     fill_batch_vision(&mut bridge, &mut encoder, &cache, None, HIDDEN, &mut batch);
 
-    // The map is sized for exactly the nine graph inputs.
+    // The map is sized for exactly the eight graph inputs.
     let map_calls = bridge.create_input_map_calls();
     assert_eq!(map_calls.len(), 1);
-    assert_eq!(map_calls[0].num_slots, 9);
+    assert_eq!(map_calls[0].num_slots, 8);
 
     // Six device tensors staged with the measured shapes + dtypes.
     let by_name = |n: &str| wired(&bridge, "qwen3_5", n);
     assert_eq!(
-        by_name("patches.pixel_values.0"),
+        by_name("patches.pixel_values"),
         (vec![4, QWEN_PATCH_DIM as i64], Dtype::Float32)
     );
-    assert_eq!(
-        by_name("patches.weights.0"),
-        (vec![4, 4, 1], Dtype::Float32)
-    );
-    assert_eq!(by_name("patches.idxs.0"), (vec![4, 4], Dtype::Int64));
-    assert_eq!(by_name("patches.rot_pos_ids.0"), (vec![4, 2], Dtype::Int32));
-    assert_eq!(by_name("grids.grid_thw.0"), (vec![1, 3], Dtype::Int64));
-    assert_eq!(by_name("segments.cu_seqlens.0"), (vec![2], Dtype::Uint32));
+    assert_eq!(by_name("patches.weights"), (vec![4, 4, 1], Dtype::Float32));
+    assert_eq!(by_name("patches.idxs"), (vec![4, 4], Dtype::Int64));
+    assert_eq!(by_name("patches.rot_pos_ids"), (vec![4, 2], Dtype::Int32));
+    assert_eq!(by_name("grids.grid_thw"), (vec![1, 3], Dtype::Int64));
+    assert_eq!(by_name("segments.cu_seqlens"), (vec![2], Dtype::Uint32));
 
-    // Device slots wired in graph order, including the persistent signal
-    // buffer at slot 8 (the tensor allocated at construction).
+    // Device slots wired in graph order.
     let device_slots: Vec<usize> = bridge
         .wire_slot_calls()
         .iter()
         .map(|w| w.slot_idx)
         .collect();
-    assert_eq!(device_slots, vec![0, 1, 2, 3, 5, 6, 8]);
-    let allocs = bridge.alloc_calls();
-    let signal = allocs
-        .iter()
-        .find(|c| c.name == "_vision_signal_buffer")
-        .expect("signal buffer allocated");
-    let signal_wire = bridge
-        .wire_slot_calls()
-        .into_iter()
-        .find(|w| w.slot_idx == 8)
-        .expect("signal buffer wired at slot 8");
-    assert_eq!(signal_wire.tensor_id, Some(signal.id));
+    assert_eq!(device_slots, vec![0, 1, 2, 3, 5, 6]);
 
     // The two CPU inputs: max_grid_size (slot 4, rank-0 i32) and max_seqlen
     // (slot 7, [1] u32).
@@ -1033,9 +1015,9 @@ fn qwen_multi_image_misses_pack_into_one_forward() {
 
     assert_eq!(bridge.execute_model_with_calls().len(), 1);
     let shape = |n: &str| wired(&bridge, "qwen3_5", n).0;
-    assert_eq!(shape("patches.weights.0"), vec![4, 8, 1]);
-    assert_eq!(shape("grids.grid_thw.0"), vec![2, 3]);
-    assert_eq!(shape("segments.cu_seqlens.0"), vec![3]);
+    assert_eq!(shape("patches.weights"), vec![4, 8, 1]);
+    assert_eq!(shape("grids.grid_thw"), vec![2, 3]);
+    assert_eq!(shape("segments.cu_seqlens"), vec![3]);
     let vision = batch.vision.as_ref().unwrap();
     assert_eq!(staged(&mut bridge, vision), expected);
     assert!(cache.lock().unwrap().lookup(1).is_some());
@@ -1075,11 +1057,8 @@ fn qwen_fill_batch_vision_is_a_noop_for_a_batch_without_vision() {
     assert!(batch.vision.is_none());
     assert!(bridge.execute_model_with_calls().is_empty());
     assert!(
-        bridge
-            .alloc_calls()
-            .iter()
-            .all(|c| c.name == "_vision_signal_buffer"),
-        "only the construction-time signal buffer may be allocated"
+        bridge.alloc_calls().is_empty(),
+        "a batch without vision allocates nothing"
     );
 }
 

@@ -57,7 +57,6 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, max_pages_per_request
 from max.nn.kv_cache.cache_params import (
-    KVCacheParamInterface,
     MultiKVCacheParams,
     RecurrentStateParams,
     RecurrentStateRegion,
@@ -103,21 +102,14 @@ from max.pipelines.architectures.muse_glimmer.model_config import (
 )
 from max.pipelines.architectures.muse_glimmer.vision import vision_input_tree
 from max.pipelines.architectures.nemotron_h_modulev3.model_config import (
+    ATTN_CACHE_KEY,
     CONV_LEAF_ID,
     SSM_LEAF_ID,
+    STATE_CACHE_KEY,
 )
 from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import NemotronH
-from max.pipelines.architectures.qwen3_5.batch_processor import (
-    Qwen3_5BatchProcessor,
-)
-from max.pipelines.architectures.qwen3_5.layers.visual_transformer import (
-    Qwen3_5VisionTransformer,
-)
-from max.pipelines.architectures.qwen3_5.qwen3_5 import Qwen3_5
-from max.pipelines.architectures.qwen3_5.state_cache import (
-    ATTN_CACHE_KEY,
-    STATE_CACHE_KEY,
-    linear_state_regions,
+from max.pipelines.architectures.qwen3_5_modulev3.vision import (
+    Qwen3_5VisionEncoder,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.graph_specs import (
@@ -211,26 +203,6 @@ def _gemma4_kv_params(devices: list[DeviceRef]) -> MultiKVCacheParams:
     )
     return MultiKVCacheParams.from_params(
         {"sliding_attention": _kv_params(devices), "full_attention": full}
-    )
-
-
-def _qwen3_5_kv_params(devices: list[DeviceRef]) -> MultiKVCacheParams:
-    """Qwen3.5's attention cache beside its linear-attention state pool."""
-    state = RecurrentStateParams(
-        regions=linear_state_regions(
-            num_linear_layers=3,
-            key_head_dim=16,
-            num_key_heads=4,
-            value_head_dim=16,
-            num_value_heads=4,
-            conv_kernel_dim=4,
-            dtype=DType.float32,
-            num_devices=len(devices),
-        ),
-        devices=devices,
-    )
-    return MultiKVCacheParams.from_params(
-        {ATTN_CACHE_KEY: _kv_params(devices), STATE_CACHE_KEY: state}
     )
 
 
@@ -490,26 +462,6 @@ def _glm5_next(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
-def _qwen3_5(
-    *, vision: bool, mrope: bool, hybrid: bool = False
-) -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    model = _model(
-        Qwen3_5,
-        devices=devices,
-        config=_fake(compute_dtype=DType.bfloat16, hidden_size=_HIDDEN),
-        vision_encoder=object() if vision else None,
-        mrope_enabled=mrope,
-    )
-    kv_params: KVCacheParamInterface = (
-        _qwen3_5_kv_params(devices) if hybrid else _kv_params(devices)
-    )
-    return (
-        Qwen3_5.input_tree(model, kv_params),
-        Qwen3_5.input_types(model, kv_params),
-    )
-
-
 def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     """Gemma 4's ModuleV3 decoder registered by role.
 
@@ -686,9 +638,6 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "deepseekV41_artifact_dp4": lambda: _deepseek_v41_artifact(4),
     "deepseekV41_artifact_dp8": lambda: _deepseek_v41_artifact(8),
     "llama3_modulev3": _llama3_modulev3,
-    "qwen3_5_vision": lambda: _qwen3_5(vision=True, mrope=False),
-    "qwen3_5_vision_mrope": lambda: _qwen3_5(vision=True, mrope=True),
-    "qwen3_5_hybrid": lambda: _qwen3_5(vision=False, mrope=False, hybrid=True),
     "gemma4_modulev3": _gemma4_modulev3,
     "registered_decoder": _registered_decoder,
     "registered_decoder_scratch": _registered_decoder_scratch,
@@ -703,10 +652,11 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
 }
 
 
-def _qwen_vl_vision(cls: Any, patch_dim: int) -> _InputTree:
-    return cls.input_tree(
-        _fake(devices=_gpus(2), patch_embed=_fake(patch_dim=patch_dim))
+def _qwen3_5_vision() -> _InputTree:
+    model = _fake(
+        patch_embed=_fake(patch_dim=1536), device_ref=DeviceRef.GPU(0)
     )
+    return Qwen3_5VisionEncoder.input_types(model)
 
 
 def _glm5_next_vision() -> _InputTree:
@@ -758,7 +708,7 @@ _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
     "glm5_next": _glm5_next_vision,
     "inkling": _inkling_vision,
     "muse_glimmer": _muse_glimmer_vision,
-    "qwen3_5": lambda: _qwen_vl_vision(Qwen3_5VisionTransformer, 1536),
+    "qwen3_5": _qwen3_5_vision,
     "lfm2_vl": _lfm2_vl_vision,
 }
 
@@ -1129,33 +1079,6 @@ def test_pipeline_model_binds_graph_input_tree() -> None:
 
     without_processor = _bare(concrete, _batch_processor=None)
     assert without_processor._bind_graph_inputs(input_tree) is input_tree
-
-
-@pytest.mark.parametrize(
-    ("build", "make_processor"),
-    [
-        (partial(_qwen3_5, vision=False, mrope=False), Qwen3_5BatchProcessor),
-        (_CASES["qwen3_5_vision"], Qwen3_5BatchProcessor),
-        (_CASES["qwen3_5_vision_mrope"], Qwen3_5BatchProcessor),
-    ],
-    ids=["qwen3_5_text", "qwen3_5_vision", "qwen3_5_vision_mrope"],
-)
-def test_bound_processor_symbolic_inputs_match_model_input_types(
-    build: Callable[[], tuple[_InputTree, _InputTypes]], make_processor: type
-) -> None:
-    devices = _gpus(2)
-    processor = _bare(make_processor)
-    with pytest.raises(AssertionError):
-        processor.get_symbolic_inputs(
-            kv_params=_kv_params(devices), device_refs=devices
-        )
-
-    input_tree, input_types = build()
-    processor.bind_input_tree(input_tree)
-    inputs = processor.get_symbolic_inputs(
-        kv_params=_kv_params(devices), device_refs=devices
-    )
-    assert tuple(inputs) == input_types
 
 
 def test_ep_fetch_buffers_reads_the_input_tree_in_order() -> None:

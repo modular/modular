@@ -36,8 +36,6 @@ PREFILL_ROW_PAIRS = {
     ("BeamForCausalLM_ModuleV3", "dflash2"),
     ("Gemma4ForConditionalGeneration_ModuleV3", "mtp"),
     ("Gemma4UnifiedForConditionalGeneration_ModuleV3", "mtp"),
-    ("Qwen3_5ForCausalLM", "dflash2"),
-    ("Qwen3_5ForConditionalGeneration", "dflash2"),
     ("Qwen3_5ForCausalLM_ModuleV3", "mtp"),
     ("Qwen3_5ForCausalLM_ModuleV3", "dflash2"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),

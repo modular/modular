@@ -12,7 +12,6 @@ it. `--legacy` serves every model on the legacy server.
 | BeamForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | D1Model                                        | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DFlash2BeamDraftModel                          | text_generation       | python | standard server handling | DFlash2BeamDraftModel registers no decoder graph by role, which max export needs                  |
-| DFlash2DraftModel                              | text_generation       | python | standard server handling | DFlash2DraftModel registers no decoder graph by role, which max export needs                      |
 | DFlash2DraftModel_ModuleV3                     | text_generation       | python | standard server handling | DFlash2DraftModel_ModuleV3 registers no decoder graph by role, which max export needs             |
 | DFlashDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DFlashDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
 | DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | DFlashLagunaForCausalLM registers no decoder graph by role, which max export needs                |
@@ -90,9 +89,7 @@ it. `--legacy` serves every model on the legacy server.
 | Qwen3ForCausalLM                               | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
 | Qwen3VLForConditionalGeneration                | text_generation       | python | standard server handling | the Mach engine feeds Qwen3-VL's M-RoPE positions from the device                                 |
 | Qwen3VLMoeForConditionalGeneration             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| Qwen3_5ForCausalLM                             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3_5ForCausalLM_ModuleV3                    | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| Qwen3_5ForConditionalGeneration                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3_5ForConditionalGeneration_ModuleV3       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | RicursiveForCausalLM                           | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | ZImagePipeline                                 | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |

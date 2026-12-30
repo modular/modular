@@ -28,8 +28,8 @@ from max.pipelines.speculative import proposers, spec_adapters
 @pytest.mark.parametrize(
     ("target_arch", "method"),
     [
-        ("Qwen3_5ForConditionalGeneration", "mtp"),
-        ("Qwen3_5ForConditionalGeneration", "dflash2"),
+        ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
+        ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
         ("NemotronHForCausalLM_ModuleV3", "dspark"),
         # Its recurrent leaf is the artifact's Engram lookback history.
         ("DeepseekV41ForCausalLM", "dspark"),

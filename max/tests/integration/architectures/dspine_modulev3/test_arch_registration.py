@@ -195,14 +195,13 @@ def test_pipeline_refuses_out_of_range_width(
         _pipeline_with_width(pipeline_args, requested)
 
 
-def test_graph_api_target_refuses_module_draft() -> None:
-    with pytest.raises(
-        ValueError,
-        match=rf"{_DRAFT}_ModuleV3.*{_TARGET}\. Select a ModuleV3 target",
-    ):
-        spec_decode_architecture(
-            _TARGET, "dspine", _DRAFT, prefer_module_v3=False
-        )
+def test_graph_api_preference_falls_back_to_the_modulev3_pair() -> None:
+    # The graph-API target registers only with //max_private/legacy_architectures.
+    arch = spec_decode_architecture(
+        _TARGET, "dspine", _DRAFT, prefer_module_v3=False
+    )
+    assert arch is not None
+    assert arch.name == _fused().name
 
 
 def test_the_draft_pairs_only_with_the_same_decoder_class() -> None:

@@ -1199,7 +1199,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "mimo_v2_modulev3",
         "muse_glimmer",
         "nemotron_h_modulev3",
-        "qwen3_5",
+        "qwen3_5_modulev3",
     ],
 )
 def test_shipped_format_specs_are_packaged(architecture: str) -> None:

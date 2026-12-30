@@ -37,7 +37,9 @@ from max.pipelines.architectures.gemma4_modulev3.model_config import (
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Vision
 from max.pipelines.architectures.glm5_next.arch import glm5_next_arch
-from max.pipelines.architectures.qwen3_5.model import Qwen3_5Model
+from max.pipelines.architectures.qwen3_5_modulev3.vision import (
+    Qwen3_5VisionEncoder,
+)
 from max.pipelines.lib.graph_specs import (
     GraphRole,
     GraphSpec,
@@ -62,21 +64,15 @@ def _gemma4(checkpoint: Path) -> tuple[Any, Any]:
 
 
 def _qwen3_5(_: Path) -> tuple[Any, Any]:
-    """A stand-in for the pipeline config Qwen3.5's spec methods read, with
-    the checkpoints' vision config."""
-    pipeline_config = SimpleNamespace(
-        model=SimpleNamespace(
-            huggingface_config=SimpleNamespace(
-                vision_config=SimpleNamespace(
-                    patch_size=16,
-                    temporal_patch_size=2,
-                    spatial_merge_size=2,
-                    num_position_embeddings=2304,
-                )
-            )
-        )
+    """A stand-in for the model config Qwen3.5's tower reads, with the
+    checkpoints' vision config."""
+    vision_config = SimpleNamespace(
+        patch_size=16,
+        temporal_patch_size=2,
+        spatial_merge_size=2,
+        num_position_embeddings=2304,
     )
-    return pipeline_config, None
+    return None, SimpleNamespace(vision_config=vision_config)
 
 
 # GLM-5.3-Flash's processor_config.json, whose sections the processors read.
@@ -118,10 +114,10 @@ SPECS: dict[str, Callable[[Path], GraphSpec | None]] = {
         *_gemma4(d)
     ),
     "qwen3_5_vision_preprocess": lambda d: (
-        Qwen3_5Model.vision_preprocess_spec_for(*_qwen3_5(d))
+        Qwen3_5VisionEncoder.vision_preprocess_spec(*_qwen3_5(d))
     ),
     "qwen3_5_vision_preprocess_video": lambda d: (
-        Qwen3_5Model.vision_preprocess_video_spec_for(*_qwen3_5(d))
+        Qwen3_5VisionEncoder.vision_preprocess_video_spec(*_qwen3_5(d))
     ),
     "glm5_next_vision_preprocess": lambda d: (
         _GLM5_NEXT.vision_preprocess_spec_for(*_glm5_next(d))

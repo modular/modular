@@ -34,7 +34,7 @@
 //! is searched for the function's close — never a parameter's own value,
 //! which is bounded solely by its own `</parameter>`. This mirrors the
 //! parity Python implementation's `_STATE_IN_FUNCTION`/`_STATE_IN_PARAMETER`
-//! split in `qwen3_5/tool_parser.py`.
+//! split in `qwen3_5_modulev3/tool_parser.py`.
 //!
 //! Unlike an id marker, a text marker can straddle two decode steps (e.g.
 //! `<thi` then `nk>`), so the outer content scan holds back a marker's longest

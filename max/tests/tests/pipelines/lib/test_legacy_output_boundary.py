@@ -31,10 +31,8 @@ _ARCHITECTURES = "max/python/max/pipelines/architectures/"
 # The graph-API architecture packages, which still build the legacy outputs.
 _GRAPH_API = frozenset(
     {
-        "dflash2_qwen3_5",
         "llama3_common",
         "mamba",
-        "qwen3_5",
         "qwen3_common",
     }
 )

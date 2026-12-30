@@ -252,20 +252,20 @@ banner. For example, serving `deepseek-ai/DeepSeek-V3` with
 The name comes from the target's architecture and the draft checkpoint's
 declared architecture:
 
-| Target      | Draft                                          | Resolved architecture                             |
-|-------------|------------------------------------------------|---------------------------------------------------|
-| Llama 3     | EAGLE draft                                    | `LlamaForCausalLM+eagle`                          |
-| Llama 3     | DFlash draft                                   | `LlamaForCausalLM_ModuleV3+dflash`                |
-| Gemma 4     | Assistant draft (`Gemma4AssistantForCausalLM`) | `Gemma4ForConditionalGeneration+mtp`              |
-| Gemma 4 31B | DFlash draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dflash`  |
-| Gemma 4 31B | DSpark draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dspark`  |
-| Gemma 4 12B | DSpark draft                                   | `Gemma4UnifiedForConditionalGeneration+dspark`    |
-| DeepSeek V3 | None (built-in MTP head)                       | `DeepseekV3ForCausalLM+mtp`                       |
-| GLM-5.2     | None (built-in MTP head)                       | `GlmMoeDsaForCausalLM+mtp`                        |
-| Qwen3.8-27B | None (built-in MTP head)                       | `Qwen3_5ForConditionalGeneration_ModuleV3+mtp`    |
-| Qwen3.8-27B | DFlash2 draft                                  | `Qwen3_5ForConditionalGeneration+dflash2`         |
-| Qwen3.8-27B | DSpine draft                                   | `Qwen3_5ForConditionalGeneration_ModuleV3+dspine` |
-| Beam-1.0    | DFlash2 draft                                  | `BeamForCausalLM_ModuleV3+dflash2`                |
+| Target      | Draft                                          | Resolved architecture                              |
+|-------------|------------------------------------------------|----------------------------------------------------|
+| Llama 3     | EAGLE draft                                    | `LlamaForCausalLM+eagle`                           |
+| Llama 3     | DFlash draft                                   | `LlamaForCausalLM_ModuleV3+dflash`                 |
+| Gemma 4     | Assistant draft (`Gemma4AssistantForCausalLM`) | `Gemma4ForConditionalGeneration+mtp`               |
+| Gemma 4 31B | DFlash draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dflash`   |
+| Gemma 4 31B | DSpark draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dspark`   |
+| Gemma 4 12B | DSpark draft                                   | `Gemma4UnifiedForConditionalGeneration+dspark`     |
+| DeepSeek V3 | None (built-in MTP head)                       | `DeepseekV3ForCausalLM+mtp`                        |
+| GLM-5.2     | None (built-in MTP head)                       | `GlmMoeDsaForCausalLM+mtp`                         |
+| Qwen3.8-27B | None (built-in MTP head)                       | `Qwen3_5ForConditionalGeneration_ModuleV3+mtp`     |
+| Qwen3.8-27B | DFlash2 draft                                  | `Qwen3_5ForConditionalGeneration_ModuleV3+dflash2` |
+| Qwen3.8-27B | DSpine draft                                   | `Qwen3_5ForConditionalGeneration_ModuleV3+dspine`  |
+| Beam-1.0    | DFlash2 draft                                  | `BeamForCausalLM_ModuleV3+dflash2`                 |
 
 ## Monitor acceptance rates
 

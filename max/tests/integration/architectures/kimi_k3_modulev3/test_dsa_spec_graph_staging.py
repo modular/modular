@@ -70,10 +70,8 @@ from max.pipelines.architectures.kimi_k3_modulev3.state_cache import (
     STATE_CACHE_KEY,
     indexer_cache_params,
     kda_state_regions,
-    sparse_mla_cache,
-)
-from max.pipelines.architectures.qwen3_5.state_cache import (
     ring_len_for_window,
+    sparse_mla_cache,
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
