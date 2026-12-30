@@ -22,8 +22,7 @@ An architecture ships in one of two places:
   extra. The family lives under
   `max/contrib/python/max_contrib/architectures/`. Qwen3 and Gemma 3 text
   generation ship this way. A config or layer that built-in architectures also
-  read lives in a neutral built-in package, such as
-  `architectures/gemma_common/`, which both trees import.
+  read lives in a neutral built-in package that both trees import.
 
 ## 1. Set up your development environment
 
@@ -302,8 +301,7 @@ the [`max/pipelines/architectures/`](/max/python/max/pipelines/architectures/)
 directory, such as:
 
   - **LLaMA family**: `llama3/` - Popular open-source language models.
-  - **Gemma family**: `gemma4/`, with the shared Gemma 3 pieces in
-    `gemma_common/` - Google's Gemma models.
+  - **Gemma family**: `gemma4_modulev3/` - Google's Gemma models.
   - **Qwen family**: `qwen3_5/`, with the shared Qwen3 config and layers in
     `qwen3_common/` - Alibaba's Qwen models.
 

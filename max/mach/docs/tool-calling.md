@@ -83,9 +83,9 @@ tool signatures, then ships the result as a wire frame in the `grammar` field.
 The fold is `formatspec::plan_constraints`; the frame carries an xgrammar
 StructuralTag the engine forwards to its compiler verbatim. No per-model code
 lives in the production path — the Gemma 4 surface is a document
-(`max/python/max/pipelines/architectures/gemma4/formatspec.json`) naming the
-call markers, the string delimiter, and the terminators, and every host reads
-that same document.
+(`max/python/max/pipelines/architectures/gemma4_modulev3/formatspec.json`)
+naming the call markers, the string delimiter, and the terminators, and every
+host reads that same document.
 
 Argument value constraints ride along in the schema itself, which the frame
 splices in verbatim, so xgrammar enforces whatever it supports (pattern, format,
@@ -316,8 +316,8 @@ response was truncated, in which case `length` wins.
 ## Code pointers
 
 - Grammar fold: `formatspec::plan_constraints` over
-  `max/python/max/pipelines/architectures/gemma4/formatspec.json`; rejections in
-  `formatspec/crates/formatspec/src/plan.rs`, the alternation in
+  `max/python/max/pipelines/architectures/gemma4_modulev3/formatspec.json`;
+  rejections in `formatspec/crates/formatspec/src/plan.rs`, the alternation in
   `src/constrain/fold.rs`.
 - Span routing, argument conversion and parse events:
   `formatspec::parser_for`; the tool-call markers are declared in the spec

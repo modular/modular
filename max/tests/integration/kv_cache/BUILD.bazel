@@ -727,6 +727,7 @@ modular_py_test(
         "//max/tests/integration/architectures/qwen3/testdata",
     ],
     deps = [
+        "//max/contrib/python/max_contrib/architectures/gemma3",
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
@@ -734,7 +735,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV2_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
-        "//max/python/max/pipelines/architectures/gemma_common",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",

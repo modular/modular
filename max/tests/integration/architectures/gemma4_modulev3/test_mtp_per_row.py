@@ -632,7 +632,7 @@ def test_module_v3_route_verifies_per_row(arch: str) -> None:
         )
         is None
     )
-    assert spec_adapters.has_adapter(arch)
+    assert spec_adapters.has_adapter(f"{arch}_ModuleV3")
 
 
 def test_module_v3_proposer_reads_verify_lengths() -> None:

@@ -232,10 +232,9 @@ blow-up is in CI, not locally.
   `./bazelw build --config=remote-b200 //pkg:my_test.mefs`; see
   `docs/internal/CompileOnCpuRunOnGpu.md`.
 - **Reference**: see
-  `max/tests/integration/architectures/gemma4/test_attention.py` which uses
-  `per_test_shard_count = 4` to parallelize bf16 vs fp8-local vs fp8-global
-  tests. Shared fixtures sit in `gemma4/conftest.py`; `build_max_attention` /
-  `execute_max_attention` helpers live in `_attention_helpers.py`. Also see
+  `max/tests/integration/architectures/gemma4_modulev3/test_attention.py`.
+  Shared fixtures sit in `gemma4_modulev3/conftest.py`, and attention helpers
+  live in `_attention_helpers.py`. Also see
   `max/tests/integration/nn/kv_cache/conftest.py` for the simpler session-scoped
   `InferenceSession` fixture pattern.
 

@@ -73,13 +73,6 @@ from max.pipelines.architectures.deepseekV4_modulev3.registration import (
     RegisteredDeepseekV4Decoder,
 )
 from max.pipelines.architectures.flint.model_config import FlintConfig
-from max.pipelines.architectures.gemma4.batch_processor import (
-    Gemma4BatchProcessor,
-)
-from max.pipelines.architectures.gemma4.model import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.vision_model.vision_model import (
-    Gemma4VisionModel,
-)
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
 from max.pipelines.architectures.glm5_next import hybrid_layout
 from max.pipelines.architectures.glm5_next.vision.config import (
@@ -517,22 +510,6 @@ def _qwen3_5(
     )
 
 
-def _gemma4(*, two_caches: bool = False) -> tuple[_InputTree, _InputTypes]:
-    # Gemma4 reads driver-device attributes (label, id), not DeviceRefs.
-    model = _fake(
-        devices=[_fake(label="gpu", id=i) for i in range(2)],
-        kv_params=(_gemma4_kv_params if two_caches else _kv_params)(_gpus(2)),
-    )
-    config = _fake(
-        unquantized_dtype=DType.bfloat16,
-        text_config=_fake(hidden_size=_HIDDEN),
-    )
-    input_tree = Gemma3_MultiModalModel._language_model_input_tree(
-        model, config
-    )
-    return input_tree, tuple(tree.leaves(input_tree))
-
-
 def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     """Gemma 4's ModuleV3 decoder registered by role.
 
@@ -712,8 +689,6 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "qwen3_5_vision": lambda: _qwen3_5(vision=True, mrope=False),
     "qwen3_5_vision_mrope": lambda: _qwen3_5(vision=True, mrope=True),
     "qwen3_5_hybrid": lambda: _qwen3_5(vision=False, mrope=False, hybrid=True),
-    "gemma4": _gemma4,
-    "gemma4_two_caches": lambda: _gemma4(two_caches=True),
     "gemma4_modulev3": _gemma4_modulev3,
     "registered_decoder": _registered_decoder,
     "registered_decoder_scratch": _registered_decoder_scratch,
@@ -726,15 +701,6 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "flint": _flint,
     "lfm3": _lfm3,
 }
-
-
-def _gemma4_vision() -> _InputTree:
-    config = _fake(
-        vision_config=_fake(patch_size=16),
-        devices=_gpus(2),
-        unquantized_dtype=DType.bfloat16,
-    )
-    return Gemma4VisionModel.input_tree(_fake(config=config))
 
 
 def _qwen_vl_vision(cls: Any, patch_dim: int) -> _InputTree:
@@ -791,11 +757,14 @@ def _muse_glimmer_vision() -> _InputTree:
 _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
     "glm5_next": _glm5_next_vision,
     "inkling": _inkling_vision,
-    "gemma4": _gemma4_vision,
     "muse_glimmer": _muse_glimmer_vision,
     "qwen3_5": lambda: _qwen_vl_vision(Qwen3_5VisionTransformer, 1536),
     "lfm2_vl": _lfm2_vl_vision,
 }
+
+# Snapshot entries another test owns: the graph-API Gemma 4's two-device
+# encoder, which Mach's tests read as a fixture.
+_VISION_SNAPSHOT_KEPT = frozenset({"gemma4"})
 
 # The per-row verify's bound draft width K, as a driver's
 # ``num_draft_positions`` declares it.
@@ -930,11 +899,18 @@ def _vision_snapshot(name: str) -> dict[str, Any]:
 
 def test_vision_snapshot_covers_every_case() -> None:
     if os.environ.get("UPDATE_GRAPH_INPUT_SNAPSHOT"):
-        trees = {
+        kept = {
+            name: tree
+            for name, tree in json.loads(_VISION_SNAPSHOT.read_text()).items()
+            if name in _VISION_SNAPSHOT_KEPT
+        }
+        trees = kept | {
             name: _encode(build()) for name, build in _VISION_CASES.items()
         }
         _VISION_SNAPSHOT.resolve().write_text(_dumps(trees) + "\n")
-    assert set(json.loads(_VISION_SNAPSHOT.read_text())) == set(_VISION_CASES)
+    assert set(json.loads(_VISION_SNAPSHOT.read_text())) == (
+        set(_VISION_CASES) | _VISION_SNAPSHOT_KEPT
+    )
 
 
 def test_graph_group_kinds_match_snapshot() -> None:
@@ -1091,7 +1067,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
 
 
 def test_max_dims_bound_the_step() -> None:
-    dims = per_step_dims(_input_signature(_CASES["gemma4_two_caches"]()[0])[0])
+    dims = per_step_dims(_input_signature(_CASES["gemma4_modulev3"]()[0])[0])
     assert _runtime().max_dims(dims, _kv_params(_gpus(1))) == {
         "total_seq_len": 1024,
         "return_n_logits": 1,
@@ -1161,9 +1137,8 @@ def test_pipeline_model_binds_graph_input_tree() -> None:
         (partial(_qwen3_5, vision=False, mrope=False), Qwen3_5BatchProcessor),
         (_CASES["qwen3_5_vision"], Qwen3_5BatchProcessor),
         (_CASES["qwen3_5_vision_mrope"], Qwen3_5BatchProcessor),
-        (_CASES["gemma4"], Gemma4BatchProcessor),
     ],
-    ids=["qwen3_5_text", "qwen3_5_vision", "qwen3_5_vision_mrope", "gemma4"],
+    ids=["qwen3_5_text", "qwen3_5_vision", "qwen3_5_vision_mrope"],
 )
 def test_bound_processor_symbolic_inputs_match_model_input_types(
     build: Callable[[], tuple[_InputTree, _InputTypes]], make_processor: type

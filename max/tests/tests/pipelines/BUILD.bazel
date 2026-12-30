@@ -126,7 +126,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flint",
-        "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
@@ -396,6 +395,8 @@ exports_files(
     visibility = [
         "//max/mach:__subpackages__",
         "//max/tests/tests/pipelines/lib:__pkg__",
+        # The graph-API Gemma 4 checks its encoder entry.
+        "//max_private/legacy_architectures/tests/gemma4:__pkg__",
     ],
 )
 

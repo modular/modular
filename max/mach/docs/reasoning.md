@@ -212,7 +212,7 @@ watch the same token for their own reasons.
 - Reasoning resolution (mode, prefilled opener, adaptive):
   `formatspec/crates/formatspec/src/reasoning.rs`; the Gemma template contract
   is `prompt_start` in
-  `max/python/max/pipelines/architectures/gemma4/formatspec.json`.
+  `max/python/max/pipelines/architectures/gemma4_modulev3/formatspec.json`.
 - Channel routing + prefix stripping: `formatspec::parser_for`; the thought
   tokens are declared in the spec document rather than in code.
 

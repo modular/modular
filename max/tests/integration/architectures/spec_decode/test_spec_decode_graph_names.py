@@ -25,7 +25,6 @@ import pytest
 from max.pipelines.lib.arch_lookup import ARCH_LOOKUP
 
 MACH_GRAPH_NAMES = {
-    "Gemma4ForConditionalGeneration": {"mtp": "gemma4_with_mtp_graph"},
     "GlmMoeDsaForCausalLM": {"mtp": "UnifiedMTPGlm5_2"},
     "KimiK3ForConditionalGeneration_ModuleV3": {
         "dspark": "unified_dspark_kimi_k3_modulev3",

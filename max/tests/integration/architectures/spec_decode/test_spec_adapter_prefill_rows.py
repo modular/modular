@@ -34,9 +34,7 @@ from max.pipelines.speculative import proposers, spec_adapters
 # The pairings whose verify commits a prefill row riding a verify step.
 PREFILL_ROW_PAIRS = {
     ("BeamForCausalLM_ModuleV3", "dflash2"),
-    ("Gemma4ForConditionalGeneration", "mtp"),
     ("Gemma4ForConditionalGeneration_ModuleV3", "mtp"),
-    ("Gemma4UnifiedForConditionalGeneration", "mtp"),
     ("Gemma4UnifiedForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForCausalLM", "dflash2"),
     ("Qwen3_5ForConditionalGeneration", "dflash2"),

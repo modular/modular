@@ -36,7 +36,6 @@ from max.pipelines.architectures.deepseekV41.model_config import (
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4ForConditionalGenerationConfig,
 )
-from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
 )
@@ -54,6 +53,7 @@ from max.pipelines.kv_cache.paged_kv_cache.jenga_block_pool import (
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.speculative.config import SpeculativeConfig
+from max_contrib.architectures.gemma3.model_config import Gemma3Config
 from transformers import AutoConfig
 
 ARCHITECTURES = Path(__file__).parents[1] / "architectures"

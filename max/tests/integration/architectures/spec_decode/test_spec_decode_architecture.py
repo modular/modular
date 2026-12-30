@@ -101,11 +101,3 @@ def test_a_modulev3_block_target_pairs_with_its_modulev3_drafter() -> None:
     assert InputModality.IMAGE in arch.input_modalities
     assert arch.multi_gpu_supported
     assert arch.supports_spec_decode_mixed_batches
-
-
-def test_a_target_that_builds_both_pairs_on_the_graph_api_by_default() -> None:
-    arch = spec_decode_architecture(
-        "Gemma4ForConditionalGeneration", "mtp", "Gemma4AssistantForCausalLM"
-    )
-    assert arch is not None
-    assert arch.name == "Gemma4ForConditionalGeneration+mtp"

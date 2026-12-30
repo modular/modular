@@ -36,7 +36,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.speculative import spec_adapters
 
-GEMMA4 = "Gemma4ForConditionalGeneration"
+GEMMA4 = "Gemma4ForConditionalGeneration_ModuleV3"
 GEMMA4_ASSISTANT = "Gemma4AssistantForCausalLM"
 LLAMA = "LlamaForCausalLM_ModuleV3"
 
@@ -58,7 +58,7 @@ def _config(
             huggingface_config=SimpleNamespace(architectures=[draft])
         ),
         model=SimpleNamespace(pipeline_stage=stage),
-        runtime=SimpleNamespace(prefer_module_v3=False),
+        runtime=SimpleNamespace(prefer_module_v3=True),
     )
 
 
@@ -68,7 +68,6 @@ def test_the_fused_model_builds_pipeline_stages() -> None:
 
 def test_only_gemma4_mtp_speculates_on_a_pipeline_stage() -> None:
     assert spec_adapters.speculates_on_last_stage(GEMMA4, "mtp")
-    assert not spec_adapters.speculates_on_last_stage(GEMMA4, "dflash")
     assert not spec_adapters.speculates_on_last_stage(LLAMA, "eagle")
 
 

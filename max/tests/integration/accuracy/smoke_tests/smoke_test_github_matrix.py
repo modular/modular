@@ -80,7 +80,6 @@ MODELS: Mapping[str, set[str]] = {
     "google/diffusiongemma-26B-A4B-it": _1xB200,
     "google/gemma-4-12B-it": NIGHTLY | MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,
-    "google/gemma-4-12B-it__dspark": NIGHTLY | VARIANT | _1xB200 | _1xMI355,
     "google/gemma-4-26B-A4B-it": NIGHTLY | MACH | _1xB200 | _1xMI355,
     "google/gemma-4-26B-A4B-it__modulev3": VARIANT | _1xB200,
     "google/gemma-4-26B-A4B-it__tuned": NIGHTLY | VARIANT | MACH | _1xB200,

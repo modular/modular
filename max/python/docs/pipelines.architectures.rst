@@ -26,13 +26,10 @@ family.
    pipelines.architectures.diffusion_gemma
    pipelines.architectures.dspark_deepseekV41
    pipelines.architectures.dspark_draft
-   pipelines.architectures.dspark_gemma4
    pipelines.architectures.dspark_muse_spark
    pipelines.architectures.dspark_qwen3
    pipelines.architectures.flint
    pipelines.architectures.flux2
-   pipelines.architectures.gemma4
-   pipelines.architectures.gemma4_assistant
    pipelines.architectures.glm5_next
    pipelines.architectures.glm5_next.dfly_arch
    pipelines.architectures.ideogram4
@@ -68,12 +65,9 @@ Text generation
    ~max.pipelines.architectures.diffusion_gemma
    ~max.pipelines.architectures.dspark_deepseekV41
    ~max.pipelines.architectures.dspark_draft
-   ~max.pipelines.architectures.dspark_gemma4
    ~max.pipelines.architectures.dspark_muse_spark
    ~max.pipelines.architectures.dspark_qwen3
    ~max.pipelines.architectures.flint
-   ~max.pipelines.architectures.gemma4
-   ~max.pipelines.architectures.gemma4_assistant
    ~max.pipelines.architectures.glm5_next
    ~max.pipelines.architectures.glm5_next.dfly_arch
    ~max.pipelines.architectures.inkling

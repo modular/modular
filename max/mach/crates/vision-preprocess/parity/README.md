@@ -2,11 +2,12 @@
 
 Checks the all-Rust CPU bicubic resize against PIL's antialiased bicubic, the
 resample MAX's gemma4 path uses (`Image.resize(size, Image.Resampling.BICUBIC)`
-in `max/python/max/pipelines/architectures/gemma4/processing_utils.py`). The
-Rust resize is a port of Pillow's fixed-point resample (`src/pil_resample.rs`),
-so every case must report a max-abs of 0. It is deterministic and
-self-contained: no committed image, no network, and the pixel-level parity
-itself runs entirely on CPU.
+in
+`max/python/max/pipelines/architectures/gemma4_modulev3/processing_utils.py`).
+The Rust resize is a port of Pillow's fixed-point resample
+(`src/pil_resample.rs`), so every case must report a max-abs of 0. It is
+deterministic and self-contained: no committed image, no network, and the
+pixel-level parity itself runs entirely on CPU.
 
 The harness isolates the resize step (not the whole pipeline) so any
 discrepancy is attributable to the resample filter alone.

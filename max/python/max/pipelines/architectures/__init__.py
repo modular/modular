@@ -206,26 +206,10 @@ def register_all_models() -> None:
             ".flux2_modulev3",
             "flux2_klein_modulev3_arch",
         ),
-        _LazyArch("Gemma4ForConditionalGeneration", ".gemma4", "gemma4_arch"),
-        _LazyArch(
-            "Gemma4UnifiedForConditionalGeneration",
-            ".gemma4",
-            "gemma4_unified_arch",
-        ),
-        _LazyArch(
-            "Gemma4AssistantForCausalLM",
-            ".gemma4_assistant",
-            "gemma4_assistant_arch",
-        ),
         _LazyArch(
             "Gemma4AssistantForCausalLM_ModuleV3",
             ".gemma4_modulev3",
             "gemma4_assistant_modulev3_arch",
-        ),
-        _LazyArch(
-            "Gemma4DSparkModel",
-            ".dspark_gemma4",
-            "gemma4_dspark_draft_arch",
         ),
         _LazyArch(
             "Qwen3DSparkModel",

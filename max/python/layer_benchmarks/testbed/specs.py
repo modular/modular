@@ -40,14 +40,6 @@ from testbed.harnesses.attention_with_rope import (
     AttentionWithRopeHarness,
     AttentionWithRopeStaticParams,
 )
-from testbed.harnesses.gemma3_attention import (
-    Gemma3AttentionHarness,
-    Gemma3AttentionStaticParams,
-)
-from testbed.harnesses.gemma4_attention import (
-    Gemma4AttentionHarness,
-    Gemma4AttentionStaticParams,
-)
 from testbed.harnesses.qwen3_attention import (
     Qwen3AttentionHarness,
     Qwen3AttentionStaticParams,
@@ -134,45 +126,6 @@ ATTENTION_WITH_ROPE_FP4 = LayerSpec(
     ),
 )
 
-# google/gemma-3-1b-it config.
-GEMMA3_ATTENTION = LayerSpec(
-    "gemma3_attention",
-    Gemma3AttentionHarness,
-    Gemma3AttentionStaticParams(
-        hidden_size=2304,
-        n_heads=8,
-        n_kv_heads=4,
-        head_dim=256,
-        max_seq_len=32768,
-        rope_theta=1000000.0,
-        qk_norm_eps=1e-6,
-        sliding_window_pattern=6,
-        local_window_size=1024,
-        # layer_idx=5 => (5+1) % 6 == 0 => global/causal attention (no sliding).
-        layer_idx=5,
-    ),
-)
-
-# gemma4-12b sliding window config (reduced max_seq_len for test GPU memory).
-GEMMA4_ATTENTION = LayerSpec(
-    "gemma4_attention",
-    Gemma4AttentionHarness,
-    Gemma4AttentionStaticParams(
-        hidden_size=3840,
-        n_heads=16,
-        n_kv_heads=8,
-        n_global_kv_heads=4,
-        head_dim=256,
-        global_head_dim=512,
-        max_seq_len=16384,
-        rope_theta=1000000.0,
-        is_sliding=True,
-        attention_k_eq_v=True,
-        local_window_size=1024,
-        total_num_pages=2048,
-    ),
-)
-
 # Qwen3-8B-like config.
 QWEN3_ATTENTION = LayerSpec(
     "qwen3_attention",
@@ -206,8 +159,6 @@ SPECS: Mapping[str, LayerSpec[Any, Any, Any]] = {
         ATTENTION_UNFUSED_ROPE,
         ATTENTION_WITH_ROPE_FP8,
         ATTENTION_WITH_ROPE_FP4,
-        GEMMA3_ATTENTION,
-        GEMMA4_ATTENTION,
         QWEN3_ATTENTION,
         RMS_NORM,
         WAN_VAE_ATTENTION,
