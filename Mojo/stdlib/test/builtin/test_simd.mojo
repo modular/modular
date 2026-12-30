@@ -1162,6 +1162,34 @@ def test_shift() raises:
     )
 
 
+def test_rotate_shift_comptime() raises:
+    comptime V = SIMD[.int32, 4]
+    comptime v = V(10, 20, 30, 40)
+
+    comptime rotate_left = v.rotate_left[1]()
+    assert_equal(rotate_left, V(20, 30, 40, 10))
+    comptime rotate_left_negative = v.rotate_left[-1]()
+    assert_equal(rotate_left_negative, V(40, 10, 20, 30))
+    comptime rotate_left_full = v.rotate_left[-4]()
+    assert_equal(rotate_left_full, v)
+    comptime rotate_right = v.rotate_right[1]()
+    assert_equal(rotate_right, V(40, 10, 20, 30))
+
+    comptime shift_left = v.shift_left[1]()
+    assert_equal(shift_left, V(20, 30, 40, 0))
+    comptime shift_right = v.shift_right[1]()
+    assert_equal(shift_right, V(0, 10, 20, 30))
+
+    comptime b = SIMD[.bool, 8](
+        True, False, False, True, False, False, False, False
+    )
+    comptime rotate_bool = b.rotate_left[3]()
+    assert_equal(
+        rotate_bool,
+        SIMD[.bool, 8](True, False, False, False, False, True, False, False),
+    )
+
+
 def test_shuffle() raises:
     comptime dtype = DType.int32
     comptime width = 4
@@ -1356,6 +1384,15 @@ def test_insert() raises:
     )
 
 
+def test_insert_comptime() raises:
+    comptime v = SIMD[.int32, 4](10, 20, 30, 40)
+
+    comptime low = v.insert(SIMD[.int32, 2](7, 8))
+    assert_equal(low, SIMD[.int32, 4](7, 8, 30, 40))
+    comptime high = v.insert[offset=2](SIMD[.int32, 2](7, 8))
+    assert_equal(high, SIMD[.int32, 4](10, 20, 7, 8))
+
+
 def test_join() raises:
     comptime I2 = SIMD[.int32, 2]
     assert_equal(Int32(3).join(Int32(4)), I2(3, 4))
@@ -1398,6 +1435,12 @@ def test_deinterleave() raises:
     assert_equal(
         tup8, (type_of(tup8[0])(0, 2, 4, 6), type_of(tup8[0])(1, 3, 5, 7))
     )
+
+
+def test_deinterleave_comptime() raises:
+    comptime parts = SIMD[.int32, 4](10, 20, 30, 40).deinterleave()
+    assert_equal(parts[0], SIMD[.int32, 2](10, 30))
+    assert_equal(parts[1], SIMD[.int32, 2](20, 40))
 
 
 def test_extract() raises:
