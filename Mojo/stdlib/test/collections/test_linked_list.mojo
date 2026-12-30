@@ -169,10 +169,29 @@ def test_pop_on_empty_list() raises:
         _ = ll.pop()
 
 
+def test_indexed_pop_out_of_range() raises:
+    var ll = LinkedList[Int](1)
+    with assert_raises(contains="Invalid index for pop"):
+        _ = ll.pop(1)
+    with assert_raises(contains="Invalid index for pop"):
+        _ = ll.pop(-1)
+    assert_equal(len(ll), 1)
+    assert_equal(ll.get_nth(0), 1)
+
+
 def test_optional_pop_on_empty_linked_list() raises:
     var ll = LinkedList[Int]()
     var result = ll.maybe_pop()
     assert_false(Bool(result))
+
+
+def test_indexed_maybe_pop_out_of_range() raises:
+    var ll = LinkedList[Int](1)
+    assert_false(Bool(ll.maybe_pop(1)))
+    assert_false(Bool(ll.maybe_pop(-1)))
+    assert_equal(len(ll), 1)
+    assert_equal(ll.maybe_pop(0).value(), 1)
+    assert_equal(len(ll), 0)
 
 
 def test_list() raises:
