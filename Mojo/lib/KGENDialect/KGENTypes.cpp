@@ -2671,8 +2671,14 @@ ErrorOrSuccess SIMDType::writeTo(TypedAttr value, int64_t addr,
 
   // Other dtypes are multiples of bytes.
   int64_t byteSize = vecSize / *getResolvedSize();
+  // Uniquing ignores the width of index-like values, so an attribute can hold
+  // the width of another target. Resize it to this one.
+  bool isIndexLike = dtype.isIndex() || dtype.isUIndex() || dtype.isAddress();
   for (const DTypeValue &value : values) {
-    llvm::StoreIntToMemory(value.getData(), data, byteSize);
+    APSInt stored = value.getData();
+    if (isIndexLike)
+      stored = stored.extOrTrunc(byteSize * CHAR_BIT);
+    llvm::StoreIntToMemory(stored, data, byteSize);
     data += byteSize;
   }
   return success();

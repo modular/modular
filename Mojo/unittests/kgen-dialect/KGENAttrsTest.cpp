@@ -11,17 +11,21 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+#include "Mojo/Interpreter/InterpreterState.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENDType.h"
 #include "Mojo/KGENDialect/KGENDialect.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
+#include "mlir/AsmParser/AsmParser.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ADT/APInt.h"
 #include "gtest/gtest.h"
+
+#include <cstring>
 
 using namespace M;
 using namespace KGEN;
@@ -78,6 +82,45 @@ TEST_F(SIMDAttrTest, ParameterOrderIncludesLaneValues) {
   auto rhs = SIMDAttr::get(&ctx, {one.getValues()[0], two.getValues()[0]});
   EXPECT_TRUE(ParameterAttr::compare(lhs, rhs));
   EXPECT_FALSE(ParameterAttr::compare(rhs, lhs));
+}
+
+namespace {
+/// An interpreter for memory accesses only.
+class MemoryInterpreter : public IRInterpreter {
+public:
+  using IRInterpreter::IRInterpreter;
+  ErrorOr<Region *> lookupFunctionBody(SymbolRefAttr symbol) override {
+    return Error("no functions");
+  }
+};
+} // namespace
+
+// Uniquing returns the first attribute created, so a 64-bit target can get an
+// index-like value that a 32-bit target stored.
+TEST_F(SIMDAttrTest, StoreResizesIndexValueOfAnotherTarget) {
+  auto target = dyn_cast_if_present<TargetInfoAttr>(parseAttribute(
+      "#M.target<triple = \"\", arch = \"\", features = \"\", "
+      "data_layout = \"\", simd_bit_width = 128, index_bit_width = 64>",
+      &ctx));
+  ASSERT_TRUE(target);
+  MemoryInterpreter state(target);
+
+  auto store = [&](KGENDType dtype, int32_t value) -> int64_t {
+    auto narrow =
+        SIMDAttr::get(DTypeValue(llvm::APInt(32, value, /*isSigned=*/true),
+                                 dtype),
+                      SIMDType::get(&ctx, /*size=*/1, dtype));
+    ErrorOr<int64_t> addr = state.allocateHeapMemory(/*size=*/8, /*align=*/8);
+    EXPECT_FALSE(addr.isError());
+    EXPECT_FALSE(state.writeAttributeToMemory(*addr, narrow).isError());
+    ErrorOr<void *> mem = state.getWritableMemory(*addr, /*size=*/8);
+    EXPECT_FALSE(mem.isError());
+    int64_t stored;
+    std::memcpy(&stored, *mem, sizeof(stored));
+    return stored;
+  };
+  EXPECT_EQ(store(KGENDType(KGENDType::uindex), 37), 37);
+  EXPECT_EQ(store(KGENDType(KGENDType::index), -37), -37);
 }
 
 namespace {

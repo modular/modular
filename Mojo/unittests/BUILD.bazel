@@ -49,6 +49,7 @@ modular_cc_test(
     deps = [
         "//Mojo:CODialect",
         "//Mojo:HLCFDialect",
+        "//Mojo:Interpreter",
         "//Mojo:KGENDialect",
         "//Mojo:LITDialect",
         "//Mojo:POPDialect",
