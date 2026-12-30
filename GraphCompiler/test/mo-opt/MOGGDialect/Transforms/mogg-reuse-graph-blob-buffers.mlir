@@ -1,5 +1,5 @@
 // RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
-// RUN:   --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers \
+// RUN:   --mo-to-map --map-fuse-kernels \
 // RUN:   --map-raise-back-contiguous-views --map-outline-structured-kernel-bodies \
 // RUN:   --map-fuse-contiguous-views --canonicalize --cse --map-to-mogg \
 // RUN:   --mogg-conform-call-operands \

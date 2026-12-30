@@ -43,7 +43,9 @@ def _cast_fp8_to_bf16_host(
     count: Int,
 ):
     for i in range(count):
-        bf16_ptr[i] = BFloat16(Float32(fp8_ptr[i]))
+        bf16_ptr.unsafe_offset(i)[] = BFloat16(
+            Float32(fp8_ptr.unsafe_offset(i)[])
+        )
 
 
 def _permute_filter_frsc_to_rscf_host[
@@ -66,7 +68,9 @@ def _permute_filter_frsc_to_rscf_host[
                 for c in range(C):
                     var src_idx = ((f * R + r) * S + s) * C + c
                     var dst_idx = ((r * S + s) * C + c) * F + f
-                    dst_ptr[dst_idx] = src_ptr[src_idx]
+                    dst_ptr.unsafe_offset(dst_idx)[] = src_ptr.unsafe_offset(
+                        src_idx
+                    )[]
 
 
 def test_4wave_conv_vs_miopen[

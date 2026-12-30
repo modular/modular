@@ -79,7 +79,7 @@ from std.sys.info import CompilationTarget
 
 
 @export
-def has_avx512f() abi("C") -> Bool:
+def has_avx512f() abi(.c) -> Bool:
     return CompilationTarget.has_avx512f()
 
 

@@ -282,7 +282,6 @@ MLIR_DYLIB_LIBS = [
     "@llvm-project//mlir:NVGPUUtils",
     "@llvm-project//mlir:NVVMConversionIncGen",
     "@llvm-project//mlir:NVVMDialect",
-    "@llvm-project//mlir:NVVMOpSrcs__gentbl_cc_lib",
     "@llvm-project//mlir:NVVMOpsIncGen",
     "@llvm-project//mlir:NVVMRequiresSMTraitsIncGen",
     "@llvm-project//mlir:NVVMTarget",

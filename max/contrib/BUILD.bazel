@@ -1,0 +1,9 @@
+package(default_visibility = ["//max:consumers"])
+
+# The `max-contrib` wheel and conda package are defined with the other
+# packages in //utils/packaging/{wheel,conda}. This README is the wheel's
+# long description.
+exports_files(
+    ["README.md"],
+    visibility = ["//utils/packaging:__subpackages__"],
+)

@@ -249,3 +249,59 @@ struct Socket(not Deinitable, Movable):
             )
 
         return retry_io_interrupted(attempt)
+
+    def send_to(
+        self, bytes: ImmSpan[Byte, _], addr: SocketAddr, *, flags: c_int = 0
+    ) raises IOError -> Int:
+        """Sends `bytes` to `addr` with the given `MSG_*` flags, and returns how
+        many it sent."""
+        var storage = to_sockaddr_storage(addr)
+
+        def attempt() raises IOError {imm} -> Int:
+            # The cap can't cut a datagram short: a capped length is far above
+            # the largest datagram, so the send fails with `EMSGSIZE` anyway.
+            var sent = unix.sendto(
+                self.unsafe_fd(),
+                bytes.unsafe_ptr(),
+                c_size_t(cap_io_length(len(bytes))),
+                flags | MSG_NOSIGNAL,
+                Pointer(to=storage).unsafe_bitcast[sockaddr](),
+                sockaddr_len(addr),
+            )
+            if sent == -1:
+                raise IOError.last_os_error("sendto")._with_subject(.addr(addr))
+            return Int(sent)
+
+        return retry_io_interrupted(attempt)
+
+    def recv_from(
+        self, buffer: MutSpan[Byte, _], *, flags: c_int = 0
+    ) raises IOError -> Tuple[Int, SocketAddr]:
+        """Reads a datagram into `buffer` with the given `MSG_*` flags, and
+        returns how many bytes it read and the address it came from.
+
+        The part of a datagram that doesn't fit in `buffer` is lost. On Linux,
+        `MSG_TRUNC` makes the count the datagram's full length instead, which
+        can be more than `len(buffer)`.
+        """
+        # TODO: with an empty `buffer` and no datagram waiting, macOS returns 0
+        # at once with no sender, so this raises `invalid_input`. Linux waits
+        # for a datagram instead.
+        var storage = sockaddr_storage()
+
+        def attempt() raises IOError {mut storage, imm} -> Int:
+            var addr_len = socklen_t(size_of[sockaddr_storage]())
+            return check(
+                unix.recvfrom(
+                    self.unsafe_fd(),
+                    buffer.unsafe_ptr(),
+                    c_size_t(cap_io_length(len(buffer))),
+                    flags,
+                    Pointer(to=storage).unsafe_bitcast[sockaddr](),
+                    Pointer(to=addr_len),
+                ),
+                "recvfrom",
+            )
+
+        var count = retry_io_interrupted(attempt)
+        return (count, from_sockaddr_storage(storage, "recvfrom"))

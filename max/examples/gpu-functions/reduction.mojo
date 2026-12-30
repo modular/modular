@@ -45,7 +45,10 @@ comptime dtype = DType.int32
 
 def sum_kernel[
     size: Int, batch_size: Int
-](output: Pointer[Int32, MutAnyOrigin], a: Pointer[Int32, ImmutAnyOrigin],):
+](
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    a: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+):
     """Efficient reduction of the vector a."""
     comptime KERNEL_TPB: Int = 512
     var sums = unsafe_stack_allocation[
@@ -64,7 +67,7 @@ def sum_kernel[
         # Load in a vectorized fashion and reduce the loaded SIMD vector
         if idx < size:
             sum += a.unsafe_load[width=batch_size](idx).reduce_add()
-    sums[unsafe_offset=tid] = sum
+    sums.unsafe_offset(tid)[] = sum
     barrier()
 
     # Reduce until the first warp
@@ -75,12 +78,14 @@ def sum_kernel[
     comptime for power in range(1, KERNEL_LOG_TPB - log2_floor(WARP_SIZE) + 1):
         active_threads >>= 1
         if tid < active_threads:
-            sums[unsafe_offset=tid] += sums[unsafe_offset=tid + active_threads]
+            sums.unsafe_offset(tid)[] += sums.unsafe_offset(
+                tid + active_threads
+            )[]
         barrier()
 
     # Reduce the warp and accumulate via atomic addition
     if tid < WARP_SIZE:
-        var warp_sum: Int32 = sums[unsafe_offset=tid][0]
+        var warp_sum: Int32 = sums.unsafe_offset(tid)[][0]
         warp_sum = warp.sum(warp_sum)
 
         if tid == 0:
@@ -88,19 +93,18 @@ def sum_kernel[
 
 
 struct SumKernelBenchmarkParams:
-    @__allow_legacy_any_origin_fields
-    var out_ptr: Pointer[Int32, MutAnyOrigin]
-
-    @__allow_legacy_any_origin_fields
-    var a_ptr: Pointer[Int32, ImmutAnyOrigin]
+    var out_ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var a_ptr: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
-        out_ptr: Pointer[mut=True, Int32, _],
-        a_ptr: Pointer[mut=False, Int32, _],
+        out_ptr: MutPointer[Int32, _],
+        a_ptr: ImmPointer[Int32, _],
     ):
-        self.out_ptr = out_ptr.as_unsafe_any_origin()
-        self.a_ptr = a_ptr.as_unsafe_any_origin()
+        # SAFETY: The caller keeps both buffers alive while it uses these
+        # parameters, as `main()` does with `_ = out^` and `_ = a^`.
+        self.out_ptr = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.a_ptr = a_ptr.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 # Benchmark function for sum_kernel
@@ -175,5 +179,10 @@ def main() raises:
             SumKernelBenchmarkParams(out_ptr, a_ptr),
             [ThroughputMeasure(BenchMetric.bytes, SIZE * size_of[dtype]())],
         )
+        # The benchmark reaches `out` and `a` only through untracked pointers.
+        # Using the buffers here keeps them alive until it finishes.
+        _ = out^
+        _ = a^
+
         # Pretty print in table format
         print(bench)

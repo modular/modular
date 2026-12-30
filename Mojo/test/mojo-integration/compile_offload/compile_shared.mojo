@@ -30,7 +30,7 @@ def compiled_fn[dtype: DType](M: SIMD[get_type(dtype), 4]) -> Int:
 def main() raises:
     comptime myCompiledFn = compiled_fn[.uint32]
     # compile myCompiledFn into a shared object binary
-    var myShared = compile_info[myCompiledFn, emission_kind="object"]()
+    var myShared = compile_info[myCompiledFn, emission_kind=.object]()
 
     var idx = 0
     var args = argv()

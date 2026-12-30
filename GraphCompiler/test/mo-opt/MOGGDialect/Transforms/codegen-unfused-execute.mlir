@@ -2,7 +2,7 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: env MODULAR_DEBUG=ir-output-dir=%t mo-opt %s \
 // RUN:   --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
-// RUN:   --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers \
+// RUN:   --mo-to-map --map-fuse-kernels \
 // RUN:   --map-outline-structured-kernel-bodies \
 // RUN:   --canonicalize --cse --map-to-mogg \
 // RUN:   --mogg-conform-call-operands \

@@ -16,21 +16,29 @@ from __future__ import annotations
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import ops
 from max.nn import Module
 from max.nn.embedding import Embedding
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
 from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor
 
 from ...llama3_modulev3.layers.transformer_block import LlamaTransformerBlock
 
 
 class Transformer(
-    Module[[Tensor, PagedCacheValues, Tensor, Tensor], tuple[Tensor, ...]]
+    Module[
+        [Tensor, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
+    ]
 ):
     """The LLaVA decoder stack."""
 
@@ -43,7 +51,6 @@ class Transformer(
         output: Linear,
         embedding: Embedding,
         kv_params: KVCacheParams,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
         embedding_multiplier: float = 1.0,
     ) -> None:
         super().__init__()
@@ -55,22 +62,21 @@ class Transformer(
         self.embed_tokens = embedding
         self.kv_params = kv_params
         self.embedding_multiplier = embedding_multiplier
-        self.return_logits = return_logits
 
     def forward(
         self,
         embeds: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Transformer model consisting of TransformerBlock layers.
 
         Args:
             embeds: embeddings of the sequence of text tokens and possibly images.
                 shape = [batch_size, n_patches, hidden_dim]
             kv_collection: Paged KV cache values.
-            return_n_logits: Number of logits to return.
+            logit_rows: The rows to project, in this replica's local row space.
             input_row_offsets: Row offsets for ragged batching.
         """
         h = embeds
@@ -83,44 +89,13 @@ class Transformer(
                 input_row_offsets=input_row_offsets,
             )
 
-        # Logits postprocessing (inline, replacing LogitsPostprocessMixin)
-        last_token_indices = input_row_offsets[1:] - 1
-        last_h = F.gather(h, last_token_indices, axis=0)
-        last_logits = F.cast(self.lm_head(self.norm(last_h)), DType.float32)
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = ops.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets_expanded = (
-                ops.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = ops.reshape(offsets_expanded, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = F.cast(self.lm_head(self.norm(last_tokens)), DType.float32)
-            logit_offsets = F.cast(
-                ops.range(
-                    0,
-                    last_indices.shape[0] + return_n_logits[0],
-                    return_n_logits[0],
-                    out_dim="logit_offsets",
-                    device=h.device,
-                    dtype=DType.int64,
-                ),
-                DType.int64,
-            )
-            ret_val += (logits, logit_offsets)
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = F.cast(self.lm_head(self.norm(h)), DType.float32)
-            ret_val += (
-                logits,
-                F.cast(input_row_offsets, input_row_offsets.dtype),
-            )
-
-        return ret_val
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(
+                norm=self.norm,
+                project=self.lm_head,
+            ),
+            input_row_offsets=input_row_offsets,
+        )

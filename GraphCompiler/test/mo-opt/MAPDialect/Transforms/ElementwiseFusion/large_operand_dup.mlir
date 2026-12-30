@@ -1,6 +1,9 @@
 // RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise | FileCheck %s
 // RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise=large-tensor-element-threshold=16384 | FileCheck %s --check-prefix=HIGHTHRESH
 
+// `mo.matmul` has a GPU kernel only for a GPU whose API is known.
+module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+
 // A multi-use binary op over TWO large operands must NOT be duplicated: the Add
 // is materialized into its own kernel and each consumer reads its result.
 mo.graph @binaryAddLargeFanout(%arg0: !mo.tensor<[4096, 2], f32, gpu:0>, %arg1: !mo.tensor<[4096, 2], f32, gpu:0>) -> (!mo.tensor<[4096, 2], f32, gpu:0>, !mo.tensor<[4096, 2], f32, gpu:0>) {
@@ -73,6 +76,8 @@ mo.graph @unaryExpIntoOpaque(%arg0: !mo.tensor<[4096, 2], f32, gpu:0>, %w: !mo.t
   %1 = mo.matmul(%0, %w) : (!mo.tensor<[4096, 2], f32, gpu:0>, !mo.tensor<[2, 8], f32, gpu:0>) -> !mo.tensor<[4096, 8], f32, gpu:0>
   %2 = mo.tanh(%0) : !mo.tensor<[4096, 2], f32, gpu:0>
   mo.output %1, %2 : !mo.tensor<[4096, 8], f32, gpu:0>, !mo.tensor<[4096, 2], f32, gpu:0>
+}
+
 }
 
 // CHECK-LABEL: mo.graph @unaryExpIntoOpaque

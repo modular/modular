@@ -4,7 +4,6 @@ load(
     "mojo_binary",
     "mojo_test",
 )
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -23,8 +22,9 @@ _EXTRA_DEPS = {
         "//max/kernels/benchmarks/router_gate_prefill_utils",
     ],
     "algorithm/parallelize_overhead.mojo": ["//max:max_mojo"],
-    "gpu/nn/bench_argmax.mojo": ["//max:builtin_kernels"],
+    "gpu/nn/bench_ml4_glue.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_normalization.mojo": ["//max:builtin_kernels"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_rms_norm_residual_add_prefill.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/src/state_space",
@@ -89,6 +89,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # The subtract and from_probs sampling modes are not supported on Metal
     "gpu/nn/bench_indexer_k_store.mojo": ["//:b200_gpu"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//:b200_gpu"],  # MXFP8 quantize uses the SM100 conversion instructions
     "gpu/nn/bench_fused_dual_qk_rms_norm_rope_nvfp4.mojo": ["//:b200_gpu"],  # NVFP4 packing uses the SM100 conversion instructions
     "algorithm/parallelize_overhead.mojo": select({
         "//:asan": ["@platforms//:incompatible"],
@@ -105,7 +106,12 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # No multi-GPU Metal machines exist
     "gpu/comm/bench_allreduce.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
-    "gpu/comm/bench_allreduce_graph.mojo": ["//:nvidia_gpu"],  # Records device graphs over P2P; measured on B200 only
+    # Records device graphs over P2P; measured on B200 only. The HAL
+    # DeviceContext has no device graphs yet (DRIV-309).
+    "gpu/comm/bench_allreduce_graph.mojo": ["//:nvidia_gpu"] + select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "gpu/comm/bench_allreduce_residual_rmsnorm.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -197,10 +203,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # Kernel uses block-scope atomics (BLOCK_SCOPE) unsupported on Metal.
     # Thread-block clusters, sized for B200's GPC layout.
-    "gpu/nn/bench_topk_det_decode.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "gpu/nn/bench_topk_det_decode.mojo": ["//:b200_gpu"],
     "gpu/nn/trace_topk_bitonic.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -220,6 +223,7 @@ _EXTRA_CONSTRAINTS = {
     "gpu/linalg/bench_matmul_tma_epilogue.mojo": ["//:b200_gpu"],  # SM100-specific TMA epilogue matmul
     "gpu/linalg/bench_matmul_1d_tma_epilogue.mojo": ["//:b200_gpu"],  # SM100-specific 1D bias TMA epilogue matmul
     "gpu/linalg/bench_matmul_sm100_bf16_config.mojo": ["//:b200_gpu"],  # SM100-specific tcgen05 bf16 GEMM, explicit config
+    "gpu/linalg/bench_lmhead_replica_bf16.mojo": ["//:b200_gpu"],  # SM100-specific tcgen05 bf16 GEMM, replica LM-head shape/config sweep
     "gpu/bench_cp_async_bulk.mojo": ["//:b200_gpu"],  # cp.async.bulk requires SM100+ architecture
     "gpu/comm/bench_scatter.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -259,7 +263,6 @@ _CPU_TESTS = glob(
     mojo_binary(
         name = src.split(".")[0],
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         enable_assertions = False,
         target_compatible_with = _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -290,7 +293,7 @@ _CPU_TESTS = glob(
 mojo_binary(
     name = "gpu/nn/bench_qwen38_decode_attn",
     srcs = ["gpu/nn/bench_qwen38_decode_attn.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "dtype=DType.float8_e4m3fn",
         "-D",
@@ -319,7 +322,6 @@ mojo_binary(
         size = "enormous",
         srcs = [src],
         args = ["-t"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         enable_assertions = False,
         target_compatible_with = _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -338,7 +340,6 @@ mojo_binary(
     mojo_binary(
         name = src.split(".")[0],
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         data = select({
             "//:nvidia_gpu": ["@nvshmem_prebuilt//:host"],
             "//conditions:default": [],
@@ -402,6 +403,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -413,6 +415,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -464,6 +468,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -475,6 +480,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -485,7 +492,6 @@ mojo_test(
     name = "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.run",
     size = "enormous",
     srcs = ["gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "40",
@@ -511,7 +517,6 @@ mojo_test(
     name = "gpu/linalg/bench_moe_w4a8_decode.mojo.run",
     size = "enormous",
     srcs = ["gpu/linalg/bench_moe_w4a8_decode.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "40",
@@ -536,6 +541,39 @@ build_test(
     targets = ["gpu/linalg/bench_moe_w4a8_decode.mojo.run"],
 )
 
+# The same kernel at Ergo's routed-expert decode shapes, called as Ergo calls
+# it (32 groups, most empty; `--test_arg=--counts=...`, `--tokens=...`);
+# timed on B200.
+mojo_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo"],
+    enable_assertions = False,
+    exec_properties = {
+        # A whole B200, as for the router bench: its job is timing, and its
+        # one-row calls last 9 to 20 us.
+        "test.resources:gpu-memory": "180",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:b200_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run"],
+)
+
 # SM100 grouped W4A8 matmul as DeepSeek-V4-Flash calls it at decode under TP2
 # (128 expert groups, most empty); without arguments it hashes the output at
 # 1 to 8 local rows so two builds compare bit for bit; `--test_arg=--bench`
@@ -544,7 +582,6 @@ mojo_test(
     name = "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo.run",
     size = "large",
     srcs = ["gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "4",
@@ -575,7 +612,6 @@ mojo_test(
     name = "gpu/linalg/bench_router_gate_gemv_glm.mojo.run",
     size = "enormous",
     srcs = ["gpu/linalg/bench_router_gate_gemv_glm.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         # A whole B200: a test that shares the GPU moves the small-row times
@@ -609,6 +645,36 @@ build_test(
     targets = ["gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.run"],
 )
 
+# The K3 MoE routing-glue chain and its fused arms (`--test_arg=--M=...`,
+# `--kernels=...`); out of the `gpu/**` glob so it can be timed on remote
+# MI355, as the benchmarks above.
+mojo_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/nn/bench_moe_glue_chain.mojo"],
+    enable_assertions = False,
+    exec_properties = {
+        "test.resources:gpu-memory": "32",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:mi355_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:nn",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/nn/bench_moe_glue_chain.mojo.run"],
+)
+
 # SM100 blockwise-FP8 grouped matmul at GLM-5.3-Flash's EP4 MoE shapes, one
 # arm per tile configuration (`--test_arg=--tokens=...`); timed on remote
 # B200.
@@ -616,7 +682,6 @@ mojo_test(
     name = "gpu/linalg/bench_grouped_fp8_ep_decode.mojo.run",
     size = "enormous",
     srcs = ["gpu/linalg/bench_grouped_fp8_ep_decode.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "40",
@@ -648,7 +713,6 @@ mojo_test(
     name = "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo.run",
     size = "enormous",
     srcs = ["gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "40",
@@ -681,7 +745,6 @@ mojo_test(
     name = "gpu/bench_squeeze_shape.mojo.run",
     size = "enormous",
     srcs = ["gpu/bench_squeeze_shape.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     tags = [
         "gpu",
@@ -710,7 +773,6 @@ mojo_test(
     name = "gpu/bench_tile.mojo.run",
     size = "enormous",
     srcs = ["gpu/bench_tile.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     tags = [
         "gpu",
@@ -733,7 +795,7 @@ mojo_test(
 mojo_binary(
     name = "gpu/nn/bench_mla_prefill_v2",
     srcs = ["gpu/nn/bench_mla_prefill_v2.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "fp32_scores=true",
         "-D",
@@ -765,7 +827,6 @@ mojo_test(
     name = "gpu/nn/bench_conv3d.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_conv3d.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "6",
@@ -793,7 +854,6 @@ mojo_test(
     name = "gpu/nn/bench_conv2d.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_conv2d.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "6",
@@ -816,7 +876,6 @@ mojo_test(
     name = "gpu/layout/bench_tile_io_copy.mojo.run",
     size = "enormous",
     srcs = ["gpu/layout/bench_tile_io_copy.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "1",
@@ -844,7 +903,6 @@ mojo_test(
     name = "gpu/nn/bench_fp8_index_prefill.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_fp8_index_prefill.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -883,7 +941,7 @@ build_test(
         name = "gpu/comm/bench_ep_dispatch.mojo.run_expert_load_ep%d" % n_ranks,
         size = "enormous",
         srcs = ["gpu/comm/bench_ep_dispatch.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "expert_load=1",
             "-D",
@@ -900,10 +958,10 @@ build_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = select({
-            "//:b200_gpu": ["//:has_multi_gpu"],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = [
+            "//:b200_gpu",
+            "//:has_multi_gpu",
+        ],
         deps = [
             "//max:comm",
             "//max:internal_utils",
@@ -928,7 +986,6 @@ mojo_test(
     name = "gpu/nn/bench_mha_sm100_split_kv.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_mha_sm100_split_kv.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "80",
@@ -964,7 +1021,6 @@ mojo_test(
     name = "gpu/nn/bench_topk_mt.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_topk_mt.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -1002,7 +1058,6 @@ mojo_test(
     name = "gpu/nn/xcheck_topk_bitonic.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/xcheck_topk_bitonic.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -1036,7 +1091,6 @@ mojo_test(
     name = "gpu/nn/bench_mla_decode_sparse_rows_amd.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_mla_decode_sparse_rows_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -1065,7 +1119,6 @@ mojo_test(
     name = "gpu/nn/bench_mla_decode_sparse_bf16_amd.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_mla_decode_sparse_bf16_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -1096,7 +1149,6 @@ mojo_test(
     name = "gpu/nn/bench_topk_split_amd.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_topk_split_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -1128,7 +1180,6 @@ mojo_test(
     name = "gpu/nn/bench_mla_gated_w_uv.mojo.run",
     size = "enormous",
     srcs = ["gpu/nn/bench_mla_gated_w_uv.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     exec_properties = {
         "test.resources:gpu-memory": "8",
@@ -1172,7 +1223,7 @@ _FA4_WS_DEPS = [
         name = "gpu/nn/bench_softmax.mojo.run_m3_logits_%dx%d" % (rows, cols),
         size = "enormous",
         srcs = ["gpu/nn/bench_softmax.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "dtype=DType.float32",
             "-D",
@@ -1207,7 +1258,7 @@ _FA4_WS_DEPS = [
         name = "gpu/nn/bench_mla.mojo.run_k3_" + cell + "_amd",
         size = "enormous",
         srcs = ["gpu/nn/bench_mla.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "qkv_type=DType.float8_e4m3fn",
             "-D",
@@ -1245,7 +1296,7 @@ mojo_test(
     name = "gpu/nn/bench_mha.mojo.run_m3_dense_fp8_amd",
     size = "enormous",
     srcs = ["gpu/nn/bench_mha.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "qkv_type=DType.float8_e4m3fn",
         "-D",
@@ -1290,7 +1341,7 @@ filegroup(
 mojo_test(
     name = "linalg/bench_tile_tensor_correctness",
     srcs = ["linalg/bench_tile_tensor.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "M=16",
         "-D",

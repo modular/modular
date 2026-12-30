@@ -18,24 +18,36 @@ _AMD_ONLY_TESTS = [
 
 # CPU-only tests that don't require GPU
 _CPU_ONLY_TESTS = [
+    "test_band_part.py",
     "test_bf16_cpu_error.py",
+    "test_buffer_in_place_cpu.py",
+    "test_buffer_store_slice_shape.py",
+    "test_concat_variadic_cpu.py",
+    "test_conv_cpu.py",
+    "test_conv_transpose_epilogue.py",
     "test_devices_infos_mapping.py",
+    "test_elementwise_ops_cpu.py",
     "test_flatten_shapes.py",
     "test_host_float8_outputs.py",
     "test_int_indexing.py",
     "test_is_inf.py",
     "test_is_nan.py",
+    "test_matmul_cpu.py",
     "test_matmul_packed.py",
+    "test_pad.py",
     "test_range_execute.py",
     "test_reduce_add.py",
     "test_rowwise_fusion.py",
     "test_shard_and_stack.py",
     "test_symbolic_dimension_validation.py",
     "test_view_fusion.py",
+    "test_view_shape_functions.py",
 ]
 
 # Tests with their own targets due to special configurations
 _SEPARATE_TARGET_TESTS = [
+    "test_moka_megaffn_fusion_gpu.py",
+    "test_moka_megaffn_fusion_ir.py",
     "test_mega_ffn_amd_gpu.py",
     "test_mega_ffn_amd_init_memory_gpu.py",
     "test_mega_ffn_amd_mxfp4_gpu.py",
@@ -43,6 +55,7 @@ _SEPARATE_TARGET_TESTS = [
     "test_attention_operand_masks.py",
     "test_buffer_create_init.py",
     "test_buffer_create_init_gpu.py",
+    "test_conv_replay_batched.py",
     "test_debug_config.py",
     "test_debug_config_integration.py",
     "test_device_graph_side_stream_reclaim.py",
@@ -62,6 +75,7 @@ _SEPARATE_TARGET_TESTS = [
     "test_megaffn_mimo_gpu.py",
     "test_rms_norm_residual_add.py",
     "test_rowwise_reductions.py",
+    "test_rowwise_reductions_cpu.py",
     "test_rowwise_reductions_fuzz.py",
     "test_runtime_source_notes.py",
     "test_nms.py",
@@ -82,13 +96,11 @@ _GRAPH_COMMON_DATA = [
     "//max/tests/integration/graph/testdata/bad_kernel_ops",
     "//max/tests/integration/graph/testdata/bad_kernel_ops:__init__.mojo",
     "//max/tests/integration/graph/testdata/compile_config_ops",
-    "//max/tests/integration/graph/testdata/counter_ops",
     "//max/tests/tests/graph/testdata",
 ]
 
 _GRAPH_COMMON_ENV = {
     "MODULAR_BAD_KERNEL_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/bad_kernel_ops)",
-    "MODULAR_COUNTER_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/counter_ops)",
     "MODULAR_KERNEL_OVERRIDE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_override_ops)",
     "MODULAR_KERNEL_VERIFICATION_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_verification_ops)",
     "MODULAR_COMPILE_CONFIG_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/compile_config_ops)",
@@ -138,8 +150,10 @@ modular_py_test(
             "_mega_ffn_graphs.py",
             "_megaffn_mimo_graphs.py",
             "_rowwise_reduction_specs.py",
+            "_rowwise_reduction_tests.py",
             "buffer_create_init_shared.py",
             "fusion_utils.py",
+            "run_time_ops.py",
             "test_nan_check.py",
         ],
     ),
@@ -165,9 +179,10 @@ modular_py_test(
     # Every case compiles its own graph, which times the file out as one shard.
     per_test_shard_count = {
         "test_horizontal_fusion.py": 4,
-        "test_mamba2_fused_inputs.py": 4,
     },
     per_test_tags = {
+        "test_cumsum.py": ["requires-device-graphs"],
+        "test_kda_ops.py": ["requires-device-graphs"],
         "test_epilogue_fusion.py": ["postsubmit"],
     },
     per_test_target_compatible_with = {
@@ -177,9 +192,10 @@ modular_py_test(
     precompile_mefs = True,
     precompile_shards = {
         "test_kda_ops.py": 4,
-        "test_mamba2_fused_inputs.py": 4,
+        "test_reshape_epilogue_fusion.py": 4,
         "test_resize_linear.py": 4,
         "test_resize_nearest.py": 8,
+        "test_rowwise_concat.py": 4,
     },
     tags = [
         "gpu",
@@ -203,6 +219,30 @@ modular_py_library(
     ],
 )
 
+# The batched conv replay against the per-layer loop it replaces, on GPU.
+# Needs the speculative package the per-layer loop lives in, so it cannot
+# ride the bulk graph target's deps.
+modular_py_test(
+    name = "test_conv_replay_batched",
+    size = "large",
+    srcs = ["test_conv_replay_batched.py"],
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
 # The op through a graph against the two-launch chain, byte for byte, at MiMo's
 # c1 and c8 routings -- the op's chain arm and its one-launch arm -- and at a
 # prefill-shaped batch past its ceiling, with a second execution and a
@@ -222,7 +262,7 @@ modular_py_test(
     precompile_mefs = True,
     # Manual: a numeric byte comparison across graphs, so `//...` skips it. The
     # op's numerics have their own gate in the Mojo test
-    # //Kernels/test/gpu/Moka:test_megaffn_mimo_port.mojo.test.
+    # //Kernels/moka:test_megaffn_mimo_port.mojo.test.
     tags = [
         "gpu",
         "manual",
@@ -270,6 +310,7 @@ modular_py_library(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/_graph_ops",
+        "//max/python/max/support",
         requirement("numpy"),
     ],
 )
@@ -287,6 +328,19 @@ modular_py_library(
         "//max/python/max/engine",
         "//max/python/max/graph",
         requirement("numpy"),
+    ],
+)
+
+# Shared by the CPU test targets below that build MO ops with run-time operands.
+modular_py_library(
+    name = "run_time_ops",
+    testonly = True,
+    srcs = ["run_time_ops.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:_core",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
     ],
 )
 
@@ -662,6 +716,84 @@ modular_py_test(
     ],
     deps = [
         ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+    ],
+)
+
+# Own targets for the same reasons as `test_view_fusion`: each file compiles
+# all its graphs in one `load_all`.
+modular_py_test(
+    name = "test_matmul_cpu",
+    srcs = [
+        "conftest.py",
+        "test_matmul_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max:_core",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_conv_cpu",
+    srcs = [
+        "conftest.py",
+        "test_conv_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        "//max/python/max:_core",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# Own targets for the same reasons as `test_view_fusion`: each file compiles
+# all its graphs in one `load_all`.
+modular_py_test(
+    name = "test_concat_variadic_cpu",
+    srcs = [
+        "conftest.py",
+        "test_concat_variadic_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_buffer_in_place_cpu",
+    srcs = [
+        "conftest.py",
+        "test_buffer_in_place_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -730,24 +862,46 @@ modular_py_library(
     ],
 )
 
+modular_py_library(
+    name = "rowwise_reduction_tests",
+    testonly = True,
+    srcs = ["_rowwise_reduction_tests.py"],
+    imports = ["."],
+    deps = [
+        ":rowwise_reduction_specs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/tests/integration/test_common:reduction_graphs",
+        requirement("numpy"),
+        requirement("pytest"),
+        requirement("torch"),
+    ],
+)
+
 # Row-wise reduction correctness tests. Each parametrization compiles one
-# symbolic-dimension graph and feeds several concrete shapes as data. The
-# compiles happen in CPU build actions (`precompile_mefs`, eight of them), so
-# the GPU worker only initializes and executes.
+# symbolic-dimension graph and feeds several concrete shapes as data.
 #
-# Needs a GPU lane: every case is parametrized over CPU and GPU, and the GPU half
-# is the priority -- the cooperative tiers, the cross-thread combine and the
-# split-K path exist only there, and a fault in them can be silent memory
-# corruption rather than a crash. The CPU half pins DeviceRef.CPU() explicitly,
-# so one target on a GPU worker executes on both devices while compiling on
-# neither. Apple is excluded because `syncwarp` there is execution-only (no
-# shared-memory fence), which the combine's shmem tree relies on.
+# `_rowwise_reduction_tests.py` attaches `cpu`/`gpu` pytest markers derived from
+# `spec.device` (enforced by `test_every_rowwise_test_has_device_marker`), and
+# the two targets below select their subsets via `-m gpu` and `-m cpu`.
+#
+# GPU cases compile in CPU build actions (`precompile_mefs`), so the GPU worker
+# only initializes and executes. Apple is excluded because `syncwarp` there is
+# execution-only (no shared-memory fence), which the combine's shmem tree relies
+# on. CPU-only cases live in `test_rowwise_reductions_cpu` below so they run on
+# CPU workers rather than duplicating compiles and execution across GPU lanes.
 modular_py_test(
     name = "test_rowwise_reductions",
     size = "large",
     srcs = [
         "conftest.py",
         "test_rowwise_reductions.py",
+    ],
+    args = [
+        "-m",
+        "gpu",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -758,18 +912,49 @@ modular_py_test(
     }),
     imports = ["."],
     precompile_mefs = True,
-    precompile_shards = 8,
+    precompile_shards = 12,
+    shard_count = 2,
     tags = ["gpu"],
     deps = [
-        ":rowwise_reduction_specs",
+        ":rowwise_reduction_tests",
         "//max/python/max/driver",
-        "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/graph",
-        "//max/tests/integration/test_common:reduction_graphs",
         requirement("hypothesis"),
-        requirement("numpy"),
-        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_rowwise_reductions_cpu",
+    size = "large",
+    srcs = [
+        "conftest.py",
+        "test_rowwise_reductions_cpu.py",
+    ],
+    args = [
+        "-m",
+        "cpu",
+    ],
+    imports = ["."],
+    shard_count = 16,
+    # Previously gated under `tags = ["gpu"]` with `//:apple_gpu` excluded, so
+    # these 95 graph-compile cases did not run on macOS or ASAN; keep those
+    # exclusions so splitting off the GPU target does not add 95 JIT compiles
+    # to the slower macOS and ASAN CI lanes. The GPU lanes were x86 hosts, so
+    # the cases never ran on Linux aarch64 either, and aarch64 CPUs reject the
+    # f16 graphs in them.
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        "//:linux_aarch64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":rowwise_reduction_tests",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        requirement("hypothesis"),
     ],
 )
 
@@ -814,13 +999,19 @@ modular_py_test(
     size = "medium",
     srcs = [
         "conftest.py",
+        "test_band_part.py",
         "test_bf16_cpu_error.py",
+        "test_buffer_store_slice_shape.py",
+        "test_conv_transpose_epilogue.py",
         "test_devices_infos_mapping.py",
+        "test_elementwise_ops_cpu.py",
         "test_host_float8_outputs.py",
         "test_int_indexing.py",
         "test_is_inf.py",
         "test_is_nan.py",
+        "test_pad.py",
         "test_range_execute.py",
+        "test_view_shape_functions.py",
     ],
     # TODO(GEX-3773): test_is_nan times out at 600s on slow macOS BuildBuddy
     # workers; disable the whole group on macOS until investigated.
@@ -829,6 +1020,9 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = [
+        ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -861,6 +1055,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -895,6 +1090,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -923,6 +1119,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -949,6 +1146,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -969,6 +1167,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -992,6 +1191,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1027,6 +1227,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1065,7 +1266,10 @@ modular_py_test(
     gpu_constraints = ["//:b200_gpu"],
     mojo_deps = ["//max:builtin_kernels"],
     precompile_mefs = True,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -1110,8 +1314,14 @@ modular_py_test(
     srcs = [
         "test_mega_ffn_nvfp4_fusion_ir.py",
     ],
-    # The checks read the IR dump a compile writes, which a cache hit skips.
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The checks read the IR dump a compile writes, which a cache hit skips.
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     # The checks target a virtual device, so the host CPU doesn't matter; run
     # them on m7i only.
     # TODO(SDLC-4684): run on asan in a scheduled tier once CI supports one.
@@ -1368,5 +1578,64 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_moka_megaffn_fusion_gpu",
+    size = "large",
+    srcs = ["test_moka_megaffn_fusion_gpu.py"],
+    data = ["//max/tests/integration/Inputs/moka_recipe_ops"],
+    env = {
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        "MOKA_RECIPE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/moka_recipe_ops)",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    mojo_deps = [
+        "//max:builtin_kernels",
+        "//max/tests/integration/Inputs/moka_recipe_ops",
+    ],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":mega_ffn_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_moka_megaffn_fusion_ir",
+    size = "large",
+    srcs = ["test_moka_megaffn_fusion_ir.py"],
+    data = ["//max/tests/integration/Inputs/moka_recipe_ops"],
+    env = {
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        "MODULAR_MOKA_FUSE_MEGAFFN": "1",
+        "MOKA_RECIPE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/moka_recipe_ops)",
+    },
+    mojo_deps = [
+        "//max:builtin_kernels",
+        "//max/tests/integration/Inputs/moka_recipe_ops",
+    ],
+    tags = ["manual"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":mega_ffn_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
     ],
 )

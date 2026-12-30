@@ -18,6 +18,9 @@ fires in the IR a virtual-device compile dumps.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
+
 import numpy as np
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, ops
@@ -27,6 +30,7 @@ from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu,
 )
 from max.nn.activation import GatedActivation
+from max.support.math import ceildiv
 
 # NVFP4 scale-tile geometry (mirrors kernels.py).
 NVFP4_SF_VECTOR_SIZE = 16
@@ -57,6 +61,19 @@ def _sigma_permute_n(x: np.ndarray, d: int) -> np.ndarray:
     out[:, 0::2] = x[:, :d]
     out[:, 1::2] = x[:, d:]
     return out
+
+
+def scale_offsets(experts: int, rows_per_expert: int) -> np.ndarray:
+    """Each expert's first scale group minus its first row's group.
+
+    The grouped kernels add this to a row's absolute 128-row group, so it is
+    zero whenever every expert holds whole groups.
+    """
+    groups = ceildiv(rows_per_expert, SF_MN_GROUP_SIZE)
+    e = np.arange(experts, dtype=np.int64)
+    return (e * groups - e * rows_per_expert // SF_MN_GROUP_SIZE).astype(
+        np.uint32
+    )
 
 
 def build_np_inputs(
@@ -106,7 +123,7 @@ def build_np_inputs(
     expert_start = np.array(
         [tokens_per * i for i in range(E + 1)], dtype=np.uint32
     )
-    a_scale_offsets = np.arange(E, dtype=np.uint32)
+    a_scale_offsets = scale_offsets(E, tokens_per)
     expert_ids = np.arange(E, dtype=np.int32)
     usage_stats = np.array([tokens_per, E], dtype=np.uint32)
 
@@ -149,6 +166,7 @@ def build_graph(
     swiglu_limit: float = 7.0,
     max_total_m: int = 0,
     prefill_dynamic_claim: bool = False,
+    custom_extensions: Sequence[Path] = (),
 ) -> Graph:
     """Build the chained L1 -> L2 NVFP4 MoE FFN graph.
 
@@ -159,7 +177,8 @@ def build_graph(
 
     ``row_scales`` adds an ``(M,)`` bf16 input passed to L1 as ``a_row_scales``.
     ``keep_intermediate`` also returns L1's packed output, which blocks the
-    fusion and leaves the two-launch chain.
+    fusion and leaves the two-launch chain. ``custom_extensions`` are the
+    kernel packages the graph loads.
     """
     K1_groups = K1 // NVFP4_SF_VECTOR_SIZE
     D_groups = D // NVFP4_SF_VECTOR_SIZE
@@ -190,7 +209,11 @@ def build_graph(
     if row_scales:
         input_types.append(TensorType(DType.bfloat16, (M,), device=device_ref))
 
-    with Graph("mega_ffn_nvfp4_fusion", input_types=input_types) as graph:
+    with Graph(
+        "mega_ffn_nvfp4_fusion",
+        input_types=input_types,
+        custom_extensions=list(custom_extensions),
+    ) as graph:
         (
             hidden_t,
             w13_t,

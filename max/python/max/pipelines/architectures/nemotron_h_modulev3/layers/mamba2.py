@@ -15,13 +15,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferValue, TensorValue
+from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.nn._graph_ops.state_space import (
     causal_conv1d_varlen_fwd,
@@ -51,6 +52,36 @@ def _layer_rows(rows: Tensor, layer: Tensor) -> TensorValue:
     return TensorValue(rows)[(slice(index, index + 1), 1), :]
 
 
+@dataclass(frozen=True)
+class _Checkpoints:
+    """One layer's checkpoint operands, each ``None`` when not given."""
+
+    tokens: TensorValue | None
+    rows: TensorValue | None
+    layer: TensorValue | None
+
+    @staticmethod
+    def of(
+        tokens: Tensor | None, rows: Tensor | None, layer: Tensor
+    ) -> _Checkpoints:
+        """Passes each operand through, and ``layer`` as uint32 with the rows.
+
+        The op reads the leaf's whole ``[num_layers, batch, C]`` table at the
+        layer row (no per-layer slice is materialized), and
+        ``layer_checkpoint_operands`` refuses a table given without its
+        tokens or the other way round.
+        """
+        return _Checkpoints(
+            tokens=TensorValue(tokens) if tokens is not None else None,
+            rows=TensorValue(rows) if rows is not None else None,
+            layer=(
+                ops.cast(TensorValue(layer), DType.uint32)
+                if rows is not None
+                else None
+            ),
+        )
+
+
 def _causal_conv1d(
     x: Tensor,
     weight: Tensor,
@@ -61,7 +92,10 @@ def _causal_conv1d(
     query_start_loc: Tensor,
     has_initial_state: Tensor,
     update_state: Tensor,
+    checkpoint_tokens: Tensor | None = None,
+    checkpoint_rows: Tensor | None = None,
 ) -> TensorValue:
+    checkpoints = _Checkpoints.of(checkpoint_tokens, checkpoint_rows, layer)
     return causal_conv1d_varlen_fwd(
         x=TensorValue(x),
         weight=TensorValue(weight),
@@ -73,6 +107,9 @@ def _causal_conv1d(
         activation="silu",
         channels_last=True,
         update_state=TensorValue(update_state),
+        checkpoint_tokens=checkpoints.tokens,
+        checkpoint_rows=checkpoints.rows,
+        layer=checkpoints.layer,
     )
 
 
@@ -91,7 +128,10 @@ def _ssd_scan(
     has_initial_state: Tensor,
     update_state: Tensor,
     xbc: Tensor,
+    checkpoint_tokens: Tensor | None = None,
+    checkpoint_rows: Tensor | None = None,
 ) -> TensorValue:
+    checkpoints = _Checkpoints.of(checkpoint_tokens, checkpoint_rows, layer)
     return mamba2_ssd_chunk_scan_varlen_fwd_inplace(
         x=TensorValue(x),
         dt=TensorValue(dt),
@@ -106,6 +146,9 @@ def _ssd_scan(
         cache_indices=_layer_rows(rows, layer),
         update_state=TensorValue(update_state),
         xbc=TensorValue(xbc),
+        checkpoint_tokens=checkpoints.tokens,
+        checkpoint_rows=checkpoints.rows,
+        layer=checkpoints.layer,
     )
 
 
@@ -120,7 +163,10 @@ def _causal_conv1d_rows(
     has_initial_state: Tensor,
     update_state: Tensor,
     verify_width: Tensor,
+    checkpoint_tokens: Tensor | None = None,
+    checkpoint_rows: Tensor | None = None,
 ) -> TensorValue:
+    checkpoints = _Checkpoints.of(checkpoint_tokens, checkpoint_rows, layer)
     return causal_conv1d_varlen_fwd_rows(
         x=TensorValue(x),
         weight=TensorValue(weight),
@@ -133,6 +179,9 @@ def _causal_conv1d_rows(
         channels_last=True,
         update_state=TensorValue(update_state),
         verify_width=TensorValue(verify_width),
+        checkpoint_tokens=checkpoints.tokens,
+        checkpoint_rows=checkpoints.rows,
+        layer=checkpoints.layer,
     )
 
 
@@ -152,7 +201,10 @@ def _ssd_scan_rows(
     update_state: Tensor,
     xbc: Tensor,
     verify_width: Tensor,
+    checkpoint_tokens: Tensor | None = None,
+    checkpoint_rows: Tensor | None = None,
 ) -> TensorValue:
+    checkpoints = _Checkpoints.of(checkpoint_tokens, checkpoint_rows, layer)
     return mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows(
         x=TensorValue(x),
         dt=TensorValue(dt),
@@ -168,6 +220,9 @@ def _ssd_scan_rows(
         update_state=TensorValue(update_state),
         xbc=TensorValue(xbc),
         verify_width=TensorValue(verify_width),
+        checkpoint_tokens=checkpoints.tokens,
+        checkpoint_rows=checkpoints.rows,
+        layer=checkpoints.layer,
     )
 
 
@@ -184,7 +239,8 @@ class MambaStateAccess:
     Each pool travels with the ``[num_layers, batch_size]`` pool rows of
     every layer, and the layer reads and writes the rows of ``layer``, one
     per request. A row sliced out before the shared subgraph would be copied
-    to cross into it.
+    to cross into it. The in-forward checkpoint tables travel whole the same
+    way, and the ops read them at ``layer``.
     """
 
     conv_pool: Tensor
@@ -193,6 +249,17 @@ class MambaStateAccess:
     ssm_rows: Tensor
     layer: Tensor
     """The int64 CPU scalar selecting this layer's rows."""
+    checkpoint_tokens: Tensor | None = None
+    """The ``[batch_size, C]`` int32 in-forward checkpoint offsets, or
+    ``None`` when the leaves take no checkpoints."""
+    conv_checkpoint_rows: Tensor | None = None
+    """The conv leaf's ``[num_layers, batch_size, C]`` checkpoint rows. The
+    SSD op runs a decode or verify launch through its plain scan and relies
+    on the conv op, which reads the same tokens, to trap on a request there,
+    so this is set whenever ``checkpoint_tokens`` is (each op refuses tokens
+    without rows)."""
+    ssm_checkpoint_rows: Tensor | None = None
+    """The SSM leaf's ``[num_layers, batch_size, C]`` checkpoint rows."""
 
 
 _ReplayTensor = TypeVar("_ReplayTensor", Tensor, TensorValue)
@@ -230,7 +297,20 @@ class MambaReplayCapture:
 
 
 class CausalConv1d(
-    Module[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
+    Module[
+        [
+            Tensor,
+            Tensor,
+            Tensor,
+            Tensor,
+            Tensor,
+            Tensor,
+            Tensor,
+            Tensor | None,
+            Tensor | None,
+        ],
+        Tensor,
+    ]
 ):
     """A depthwise causal conv with SiLU whose window lives in a state pool.
 
@@ -281,6 +361,8 @@ class CausalConv1d(
         query_start_loc: Tensor,
         has_initial_state: Tensor,
         update_state: Tensor,
+        checkpoint_tokens: Tensor | None = None,
+        checkpoint_rows: Tensor | None = None,
     ) -> Tensor:
         """Runs the causal convolution over ``x``."""
         weight, bias = self.placed(x.mesh)
@@ -294,6 +376,8 @@ class CausalConv1d(
             query_start_loc,
             has_initial_state,
             update_state,
+            checkpoint_tokens,
+            checkpoint_rows,
         )
 
     def verify(
@@ -306,6 +390,8 @@ class CausalConv1d(
         has_initial_state: Tensor,
         update_state: Tensor,
         verify_width: Tensor,
+        checkpoint_tokens: Tensor | None = None,
+        checkpoint_rows: Tensor | None = None,
     ) -> Tensor:
         """Runs the convolution, committing prefill rows in place."""
         weight, bias = self.placed(x.mesh)
@@ -320,6 +406,8 @@ class CausalConv1d(
             has_initial_state,
             update_state,
             verify_width,
+            checkpoint_tokens,
+            checkpoint_rows,
         )
 
 
@@ -476,6 +564,8 @@ class NemotronHMamba2Mixer(
                 query_start_loc,
                 has_initial_state,
                 update_state,
+                state.checkpoint_tokens,
+                state.conv_checkpoint_rows,
             )
         else:
             xbc = self.conv1d.verify(
@@ -487,6 +577,8 @@ class NemotronHMamba2Mixer(
                 has_initial_state,
                 update_state,
                 verify_width,
+                state.checkpoint_tokens,
+                state.conv_checkpoint_rows,
             )
         # The conv, scan and norm kernels have no sharding rules. Each
         # device runs them on its own heads, so their outputs stay split on
@@ -517,6 +609,8 @@ class NemotronHMamba2Mixer(
                 has_initial_state,
                 update_state,
                 convolved,
+                state.checkpoint_tokens,
+                state.ssm_checkpoint_rows,
             )
         else:
             y = ssd_scan_rows(
@@ -535,6 +629,8 @@ class NemotronHMamba2Mixer(
                 update_state,
                 convolved,
                 verify_width,
+                state.checkpoint_tokens,
+                state.ssm_checkpoint_rows,
             )
         y = y.rebind_mapping(NamedMapping(y.mesh, (None, TP, None)))
         y = self.norm(y.reshape([-1, self.intermediate]), gate)

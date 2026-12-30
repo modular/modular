@@ -57,7 +57,7 @@ MODULAR_API_VISIBILITY_EXPORT
 M::ErrorOrSuccess MAXG_verifyCustomOp(MlirModule module, MlirOperation op);
 
 /// Copy `mogg.kernel.decl` / `mogg.primitive.decl` ops and the
-/// `mogg.opaque_type_mapping` attribute from `source` into `target`. Used
+/// `mogg.kernel_decls_seeded` attribute from `source` into `target`. Used
 /// just before invoking the graph compiler to seed a freshly-built model
 /// module with the kernel decls that an `Analysis`-owned module already has
 /// from earlier `MAXG_addKernelPackage` calls. After this, the GC pipeline

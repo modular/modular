@@ -28,7 +28,7 @@ from std.random import rand, random_float64, seed
 from std.sys import size_of
 from std.testing import assert_equal
 
-from layout import Coord, TileTensor, row_major
+from layout import Coord, MutTileTensor, TileTensor, row_major
 from max.gpu.host import DeviceContext, HostBuffer
 from nn.conv.gpu.amd.conv2d_fcrs_fprop import (
     Conv2dFcrsConfig,
@@ -209,18 +209,14 @@ def run_case[
     var w_buf = ctx.enqueue_create_buffer[dt](n_w)
     var src_buf = ctx.enqueue_create_buffer[dt](n_out)
     var y_buf = ctx.enqueue_create_buffer[dt](n_out)
-    var out_buf = ctx.enqueue_create_buffer[dt](n_out)
     ctx.enqueue_copy(x_buf, x_host)
     ctx.enqueue_copy(w_buf, w_dev_host)
     ctx.enqueue_copy(src_buf, src_host)
     # a poisoned output: a skipped or misplaced store shows as a mismatch
     y_buf.enqueue_fill(Scalar[dt].max_finite)
-    out_buf.enqueue_fill(Scalar[dt].max_finite)
 
     var x = TileTensor(x_buf, row_major[N, H, W, C]())
     var y = TileTensor(y_buf, row_major[N, H_out, W_out, F]())
-    # the epilogue closure's coordinates are `[pixel, channel]`
-    var out = TileTensor(out_buf, row_major[N * H_out * W_out, F]())
     var src = TileTensor(src_buf, row_major[N, H_out, W_out, F]())
 
     # set by a closure call for a pixel or channel the output does not have
@@ -228,7 +224,7 @@ def run_case[
     flags_buf.enqueue_fill(Int32(0))
     # Untracked, so both closures can hold it at once.
     var flags = TileTensor(
-        flags_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        flags_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major[1](),
     )
     var flags_host = ctx.enqueue_create_host_buffer[.int32](1)
@@ -251,12 +247,23 @@ def run_case[
     @__allow_legacy_any_origin_fields
     def store_to_out[
         _dtype: DType, _width: SIMDLength, *, alignment: Int
-    ](coords: Coord, val: SIMD[_dtype, _width]) {var out, var flags}:
+    ](
+        output: MutTileTensor[_dtype, ...],
+        coords: Coord,
+        val: SIMD[_dtype, _width],
+    ) {var flags}:
         comptime assert coords.rank == 2
-        if Int(coords[0]) >= N * H_out * W_out or Int(coords[1]) >= F:
+        comptime assert output.flat_rank == 2
+        # the output view and the coordinates are `[pixel, channel]`
+        if (
+            Int(output.dim[0]()) != N * H_out * W_out
+            or Int(output.dim[1]()) != F
+            or Int(coords[0]) >= N * H_out * W_out
+            or Int(coords[1]) >= F
+        ):
             flags[0] = 1
             return
-        out.store[width=_width, alignment=alignment](coords, val.cast[dt]())
+        output.store[width=_width, alignment=alignment](coords, val)
 
     comptime if staged:
         comptime config = Conv2dStagedConfig(
@@ -335,19 +342,19 @@ def run_case[
         with_residual=mode == 2,
         sample=sample,
     )
-    comptime if mode == 1:
-        ctx.enqueue_copy(got, out_buf)
-    else:
-        ctx.enqueue_copy(got, y_buf)
+    ctx.enqueue_copy(got, y_buf)
     ctx.enqueue_copy(flags_host, flags_buf)
     ctx.synchronize()
-    assert_equal(flags_host[0], 0, "epilogue closure called out of range")
+    assert_equal(
+        flags_host[0],
+        0,
+        "epilogue closure got a wrong view or an out-of-range coordinate",
+    )
     _check(got, want, label, sample=sample)
     _ = x_buf^
     _ = w_buf^
     _ = src_buf^
     _ = y_buf^
-    _ = out_buf^
     _ = flags_buf^
 
 

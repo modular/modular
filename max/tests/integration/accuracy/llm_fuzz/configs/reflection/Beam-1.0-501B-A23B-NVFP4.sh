@@ -14,7 +14,7 @@
 # shellcheck disable=SC2034  # Variables are used when sourced
 
 # Fuzzed on Mach only (no MAX Serve lane), on four B200s with the recipe
-# mach/docs/models/beam.md serves. The workflow compiles the MEFs at this
+# max/mach/docs/models/beam.md serves. The workflow compiles the MEFs at this
 # length rather than mach_variants.py's 16384: at 16384 the schema prompt of
 # structured_output:invalid_schema_huge_enum and the history of
 # token_runaway:reasoning_schema_final_turn exceed the context, and the run

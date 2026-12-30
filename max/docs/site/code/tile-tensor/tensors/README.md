@@ -1,7 +1,7 @@
 # TileTensor examples
 
 This directory contains examples to accompany
-[Using TileTensor](../../../tile-tensor/tensors.mdx).
+[Using TileTensor](../../../docs/tile-tensor/tensors.mdx).
 
 If you have [Pixi](https://pixi.sh/latest/) installed, you can
 execute the examples by running the following commands:

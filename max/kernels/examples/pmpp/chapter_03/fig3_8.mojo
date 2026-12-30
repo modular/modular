@@ -18,14 +18,13 @@ from std.math import ceildiv
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
 
 def blur_kernel(
-    input: MutPointer[UInt8, MutUntrackedOrigin],
-    output: MutPointer[UInt8, MutUntrackedOrigin],
+    input: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    output: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     m_dev: Int32,
     n_dev: Int32,
 ):
@@ -61,10 +60,12 @@ def blur_kernel(
                     and 0 <= curr_col
                     and curr_col < n
                 ):
-                    pixval += Int(input[cur_row * n + curr_col])
+                    pixval += Int(input.unsafe_offset(cur_row * n + curr_col)[])
                     total_pixels += 1
 
-        output[idx] = UInt8(Float32(pixval) / Float32(total_pixels))
+        output.unsafe_offset(idx)[] = UInt8(
+            Float32(pixval) / Float32(total_pixels)
+        )
 
 
 # ========================== TEST CODE ==========================
@@ -72,7 +73,7 @@ def blur_kernel(
 
 def cpu_blur(
     h_in: ImmPointer[UInt8, _],
-    h_ref: MutPointer[UInt8, MutUntrackedOrigin],
+    h_ref: MutPointer[UInt8, _],
     n: Int,
     m: Int,
 ):
@@ -102,14 +103,14 @@ def cpu_blur(
 
             # Check this is in range
             if 0 <= n_row and n_row < m and 0 <= n_col and n_col < n:
-                pixval += Int(h_in[n_row * n + n_col])
+                pixval += Int(h_in.unsafe_offset(n_row * n + n_col)[])
                 total_pixels += 1
 
         var avg = UInt8(Float32(pixval) / Float32(total_pixels))
-        h_ref[curr_idx] = avg
+        h_ref.unsafe_offset(curr_idx)[] = avg
 
 
-def initialize(h_in: MutPointer[UInt8, MutUntrackedOrigin], size: Int):
+def initialize(h_in: MutPointer[UInt8, _], size: Int):
     """Initialize input array with test data.
 
     Args:
@@ -117,7 +118,7 @@ def initialize(h_in: MutPointer[UInt8, MutUntrackedOrigin], size: Int):
         size: Size of the array.
     """
     for i in range(size):
-        h_in[i] = UInt8(i % 256)
+        h_in.unsafe_offset(i)[] = UInt8(i % 256)
 
 
 def main() raises:
@@ -127,12 +128,12 @@ def main() raises:
     var total_pixels = m * n
 
     # Allocate host memory
-    var h_in = unsafe_alloc[UInt8](total_pixels)
-    var h_out = unsafe_alloc[UInt8](total_pixels)
-    var h_ref = unsafe_alloc[UInt8](total_pixels)
+    var h_in = List(length=total_pixels, fill=UInt8(0))
+    var h_out = List(length=total_pixels, fill=UInt8(0))
+    var h_ref = List(length=total_pixels, fill=UInt8(0))
 
     # Initialize input
-    initialize(h_in, total_pixels)
+    initialize(h_in.unsafe_ptr(), total_pixels)
 
     # Run GPU blur
     with DeviceContext() as ctx:
@@ -168,7 +169,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU blur
-    cpu_blur(h_in, h_ref, n, m)
+    cpu_blur(h_in.unsafe_ptr(), h_ref.unsafe_ptr(), n, m)
 
     # Verify results
     var errors = 0
@@ -182,8 +183,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()

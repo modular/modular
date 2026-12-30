@@ -96,7 +96,7 @@ comptime DIAG_PER_LANE = 5  # o_avg, max_vec, norm_vec, scale_vec, nan_count
 
 @inline(.always)
 def _fill_att_block(
-    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     value: Float32,
 ):
     """Sets every per-lane element of `att_block` to `value`."""
@@ -110,7 +110,7 @@ def _fill_att_block(
 
 @inline(.always)
 def _fill_att_block_one_hot(
-    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     base_value: Float32,
     hot_value: Float32,
     hot_lane: Int,
@@ -132,7 +132,7 @@ def _fill_att_block_one_hot(
 
 @inline(.always)
 def _exp2_inplace(
-    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
 ):
     """Local copy of `MhaMmaOp.exp2_inplace_range[0, ATT_PER_LANE]` —
     avoids pulling in a full `MhaMmaOp` instantiation for the unit
@@ -146,8 +146,8 @@ def _exp2_inplace(
 
 @inline(.always)
 def _accumulate_o_from_att(
-    mut o_reg: RegTile[.float32, _, MutUntrackedOrigin],
-    att_block: RegTile[.float32, _, MutUntrackedOrigin],
+    mut o_reg: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
+    att_block: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     v_value: Float32,
 ):
     """`o_reg[*] += sum(att_block) * v_value * 2`. Emulates PV MFMA
@@ -182,7 +182,7 @@ def _accumulate_o_from_att(
 @inline(.always)
 def _emit_diag(
     out_ptr: MutPointer[Float32, _],
-    o_reg: RegTile[.float32, _, MutUntrackedOrigin],
+    o_reg: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     softmax: OnlineSoftmax,
 ):
     """Writes 5 diag scalars (o_avg, max_vec, norm_vec, scale_vec,
@@ -203,11 +203,11 @@ def _emit_diag(
                     nan_count = nan_count + Float32(1)
                 else:
                     o_sum = o_sum + x
-    out_ptr[base + 0] = o_sum / Float32(O_PER_LANE)
-    out_ptr[base + 1] = softmax.max_vec
-    out_ptr[base + 2] = softmax.norm_vec
-    out_ptr[base + 3] = softmax.scale_vec
-    out_ptr[base + 4] = nan_count
+    out_ptr.unsafe_offset(base + 0)[] = o_sum / Float32(O_PER_LANE)
+    out_ptr.unsafe_offset(base + 1)[] = softmax.max_vec
+    out_ptr.unsafe_offset(base + 2)[] = softmax.norm_vec
+    out_ptr.unsafe_offset(base + 3)[] = softmax.scale_vec
+    out_ptr.unsafe_offset(base + 4)[] = nan_count
 
 
 # ----------------------------------------------------------------------------

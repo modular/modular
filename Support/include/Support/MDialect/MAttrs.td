@@ -470,9 +470,20 @@ def M_DeviceInfoAttr : MAttr<"DeviceInfo", "device_info"> {
     (e.g. `"NVIDIA B200"`). This is used to drive per-kernel device
     registration and specialization.
 
+    It also carries compile options that apply per device:
+
+    - `tile_based_fusion` compiles the graph under the tile-based programming
+      model.
+    - `k_major_matmul_weights` lets fusion store a constant matmul weight on
+      an accelerator as `[N, K]`, transposed from the graph's `[K, N]`. It is
+      on by default. A device whose matmul kernels read the `[K, N]` layout
+      better turns it off.
+
     Example:
     ```mlir
       #M.device_info<"gpu", "cuda", "sm_100a", "NVIDIA B200">
+      #M.device_info<"gpu", "cuda", "sm_100a", "NVIDIA B200",
+                     tile_based_fusion = true, k_major_matmul_weights = false>
     ```
   }];
 
@@ -481,12 +492,13 @@ def M_DeviceInfoAttr : MAttr<"DeviceInfo", "device_info"> {
     StringRefParameter<>:$api,
     StringRefParameter<>:$arch,
     StringRefParameter<>:$model,
-    DefaultValuedParameter<"bool", "false">:$tile_based_fusion
+    DefaultValuedParameter<"bool", "false">:$tile_based_fusion,
+    DefaultValuedParameter<"bool", "true">:$k_major_matmul_weights
   );
 
   let assemblyFormat = [{
     `<` $label `,` $api `,` $arch `,` $model
-    (`,` `tile_based_fusion` `=` $tile_based_fusion^)? `>`
+    (`,` struct($tile_based_fusion, $k_major_matmul_weights)^)? `>`
   }];
 }
 
@@ -638,6 +650,46 @@ def M_InOutSignatureAttr : MAttr<"InOutSignature", "inout_sig"> {
   let builders = [
     AttrBuilder<(ins "ArrayRef<InOutSemantics>":$signature)>
   ];
+}
+
+//===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+def M_BitVectorParameter : AttrParameter<"::llvm::SmallBitVector",
+    "a bit vector", "const ::llvm::SmallBitVector &"> {
+  let parser = "::M::parseBitVector($_parser)";
+  let printer = "::M::printBitVector($_printer, $_self)";
+}
+
+def M_BitVectorAttr : MAttr<"BitVector", "bits"> {
+  let summary = "A fixed-size vector of bits.";
+  let description = [{
+    Holds an `llvm::SmallBitVector`. It prints as a string with one `0` or `1`
+    digit per bit, starting from bit 0.
+
+    Example:
+    ```mlir
+    #M.bits<"0110"> // 4 bits; bits 1 and 2 are set
+    ```
+  }];
+
+  let parameters = (ins M_BitVectorParameter:$value);
+  let assemblyFormat = "`<` $value `>`";
+
+  // As an op attribute, the getter returns the bits and the builder takes
+  // them.
+  let returnType = "const ::llvm::SmallBitVector &";
+  let convertFromStorage = "$_self.getValue()";
+  let constBuilderCall = "::M::BitVectorAttr::get($_builder.getContext(), $0)";
+
+  let extraClassDeclaration = [{
+    /// Returns the number of bits.
+    size_t size() const { return getValue().size(); }
+
+    /// Returns bit `i`.
+    bool operator[](size_t i) const { return getValue().test(i); }
+  }];
 }
 
 

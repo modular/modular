@@ -156,6 +156,11 @@ trait ReduceOp(TrivialRegisterPassable):
     """The SIMD width `W` of the state, exposed so the trait's default
     `reduce` / broadcast iterate the lanes generically."""
 
+    comptime _simd_budget_hint: Int = 64
+    """A hint for the per-thread state, in bytes, that a body's SIMD width
+    keeps this monoid's state under (see `rowwise.pick_simd_width`). It
+    changes only the width a body picks, never its result."""
+
     def __init__(out self):
         """Returns the identity element."""
         ...

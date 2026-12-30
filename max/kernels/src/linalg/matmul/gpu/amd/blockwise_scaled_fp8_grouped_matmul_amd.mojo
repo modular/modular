@@ -105,26 +105,26 @@ def blockwise_scaled_fp8_grouped_matmul_amd_kernel[
     K_SCALE: Int,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_scales: TileTensor[
-        a_scales_type, a_scale_layout, ImmutAnyOrigin, Engine=a_scale_engine
+        a_scales_type, a_scale_layout, ImmAnyOrigin, Engine=a_scale_engine
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scale_layout, ImmutAnyOrigin, Engine=b_scale_engine
+        b_scales_type, b_scale_layout, ImmAnyOrigin, Engine=b_scale_engine
     ],
     a_offsets: TileTensor[
         mut=False,
         .uint32,
         a_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_offsets_engine,
     ],
     expert_ids: TileTensor[
         mut=False,
         .int32,
         expert_ids_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=expert_ids_engine,
     ],
 ):

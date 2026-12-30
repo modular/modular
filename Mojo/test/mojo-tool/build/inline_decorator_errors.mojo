@@ -17,7 +17,7 @@
 # RUN: not %mojo-build %s -o /dev/null 2>&1 | FileCheck %s
 
 
-# CHECK: error: cannot implicitly convert 'Int' value to 'InlineLevel'
+# CHECK: error: cannot implicitly convert 'Int' value to 'InlineLevel': no implicit constructor found
 @inline(policy)
 def parametric[policy: Int]() -> Int:
     return 1

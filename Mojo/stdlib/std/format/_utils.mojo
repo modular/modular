@@ -49,7 +49,7 @@ struct _SequenceWriter[W: Writer, origin: MutOrigin](Movable, Writer):
 
     @inline(.always)
     def next_element(mut self):
-        """Mark the start of the next element in the sequence."""
+        """Marks the start of the next element in the sequence."""
         self.at_element_start = True
 
     @inline(.always)
@@ -373,12 +373,12 @@ struct FormatStruct[T: Writer, o: MutOrigin](Movable):
         self._writer[].write_string(")")
 
 
-comptime FIXED_WRITE_BUFFER_BYTES = get_defined_int[
+comptime fixed_write_buffer_bytes = get_defined_int[
     "FIXED_WRITE_BUFFER_BYTES", 2048
 ]()
 """The capacity of a `_FixedWriteBuffer`, which aborts if it is exceeded."""
 
-comptime FLUSHING_WRITE_BUFFER_BYTES = get_defined_int[
+comptime flushing_write_buffer_bytes = get_defined_int[
     "FLUSHING_WRITE_BUFFER_BYTES", 4096
 ]()
 """The default capacity of a `_FlushingWriteBuffer`."""
@@ -408,7 +408,7 @@ struct _FixedWriteBuffer(Writer):
     also keeps a message from interleaving with other GPU threads' output.
     """
 
-    var _data: Array[Byte, FIXED_WRITE_BUFFER_BYTES]
+    var _data: Array[Byte, fixed_write_buffer_bytes]
     var _pos: Int
 
     def __init__(out self):
@@ -418,7 +418,7 @@ struct _FixedWriteBuffer(Writer):
     @inline(.always)
     def write_string(mut self, string: StringSpan):
         var len_bytes = string.byte_length()
-        if len_bytes + self._pos > FIXED_WRITE_BUFFER_BYTES:
+        if len_bytes + self._pos > fixed_write_buffer_bytes:
             _fixed_buffer_exceeded()
         unsafe_memcpy(
             dest=self._data.unsafe_ptr().unsafe_offset(self._pos),
@@ -430,9 +430,9 @@ struct _FixedWriteBuffer(Writer):
     def nul_terminate(
         mut self,
     ) -> CStringSpan[origin_of(self)]:
-        if self._pos + 1 > FIXED_WRITE_BUFFER_BYTES:
+        if self._pos + 1 > fixed_write_buffer_bytes:
             _fixed_buffer_exceeded()
-        self._data.unsafe_ptr()[unsafe_offset=self._pos] = 0
+        self._data.unsafe_ptr().unsafe_offset(self._pos)[] = 0
         self._pos += 1
 
         return CStringSpan(
@@ -446,7 +446,7 @@ struct _FlushingWriteBuffer[
     origin: MutOrigin,
     W: Writer,
     //,
-    capacity_bytes: Int = FLUSHING_WRITE_BUFFER_BYTES,
+    capacity_bytes: Int = flushing_write_buffer_bytes,
 ](Writer):
     """Batches small writes to a downstream writer, flushing when it fills up.
 
@@ -494,11 +494,9 @@ struct _FlushingWriteBuffer[
         self.pos += len_bytes
 
 
+@fieldwise_init
 struct _TotalWritableBytes(Writer):
-    var size: Int
-
-    def __init__(out self):
-        self.size = 0
+    var size: Int = 0
 
     def __init__[
         T: Copyable & Writable,
@@ -509,7 +507,6 @@ struct _TotalWritableBytes(Writer):
         values: Span[T, _],
         sep: StringSpan[origin] = StringSpan[origin](),
     ):
-        self.size = 0
         var length = len(values)
         if length == 0:
             return
@@ -539,7 +536,7 @@ comptime _hex_table = SIMD[.uint8, 16](
 def _hex_digits_to_hex_chars(
     decimal: Scalar,
 ) -> SIMD[.uint8, size_of[decimal.dtype]() * 2]:
-    """Return a fixed width hexadecimal value according to the scalar dtype.
+    """Returns a fixed width hexadecimal value according to the scalar dtype.
 
     Examples:
 
@@ -572,7 +569,7 @@ def _hex_digits_to_hex_chars(
 def _write_hex[
     *, amnt_hex_bytes: Int
 ](mut writer: Some[Writer], decimal: Scalar):
-    """Write a python compliant hexadecimal value into a writer.
+    """Writes a python compliant hexadecimal value into a writer.
 
     Examples:
 
@@ -605,19 +602,19 @@ def _write_hex[
             var buf = Array[Byte, 4](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `x`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))
         case 4:
             var chars = _hex_digits_to_hex_chars(UInt16(decimal))
             var buf = Array[Byte, 6](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `u`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))
         case _:
             var chars = _hex_digits_to_hex_chars(UInt32(decimal))
             var buf = Array[Byte, 10](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `U`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))

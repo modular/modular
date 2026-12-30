@@ -1,0 +1,49 @@
+---
+title: 'Tour of Mojo'
+sidebar_label: 'Introduction'
+description: >
+  Learn the fundamental features of the Mojo language with short examples and exercises.
+---
+
+Mojo includes all the features you expect from a modern systems programming
+language, such as strong typing, memory safety, and compile-time
+metaprogramming. It's designed for developers who want to unlock the full
+potential of their systems and don't need to learn programming basics again.
+
+That's why this tour is heavy on code and light on explanations. It introduces
+the core language features you need to get started.
+
+Each section introduces a core language topic using practical examples, concise
+explanations, and exercises that test your understanding. By the end, you'll
+have a practical foundation you can put to work or use to go deeper into Mojo
+topics such as metaprogramming, ownership, and lifetimes.
+
+import ListingCard from '@site/src/components/Listing/ListingCard';
+import ListingCards from '@site/src/components/Listing/ListingCards';
+
+<ListingCards>
+  <ListingCard title="1: Values and types"
+    url="/docs/manual/tour/values-and-types"
+    description="Declare values and their types: mutable variables, type inference, references, explicit conversions, and compile-time constants." />
+  <ListingCard title="2: Strings"
+    url="/docs/manual/tour/strings"
+    description="Manipulate text: string literals, template strings, byte and codepoint indexing, searching, slicing, splitting, and number conversion." />
+  <ListingCard title="3: Collections"
+    url="/docs/manual/tour/collections"
+    description="Organize values in lists, arrays, and dictionaries: element access, iteration, comprehensions, and sorting." />
+  <ListingCard title="4: Functions"
+    url="/docs/manual/tour/functions"
+    description="Write functions: typed arguments and return types, default values and keyword arguments, Optional results, mutable arguments, and compile-time parameters." />
+  <ListingCard title="5: Errors"
+    url="/docs/manual/tour/errors"
+    description="Handle errors: raising and declaring them, handling them, and representing expected absence with Optional." />
+  <ListingCard title="6: Files and context managers"
+    url="/docs/manual/tour/files-and-context-managers"
+    description="Process files: paths, reading and writing, with statements and context managers, and temporary files and directories." />
+  <ListingCard title="7: Structs"
+    url="/docs/manual/tour/structs"
+    description="Model data with structs: fields, initializers, methods, trait conformance, context managers, and compile-time parameters." />
+  <ListingCard title="8: Ownership"
+    url="/docs/manual/tour/ownership"
+    description="Manage who owns a value: implicit and explicit copies, ownership transfer with the ^ sigil, owned function arguments, and returned values." />
+</ListingCards>

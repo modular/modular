@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 QWEN3VL_WEIGHT_RULES: tuple[WeightRule, ...] = (
     WeightRenaming(r"^model\.language_model\.", ""),
@@ -39,7 +39,7 @@ flattened in the graph.
 
 
 def qwen3vl_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns :data:`QWEN3VL_WEIGHT_RULES`, which no config changes."""
     del huggingface_config

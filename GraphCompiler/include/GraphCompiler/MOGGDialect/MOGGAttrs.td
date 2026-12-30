@@ -173,12 +173,6 @@ def MOGG_KernelFunctionAttr : MOGGAttr<"KernelFunction", "kernel_function"> {
                           for shape-function arguments; `UnitAttr` for
                           non-trait arguments. Empty when no argument is
                           trait-bound.
-
-    `arg_params` drives opaque-parameter inference in MO-to-MOGG: for an
-    `MO::OpaqueType` operand `{S0 = 4, S1 = 8}` and an argument typed
-    `SIMDPair[S0 = P0, S1 = P1]`, the slot dict
-    `{S0 -> ParamDeclRef<P0>, S1 -> ParamDeclRef<P1>}` threads
-    `P0 = 4, P1 = 8` into the call.
   }];
 
   let parameters = (ins

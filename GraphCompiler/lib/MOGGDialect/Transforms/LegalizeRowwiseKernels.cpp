@@ -24,7 +24,8 @@
 //                                       ...
 //
 // 2. `mogg-rowwise-bind-monoids`: each fold names its monoid's fields and
-//    parameters:
+//    parameters, and the call gets `accum`, a type that holds every fold's
+//    contribution exactly:
 //
 //      %acc = reduce @ReduceSum (%i) -> f32 { ... }
 //        =>  %acc = reduce @ReduceSum (%i) -> f32 { ... }
@@ -54,6 +55,7 @@
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGPasses.h"
+#include "GraphCompiler/MOGGDialect/Support/TypeTraits.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/LITDialect/LITAttrs.h"
@@ -305,21 +307,36 @@ LogicalResult bindMonoid(RowwiseReduceOp fold) {
 }
 
 LogicalResult bindMonoids(CallRowwiseOp op) {
-  Type accum;
+  SmallVector<Type> contributions;
   for (RowwiseReduceOp fold : folds(op)) {
     if (failed(bindMonoid(fold)))
       return failure();
     auto yield = cast<YieldOp>(fold.getBody().front().getTerminator());
-    for (Type yieldType : yield.getOperandTypes()) {
-      Type type = cast<SimdType>(yieldType).getElementType();
-      if (!accum ||
-          type.getIntOrFloatBitWidth() > accum.getIntOrFloatBitWidth())
-        accum = type;
+    for (Type yieldType : yield.getOperandTypes())
+      contributions.push_back(cast<SimdType>(yieldType).getElementType());
+  }
+  if (contributions.empty())
+    return success();
+  // The narrowest of the contribution types, f32 and f64 that holds every
+  // contribution exactly: f32 for bf16 with f16, as no 16-bit type does.
+  SmallVector<Type> candidates(contributions);
+  candidates.push_back(Float32Type::get(op.getContext()));
+  candidates.push_back(Float64Type::get(op.getContext()));
+  llvm::stable_sort(candidates, [](Type a, Type b) {
+    return a.getIntOrFloatBitWidth() < b.getIntOrFloatBitWidth();
+  });
+  for (Type candidate : candidates) {
+    if (llvm::all_of(contributions, [&](Type contribution) {
+          return convertsExactly(contribution, candidate);
+        })) {
+      op.setAccum(candidate);
+      return success();
     }
   }
-  if (accum)
-    op.setAccum(accum);
-  return success();
+  // TODO(GEX-4673): the mapreduce API gives each fold its own type, which
+  // lifts this limit.
+  return op.emitOpError("has fold contributions that no type holds exactly, "
+                        "which rowwise kernels do not support yet");
 }
 
 // Moves the stores at the row index, and the row-level ops only they read, into
@@ -404,10 +421,11 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
     addCost(fold.getBody());
 
   // The Row API's launch parameters, set as the hand-written kernels set
-  // them (rowwise_reductions.mojo and rowwise_normalization.mojo):
+  // them (rowwise_normalization.mojo):
   //
   //   body writes     num_phases      dtype_size      expensive
-  //   one per row     1               0               cost >= threshold
+  //   one per row     1               0               cost >= threshold,
+  //                                                   or a multi-field fold
   //   every element   tile folds + 1  row bytes or 0  true
   //
   // A fold of a cache isn't a phase of its own: the Row reads the cache
@@ -417,7 +435,8 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
   // body with a multi-field fold, nor one with a cache or per-row stores,
   // which can't split.
   // Every hand-written body that writes every element is expensive: it
-  // reads the row once per fold and writes it once.
+  // reads the row once per fold and writes it once. A fold with several
+  // fields (argmax's value and index) updates each of them per element.
   bool writesEveryElement = !body.getOps<RowwiseMapOp>().empty();
   bool oneFieldFolds = llvm::all_of(
       rowFolds, [](RowwiseReduceOp fold) { return fold.getNumResults() == 1; });
@@ -433,7 +452,7 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
         (op.getTile().getType().getElementType().getIntOrFloatBitWidth() + 7) /
         8);
   }
-  op.setComputationallyExpensive(writesEveryElement ||
+  op.setComputationallyExpensive(writesEveryElement || !oneFieldFolds ||
                                  elementCost >= expensiveCostThreshold);
   op.setSimdMonoidAttr(widest.getMonoidAttr());
   if (auto shape = op.getShape().getDefiningOp<ShapeCreateOp>())

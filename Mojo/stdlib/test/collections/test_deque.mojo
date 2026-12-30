@@ -133,9 +133,9 @@ def test_impl_init_list() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 3)
     assert_equal(q._capacity, q.default_capacity)
-    assert_equal(q._data[unsafe_offset=0], 0)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
 
     _ = q^
 
@@ -145,8 +145,8 @@ def test_impl_init_list_args() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 2)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 2)
 
     _ = q^
 
@@ -157,9 +157,9 @@ def test_impl_init_variadic() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 3)
     assert_equal(q._capacity, q.default_capacity)
-    assert_equal(q._data[unsafe_offset=0], 0)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
 
     _ = q^
 
@@ -191,22 +191,22 @@ def test_impl_append() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 1)
     assert_equal(q._capacity, 2)
-    assert_equal(q._data[unsafe_offset=0], 0)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
 
     q.append(1)
     assert_equal(q._head, 0)
     assert_equal(q._tail, 2)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=0], 0)
-    assert_equal(q._data[unsafe_offset=1], 1)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
 
     q.append(2)
     assert_equal(q._head, 0)
     assert_equal(q._tail, 3)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=0], 0)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
 
     # simulate popleft()
     q._head += 1
@@ -215,19 +215,19 @@ def test_impl_append() raises:
     # tail wrapped to the front
     assert_equal(q._tail, 0)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 3)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 3)
 
     q.append(4)
     # re-allocated buffer and moved all elements
     assert_equal(q._head, 0)
     assert_equal(q._tail, 4)
     assert_equal(q._capacity, 8)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 2)
-    assert_equal(q._data[unsafe_offset=2], 3)
-    assert_equal(q._data[unsafe_offset=3], 4)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 3)
+    assert_equal(q._data.unsafe_offset(3)[], 4)
 
     _ = q^
 
@@ -250,9 +250,9 @@ def test_impl_append_with_maxlen() raises:
     assert_equal(q._head, 1)
     assert_equal(q._tail, 0)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 3)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 3)
 
     _ = q^
 
@@ -265,24 +265,24 @@ def test_impl_appendleft() raises:
     assert_equal(q._head, 1)
     assert_equal(q._tail, 0)
     assert_equal(q._capacity, 2)
-    assert_equal(q._data[unsafe_offset=1], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 0)
 
     q.appendleft(1)
     # re-allocated buffer and moved all elements
     assert_equal(q._head, 0)
     assert_equal(q._tail, 2)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 0)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 0)
 
     q.appendleft(2)
     # head wrapped to the end of the buffer
     assert_equal(q._head, 3)
     assert_equal(q._tail, 2)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=3], 2)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 0)
+    assert_equal(q._data.unsafe_offset(3)[], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 0)
 
     # simulate pop()
     q._tail -= 1
@@ -290,19 +290,19 @@ def test_impl_appendleft() raises:
     assert_equal(q._head, 2)
     assert_equal(q._tail, 1)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=2], 3)
-    assert_equal(q._data[unsafe_offset=3], 2)
-    assert_equal(q._data[unsafe_offset=0], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 3)
+    assert_equal(q._data.unsafe_offset(3)[], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
 
     q.appendleft(4)
     # re-allocated buffer and moved all elements
     assert_equal(q._head, 0)
     assert_equal(q._tail, 4)
     assert_equal(q._capacity, 8)
-    assert_equal(q._data[unsafe_offset=0], 4)
-    assert_equal(q._data[unsafe_offset=1], 3)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 1)
+    assert_equal(q._data.unsafe_offset(0)[], 4)
+    assert_equal(q._data.unsafe_offset(1)[], 3)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 1)
 
     _ = q^
 
@@ -325,9 +325,9 @@ def test_impl_appendleft_with_maxlen() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 3)
     assert_equal(q._capacity, 4)
-    assert_equal(q._data[unsafe_offset=0], 3)
-    assert_equal(q._data[unsafe_offset=1], 2)
-    assert_equal(q._data[unsafe_offset=2], 1)
+    assert_equal(q._data.unsafe_offset(0)[], 3)
+    assert_equal(q._data.unsafe_offset(1)[], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 1)
 
     _ = q^
 
@@ -352,19 +352,19 @@ def test_impl_extend() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 3)
     assert_equal(q._capacity, 8)
-    assert_equal(q._data[unsafe_offset=0], 0)
-    assert_equal(q._data[unsafe_offset=1], 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
+    assert_equal(q._data.unsafe_offset(1)[], 1)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
 
     q.extend(lst.copy())
     # has to popleft the first 2 elements
     assert_equal(q._capacity, 8)
     assert_equal(q._head, 2)
     assert_equal(q._tail, 6)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 0)
-    assert_equal(q._data[unsafe_offset=4], 1)
-    assert_equal(q._data[unsafe_offset=5], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 0)
+    assert_equal(q._data.unsafe_offset(4)[], 1)
+    assert_equal(q._data.unsafe_offset(5)[], 2)
 
     # turn off `maxlen` restriction
     q._maxlen = -1
@@ -372,13 +372,13 @@ def test_impl_extend() raises:
     assert_equal(q._capacity, 8)
     assert_equal(q._head, 2)
     assert_equal(q._tail, 1)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 0)
-    assert_equal(q._data[unsafe_offset=4], 1)
-    assert_equal(q._data[unsafe_offset=5], 2)
-    assert_equal(q._data[unsafe_offset=6], 0)
-    assert_equal(q._data[unsafe_offset=7], 1)
-    assert_equal(q._data[unsafe_offset=0], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 0)
+    assert_equal(q._data.unsafe_offset(4)[], 1)
+    assert_equal(q._data.unsafe_offset(5)[], 2)
+    assert_equal(q._data.unsafe_offset(6)[], 0)
+    assert_equal(q._data.unsafe_offset(7)[], 1)
+    assert_equal(q._data.unsafe_offset(0)[], 2)
 
     # turn on `maxlen` and force to re-allocate
     q._maxlen = 8
@@ -387,10 +387,10 @@ def test_impl_extend() raises:
     assert_equal(q._head, 0)
     assert_equal(q._tail, 8)
     # has to popleft the first 2 elements
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 2)
-    assert_equal(q._data[unsafe_offset=6], 1)
-    assert_equal(q._data[unsafe_offset=7], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 2)
+    assert_equal(q._data.unsafe_offset(6)[], 1)
+    assert_equal(q._data.unsafe_offset(7)[], 2)
 
     # extend with the list that is longer than `maxlen`
     # has to pop all deque elements and some initial
@@ -400,10 +400,10 @@ def test_impl_extend() raises:
     assert_equal(q._capacity, 16)
     assert_equal(q._head, 8)
     assert_equal(q._tail, 0)
-    assert_equal(q._data[unsafe_offset=8], 2)
-    assert_equal(q._data[unsafe_offset=9], 3)
-    assert_equal(q._data[unsafe_offset=14], 8)
-    assert_equal(q._data[unsafe_offset=15], 9)
+    assert_equal(q._data.unsafe_offset(8)[], 2)
+    assert_equal(q._data.unsafe_offset(9)[], 3)
+    assert_equal(q._data.unsafe_offset(14)[], 8)
+    assert_equal(q._data.unsafe_offset(15)[], 9)
 
     _ = q^
 
@@ -417,19 +417,19 @@ def test_impl_extendleft() raises:
     assert_equal(q._capacity, 8)
     assert_equal(q._head, 5)
     assert_equal(q._tail, 0)
-    assert_equal(q._data[unsafe_offset=5], 2)
-    assert_equal(q._data[unsafe_offset=6], 1)
-    assert_equal(q._data[unsafe_offset=7], 0)
+    assert_equal(q._data.unsafe_offset(5)[], 2)
+    assert_equal(q._data.unsafe_offset(6)[], 1)
+    assert_equal(q._data.unsafe_offset(7)[], 0)
 
     q.extendleft(lst.copy())
     # popped the last 2 elements
     assert_equal(q._capacity, 8)
     assert_equal(q._head, 2)
     assert_equal(q._tail, 6)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 1)
-    assert_equal(q._data[unsafe_offset=4], 0)
-    assert_equal(q._data[unsafe_offset=5], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 1)
+    assert_equal(q._data.unsafe_offset(4)[], 0)
+    assert_equal(q._data.unsafe_offset(5)[], 2)
 
     # turn off `maxlen` restriction
     q._maxlen = -1
@@ -437,13 +437,13 @@ def test_impl_extendleft() raises:
     assert_equal(q._capacity, 8)
     assert_equal(q._head, 7)
     assert_equal(q._tail, 6)
-    assert_equal(q._data[unsafe_offset=7], 2)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 0)
-    assert_equal(q._data[unsafe_offset=2], 2)
-    assert_equal(q._data[unsafe_offset=3], 1)
-    assert_equal(q._data[unsafe_offset=4], 0)
-    assert_equal(q._data[unsafe_offset=5], 2)
+    assert_equal(q._data.unsafe_offset(7)[], 2)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 0)
+    assert_equal(q._data.unsafe_offset(2)[], 2)
+    assert_equal(q._data.unsafe_offset(3)[], 1)
+    assert_equal(q._data.unsafe_offset(4)[], 0)
+    assert_equal(q._data.unsafe_offset(5)[], 2)
 
     # turn on `maxlen` and force to re-allocate
     q._maxlen = 8
@@ -452,10 +452,10 @@ def test_impl_extendleft() raises:
     assert_equal(q._head, 13)
     assert_equal(q._tail, 5)
     # has to popleft the last 2 elements
-    assert_equal(q._data[unsafe_offset=13], 2)
-    assert_equal(q._data[unsafe_offset=14], 1)
-    assert_equal(q._data[unsafe_offset=3], 2)
-    assert_equal(q._data[unsafe_offset=4], 1)
+    assert_equal(q._data.unsafe_offset(13)[], 2)
+    assert_equal(q._data.unsafe_offset(14)[], 1)
+    assert_equal(q._data.unsafe_offset(3)[], 2)
+    assert_equal(q._data.unsafe_offset(4)[], 1)
 
     # extend with the list that is longer than `maxlen`
     # has to pop all deque elements and some initial
@@ -465,10 +465,10 @@ def test_impl_extendleft() raises:
     assert_equal(q._capacity, 16)
     assert_equal(q._head, 5)
     assert_equal(q._tail, 13)
-    assert_equal(q._data[unsafe_offset=5], 9)
-    assert_equal(q._data[unsafe_offset=6], 8)
-    assert_equal(q._data[unsafe_offset=11], 3)
-    assert_equal(q._data[unsafe_offset=12], 2)
+    assert_equal(q._data.unsafe_offset(5)[], 9)
+    assert_equal(q._data.unsafe_offset(6)[], 8)
+    assert_equal(q._data.unsafe_offset(11)[], 3)
+    assert_equal(q._data.unsafe_offset(12)[], 2)
 
     _ = q^
 
@@ -478,23 +478,23 @@ def test_impl_insert() raises:
 
     q.insert(0, 6)
     assert_equal(q._head, q.default_capacity - 1)
-    assert_equal(q._data[unsafe_offset=q._head], 6)
-    assert_equal(q._data[unsafe_offset=0], 0)
+    assert_equal(q._data.unsafe_offset(q._head)[], 6)
+    assert_equal(q._data.unsafe_offset(0)[], 0)
 
     q.insert(1, 7)
     assert_equal(q._head, q.default_capacity - 2)
-    assert_equal(q._data[unsafe_offset=q._head + 0], 6)
-    assert_equal(q._data[unsafe_offset=q._head + 1], 7)
+    assert_equal(q._data.unsafe_offset(q._head + 0)[], 6)
+    assert_equal(q._data.unsafe_offset(q._head + 1)[], 7)
 
     q.insert(8, 8)
     assert_equal(q._tail, 7)
-    assert_equal(q._data[unsafe_offset=q._tail - 1], 8)
-    assert_equal(q._data[unsafe_offset=q._tail - 2], 5)
+    assert_equal(q._data.unsafe_offset(q._tail - 1)[], 8)
+    assert_equal(q._data.unsafe_offset(q._tail - 2)[], 5)
 
     q.insert(8, 9)
     assert_equal(q._tail, 8)
-    assert_equal(q._data[unsafe_offset=q._tail - 1], 8)
-    assert_equal(q._data[unsafe_offset=q._tail - 2], 9)
+    assert_equal(q._data.unsafe_offset(q._tail - 1)[], 8)
+    assert_equal(q._data.unsafe_offset(q._tail - 2)[], 9)
 
     _ = q^
 
@@ -571,9 +571,9 @@ def test_impl_add() raises:
     assert_equal(q4._tail, 16)
     var mid_len = len(q4) // 2
     for i in range(mid_len):
-        assert_equal(q4._data[unsafe_offset=i], 9 + i)
+        assert_equal(q4._data.unsafe_offset(i)[], 9 + i)
     for i in range(mid_len, len(q4)):
-        assert_equal(q4._data[unsafe_offset=i], i - 7)
+        assert_equal(q4._data.unsafe_offset(i)[], i - 7)
 
     var q5 = q3 + q4
     # has to inherit q3 properties
@@ -585,8 +585,8 @@ def test_impl_add() raises:
     assert_equal(len(q5), 30)
     assert_equal(q5._head, 2)
     assert_equal(q5._tail, 0)
-    assert_equal(q5._data[unsafe_offset=2], 3)
-    assert_equal(q5._data[unsafe_offset=31], 8)
+    assert_equal(q5._data.unsafe_offset(2)[], 3)
+    assert_equal(q5._data.unsafe_offset(31)[], 8)
     _ = q5^
 
     var q6 = q4 + q3
@@ -599,8 +599,8 @@ def test_impl_add() raises:
     assert_equal(len(q6), 32)
     assert_equal(q6._head, 0)
     assert_equal(q6._tail, 32)
-    assert_equal(q6._data[unsafe_offset=0], 9)
-    assert_equal(q6._data[unsafe_offset=31], 16)
+    assert_equal(q6._data.unsafe_offset(0)[], 9)
+    assert_equal(q6._data.unsafe_offset(31)[], 16)
 
     _ = q6^
 
@@ -633,8 +633,8 @@ def test_impl_iadd() raises:
     assert_equal(len(q2), 18)
     assert_equal(q2._head, 0)
     assert_equal(q2._tail, 18)
-    assert_equal(q2._data[unsafe_offset=0], 9)
-    assert_equal(q2._data[unsafe_offset=17], 16)
+    assert_equal(q2._data.unsafe_offset(0)[], 9)
+    assert_equal(q2._data.unsafe_offset(17)[], 16)
 
     _ = q2^
 
@@ -660,9 +660,9 @@ def test_impl_mul() raises:
     assert_equal(q2._min_capacity, q._min_capacity)
     assert_equal(q2._maxlen, q._maxlen)
     assert_equal(q2._shrink, q._shrink)
-    assert_equal(q2._data[unsafe_offset=0], q._data[unsafe_offset=0])
-    assert_equal(q2._data[unsafe_offset=1], q._data[unsafe_offset=1])
-    assert_equal(q2._data[unsafe_offset=2], q._data[unsafe_offset=2])
+    assert_equal(q2._data.unsafe_offset(0)[], q._data.unsafe_offset(0)[])
+    assert_equal(q2._data.unsafe_offset(1)[], q._data.unsafe_offset(1)[])
+    assert_equal(q2._data.unsafe_offset(2)[], q._data.unsafe_offset(2)[])
     _ = q2^
 
     var q3 = q * 2
@@ -671,8 +671,8 @@ def test_impl_mul() raises:
     assert_equal(q3._min_capacity, q._min_capacity)
     assert_equal(q3._maxlen, q._maxlen)
     assert_equal(q3._shrink, q._shrink)
-    assert_equal(q3._data[unsafe_offset=0], q._data[unsafe_offset=0])
-    assert_equal(q3._data[unsafe_offset=5], q._data[unsafe_offset=2])
+    assert_equal(q3._data.unsafe_offset(0)[], q._data.unsafe_offset(0)[])
+    assert_equal(q3._data.unsafe_offset(5)[], q._data.unsafe_offset(2)[])
     _ = q3^
 
     var q4 = q * 3
@@ -683,8 +683,8 @@ def test_impl_mul() raises:
     assert_equal(q4._min_capacity, q._min_capacity)
     assert_equal(q4._maxlen, q._maxlen)
     assert_equal(q4._shrink, q._shrink)
-    assert_equal(q4._data[unsafe_offset=2], 3)
-    assert_equal(q4._data[unsafe_offset=0], 3)
+    assert_equal(q4._data.unsafe_offset(2)[], 3)
+    assert_equal(q4._data.unsafe_offset(0)[], 3)
     _ = q4^
 
 
@@ -714,9 +714,9 @@ def test_impl_imul() raises:
     assert_equal(q._min_capacity, 2)
     assert_equal(q._maxlen, 7)
     assert_equal(q._shrink, False)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=1], 2)
-    assert_equal(q._data[unsafe_offset=2], 3)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(1)[], 2)
+    assert_equal(q._data.unsafe_offset(2)[], 3)
     _ = q^
 
     q = Deque(
@@ -729,8 +729,8 @@ def test_impl_imul() raises:
     assert_equal(q._min_capacity, 2)
     assert_equal(q._maxlen, 7)
     assert_equal(q._shrink, False)
-    assert_equal(q._data[unsafe_offset=0], 1)
-    assert_equal(q._data[unsafe_offset=5], 3)
+    assert_equal(q._data.unsafe_offset(0)[], 1)
+    assert_equal(q._data.unsafe_offset(5)[], 3)
     _ = q^
 
     q = Deque(
@@ -744,8 +744,8 @@ def test_impl_imul() raises:
     assert_equal(q._min_capacity, 2)
     assert_equal(q._maxlen, 7)
     assert_equal(q._shrink, False)
-    assert_equal(q._data[unsafe_offset=2], 3)
-    assert_equal(q._data[unsafe_offset=0], 3)
+    assert_equal(q._data.unsafe_offset(2)[], 3)
+    assert_equal(q._data.unsafe_offset(0)[], 3)
     _ = q^
 
 
@@ -1142,6 +1142,39 @@ def test_deque_literal() raises:
 
     var q3: Deque[Int] = []
     assert_equal(0, len(q3))
+
+
+def test_deque_literal_power_of_two_length() raises:
+    # A ring buffer keeps one slot free, so 64 values need more than 64 slots.
+    # fmt: off
+    var q: Deque[Int] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    ]
+    # fmt: on
+    assert_equal(len(q), 64)
+    assert_equal(q[0], 0)
+    assert_equal(q[63], 63)
+
+    q.append(64)
+    assert_equal(len(q), 65)
+    assert_equal(q[64], 64)
+    assert_equal(q.popleft(), 0)
+    assert_equal(len(q), 64)
+
+    # The variadic constructor goes through the same code.
+    # fmt: off
+    var q2 = Deque(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    )
+    # fmt: on
+    assert_equal(len(q2), 64)
+    assert_true(Bool(q2))
 
 
 def test_repr_wrap() raises:

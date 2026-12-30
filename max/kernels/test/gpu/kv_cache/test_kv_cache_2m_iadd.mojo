@@ -35,8 +35,8 @@ comptime _Collection[
     KVCacheStaticParams(num_heads=num_heads, head_size=head_dim),
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 
@@ -45,11 +45,9 @@ def _create_kv_collection[
     dtype: DType, //, num_heads: Int, head_dim: Int, page_size: Int
 ](
     kv_block_paged: TileTensor[mut=True, dtype, _, _, linear_idx_type=_],
-    cache_lengths: ImmTileTensor[
-        .uint32, RowMajorLayout[Int64], ImmutAnyOrigin
-    ],
+    cache_lengths: ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin],
     paged_lut: ImmTileTensor[
-        .uint32, RowMajorLayout[Int64, Int64], ImmutAnyOrigin
+        .uint32, RowMajorLayout[Int64, Int64], ImmAnyOrigin
     ],
     max_prompt_length: Int,
     max_full_context_length: Int,

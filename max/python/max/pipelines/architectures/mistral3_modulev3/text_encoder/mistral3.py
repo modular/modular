@@ -25,11 +25,14 @@ from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import TensorType
-from max.nn import Embedding, Linear, Module
+from max.nn import Embedding, Module
+from max.nn.common_layers.linear import ColumnParallelLinear, RowParallelLinear
+from max.nn.common_layers.mesh_axis import TP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
-from max.tensor import Tensor
+from max.tensor import Tensor, default_device, default_dtype, defaults
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 
 from .attention import EncoderAttention
 
@@ -37,14 +40,28 @@ if TYPE_CHECKING:
     from .model_config import Mistral3TextEncoderConfig
 
 
+def _replicated(x: Tensor) -> Tensor:
+    # The row-parallel projections leave a partial sum on each device, and
+    # RMSNorm is not linear, so sum the parts before the next norm.
+    return F.transfer_to(
+        x, DeviceMapping(x.mesh, (Replicated(),) * x.mesh.ndim)
+    )
+
+
 class Mistral3MLP(Module[[Tensor], Tensor]):
     """Mistral3 MLP with SiLU gate activation."""
 
     def __init__(self, hidden_size: int, intermediate_size: int) -> None:
         super().__init__()
-        self.gate_proj = Linear(hidden_size, intermediate_size, bias=False)
-        self.up_proj = Linear(hidden_size, intermediate_size, bias=False)
-        self.down_proj = Linear(intermediate_size, hidden_size, bias=False)
+        self.gate_proj = ColumnParallelLinear(
+            hidden_size, intermediate_size, bias=False
+        )
+        self.up_proj = ColumnParallelLinear(
+            hidden_size, intermediate_size, bias=False
+        )
+        self.down_proj = RowParallelLinear(
+            intermediate_size, hidden_size, bias=False
+        )
 
     def forward(self, hidden_states: Tensor) -> Tensor:
         """Runs the gated MLP over ``hidden_states``."""
@@ -90,12 +107,12 @@ class EncoderTransformerBlock(Module[..., Tensor]):
         """
         residual = x
         x = self.input_layernorm(x)
-        x = self.self_attn(x, rope)
+        x = _replicated(self.self_attn(x, rope))
         x = residual + x
 
         residual = x
         x = self.post_attention_layernorm(x)
-        x = self.mlp(x)
+        x = _replicated(self.mlp(x))
         x = residual + x
 
         return x
@@ -106,14 +123,36 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
 
     Encodes tokens and returns fused prompt embeddings by stacking hidden
     states from the configured layers and merging the layer/hidden dimensions.
+
+    With more than one device in ``config.devices``, each layer is tensor
+    parallel: the attention is split by heads and the MLP by its
+    intermediate width, each followed by an allreduce. The input and the
+    output stay on the first device.
     """
 
     def __init__(self, config: Mistral3TextEncoderConfig) -> None:
         super().__init__()
 
+        # A device holds whole attention heads, so the device count must
+        # divide both head counts: 1, 2, 4 or 8 devices for the default
+        # 32 attention heads and 8 key/value heads.
+        num_devices = len(config.devices)
+        if (
+            config.num_attention_heads % num_devices
+            or config.num_key_value_heads % num_devices
+        ):
+            raise ValueError(
+                "The encoder splits its attention heads over its devices, so"
+                f" the device count ({num_devices}) must divide the attention"
+                f" heads ({config.num_attention_heads}) and the key/value"
+                f" heads ({config.num_key_value_heads})."
+            )
+        devices = tuple(ref.to_device() for ref in config.devices)
+
         self.dim = config.hidden_size
         self.n_heads = config.num_attention_heads
         self.device = config.device
+        self.mesh = DeviceMesh(devices, (num_devices,), (TP,))
         self._hidden_state_layers = set(config.hidden_state_layers)
         self._sorted_hidden_state_layers = sorted(config.hidden_state_layers)
         self._output_seq_len: int | None = config.output_seq_len
@@ -137,22 +176,34 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
             interleaved=False,
         )
 
-        self.layers = ModuleList(
-            [
-                EncoderTransformerBlock(
-                    hidden_size=config.hidden_size,
-                    num_heads=config.num_attention_heads,
-                    num_kv_heads=config.num_key_value_heads,
-                    head_dim=config.head_dim,
-                    intermediate_size=config.intermediate_size,
-                    rms_norm_eps=config.rms_norm_eps,
-                    scale=config.attention_multiplier,
-                )
-                for _ in range(config.num_hidden_layers)
-            ]
-        )
+        # A device scope also sets the default dtype from its first device,
+        # so keep the dtype of the caller's context for the weights.
+        dtype, _ = defaults()
 
-        self.embed_tokens = Embedding(config.vocab_size, dim=config.hidden_size)
+        # Layers after the last selected hidden state do not affect the
+        # output. They are not built, so their weights are not loaded.
+        with default_device(self.mesh), default_dtype(dtype):
+            self.layers = ModuleList(
+                [
+                    EncoderTransformerBlock(
+                        hidden_size=config.hidden_size,
+                        num_heads=config.num_attention_heads,
+                        num_kv_heads=config.num_key_value_heads,
+                        head_dim=config.head_dim,
+                        intermediate_size=config.intermediate_size,
+                        rms_norm_eps=config.rms_norm_eps,
+                        scale=config.attention_multiplier,
+                    )
+                    for _ in range(self._sorted_hidden_state_layers[-1])
+                ]
+            )
+
+        # Only the first device looks tokens up, so it alone holds the
+        # embedding table.
+        with default_device(devices[0]), default_dtype(dtype):
+            self.embed_tokens = Embedding(
+                config.vocab_size, dim=config.hidden_size
+            )
 
     def input_types(self) -> tuple[TensorType, ...]:
         """Define input tensor types for compilation."""
@@ -180,19 +231,20 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
             merged, ready for the diffusion transformer.
         """
         h = self.embed_tokens(tokens)
+        h = F.distributed_broadcast(h, self.mesh)
 
         selected: dict[int, Tensor] = {}
         # Use 1-indexed layer numbering to match diffusers convention
         # where hidden_states[0] = embedding output and hidden_states[k]
         # = output of transformer layer k-1. So hidden_states[10] means
         # the output after the 10th transformer block (0-indexed layer 9).
-        max_layer = self._sorted_hidden_state_layers[-1] - 1
         for i, layer in enumerate(self.layers):
             h = layer(h, self.rope)
             if (i + 1) in self._hidden_state_layers:
-                selected[i + 1] = h
-            if i == max_layer:
-                break
+                # Every device holds the full state after the layer's last
+                # allreduce. The first device's copy is the output, so the
+                # stack and the pad below run on that device only.
+                selected[i + 1] = h.local_shards[0]
 
         hidden_states = [selected[i] for i in self._sorted_hidden_state_layers]
 

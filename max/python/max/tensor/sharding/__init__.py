@@ -74,6 +74,7 @@ from .action import (
     AxisAssignment,
     match_operand_placement,
     replicated_rows,
+    row_sharded_rows,
 )
 from .mappings import ConversionError, DeviceMapping, NamedMapping
 from .mesh import DeviceMesh
@@ -111,5 +112,6 @@ __all__ = [
     "auto_reshard",
     "match_operand_placement",
     "replicated_rows",
+    "row_sharded_rows",
     "visualize",
 ]

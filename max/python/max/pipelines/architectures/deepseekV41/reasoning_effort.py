@@ -24,16 +24,30 @@ from typing import Any
 
 from max.pipelines.context.exceptions import InputError
 
-#: Named efforts and their budgets; ``"xhigh"`` is an alias of ``"high"``.
+#: Named efforts and their budgets. V4.1 has three levels: low, high and
+#: max. The other names map to one of them the way DeepSeek's API does, so a
+#: client that sends a generic OpenAI effort such as ``"medium"`` is served
+#: instead of refused.
 NAMED_EFFORTS: Mapping[str, int] = {
+    "minimal": 50,
     "low": 50,
+    "medium": 75,
     "high": 75,
     "xhigh": 75,
     "max": 100,
+    "ultra": 100,
 }
 
 #: Budget used when no effort was requested.
 DEFAULT_EFFORT_BUDGET = NAMED_EFFORTS["high"]
+
+#: The refusal for an effort this model does not serve. The router's
+#: tokenizer gives the same text, so both serving paths answer alike.
+INVALID_EFFORT_MESSAGE = (
+    "invalid value for 'reasoning_effort'; supported values are none, "
+    f"{', '.join(list(NAMED_EFFORTS)[:-1])} and {list(NAMED_EFFORTS)[-1]}, "
+    "or an integer from 1 to 100"
+)
 
 
 def _resolve_budget(effort: object) -> int:
@@ -44,8 +58,8 @@ def _resolve_budget(effort: object) -> int:
 
     Raises:
         InputError: If ``effort`` is not an in-range int or a name in
-            ``NAMED_EFFORTS``. This rejects ``"medium"``, ``"minimal"`` and
-            ``"none"``.
+            ``NAMED_EFFORTS``. This rejects ``"none"``, which the caller
+            handles first.
     """
     if effort is None:
         return DEFAULT_EFFORT_BUDGET
@@ -53,11 +67,7 @@ def _resolve_budget(effort: object) -> int:
         return effort
     if isinstance(effort, str) and effort in NAMED_EFFORTS:
         return NAMED_EFFORTS[effort]
-    raise InputError(
-        f"Invalid reasoning_effort {effort!r}. Send "
-        'chat_template_kwargs={"reasoning_effort": <int 1-100 or '
-        f'{"/".join(NAMED_EFFORTS)}>}}, or "none" to disable thinking.'
-    )
+    raise InputError(INVALID_EFFORT_MESSAGE)
 
 
 def resolve_reasoning_effort(

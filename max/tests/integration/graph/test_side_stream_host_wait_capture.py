@@ -62,13 +62,13 @@ def _build(device: DeviceRef) -> Graph:
         input_types=[
             TensorType(DType.float32, [N, N], device=device),
             TensorType(DType.int32, MASK_SHAPE, device=DeviceRef.CPU()),
-            BufferType(DType.int64, [2], device=DeviceRef.CPU()),
+            TensorType(DType.int64, [2], device=DeviceRef.CPU()),
             BufferType(DType.int32, MASK_SHAPE, device=device),
         ],
     ) as graph:
         x = graph.inputs[0].tensor
         pinned = graph.inputs[1].tensor
-        payload = graph.inputs[2].buffer
+        payload = graph.inputs[2].tensor
         scratch = graph.inputs[3].buffer
 
         def copy_mask() -> list[TensorValue]:

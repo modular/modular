@@ -32,6 +32,7 @@ from __future__ import annotations
 import functools
 import inspect
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -66,7 +67,7 @@ def _get_pipeline_context() -> AsyncExitStack:
 
 
 @asynccontextmanager
-async def _pipeline_method_scope() -> AsyncIterator[AsyncExitStack]:
+async def _pipeline_method_scope() -> AsyncGenerator[AsyncExitStack]:
     """Establish a pipeline-method scope for the duration of the block.
 
     Framework-internal primitive backing :py:func:`pipeline_method`. All
@@ -84,11 +85,16 @@ async def _pipeline_method_scope() -> AsyncIterator[AsyncExitStack]:
     only the inner scope's calls are tied to its lifetime.
     """
     async with AsyncExitStack() as stack:
-        token = _PIPELINE_CONTEXT.set(stack)
+        # Restore the previous value rather than resetting a token: a streamed
+        # pipeline method is entered in the request handler's context but its
+        # later steps run in the task Starlette's ``StreamingResponse`` creates,
+        # and a token cannot be reset from a copied context.
+        previous = _PIPELINE_CONTEXT.get()
+        _PIPELINE_CONTEXT.set(stack)
         try:
             yield stack
         finally:
-            _PIPELINE_CONTEXT.reset(token)
+            _PIPELINE_CONTEXT.set(previous)
 
 
 # Three overloads. ``inspect.isasyncgenfunction`` is the only runtime

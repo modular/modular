@@ -60,7 +60,7 @@ from max.gpu import (
     global_idx,
     grid_dim,
 )
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 
 from std.testing import assert_true
 
@@ -194,22 +194,18 @@ def main() raises:
         )
         ctx.enqueue_memset[.uint8](relay_signal_bufs[gpu_idx], 0)
 
-    var rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_bufs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_bufs[i])
     )
-    var relay_rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(relay_signal_bufs[i])
+    var relay_rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(relay_signal_bufs[i])
     )
 
     for gpu_idx in range(WORLD):
         list_of_ctx[gpu_idx].synchronize()
 
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var in_ptrs = List[PtrType](capacity=WORLD)
     var out_ptrs = List[PtrType](capacity=WORLD)
     var res_ptrs = List[SrcPtrType](capacity=WORLD)
@@ -223,7 +219,7 @@ def main() raises:
         )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_input)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_input)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_part)), MutAnyOrigin
@@ -260,27 +256,19 @@ def main() raises:
         # The group is presented as its own world, so `reducescatter` sees one
         # group and leaves the relay gate shut.
         var group_base = ualign_down(rank, GROUP)
-        var group_in = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> InTileType: in_tile(
-                group_base + i, GROUP * part
-            )
+        var group_in = Array[InTileType, GROUP](
+            fill_with=lambda i: in_tile(group_base + i, GROUP * part)
         )
-        var group_out = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> OutTileType: out_tile(
-                group_base + i, part
-            )
+        var group_out = Array[OutTileType, GROUP](
+            fill_with=lambda i: out_tile(group_base + i, part)
         )
-        var group_sigs = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: rank_sigs[group_base + i]
+        var group_sigs = Array[MutPointer[Signal, MutAnyOrigin], GROUP](
+            fill_with=lambda i: rank_sigs[group_base + i]
         )
 
         comptime if HAS_RESIDUAL:
-            var group_res = Array[_, GROUP](
-                fill_with=lambda (i: Int) -> SrcPtrType: res_ptrs[
-                    group_base + i
-                ]
+            var group_res = Array[SrcPtrType, GROUP](
+                fill_with=lambda i: res_ptrs[group_base + i]
             )
             reducescatter[ngpus=GROUP, group_size=GROUP, has_residual=True](
                 group_in,
@@ -325,23 +313,21 @@ def main() raises:
         var peer_numels = StaticTuple[Int32, GROUP](Int32(part))
         for i in range(GROUP):
             my_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(group_base + i, GROUP * part).ptr
+                in_tile(group_base + i, GROUP * part).unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(peer_base + i, GROUP * part).ptr
+                in_tile(peer_base + i, GROUP * part).unsafe_ptr()
             )
-            peer_out_ptrs[i] = out_tile(peer_base + i, part).ptr
+            peer_out_ptrs[i] = out_tile(peer_base + i, part).unsafe_ptr()
             peer_starts[i] = Int32(i * part)
             peer_res_ptrs[i] = res_ptrs[peer_base + i]
 
-        var pair_sigs = Array[_, PAIR](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: relay_rank_sigs[pair_base + i]
+        var pair_sigs = Array[MutPointer[Signal, MutAnyOrigin], PAIR](
+            fill_with=lambda i: relay_rank_sigs[pair_base + i]
         )
 
         _reducescatter_p2p_relay[has_residual=HAS_RESIDUAL](
-            out_tile(rank, part).ptr,
+            out_tile(rank, part).unsafe_ptr(),
             my_in_ptrs,
             peer_out_ptrs,
             peer_in_ptrs,
@@ -441,7 +427,7 @@ def main() raises:
     def gbps(part: Int, ms: Float64) {imm} -> Float64:
         return Float64(GROUP * part * size_of[dtype]()) / (ms * 1.0e6)
 
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     print(
         t"# relay reduce-scatter: {WORLD} GPUs, {WORLD // GROUP} groups of"
         t" {GROUP} | dtype {dtype} | simd_width {simd_width} | iters {iters} |"

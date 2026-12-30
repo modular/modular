@@ -34,18 +34,11 @@ over 4 KV heads, BF16 query and KV, 30 verify rows ahead of a prompt chunk.
 from std.collections import Array
 from std.math import ceildiv, sqrt
 from std.memory import bitcast
-from std.sys import align_of
-from std.utils.index import IndexList
 
 from builtin_kernels.attention import _execute_mha_ragged_paged
-from extensibility import (
-    IOSpec,
-    ManagedTensorSlice,
-    StaticTensorSpec,
-    TensorTuple,
-    get_row_major_tensor_spec_static,
-)
-from extensibility.managed_tensor_slice import _IndexListToTileLayout
+from extensibility import TensorTuple
+from layout import Coord, Idx, TileTensor, row_major
+from layout.layout import Layout
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from nn.attention.gpu.mha import MHADecodeDispatchMetadata
 from kv_cache.mixed_step_split import MIXED_STEP_SPLIT_SIZE
@@ -66,30 +59,6 @@ comptime DECODE_WIDTH = 4
 comptime PACKED = 0
 comptime STRIDED_OFFSETS = 1
 comptime STRIDED_Q = 2
-
-comptime BlocksSpec = get_row_major_tensor_spec_static[
-    DType.bfloat16, 6, NUM_PAGES, 2, 1, PAGE_SIZE, NUM_KV_HEADS, HEAD_DIM
-]()
-comptime _Spec1[dtype: DType] = StaticTensorSpec[dtype, 1].get_unknown()
-comptime _Spec2[dtype: DType] = StaticTensorSpec[dtype, 2].get_unknown()
-
-# The split reads the head count and depth from the static shape, as the graph
-# compiler gives them; only the row stride of `q` is dynamic.
-comptime QSpec = StaticTensorSpec[
-    DType.bfloat16,
-    3,
-    static_layout=_IndexListToTileLayout[
-        IndexList[3](-1, NUM_Q_HEADS, HEAD_DIM), IndexList[3](-1, HEAD_DIM, 1)
-    ],
-](align_of[DType.bfloat16](), .generic)
-comptime OutputSpec = StaticTensorSpec[
-    DType.bfloat16,
-    3,
-    static_layout=_IndexListToTileLayout[
-        IndexList[3](-1, NUM_Q_HEADS, HEAD_DIM),
-        IndexList[3](ROW_ELEMS, HEAD_DIM, 1),
-    ],
-](align_of[DType.bfloat16](), .generic)
 
 
 @fieldwise_init
@@ -273,67 +242,70 @@ def run_op(
     # A row the op never writes shows up as a mismatch.
     ctx.enqueue_memset(output_d, 7)
 
-    var q = ManagedTensorSlice[io_spec=IOSpec.Input, static_spec=QSpec](
+    # The split reads the head count and depth from the static shape, as the
+    # graph compiler gives them; only the row stride of `q` is dynamic.
+    var q = TileTensor(
         q_d.unsafe_ptr(),
-        IndexList[3](total_q, NUM_Q_HEADS, HEAD_DIM),
-        IndexList[3](q_stride * ROW_ELEMS, HEAD_DIM, 1),
-    )
-    var row_offsets = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.uint32]
-    ](
-        offsets_d.unsafe_ptr(),
-        IndexList[1](n + 1),
-        IndexList[1](offsets_stride),
-    )
-    var cache_lengths = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.uint32]
-    ](lengths_d.unsafe_ptr(), (n,))
-    var lut = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec2[DType.uint32]
-    ](lut_d.unsafe_ptr(), (n, lut_cols))
-    var metadata = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.int64]
-    ](metadata_h.unsafe_ptr(), (4,))
-    var max_prompt = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.uint32]
-    ](max_prompt_h.unsafe_ptr(), (1,))
-    var max_cache_t = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.uint32]
-    ](max_cache_h.unsafe_ptr(), (1,))
-    var page_stride = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.int64]
-    ](page_stride_h.unsafe_ptr(), (1,))
-    var split_args = ManagedTensorSlice[
-        io_spec=IOSpec.Input, static_spec=_Spec1[DType.uint32]
-    ](record_h.unsafe_ptr(), (MIXED_STEP_SPLIT_SIZE,))
-    var blocks = ManagedTensorSlice[
-        io_spec=IOSpec.MutableInput, static_spec=BlocksSpec
-    ](
+        Layout(
+            Coord(total_q, Idx[NUM_Q_HEADS], Idx[HEAD_DIM]),
+            Coord(q_stride * ROW_ELEMS, Idx[HEAD_DIM], Idx[1]),
+        ),
+    ).as_imm()
+    var row_offsets = TileTensor(
+        offsets_d.unsafe_ptr(), Layout(Coord(n + 1), Coord(offsets_stride))
+    ).as_imm()
+    var cache_lengths = TileTensor(
+        lengths_d.unsafe_ptr(), Layout(Coord(n), Coord(1))
+    ).as_imm()
+    var lut = TileTensor(
+        lut_d.unsafe_ptr(), Layout(Coord(n, lut_cols), Coord(lut_cols, 1))
+    ).as_imm()
+    var metadata = TileTensor(
+        metadata_h.unsafe_ptr(), Layout(Coord(4), Coord(1))
+    ).as_imm()
+    var max_prompt = TileTensor(
+        max_prompt_h.unsafe_ptr(), Layout(Coord(1), Coord(1))
+    ).as_imm()
+    var max_cache_t = TileTensor(
+        max_cache_h.unsafe_ptr(), Layout(Coord(1), Coord(1))
+    ).as_imm()
+    var page_stride = TileTensor(
+        page_stride_h.unsafe_ptr(), Layout(Coord(1), Coord(1))
+    ).as_imm()
+    var split_args = TileTensor(
+        record_h.unsafe_ptr(),
+        Layout(Coord(MIXED_STEP_SPLIT_SIZE), Coord(1)),
+    ).as_imm()
+    var blocks = TileTensor(
         pools.blocks.unsafe_ptr(),
-        (NUM_PAGES, 2, 1, PAGE_SIZE, NUM_KV_HEADS, HEAD_DIM),
+        row_major[NUM_PAGES, 2, 1, PAGE_SIZE, NUM_KV_HEADS, HEAD_DIM](),
     )
-    var output = ManagedTensorSlice[
-        io_spec=IOSpec.Output, static_spec=OutputSpec
-    ](output_d.unsafe_ptr(), (total_q, NUM_Q_HEADS, HEAD_DIM))
+    var output = TileTensor(
+        output_d.unsafe_ptr(),
+        Layout(
+            Coord(total_q, Idx[NUM_Q_HEADS], Idx[HEAD_DIM]),
+            Coord(Idx[ROW_ELEMS], Idx[HEAD_DIM], Idx[1]),
+        ),
+    )
 
     _execute_mha_ragged_paged[
         mask_str="causal",
         local_window_size=-1,
         v_head_dim=-1,
     ](
-        output.to_tile_tensor(),
-        q.to_tile_tensor(),
-        row_offsets.to_tile_tensor(),
-        blocks.to_tile_tensor(),
-        page_stride.to_tile_tensor(),
-        cache_lengths.to_tile_tensor(),
-        lut.to_tile_tensor(),
-        max_prompt.to_tile_tensor(),
-        max_cache_t.to_tile_tensor(),
+        output,
+        q,
+        row_offsets,
+        blocks,
+        page_stride,
+        cache_lengths,
+        lut,
+        max_prompt,
+        max_cache_t,
         UInt32(0),
         Float32(1.0) / sqrt(Float32(HEAD_DIM)),
-        metadata.to_tile_tensor(),
-        split_args.to_tile_tensor(),
+        metadata,
+        split_args,
         TensorTuple(),
         ctx,
     )

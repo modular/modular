@@ -1,0 +1,45 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+name: bench_qaic_matmul
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/linalg/bench_matmul.mojo
+
+# `$`-prefixed keys become runtime args (--M=…); bare keys become Mojo
+# compile-time defines (-DN=…). The benchmark reads N, K, num_cores,
+# b_transposed via `get_defined_*`; M and verify via `arg_parse`.
+params:
+
+  # Llama-style projection shapes — M sweep across two (N, K).
+  - $M: [1, 4, 8, 16, 64, 256, 1024, 2048, 4096]
+    N: 2304
+    K: 16384
+    b_transposed: False
+
+  - $M: [1, 4, 8, 16, 64, 256, 1024, 2048, 4096]
+    N: 16384
+    K: 2048
+    b_transposed: False
+
+  # Small square shapes with verification on (M*N*K < 2048**3 cutoff).
+  - $M: [256, 512, 1024]
+    N: 1024
+    K: 1024
+    b_transposed: False
+    $verify: [True]
+
+  # Larger square — perf only; verify auto-skips above the cutoff.
+  - $M: [4096]
+    N: 4096
+    K: 4096
+    b_transposed: False
+

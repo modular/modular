@@ -110,8 +110,8 @@ def share[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(

@@ -89,8 +89,10 @@ struct _NaiveRMSNormTileAdapter[
         Idx[Self.tile_shape[0]], Idx[Self.tile_shape[1]]
     )
 
-    var input: TileTensor[Self.dtype, Self.InLayout, ImmUntrackedOrigin]
-    var gamma: TileTensor[Self.dtype, Self.GammaLayout, ImmUntrackedOrigin]
+    var input: TileTensor[Self.dtype, Self.InLayout, ImmUnsafeUntrackedOrigin]
+    var gamma: TileTensor[
+        Self.dtype, Self.GammaLayout, ImmUnsafeUntrackedOrigin
+    ]
     var n_dim: Int
     var epsilon: Float32
     var weight_offset: Scalar[Self.dtype]
@@ -167,14 +169,18 @@ def _rms_norm_tile_sm100_kernel[
     tile_shape: IndexList[2],
 ](
     output: OutHost.device_type,
-    input: TileTensor[dtype, InLayout, ImmUntrackedOrigin],
-    gamma: TileTensor[dtype, GammaLayout, ImmUntrackedOrigin],
+    input: TileTensor[dtype, InLayout, ImmUnsafeUntrackedOrigin],
+    gamma: TileTensor[dtype, GammaLayout, ImmUnsafeUntrackedOrigin],
     n_dim_dev: Int64,
     epsilon: Float32,
     weight_offset: Scalar[dtype],
 ):
     comptime assert conforms_to(
-        OutHost.device_type, _LegacyTileStorable & TrivialRegisterPassable
+        OutHost.device_type,
+        _LegacyTileStorable
+        & Deinitable
+        & ImplicitlyCopyable
+        & RegisterPassable,
     ), "the output's device value must be _LegacyTileStorable"
     var adapter = _NaiveRMSNormTileAdapter[tile_shape=tile_shape](
         input,
@@ -217,7 +223,7 @@ struct RMSNormTileSM100:
         comptime assert type_of(input).dtype == dtype
         comptime assert type_of(gamma).dtype == dtype
 
-        # TODO(GEX-3905): a real rms_norm must own its own tile shape rather
+        # TODO(GEX-4467): a real rms_norm must own its own tile shape rather
         # than inheriting this shared elementwise `get_kernel_tile_shape`
         # default, and that shape must be threaded into the fusion emitter so
         # the epilogue conforms to it -- instead of the driver and emitter

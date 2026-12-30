@@ -14,7 +14,6 @@
 # `test_prefetch.mojo` checks which instruction each address space lowers to.
 # This runs them on the GPU, so `ptxas` and the hardware accept every form.
 
-from std.memory import stack_allocation
 from std.sys import prefetch
 from std.testing import assert_equal
 
@@ -29,11 +28,15 @@ def _kernel[
     data: MutPointer[Float32, data_origin],
     output: MutPointer[Float32, output_origin],
 ):
-    var shared = stack_allocation[_N, Float32, address_space=.shared]()
-    var local = stack_allocation[_N, Float32, address_space=.local]()
+    @__address_space(.shared)
+    var shared_storage = Array[Float32, _N](uninitialized=True)
+    var shared = shared_storage.unsafe_ptr()
+    @__address_space(.local)
+    var local_storage = Array[Float32, _N](uninitialized=True)
+    var local = local_storage.unsafe_ptr()
     for i in range(_N):
-        shared[i] = data[i]
-        local[i] = data[i] * 2
+        shared.unsafe_offset(i)[] = data.unsafe_offset(i)[]
+        local.unsafe_offset(i)[] = data.unsafe_offset(i)[] * 2
 
     prefetch(data)
     prefetch(data.unsafe_address_space_cast[.global]())
@@ -41,7 +44,9 @@ def _kernel[
     prefetch(local)
 
     for i in range(_N):
-        output[i] = shared[i] + local[i]
+        output.unsafe_offset(i)[] = (
+            shared.unsafe_offset(i)[] + local.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

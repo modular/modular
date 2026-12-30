@@ -19,23 +19,10 @@ Mixture of experts
    :toctree: generated
    :template: autosummary/class.rst
 
+   GateUpFormat
    GatedActivation
    SigmoidTopKRouter
    StackedMoE
-
-Quantization strategies
------------------------
-
-.. autosummary::
-   :nosignatures:
-   :toctree: generated
-   :template: autosummary/class.rst
-
-   Fp8Strategy
-   GateUpFormat
-   Nvfp4Scales
-   NvMxf4f8Strategy
-   QuantStrategy
 
 Functions
 ---------
@@ -45,7 +32,6 @@ Functions
    :toctree: generated
    :template: autosummary/function.rst
 
-   interleaved_block_scales_shape
    make_concatenated_gated_activation_fn
    make_interleaved_gated_activation_fn
    make_stacked_gated_activation_fn

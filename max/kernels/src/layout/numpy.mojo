@@ -25,9 +25,7 @@ from .tile_tensor import TileTensor
 from .tensor_engine import DefaultEngine, TensorEngine
 
 
-comptime _NumPyLayout[rank: Int] = RowMajorLayout[
-    *DynamicCoord[.int, rank].element_types
-]
+comptime _NumPyLayout[rank: Int] = RowMajorLayout[*DynamicCoord[.int, rank].Ts]
 """The layout of a `TileTensor` borrowed from a NumPy array: row-major with
 one runtime extent per axis."""
 
@@ -135,8 +133,8 @@ def to_numpy[
     from layout import TileTensor, row_major, to_numpy
     from layout.coord import Coord, Idx
 
-    var storage = Array[Float32, 6](uninitialized=True)
-    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3]))
+    var storage = Array[Float32, 6](fill=0.0)
+    var tensor = TileTensor(storage, row_major(Idx[2], Idx[3]))
     var array = to_numpy(tensor)  # a 2x3 NumPy float32 array
     ```
 
@@ -173,7 +171,10 @@ def to_numpy[
 
     if _is_row_major_contiguous(tensor):
         return copy_to_numpy_tensor(
-            Span[Scalar[dtype], origin](unsafe_ptr=tensor.ptr, length=n), shape
+            Span[Scalar[dtype], origin](
+                unsafe_ptr=tensor.unsafe_ptr(), length=n
+            ),
+            shape,
         )
 
     # Gather into a contiguous buffer in C order, following the strides, then

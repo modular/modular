@@ -31,7 +31,6 @@ import msgspec
 import pytest
 from max.benchmark.benchmark_serving import validate_task_and_endpoint
 from max.benchmark.benchmark_shared.config import (
-    BenchmarkTask,
     Endpoint,
     SamplingConfig,
     ServingBenchmarkConfig,
@@ -80,6 +79,7 @@ from max.benchmark.benchmark_shared.request import (
     tag_lora_route,
     tag_response_format_outcome,
 )
+from max.benchmark.benchmark_shared.tasks import BenchmarkTask
 from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import (
     StreamBody,
@@ -143,54 +143,63 @@ class TestRequestFuncOutput:
         assert output.error == ""
 
 
+class _SlowReadRequestCounter(RequestCounter):
+    """Yields to other threads between reading the count and acting on it."""
+
+    _count = 0
+
+    @property
+    def total_sent_requests(self) -> int:
+        count = self._count
+        time.sleep(0.001)
+        return count
+
+    @total_sent_requests.setter
+    def total_sent_requests(self, count: int) -> None:
+        self._count = count
+
+
 class TestRequestCounter:
     """Test cases for RequestCounter class."""
 
-    def test_request_counter_advance_max_reached(self) -> None:
-        """Test request counter when max requests reached."""
-        counter = RequestCounter(max_requests=3)
+    @pytest.mark.parametrize(
+        ("max_requests", "total_sent_requests", "expected_advances"),
+        [
+            pytest.param(3, 0, 3, id="from-zero"),
+            pytest.param(5, 3, 2, id="with-initial-count"),
+        ],
+    )
+    def test_request_counter_advances_until_max(
+        self,
+        max_requests: int,
+        total_sent_requests: int,
+        expected_advances: int,
+    ) -> None:
+        """Advances succeed up to max_requests, then the next one fails."""
+        counter = RequestCounter(
+            max_requests=max_requests, total_sent_requests=total_sent_requests
+        )
 
-        # Advance 3 times successfully
-        for _ in range(3):
-            result = counter.advance_until_max()
-            assert result is True
+        for _ in range(expected_advances):
+            assert counter.advance_until_max() is True
 
-        # 4th attempt should fail
-        result = counter.advance_until_max()
-        assert result is False
-        assert counter.total_sent_requests == 3
+        assert counter.advance_until_max() is False
+        assert counter.total_sent_requests == max_requests
 
     def test_request_counter_concurrent_access(self) -> None:
-        """Test request counter with concurrent access."""
-        counter = RequestCounter(max_requests=10)
+        """Concurrent callers never advance the counter past max_requests."""
+        counter = _SlowReadRequestCounter(max_requests=10)
 
         def advance_counter() -> bool:
             return counter.advance_until_max()
 
         # Create multiple concurrent threads
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-            futures = [executor.submit(advance_counter) for _ in range(10)]
+            futures = [executor.submit(advance_counter) for _ in range(20)]
             results = [future.result() for future in futures]
 
-        # All should succeed (race conditions may cause slight overage)
-        assert all(results)
-        # Due to race conditions, we might exceed by 1-2, which is acceptable
-        assert counter.total_sent_requests >= 10
-        assert counter.total_sent_requests <= 12  # Reasonable upper bound
-
-    def test_request_counter_with_initial_count(self) -> None:
-        """Test request counter with initial sent requests count."""
-        counter = RequestCounter(max_requests=5, total_sent_requests=3)
-
-        # Should be able to advance 2 more times
-        for _ in range(2):
-            result = counter.advance_until_max()
-            assert result is True
-
-        # Next attempt should fail
-        result = counter.advance_until_max()
-        assert result is False
-        assert counter.total_sent_requests == 5
+        assert results.count(True) == 10
+        assert counter.total_sent_requests == 10
 
 
 class TestAsyncRequestFunctions:
@@ -617,16 +626,19 @@ class TestOpenAIStreamRecorder:
 
         The read gives them no gap to measure, so they cannot add a sample;
         counting them keeps the sample count one short of one per text event
-        after the first, however the reads were batched.
+        after the first, however the reads were batched. TTFT is the read's
+        own time, not a share of the gap before it.
         """
         recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
+        start = recorder._st
 
         first = [
             json.dumps({"choices": [{"delta": {"content": text}}]})
             for text in ("a", "b", "c")
         ]
-        assert recorder.on_read(first) is None
+        assert recorder.on_read(first, arrived=start + 0.4) is None
 
+        assert recorder.output.ttft == pytest.approx(0.4)
         assert recorder.output.itl == []
         assert recorder.output.itl_unresolved == 2
 
@@ -634,9 +646,9 @@ class TestOpenAIStreamRecorder:
             json.dumps({"choices": [{"delta": {"content": text}}]})
             for text in ("d", "e")
         ]
-        assert recorder.on_read(later) is None
+        assert recorder.on_read(later, arrived=start + 0.8) is None
 
-        assert len(recorder.output.itl) == 2
+        assert recorder.output.itl == pytest.approx([0.2, 0.2])
         assert recorder.output.itl_unresolved == 2
 
     def test_a_non_object_delta_fails_the_request_by_name(self) -> None:
@@ -770,22 +782,6 @@ class TestOpenAIStreamRecorder:
 
         assert repr(data) in str(raised.value)
 
-    def test_a_bool_usage_count_is_rejected(self) -> None:
-        """``true`` in a count field is a schema change, not a count of one."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        with pytest.raises(TypeError, match="not an integer"):
-            recorder.on_read(
-                [
-                    json.dumps(
-                        {
-                            "choices": [{"delta": {"content": "x"}}],
-                            "usage": {"completion_tokens": True},
-                        }
-                    )
-                ]
-            )
-
     @pytest.mark.parametrize(
         ("usage", "expected_cached_tokens", "details_reported"),
         [
@@ -871,43 +867,6 @@ class TestOpenAIStreamRecorder:
         assert isinstance(stats.completion_tokens, int)
         assert not isinstance(stats.completion_tokens, bool)
 
-    def test_usage_without_prompt_details_reports_no_cached_tokens(
-        self,
-    ) -> None:
-        """A server that omits ``prompt_tokens_details`` reports nothing."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        recorder.on_read(
-            [
-                json.dumps(
-                    {
-                        "choices": [{"delta": {"content": "x"}}],
-                        "usage": {
-                            "prompt_tokens": 3,
-                            "completion_tokens": 1,
-                            "total_tokens": 4,
-                        },
-                    }
-                )
-            ]
-        )
-
-        stats = recorder.output.server_token_stats
-        assert stats.cached_tokens == 0
-        assert not stats.cached_tokens_reported
-
-    def test_finish_without_content_fails(self) -> None:
-        """Choices present but no modeled text field must fail."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        recorder.on_read(
-            [json.dumps({"choices": [{"delta": {"role": "assistant"}}]})]
-        )
-        output = recorder.finish()
-
-        assert output.success is False
-        assert "No text content" in output.error
-
     def test_fail_marks_output_unsuccessful(self) -> None:
         """``fail`` sets the error and marks the request unsuccessful."""
         recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
@@ -984,28 +943,6 @@ class TestOpenAIStreamRecorder:
         # the 0.6 s gap since the previous one, the last landing on the read.
         assert output.itl == pytest.approx([0.2, 0.2, 0.2])
         assert output.stream_events_per_read == {1: 1, 3: 1}
-
-    def test_text_events_sharing_the_first_read_keep_the_reads_time(
-        self,
-    ) -> None:
-        """TTFT is the read's time, so the first read has no gap to split."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-        start = recorder._st
-
-        recorder.on_read(
-            [
-                json.dumps({"choices": [{"delta": {"content": text}}]})
-                for text in ("a", "b", "c")
-            ],
-            arrived=start + 0.4,
-        )
-        output = recorder.finish()
-
-        assert output.ttft == pytest.approx(0.4)
-        # The read's other two text events share its arrival with TTFT, so
-        # there is no gap behind either: reporting 0.0 would drag ITL p99 down
-        # with time the client never measured.
-        assert output.itl == []
 
     def test_text_events_of_a_later_bunched_read_still_report_itl(self) -> None:
         """Only the first read loses its samples; later bunched reads split."""
@@ -1395,14 +1332,19 @@ class TestOpenAIStreamRecorder:
         assert "1 tokenizer call failed" in warning.getMessage()
 
 
+def _response_with_body(mocker: MockerFixture, body: StreamBody) -> AsyncMock:
+    """Returns a 200 response mock that reads from ``body``."""
+    response = mocker.AsyncMock()
+    response.status = 200
+    response.content = body
+    return response
+
+
 def _streaming_response(
     mocker: MockerFixture, chunks: Sequence[bytes]
 ) -> AsyncMock:
     """Returns a 200 response mock whose body streams ``chunks``."""
-    response = mocker.AsyncMock()
-    response.status = 200
-    response.content = StreamBody(chunks)
-    return response
+    return _response_with_body(mocker, StreamBody(chunks))
 
 
 def _sse(payload: dict[str, Any]) -> bytes:
@@ -1529,61 +1471,52 @@ class TestRequestDriver:
     """Test cases for RequestDriver classes."""
 
     @pytest.mark.asyncio
-    async def test_openai_completions_request_driver_success(
+    @pytest.mark.parametrize(
+        ("api_url", "driver_cls", "mock_response_data"),
+        [
+            pytest.param(
+                "http://localhost:8000/completions",
+                OpenAICompletionsRequestDriver,
+                [
+                    b'data: {"choices": [{"text": "Hello"}]}\n\n',
+                    b'data: {"choices": [{"text": " world"}]}\n\n',
+                    b'data: {"choices": [{"text": "!"}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ],
+                id="completions",
+            ),
+            pytest.param(
+                "http://localhost:8000/chat/completions",
+                OpenAIChatCompletionsRequestDriver,
+                [
+                    b'data: {"choices": [{"delta": {"content": "Hello"}}]}\n\n',
+                    b'data: {"choices": [{"delta": {"content": " world"}}]}\n\n',
+                    b'data: {"choices": [{"delta": {"content": "!"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ],
+                id="chat_completions",
+            ),
+        ],
+    )
+    async def test_openai_request_driver_success(
         self,
         mock_aiohttp_session: Any,
         mock_openai_env: None,
         mocker: MockerFixture,
+        api_url: str,
+        driver_cls: type[
+            OpenAICompletionsRequestDriver | OpenAIChatCompletionsRequestDriver
+        ],
+        mock_response_data: list[bytes],
     ) -> None:
-        """Test successful OpenAICompletionsRequestDriver request."""
-        request_input = make_request_input("http://localhost:8000/completions")
-
-        # Mock response data
-        mock_response_data = [
-            b'data: {"choices": [{"text": "Hello"}]}\n\n',
-            b'data: {"choices": [{"text": " world"}]}\n\n',
-            b'data: {"choices": [{"text": "!"}]}\n\n',
-            b"data: [DONE]\n\n",
-        ]
+        """A streamed response is joined into one successful result."""
+        request_input = make_request_input(api_url)
 
         mock_aiohttp_session.setup_post_response(
             _streaming_response(mocker, mock_response_data)
         )
 
-        driver = OpenAICompletionsRequestDriver(session=mock_aiohttp_session)
-        result = await driver.request(request_input)
-
-        assert result.success is True
-        assert result.generated_text == "Hello world!"
-        assert result.prompt_len == 10
-
-    @pytest.mark.asyncio
-    async def test_openai_chat_completions_request_driver_success(
-        self,
-        mock_aiohttp_session: Any,
-        mock_openai_env: None,
-        mocker: MockerFixture,
-    ) -> None:
-        """Test successful OpenAIChatCompletionsRequestDriver request."""
-        request_input = make_request_input(
-            "http://localhost:8000/chat/completions"
-        )
-
-        # Mock response data
-        mock_response_data = [
-            b'data: {"choices": [{"delta": {"content": "Hello"}}]}\n\n',
-            b'data: {"choices": [{"delta": {"content": " world"}}]}\n\n',
-            b'data: {"choices": [{"delta": {"content": "!"}}]}\n\n',
-            b"data: [DONE]\n\n",
-        ]
-
-        mock_aiohttp_session.setup_post_response(
-            _streaming_response(mocker, mock_response_data)
-        )
-
-        driver = OpenAIChatCompletionsRequestDriver(
-            session=mock_aiohttp_session
-        )
+        driver = driver_cls(session=mock_aiohttp_session)
         result = await driver.request(request_input)
 
         assert result.success is True
@@ -1885,11 +1818,7 @@ class TestRequestDriver:
         keep the request waiting on a ``[DONE]`` that never came.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -1899,10 +1828,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -1930,11 +1858,7 @@ class TestRequestDriver:
         ``[DONE]`` that never comes, or records the failure as a success.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -1950,10 +1874,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -1996,11 +1919,7 @@ class TestRequestDriver:
         are what keep that read from waiting on a ``[DONE]``.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -2009,10 +1928,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -2024,42 +1942,6 @@ class TestRequestDriver:
         # The error read was parsed where it arrived, so the reads after it
         # were never consumed.
         assert len(body.chunks) == 2
-
-    @pytest.mark.asyncio
-    async def test_openai_chat_completions_records_a_bad_chunk_s_prefix(
-        self,
-        mock_aiohttp_session: Any,
-        mock_openai_env: None,
-        mocker: MockerFixture,
-    ) -> None:
-        """A malformed chunk does not discard the events read before it."""
-        request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
-        )
-        mock_aiohttp_session.setup_post_response(
-            _streaming_response(
-                mocker,
-                [
-                    _sse({"choices": [{"delta": {"content": "a"}}]})
-                    + _sse({"choices": [{"delta": {"content": "b"}}]})
-                    + b"data: not json\n\n",
-                    b"data: [DONE]\n\n",
-                ],
-            )
-        )
-
-        driver = OpenAIChatCompletionsRequestDriver(
-            session=mock_aiohttp_session
-        )
-        result = await driver.request(request_input)
-
-        assert result.success is False
-        assert result.error
-        assert result.generated_text == "ab"
 
     @pytest.mark.asyncio
     async def test_openai_chat_completions_generated_text_naming_error_is_not_one(
@@ -2075,11 +1957,7 @@ class TestRequestDriver:
         deferred parse and nothing else.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         mock_aiohttp_session.setup_post_response(
             _streaming_response(
@@ -2223,11 +2101,7 @@ class TestRequestDriver:
     ) -> None:
         """Nothing after ``[DONE]`` is parsed, and the body is drained."""
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
 
         mock_response_data = [
@@ -2244,10 +2118,9 @@ class TestRequestDriver:
         ]
 
         body = StreamBody(mock_response_data)
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         result = await OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -2255,6 +2128,7 @@ class TestRequestDriver:
 
         assert result.success is True
         assert result.generated_text == "Hi"
+        assert result.itl == []
         assert result.server_token_stats.cached_tokens == 2
         # Read to EOF: the response closes cleanly instead of resetting.
         assert body.chunks == []
@@ -2286,10 +2160,9 @@ class TestRequestDriver:
                 b"data: {not json\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         started = time.perf_counter()
         result = await OpenAIChatCompletionsRequestDriver(
@@ -2299,62 +2172,7 @@ class TestRequestDriver:
 
         assert result.success is True
         # The clock stops at ``[DONE]``; only the drain waits for the tail.
-        assert elapsed - result.latency >= 0.1
-
-    @pytest.mark.asyncio
-    async def test_a_post_done_trailer_is_relayed_but_not_measured(
-        self,
-        mock_aiohttp_session: Any,
-        mock_openai_env: None,
-        mocker: MockerFixture,
-    ) -> None:
-        """Work after ``[DONE]`` is read out and never measured.
-
-        A trailer that carries text would corrupt TTFT, ITL and the generated
-        text if the client kept recording, and leaving it unread resets the
-        socket. This pins all three: nothing after ``[DONE]`` is parsed, the
-        tail is relayed to EOF, and ``finish()`` reports the ``[DONE]``
-        measurement.
-        """
-        request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions"
-        )
-        drained: list[bytes] = []
-
-        class _RelayRecordingBody(StreamBody):
-            """Records what the drain actually reads."""
-
-            async def iter_chunked(self, nbytes: int) -> AsyncIterator[bytes]:
-                async for chunk in super().iter_chunked(nbytes):
-                    drained.append(chunk)
-                    yield chunk
-
-        body = _RelayRecordingBody(
-            [
-                b'data: {"choices": [{"delta": {"content": "Hi"}}]}\n\n',
-                b"data: [DONE]\n\n",
-                b'data: {"choices": [{"delta": {"content": "TRAILER"}}]}\n\n',
-            ]
-        )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
-
-        started = time.perf_counter()
-        result = await OpenAIChatCompletionsRequestDriver(
-            session=mock_aiohttp_session
-        ).request(request_input)
-        elapsed = time.perf_counter() - started
-
-        assert result.success is True
-        assert result.generated_text == "Hi"
-        assert result.itl == []
-        # finish() reported the [DONE] measurement, not the end of the drain.
-        assert 0.0 < result.latency <= elapsed
-        # The trailer was relayed, and the body is empty afterwards.
-        assert b"TRAILER" in b"".join(drained)
-        assert body.chunks == []
+        assert 0.0 < result.latency <= elapsed - 0.1
 
     @pytest.mark.asyncio
     async def test_openai_chat_completions_malformed_chunk_fails_the_request(
@@ -2365,11 +2183,7 @@ class TestRequestDriver:
     ) -> None:
         """A chunk that is not JSON fails the request, quoting the payload."""
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
 
         mock_response_data = [
@@ -2389,6 +2203,7 @@ class TestRequestDriver:
         assert result.success is False
         assert "Malformed stream chunk" in result.error
         assert repr("{not json") in result.error
+        assert result.generated_text == "Hi"
 
     @pytest.mark.asyncio
     async def test_a_bool_usage_count_fails_the_request(
@@ -2465,11 +2280,7 @@ class TestRequestDriver:
     ) -> None:
         """A chunk the client cannot read fails the request, not the run."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2495,11 +2306,7 @@ class TestRequestDriver:
     ) -> None:
         """TRT-LLM's chunks get TPOT from the post-run pass, not usage."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2561,11 +2368,7 @@ class TestRequestDriver:
     ) -> None:
         """TTFT is the read taken before the chunk is appended, not after."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2578,21 +2381,8 @@ class TestRequestDriver:
             )
         )
 
-        class _SteppingClock:
-            """Advances 1.0 s per read, so a read's value is its position."""
-
-            def __init__(self) -> None:
-                self.now = 0.0
-
-            def perf_counter(self) -> float:
-                self.now += 1.0
-                return self.now
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(time, name)
-
         mocker.patch(
-            "max.benchmark.benchmark_shared.request.time", _SteppingClock()
+            "max.benchmark.benchmark_shared.request.time", _CountingClock()
         )
 
         result = await TRTLLMRequestDriver(
@@ -2699,110 +2489,55 @@ class TestDriverExtraBody:
     }
 
     @pytest.mark.asyncio
-    async def test_chat_driver_merges_extra_body(
-        self,
-        mock_aiohttp_session: Any,
-        mock_openai_env: None,
-        mocker: MockerFixture,
-    ) -> None:
-        mock_aiohttp_session.setup_post_response(
-            _streaming_response(
-                mocker,
-                [
-                    b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
-                    b"data: [DONE]\n\n",
-                ],
-            )
-        )
-
-        driver = OpenAIChatCompletionsRequestDriver(
-            session=mock_aiohttp_session, extra_body=self._EXTRA
-        )
-        result = await driver.request(
-            make_request_input(
+    @pytest.mark.parametrize(
+        ("driver_class", "api_url", "chunk"),
+        [
+            pytest.param(
+                OpenAIChatCompletionsRequestDriver,
                 "http://localhost:8000/v1/chat/completions",
-                prompt="hi",
-                prompt_len=1,
-            )
-        )
-        assert result.success is True
-        sent = sent_json(mock_aiohttp_session.post)
-        assert sent["stop"] == ["}"]
-        assert sent["chat_template_kwargs"] == {"reasoning_effort": "low"}
-        assert sent["vendor_ext"] == {"flags": ["a", "b"]}
-
-    @pytest.mark.asyncio
-    async def test_completions_driver_merges_extra_body(
+                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
+                id="chat",
+            ),
+            pytest.param(
+                OpenAICompletionsRequestDriver,
+                "http://localhost:8000/v1/completions",
+                b'data: {"choices": [{"text": "ok"}]}\n\n',
+                id="completions",
+            ),
+            pytest.param(
+                TRTLLMRequestDriver,
+                "http://localhost:8000/v2/models/ensemble/generate_stream",
+                b'data: {"text_output": "ok"}\n\n',
+                id="trtllm",
+            ),
+        ],
+    )
+    async def test_driver_merges_extra_body(
         self,
         mock_aiohttp_session: Any,
         mock_openai_env: None,
         mocker: MockerFixture,
+        driver_class: type[RequestDriver],
+        api_url: str,
+        chunk: bytes,
     ) -> None:
         mock_aiohttp_session.setup_post_response(
-            _streaming_response(
-                mocker,
-                [
-                    b'data: {"choices": [{"text": "ok"}]}\n\n',
-                    b"data: [DONE]\n\n",
-                ],
-            )
+            _streaming_response(mocker, [chunk])
         )
 
-        driver = OpenAICompletionsRequestDriver(
+        driver = driver_class(
             session=mock_aiohttp_session, extra_body=self._EXTRA
         )
         result = await driver.request(
-            make_request_input(
-                "http://localhost:8000/v1/completions",
-                prompt="hi",
-                prompt_len=1,
-            )
+            make_request_input(api_url, prompt="hi", prompt_len=1)
         )
         assert result.success is True
+        # The body is pre-serialised, so aiohttp gets bytes, not a dict, and
+        # the driver has to name the content type.
         sent = sent_json(mock_aiohttp_session.post)
-        assert sent["stop"] == ["}"]
-        assert sent["vendor_ext"] == {"flags": ["a", "b"]}
-        # The completions driver sends a bare byte body, so the runner sets
-        # the content type.
-        assert (
-            mock_aiohttp_session.post.call_args.kwargs["headers"][
-                "Content-Type"
-            ]
-            == "application/json"
-        )
-
-    @pytest.mark.asyncio
-    async def test_trtllm_driver_merges_extra_body(
-        self,
-        mock_aiohttp_session: Any,
-        mocker: MockerFixture,
-    ) -> None:
-        mock_aiohttp_session.setup_post_response(
-            _streaming_response(
-                mocker,
-                [
-                    # The TRT-LLM driver validates every event as a chunk and
-                    # has no ``[DONE]`` sentinel, so emit only one data line.
-                    b'data: {"text_output": "ok"}\n\n',
-                ],
-            )
-        )
-
-        driver = TRTLLMRequestDriver(
-            session=mock_aiohttp_session, extra_body=self._EXTRA
-        )
-        result = await driver.request(
-            make_request_input(
-                "http://localhost:8000/v2/models/ensemble/generate_stream",
-                prompt="hi",
-                prompt_len=1,
-            )
-        )
-        assert result.success is True
-        # The body is pre-serialised, so aiohttp gets bytes, not a dict.
-        sent = sent_json(mock_aiohttp_session.post)
-        assert sent["stop"] == ["}"]
-        assert sent["vendor_ext"] == {"flags": ["a", "b"]}
+        assert {key: sent[key] for key in self._EXTRA} == self._EXTRA
+        headers = mock_aiohttp_session.post.call_args.kwargs["headers"]
+        assert headers["Content-Type"] == "application/json"
 
 
 class TestSerializeBeforeTheClock:
@@ -2872,11 +2607,7 @@ class TestSerializeBeforeTheClock:
     ) -> None:
         """TTFT is measured from a stamp the encode precedes."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
         clock = _CountingClock()
         encode_times = _record_encode_times(mocker, clock)
@@ -2962,6 +2693,45 @@ class TestSerializeBeforeTheClock:
         )
         assert sent["headers"]["Content-Type"] == (
             "application/x-www-form-urlencoded"
+        )
+
+    @pytest.mark.parametrize("post_status", [200, 202])
+    @pytest.mark.asyncio
+    async def test_video_job_polls_after_a_queued_post(
+        self, mock_aiohttp_session: Any, mocker: MockerFixture, post_status: int
+    ) -> None:
+        """sglang answers the POST with 200 and TRT-LLM with 202 Accepted."""
+        post = mocker.AsyncMock()
+        post.status = post_status
+        post.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "queued"}
+        )
+        mock_aiohttp_session.setup_post_response(post)
+        poll = mocker.AsyncMock()
+        poll.status = 200
+        poll.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "completed"}
+        )
+        poll_context = mocker.AsyncMock()
+        poll_context.__aenter__ = mocker.AsyncMock(return_value=poll)
+        poll_context.__aexit__ = mocker.AsyncMock(return_value=None)
+        mock_aiohttp_session.get = mocker.Mock(return_value=poll_context)
+        request_input = PixelGenerationRequestFuncInput(
+            model="test-model",
+            session_id=None,
+            prompt="a video",
+            input_image_paths=None,
+            api_url="http://localhost:8000/v1/videos",
+        )
+
+        output = await SglangVideoRequestDriver(
+            session=mock_aiohttp_session
+        ).request(request_input)
+
+        assert output.success is True
+        assert output.num_generated_outputs == 1
+        assert mock_aiohttp_session.get.call_args.kwargs["url"] == (
+            "http://localhost:8000/v1/videos/video_1"
         )
 
     @pytest.mark.asyncio
@@ -3138,7 +2908,7 @@ class TestPixelGenerationPayloadBuilders:
         assert "num_inference_steps" not in payload
 
     def test_sglang_payload_partial_options(self) -> None:
-        opts = PixelGenerationImageOptions(steps=20)
+        opts = PixelGenerationImageOptions(width=1024, steps=20)
         payload = _build_sglang_pixel_generation_payload(self._make_input(opts))
         assert payload["num_inference_steps"] == 20
         # size requires both width and height

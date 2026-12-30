@@ -32,6 +32,7 @@
 #include "GraphCompiler/MOGGDialect/Support/MojoTraits.h"
 #include "GraphCompiler/MOGGDialect/Support/ProfileScopeLabels.h"
 #include "GraphCompiler/MOGGDialect/Support/SymbolNames.h"
+#include "GraphCompiler/MOGGDialect/Support/TypeTraits.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "MLRT/GraphRT/GRTDialect/GRTOps.h"
@@ -88,6 +89,56 @@ LogicalResult CallForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
 LogicalResult GraphBlobForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
+//===----------------------------------------------------------------------===//
+// InvokeWorkspaceSizeOp and CallWorkspaceSizeOp
+//===----------------------------------------------------------------------===//
+
+// `kernel` names a `mogg.kernel.decl` that has a `workspace_size` function.
+static LogicalResult
+verifyWorkspaceSizeKernel(Operation *op, FlatSymbolRefAttr kernel,
+                          SymbolTableCollection &symbolTable) {
+  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, kernel);
+  if (!decl)
+    return op->emitOpError("'")
+           << kernel.getValue() << "' does not refer to a kernel.decl op";
+  if (!decl.getWorkspaceSize())
+    return op->emitOpError("kernel '")
+           << kernel.getValue() << "' has no '"
+           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
+           << "' function";
+  return success();
+}
+
+LogicalResult
+InvokeWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getKernelAttr(), symbolTable);
+}
+
+LogicalResult
+CallWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getCalleeAttr(), symbolTable);
+}
+
+LogicalResult CallWorkspaceSizeOp::verify() {
+  if (getShapes().size() != getInputTypes().size())
+    return emitOpError("expected one shape per input type, got ")
+           << getShapes().size() << " shape(s) for " << getInputTypes().size()
+           << " type(s)";
+  return success();
+}
+
+LogicalResult InvokeWorkspaceSizeOp::verify() {
+  ArrayRef<KGEN::ParamDeclAttr> decls = getOutputParamDecls();
+  if (decls.size() != 1 || !MOSH::ShapeAttr::isDimType(decls.front().getType()))
+    return emitOpError("expected one output dimension parameter, the size of "
+                       "the workspace buffer");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// RoutineOp
+//===----------------------------------------------------------------------===//
+
 LogicalResult RoutineOp::verify() {
   // A chain result, if present, is last (mirrors `IterElementwiseOp::verify()`
   // / `RoutineOp::maybeGetOutChain()`) and never gets a body block argument.
@@ -96,18 +147,10 @@ LogicalResult RoutineOp::verify() {
     if (isa<MO::ChainType>(output.getType()) && i + 1 != outputs.size())
       return emitOpError() << "only the last output may be a chain";
 
-  // A by-value opaque result is allocated inside the kernel body and returned;
-  // `lower` maps a single one onto the region's results.
-  if (llvm::count_if(outputs, [](Value output) {
-        return isa<MO::OpaqueType>(output.getType());
-      }) > 1)
-    return emitOpError("returns more than one opaque result");
-
-  // The body block arguments are the codegen handles: one per input then
-  // destination-passing output, then the !mogg.dims, then one !mogg.context.
-  // A tensor-like entry gets a !mogg.pointer; an opaque input carries its own
-  // type across. Results that leave by value get none -- a shape function's
-  // `!mogg.shape_func_result`, or an `!mo.opaque`.
+  // The body block arguments are the codegen handles: one !mogg.pointer per
+  // input then destination-passing output, then the !mogg.dims, then one
+  // !mogg.context. A shape function's `!mogg.shape_func_result` leaves by
+  // value and gets none.
   SmallVector<Type> boundaryTypes(getInputs().getTypes());
   for (Value output : outputs)
     if (MO::dynCastFromTensorLike(output.getType()))
@@ -123,14 +166,6 @@ LogicalResult RoutineOp::verify() {
                          << args.size();
 
   for (size_t i = 0; i < numTensors; ++i) {
-    if (isa<MO::OpaqueType>(boundaryTypes[i])) {
-      if (args[i].getType() != boundaryTypes[i])
-        return emitOpError()
-               << "body block argument #" << i << " must be "
-               << boundaryTypes[i] << " to match its opaque input/output, got "
-               << args[i].getType();
-      continue;
-    }
     if (!isa<PointerType>(args[i].getType()))
       return emitOpError() << "body block argument #" << i
                            << " must be a !mogg.pointer (one per input then "
@@ -385,6 +420,23 @@ LogicalResult CallRowwiseOp::verify() {
   // join one fold per row.
   if (!afterMap && llvm::range_size(body.getOps<RowwiseReduceOp>()) > 1)
     return emitOpError("has several folds and no map phase");
+  if (std::optional<Type> accum = getAccum()) {
+    // The folds are verified after this op, so a malformed fold is left to
+    // its own verifier.
+    for (RowwiseReduceOp fold : body.getOps<RowwiseReduceOp>()) {
+      if (fold.getBody().empty() || fold.getBody().front().empty())
+        continue;
+      auto yield = dyn_cast<YieldOp>(fold.getBody().front().back());
+      if (!yield || yield.getNumOperands() != 1)
+        continue;
+      auto contribution = dyn_cast<SimdType>(yield.getOperand(0).getType());
+      if (contribution &&
+          !convertsExactly(contribution.getElementType(), *accum))
+        return emitOpError("accumulates in ")
+               << *accum << ", which does not hold every "
+               << contribution.getElementType() << " contribution exactly";
+    }
+  }
   return success();
 }
 
@@ -496,6 +548,18 @@ LogicalResult TensorCreateTransposeOp::verify() {
   if (isStatic == static_cast<bool>(getPermutations()))
     return emitOpError("takes a permutations operand only when some static "
                        "permutation is dynamic");
+  return success();
+}
+
+LogicalResult TensorCreateStaticSliceOp::verify() {
+  size_t rank = getStaticOutShape().getRank();
+  auto isStatic = [&](ArrayRef<int64_t> bounds) {
+    return bounds.size() == rank &&
+           llvm::none_of(bounds, ShapedType::isDynamic);
+  };
+  if (!isStatic(getStaticStart()) || !isStatic(getStaticStep()))
+    return emitOpError("needs a static start and step for each of its ")
+           << rank << " dimensions";
   return success();
 }
 
@@ -774,8 +838,6 @@ LogicalResult CallElementwiseOp::verify() {
       return emitOpError("a tile call takes tiles or mogg.constant.scalar "
                          "literals, got ")
              << input.getType();
-  if (getIndex())
-    return emitOpError("a tile call takes no index");
   return success();
 }
 

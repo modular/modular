@@ -63,7 +63,7 @@ import copy
 import gc
 import logging
 import time
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -113,7 +113,7 @@ from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     EOSTracker,
     SpecDecodingState,
@@ -170,6 +170,7 @@ from max.profiler import Tracer, traced
 
 from .. import memory_ledger
 from ..memory_plan import MemoryPlan
+from ..shape_dispatch import StepLimits
 from ._label_scoring import BatchLabelScorer
 from .spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
@@ -199,6 +200,10 @@ from max.pipelines.sampling import (
     apply_logits_processors,
     batch_max_k,
     request_row_seed,
+)
+from max.pipelines.sampling.sampling_logits_processor import (
+    sample_logits_rows,
+    sampler_rows,
 )
 
 from ..graph_capture import (
@@ -259,8 +264,7 @@ def _sampled_draft_vocab_size(
 
     Raises:
         ValueError: If the config asks for a sampled proposal the graph does
-            not implement, or the reverse, or for a ``draft_probs_layout``
-            the graph's distribution outputs don't match.
+            not implement, or the reverse.
     """
     vocab_size = (
         model.sampled_draft_vocab_size
@@ -277,29 +281,14 @@ def _sampled_draft_vocab_size(
             f" {'does not return' if sampled else 'returns'} the draft's"
             " proposal distributions"
         )
-    if vocab_size is not None:
-        assert isinstance(
-            model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
-        )
-        if (speculative.draft_probs_layout == "replica") != (
-            model.num_draft_distributions > 1
-        ):
-            raise ValueError(
-                f"{type(model).__name__} does not support"
-                f" draft_probs_layout='{speculative.draft_probs_layout}': its"
-                f" compiled graph returns {model.num_draft_distributions}"
-                " proposal distributions"
-            )
     return vocab_size
 
 
 def _next_draft_tokens_dtype(model: object) -> DType:
     """The dtype the compiled graph emits ``next_draft_tokens`` at.
 
-    Most graphs emit the engine's int64 token ids, but a graph may declare
-    narrower ones (DeepSeek-V4.1's ModuleV3 DSpark drafts int32), so the
-    buffers that receive them follow the graph and widen where they feed an
-    int64 input.
+    The shared speculative drivers emit int32 drafts, and the buffers that
+    receive them follow the graph's declared dtype rather than assume it.
 
     A virtual-device boot never runs a step, and the compile-only stand-in
     its load returns refuses the metadata read, so the default serves it:
@@ -530,6 +519,17 @@ def in_flight_draft_placeholders(
     return [_OOB_IDX] * num_draft_tokens_to_verify
 
 
+def overlap_disabled(
+    disable_overlap: bool, step_limits: StepLimits | None
+) -> bool:
+    """Returns whether the pipeline synchronizes after every execution.
+
+    A graph that declares step limits takes its inputs on the host, which
+    overlap does not feed, so it never overlaps.
+    """
+    return disable_overlap or step_limits is not None
+
+
 def _is_constrained(ctx: TextGenerationContextType) -> bool:
     """Whether a request decodes under a grammar or JSON schema."""
     return (
@@ -565,7 +565,7 @@ def _resolve_thinking_token_ids(
     Architecture-specific tokenizers that drive a reasoning parser declare
     their delimiter ids by implementing
     :class:`~max.pipelines.modeling.types.ReasoningPipelineTokenizer` (Gemma 4's
-    ``<|channel>``/``<channel|>``, Kimi K2.5's and MiniMax M2's
+    ``<|channel>``/``<channel|>``, Kimi K2.5's
     ``<think>``/``</think>`` and so on) and resolving the ids once at
     construction.
     """
@@ -627,7 +627,7 @@ class SpecDecodeState:
     persistent_bonus_tokens_pinned: Buffer | None = None
     """Pinned memory for async callback: bonus tokens (next_tokens) per request.
 
-    Shape: [total_max_batch]. DType int64. Reused across iterations; the
+    Shape: [total_max_batch]. DType int32. Reused across iterations; the
     callback captures a DLPack view that is valid when the callback body runs
     (D2H completes before the callback fires on the same CUDA stream).
     None when structured output is disabled globally.
@@ -697,7 +697,7 @@ class SpecDecodeState:
     only the acceptance graph reads it."""
 
     replica_draft_probs: list[Buffer] | None = None
-    """Under ``draft_probs_layout="replica"``, in place of
+    """For a block draft under data parallelism, in place of
     :attr:`persistent_draft_probs_full`: one ``[max_batch_size, K,
     vocab_size]`` buffer per data-parallel replica, on its leader device,
     holding that replica's rows."""
@@ -733,6 +733,14 @@ class SpecDecodeState:
         buffer_device: Device = (
             CPU() if is_virtual_device_mode() else model.devices[0]
         )
+        # A target that keeps its token domain on the host takes its drafts
+        # and sampling parameters there.
+        token_buffer_device: Device = (
+            CPU()
+            if isinstance(model, SpecDecodePipelineModel)
+            and model.pairing.host_token_domain
+            else buffer_device
+        )
 
         if kv_manager is None:
             kv_manager = load_kv_manager(
@@ -741,7 +749,6 @@ class SpecDecodeState:
                 max_seq_len=model.max_seq_len,
                 session=session,
                 available_cache_memory=available_cache_memory,
-                is_di_enabled=pipeline_config.runtime.is_disaggregated,
                 model_name=pipeline_config.model.model_name,
                 max_num_input_tokens=pipeline_config.runtime.max_num_input_tokens,
             )
@@ -759,7 +766,7 @@ class SpecDecodeState:
             num_speculative_tokens,
             max_batch_size,
             mixed_steps_verify=(
-                pipeline_config.runtime.enable_spec_decode_mixed_batches
+                pipeline_config.runtime.enable_in_flight_batching
             ),
             skippable_draft=declares_skippable_draft(
                 pipeline_config.speculative
@@ -772,40 +779,52 @@ class SpecDecodeState:
                     name=SPEC_DRAFT_TOKENS,
                     dtype=DType.int64,
                     max_shape=(total_max_batch, num_speculative_tokens),
-                    destinations=[buffer_device],
+                    destinations=[token_buffer_device],
                 )
             ]
         )
         persistent_temperature = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_k = Buffer(
             dtype=DType.int64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_p = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_seed = Buffer(
             dtype=DType.uint64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_draft_probs_full: Buffer | None = None
         draft_probs_full_zero_row: Buffer | None = None
-        draft_vocab_size = _sampled_draft_vocab_size(
-            model, pipeline_config.speculative
+        # An export's graph returns no distributions: it keeps them in the
+        # serving engine's pools.
+        draft_vocab_size = (
+            None
+            if pipeline_config.artifact_export
+            else _sampled_draft_vocab_size(model, pipeline_config.speculative)
         )
         replica_draft_probs: list[Buffer] | None = None
         replica_draft_probs_zero_rows: list[Buffer] | None = None
         zero_shape = (num_speculative_tokens, draft_vocab_size or 0)
-        if pipeline_config.speculative.draft_probs_layout == "replica":
-            assert draft_vocab_size is not None
+        # The compiled graph's distribution outputs say where they live: one
+        # per data-parallel replica, or one on device 0.
+        distributions = (
+            model.num_draft_distributions
+            if isinstance(
+                model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
+            )
+            else 0
+        )
+        if draft_vocab_size is not None and distributions > 1:
             dp = pipeline_config.model.data_parallel_degree
             leaders: list[Device] = (
                 [buffer_device] * dp
@@ -852,7 +871,7 @@ class SpecDecodeState:
         accepted_token_pinned: Buffer | None = None
         if vocab_size is not None and not is_virtual_device_mode():
             persistent_bonus_tokens_pinned = Buffer(
-                dtype=DType.int64,
+                dtype=DType.int32,
                 shape=(total_max_batch,),
                 device=model.devices[0],
                 usage=Usage.STAGING | Usage.UNTRACKED,
@@ -878,7 +897,7 @@ class SpecDecodeState:
         persistent_in_thinking_phase = Buffer(
             dtype=DType.bool,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
 
         overlap_state: StructuredOutputOverlapState | None = None
@@ -1019,8 +1038,8 @@ class AsyncSpecDecodeBatch:
     """
 
     next_draft_probs_replicas_device: list[Buffer] | None = None
-    """:attr:`next_draft_probs_full_device` under
-    ``draft_probs_layout="replica"``: each replica's rows on its own device."""
+    """:attr:`next_draft_probs_full_device` for a block draft under data
+    parallelism: each replica's rows on its own device."""
 
     @property
     def num_draft_tokens_to_verify(self) -> int:
@@ -1421,7 +1440,7 @@ def build_realize_future_token_graph(
             device=device0,
         ),
         prev_generated_tokens=TensorType(
-            DType.int64,
+            DType.int32,
             shape=[SymbolicDim("prev_batch_size")],
             device=device0,
         ),
@@ -1456,7 +1475,7 @@ def build_realize_future_token_graph(
         )
         realized_tokens = kernels.scatter_nd_skip_oob_indices(
             input=input_values.curr_tokens,
-            updates=input_values.prev_generated_tokens,
+            updates=input_values.prev_generated_tokens.cast(DType.int64),
             indices=ops.unsqueeze(prev_to_curr_token_indices, axis=-1),
         )
 
@@ -2089,10 +2108,7 @@ class OverlapTextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -2114,9 +2130,9 @@ class OverlapTextGenerationPipeline(
                 "Enable Echo is not supported for speculative decoding. Please disable echo."
             )
         if is_spec_decode:
-            return_logits = ReturnLogits.VARIABLE
+            logit_row_kind = LogitRows.VERIFY
         else:
-            return_logits = ReturnLogits.LAST_TOKEN
+            logit_row_kind = LogitRows.LAST
         self._request_validator = eager_usage_validator(
             pipeline_config.runtime.eager_usage_validator, "execution"
         )
@@ -2131,7 +2147,7 @@ class OverlapTextGenerationPipeline(
                     kv_cache_config=model_config.kv_cache,
                     weights=load_weights(weight_paths),
                     adapter=weight_adapters.get(weights_format(weight_paths)),
-                    return_logits=return_logits,
+                    logit_row_kind=logit_row_kind,
                     max_batch_size=max_batch_size,
                     memory_plan=memory_plan,
                 )
@@ -2178,7 +2194,6 @@ class OverlapTextGenerationPipeline(
                 max_seq_len=self._pipeline_model.max_seq_len,
                 session=session,
                 available_cache_memory=available_cache_memory,
-                is_di_enabled=self._pipeline_config.runtime.is_disaggregated,
                 model_name=pipeline_config.model.model_name,
                 max_num_input_tokens=self._pipeline_config.runtime.max_num_input_tokens,
             )
@@ -2265,15 +2280,17 @@ class OverlapTextGenerationPipeline(
                 pipeline_config,
                 sampler_device_ref,
                 self.vocab_size,
+                self._pipeline_model.logits_dtype,
                 custom_extensions=sampler_extensions,
             )
             bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
             self._sampler_with_bitmask = (
                 bitmask_sampler.engine_model if bitmask_sampler else None
             )
-            self._sampler_without_bitmask = samplers[
-                GraphRole.SAMPLER
-            ].engine_model
+            sampler = samplers.get(GraphRole.SAMPLER)
+            self._sampler_without_bitmask = (
+                sampler.engine_model if sampler else None
+            )
             compiled_modules |= samplers
         self.compiled_modules = compiled_modules
 
@@ -2290,7 +2307,7 @@ class OverlapTextGenerationPipeline(
         ):
             self._pinned_new_tokens = Buffer(
                 shape=(max_batch_size,),
-                dtype=DType.int64,
+                dtype=DType.int32,
                 device=self._sampler_device,
                 usage=Usage.STAGING | Usage.UNTRACKED,
             )
@@ -2302,16 +2319,26 @@ class OverlapTextGenerationPipeline(
         # sampler's token dtype; the host / virtual-device paths skip it.
         self._pinned_generated_tokens_host: Buffer | None = None
 
-        self._identity_logit_offsets = (
-            FusedSamplingProcessor.allocate_identity_logit_offsets(
-                pipeline_config, self._sampler_device, max_batch_size
-            )
-        )
-
         # Overlap scheduling specific initialization.
 
-        # Load the realize future tokens graph — not needed on prefill-only
-        # workers (no decode phase, so no future tokens to scatter).
+        step_limits = self._pipeline_model.step_limits
+        self._disable_overlap = overlap_disabled(
+            pipeline_config.runtime.disable_overlap, step_limits
+        )
+        if pipeline_config.runtime.disable_overlap:
+            logger.info(
+                "disable_overlap: synchronizing after every execution."
+                " CPU/GPU overlap is off and throughput will drop."
+            )
+        elif self._disable_overlap:
+            logger.info(
+                "The model's graph declares step limits, so CPU/GPU overlap"
+                " is off and the pipeline synchronizes after every execution."
+            )
+
+        # Load the realize future tokens graph — not needed for a graph that
+        # declares step limits, which never overlaps and so never carries a
+        # future token.
         num_speculative_tokens = (
             self._spec_decode_state.num_speculative_tokens
             if self._spec_decode_state is not None
@@ -2347,8 +2374,7 @@ class OverlapTextGenerationPipeline(
                     else DType.int64
                 ),
             )
-            if self._pipeline_config.runtime.pipeline_role
-            in ("prefill_and_decode", "decode_only")
+            if step_limits is None
             else None
         )
         # Set previous asynchronously executing batch to None.
@@ -2365,13 +2391,6 @@ class OverlapTextGenerationPipeline(
         self._max_graph_capture_batch_size: int = _MAX_GRAPH_CAPTURE_BATCH_SIZE
         # Cache-length bucket aligner for the device-graph-synthesis pathway.
         self._synthesis_aligner: SynthesisBucketAligner | None = None
-
-        self._disable_overlap = pipeline_config.runtime.disable_overlap
-        if self._disable_overlap:
-            logger.info(
-                "disable_overlap: synchronizing after every execution."
-                " CPU/GPU overlap is off and throughput will drop."
-            )
 
         # The pipeline (and the spec-decode state) hold the null cache now;
         # this frame's reference would keep its slab alive past the swap.
@@ -2608,7 +2627,7 @@ class OverlapTextGenerationPipeline(
         self,
         batch_size: int,
         batch_characteristics: BatchCharacteristics,
-    ) -> Iterator[ModelInputs]:
+    ) -> Generator[ModelInputs]:
         dp_size = self._pipeline_config.model.data_parallel_degree
         replica_batches: list[list[TextContext]] = []
 
@@ -2852,6 +2871,8 @@ class OverlapTextGenerationPipeline(
             widths_by_batch_size=self._spec_width_policy.widths_by_batch_size(
                 max_capture_batch_size
             ),
+            logit_row_kind=self._pipeline_model.logit_row_kind,
+            tap_count=len(self._pipeline_model.taps),
         )
         self._graph_capture_runner = graph_capture_runner
         self._max_graph_capture_batch_size = max_capture_batch_size
@@ -2890,10 +2911,10 @@ class OverlapTextGenerationPipeline(
             raise ValueError(
                 "Device graph synthesis records one decode shape, at verify "
                 f"width {num_speculative_tokens}, so a step verifying "
-                f"{unservable} cannot be served. Drop "
-                "--num-speculative-tokens-per-batch-size and "
-                "--adaptive-speculative-widths, or disable "
-                "--experimental-device-graph-synthesis to keep them."
+                f"{unservable} cannot be served. Use one width in "
+                "--num-speculative-tokens and unset "
+                "--num-speculative-tokens-per-batch-size, or disable "
+                "--experimental-device-graph-synthesis."
             )
         self._synthesis_aligner = SynthesisBucketAligner(
             kv_params=self._kv_manager.params,
@@ -3064,16 +3085,18 @@ class OverlapTextGenerationPipeline(
     ) -> Buffer | list[Buffer] | None:
         """Binds this batch's draft-distribution view.
 
-        Under ``draft_probs_layout="replica"`` it binds one view per replica,
-        of that replica's rows, on its own device, cleared to zero: the carry
-        copies only the rows carried over from the previous batch.
+        Under data parallelism, when the graph keeps a sampled draft's
+        distributions per replica, it binds one view per replica, of that
+        replica's rows, on its own device, cleared to zero: the carry copies
+        only the rows carried over from the previous batch.
 
-        These distributions live only on device, indexed by batch slot. Under
-        the full layout, when the realize graph runs it rewrites every row:
-        carried-over rows from the previous batch, zeros for the rest. When it
-        does not, every row still holds whatever request last occupied that
-        slot, so ``clear`` zeroes them; a request that was preempted, resumed,
-        or simply moved slots gets zeros rather than a stranger's proposal.
+        These distributions live only on device, indexed by batch slot.
+        Without data parallelism, when the realize graph runs it rewrites
+        every row: carried-over rows from the previous batch, zeros for the
+        rest. When it does not, every row still holds whatever request last
+        occupied that slot, so ``clear`` zeroes them; a request that was
+        preempted, resumed, or simply moved slots gets zeros rather than a
+        stranger's proposal.
 
         Zero is what the acceptance path reads as "no distribution for this
         row": it falls back to typical acceptance and the argmax residual,
@@ -3304,7 +3327,7 @@ class OverlapTextGenerationPipeline(
                 and structured output is enabled.
             draft_probs_full: Distributions the draft sampled ``draft_tokens``
                 from. Set iff ``draft_proposal="sampled"``; one per replica
-                under ``draft_probs_layout="replica"``.
+                for a block draft under data parallelism.
 
         Returns:
             The model outputs containing logits and other inference results.
@@ -3494,7 +3517,6 @@ class OverlapTextGenerationPipeline(
             debug_verify_model_inputs.update(
                 kv_cache_inputs=self._kv_manager.runtime_inputs(inputs.batches)
             )
-
         # Execute the model and get next tokens.
         try:
             with Tracer("pipeline_model.execute"):
@@ -3562,7 +3584,6 @@ class OverlapTextGenerationPipeline(
                     context_batch=flat_batch,
                     device=self._sampler_device,
                     pinned_new_tokens=self._pinned_new_tokens,
-                    identity_logit_offsets=self._identity_logit_offsets,
                     bitmask=bitmask,
                     vocab_size=self.vocab_size,
                 )
@@ -3575,7 +3596,6 @@ class OverlapTextGenerationPipeline(
                     context_batch=flat_batch,
                     device=self._sampler_device,
                     pinned_new_tokens=self._pinned_new_tokens,
-                    identity_logit_offsets=self._identity_logit_offsets,
                 )
 
         return sampling_processor, bitmask
@@ -3598,45 +3618,35 @@ class OverlapTextGenerationPipeline(
         """
         flat_batch = inputs.flat_batch
 
-        if model_outputs.logit_offsets is None:
-            batch_size = len(flat_batch)
-            logits_batch = int(model_outputs.logits.shape[0])
-            if logits_batch != batch_size:
-                raise AssertionError(
-                    "Model returned LAST_TOKEN logits with a leading dimension "
-                    f"that does not match request batch size: logits.shape[0]={logits_batch}, "
-                    f"batch_size={batch_size}, input_tokens={sum(ctx.tokens.active_length for ctx in flat_batch)}, "
-                    f"active_lengths={[ctx.tokens.active_length for ctx in flat_batch]}, "
-                    f"generated_lengths={[ctx.tokens.generated_length for ctx in flat_batch]}."
-                )
+        row_count = int(model_outputs.logits.shape[0])
+        row_indices = sampler_rows(
+            flat_batch,
+            self._pipeline_model.logit_row_kind,
+            row_count,
+        )
 
         # Scoring precedes the logits processors, which edit the logits in
         # place. It syncs the device, so only steps with a scoring request lose
         # overlap.
         label_log_probabilities = self._label_scorer.score(
-            model_outputs, flat_batch
+            model_outputs, flat_batch, row_indices
         )
 
         with Tracer("apply_logits_processors"):
-            sample_logits, sample_offsets = (
-                sampling_processor.logits_for_sampling(
-                    logits=model_outputs.logits,
-                    next_token_logits=model_outputs.next_token_logits,
-                    logit_offsets=model_outputs.logit_offsets,
-                )
+            sample_logits = sample_logits_rows(
+                model_outputs.logits,
+                model_outputs.next_token_logits,
+                row_indices,
+                # The overlap pipeline serves no log probabilities.
+                False,
             )
             apply_logits_processors(
                 context_batch=flat_batch,
                 batch_logits=sample_logits,
-                batch_logit_offsets=sample_offsets,
                 batch_processors=[sampling_processor],
             )
-        generated_tokens = sampling_processor.generated_tokens
-        # [B, 1] -> [B]
-        generated_tokens = generated_tokens.view(
-            dtype=generated_tokens.dtype,
-            shape=(generated_tokens.shape[0],),
-        )
+        generated_tokens = sampling_processor.new_tokens
+        assert generated_tokens is not None
         return self._async_batch(
             inputs,
             generated_tokens,
@@ -3837,7 +3847,7 @@ class OverlapTextGenerationPipeline(
         self,
         context_batch: list[TextGenerationContextType],
         output_context_batch: list[TextGenerationContextType],
-        bonus_tokens_np: npt.NDArray[np.int64],
+        bonus_tokens_np: npt.NDArray[np.int32],
         num_accepted_np: npt.NDArray[np.int64],
         accepted_draft_tokens_np: npt.NDArray[np.int64],
         next_draft_tokens_np: npt.NDArray[np.int64],
@@ -4211,7 +4221,7 @@ class OverlapTextGenerationPipeline(
                 spec_state.persistent_bonus_tokens_pinned,
                 batch_size,
                 1,
-            ).view(DType.int64, (batch_size,)).inplace_copy_from(
+            ).view(DType.int32, (batch_size,)).inplace_copy_from(
                 next_tokens_device
             )
             _contiguous_prefix_2d(
@@ -4642,7 +4652,7 @@ class OverlapTextGenerationPipeline(
                 # below, so ordering and results are identical.
                 #
                 # A model that returns ``next_tokens`` sampled the batch itself
-                # (see ``greedy_argmax_suffices``), so it gets no sampler.
+                # (see ``ModelOutputs.next_tokens``), so it gets no sampler.
                 model_outputs = self._run_forward(inputs)
                 if model_outputs.next_tokens is None:
                     sampling_processor, bitmask = (

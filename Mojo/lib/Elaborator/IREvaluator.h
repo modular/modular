@@ -203,9 +203,9 @@ struct ImplNode : public ImplNodeBase {
   /// dependencies are ready.
   std::vector<std::pair<Location, ParamNode *>> dependencies;
 
-  /// Intra-SCC edges removed by diagnoseAndBreakRecursion to break the cycle.
-  /// Checked in the second pass of completeImplNodeProcessing to propagate
-  /// errors from callee nodes that errored during the first pass.
+  /// Edges into the same SCC. diagnoseAndBreakRecursion moves them here from
+  /// `dependencies` to break the cycle. Elaborator::propagateSCCErrors checks
+  /// them for errors, then clears this list.
   std::vector<std::pair<Location, ParamNode *>> sccRemovedDeps;
 
   /// The current downstream node blocking elaboration of this node. E.g. when

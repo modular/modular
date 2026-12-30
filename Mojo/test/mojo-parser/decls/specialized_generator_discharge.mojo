@@ -157,11 +157,11 @@ def use_fn_symbol_partial_binding():
 ##===----------------------------------------------------------------------===##
 
 
-# CHECK: lit.alias.decl *"and_pair{{.*}}": !lit.generator<<"x": !Int, "y": !Int, {<sugar_preserved({{.*}}and(
+# CHECK: lit.alias.decl *"and_pair{{.*}}": !lit.generator<<"x": !Int, "y": !Int, {<#kgen.prop_chain<and, [sugar_preserved(
 comptime and_pair[x: Int, y: Int] where x > 0 and y > 0 = x + y
 
 
-# CHECK: lit.alias.decl *"or_pair{{.*}}": !lit.generator<<"x": !Int, "y": !Int, {<sugar_preserved({{.*}}or(
+# CHECK: lit.alias.decl *"or_pair{{.*}}": !lit.generator<<"x": !Int, "y": !Int, {<#kgen.prop_chain<or, [sugar_preserved(
 comptime or_pair[x: Int, y: Int] where x > 0 or y > 0 = x + y
 
 

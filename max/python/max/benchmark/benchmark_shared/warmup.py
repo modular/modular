@@ -43,7 +43,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from max.benchmark.benchmark_shared.datasets import ChatSession
+from max.benchmark.benchmark_shared.datasets import (
+    ChatSession,
+    IndexedChatSession,
+)
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 
 logger = logging.getLogger(__name__)
 
@@ -369,7 +373,7 @@ def _session_weights(
 def _nested_size_biased_pick(
     weights: np.ndarray,
     k: int,
-    streams: Sequence[np.random.Generator],
+    streams: Sequence[Stream],
 ) -> list[int]:
     """Pick ``k`` distinct indices into ``weights``, size-biased and nested.
 
@@ -446,17 +450,17 @@ class _WarmupSamplingReport:
 
 
 def pick_warmup_population(
-    chat_sessions: Sequence[ChatSession],
+    chat_sessions: Sequence[IndexedChatSession],
     warmup_count: int,
     *,
     warmup_multiturn: bool,
     warmup_oversample_factor: int,
     main_pool_target: int,
-    rng: np.random.Generator,
+    seeds: Seeds,
     delay_biased: bool = False,
     est_ttft_ms: float = 0.0,
     est_tpot_ms: float = 0.0,
-) -> tuple[list[ChatSession], _WarmupSamplingReport | None]:
+) -> tuple[list[IndexedChatSession], _WarmupSamplingReport | None]:
     """Build the runner's task list with warmup picks at the head.
 
     When ``warmup_multiturn=True`` and ``warmup_count > 0``, the leading
@@ -466,7 +470,7 @@ def pick_warmup_population(
     (clamped to what's available) and assigns each a ``prefix_turns`` value.
 
     The main pool, the picks and their start turns depend only on the
-    sessions and ``rng``'s seed, not on ``warmup_count``: a larger warmup
+    sessions and ``seeds``, not on ``warmup_count``: a larger warmup
     count keeps every pick of a smaller one, with the same start turn.
 
     Delay biasing is opt-in via ``delay_biased`` and only takes effect
@@ -492,8 +496,9 @@ def pick_warmup_population(
     eliminates the initial burst produced by uniform turn selection. Without
     delay bias, falls back to the original uniform draw over ``{0, …, T-1}``.
 
-    Returns ``(reordered_sessions, report)``. ``report`` is ``None``
-    only when warmup is off (``warmup_multiturn=False`` or
+    Returns ``(reordered_sessions, report)``. Each session keeps its index,
+    and a pick draws from ``seeds.warmup`` at that index. ``report`` is
+    ``None`` only when warmup is off (``warmup_multiturn=False`` or
     ``warmup_count == 0``).
     """
     n_total = len(chat_sessions)
@@ -533,13 +538,11 @@ def pick_warmup_population(
     # The main pool comes first so that it does not shift when the
     # candidate pool grows with the warmup count.
     main_sessions = list(chat_sessions[:main_count])
-    candidates = chat_sessions[main_count : main_count + candidate_pool]
-    # Candidate i draws its pick key and start turn from its own stream, so
+    indexed_candidates = chat_sessions[main_count : main_count + candidate_pool]
+    candidates = [c.session for c in indexed_candidates]
+    # A candidate draws its pick key and start turn from its own stream, so
     # both stay the same when the warmup count, and with it the pool, grows.
-    stream_seed = int(rng.integers(2**63))
-    streams = [
-        np.random.default_rng([stream_seed, i]) for i in range(len(candidates))
-    ]
+    streams = [seeds.warmup(c.index).stream() for c in indexed_candidates]
 
     # Per-session occupancy arrays (one entry per valid prefix position) drive
     # the delay-biased starting-turn selection below. Occupancy is R_k + D_k;
@@ -558,7 +561,10 @@ def pick_warmup_population(
         candidates, use_delay_bias, est_ttft_ms, est_tpot_ms
     )
     full_weights = _session_weights(
-        chat_sessions, use_delay_bias, est_ttft_ms, est_tpot_ms
+        [s.session for s in chat_sessions],
+        use_delay_bias,
+        est_ttft_ms,
+        est_tpot_ms,
     )
     if not use_delay_bias:
         weight_unit = "turns"
@@ -583,7 +589,7 @@ def pick_warmup_population(
         streams,
     )
 
-    warmup_sessions: list[ChatSession] = []
+    warmup_sessions: list[IndexedChatSession] = []
     for i in warmup_idx:
         s = candidates[i]
         stream = streams[i]
@@ -601,11 +607,14 @@ def pick_warmup_population(
                 prefix_turns = int(stream.choice(total_turns - 1, p=probs)) + 1
             else:
                 # This session has no occupancy; use uniform over {1, …, T-1}.
-                prefix_turns = int(stream.integers(1, total_turns))
+                prefix_turns = int(stream.randint(1, total_turns))
         else:
-            prefix_turns = int(stream.integers(0, total_turns))
+            prefix_turns = int(stream.randint(0, total_turns))
         warmup_sessions.append(
-            dataclasses.replace(s, prefix_turns=prefix_turns)
+            IndexedChatSession(
+                indexed_candidates[i].index,
+                dataclasses.replace(s, prefix_turns=prefix_turns),
+            )
         )
 
     # ``target_mean`` uses the *full* dataset so it reflects the whole workload,

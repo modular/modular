@@ -122,8 +122,8 @@ def bench_stencil_avg_pool[
     )
 
     # Copy to device
-    ctx.enqueue_copy(d_input_buf, h_input.ptr)
-    ctx.enqueue_copy(d_output_buf, h_output.ptr)
+    ctx.enqueue_copy(d_input_buf, h_input.unsafe_ptr())
+    ctx.enqueue_copy(d_output_buf, h_output.unsafe_ptr())
 
     def map_fn_gpu(
         point: StencilPoint,
@@ -291,7 +291,7 @@ def bench_stencil_avg_pool[
     )
 
     # Ensure correctness
-    ctx.enqueue_copy(h_output.ptr, d_output_buf)
+    ctx.enqueue_copy(h_output.unsafe_ptr(), d_output_buf)
     ctx.synchronize()
     assert_allclose(h_output_ref, h_output)
 
@@ -373,8 +373,8 @@ def bench_stencil_max_pool[
     )
 
     # Copy to device
-    ctx.enqueue_copy(d_input_buf, h_input.ptr)
-    ctx.enqueue_copy(d_output_buf, h_output.ptr)
+    ctx.enqueue_copy(d_input_buf, h_input.unsafe_ptr())
+    ctx.enqueue_copy(d_output_buf, h_output.unsafe_ptr())
 
     def map_fn_gpu(
         point: StencilPoint,
@@ -537,7 +537,7 @@ def bench_stencil_max_pool[
     )
 
     # Ensure correctness
-    ctx.enqueue_copy(h_output.ptr, d_output_buf)
+    ctx.enqueue_copy(h_output.unsafe_ptr(), d_output_buf)
     ctx.synchronize()
     assert_allclose(h_output_ref, h_output)
 
@@ -606,8 +606,8 @@ def bench_stencil_avg_pool_padded[
     )
 
     # Copy to device
-    ctx.enqueue_copy(d_input_buf, h_input.ptr)
-    ctx.enqueue_copy(d_output_buf, h_output.ptr)
+    ctx.enqueue_copy(d_input_buf, h_input.unsafe_ptr())
+    ctx.enqueue_copy(d_output_buf, h_output.unsafe_ptr())
 
     def map_fn_gpu(
         point: StencilPoint,
@@ -778,7 +778,7 @@ def bench_stencil_avg_pool_padded[
     )
 
     # Ensure correctness
-    ctx.enqueue_copy(h_output.ptr, d_output_buf)
+    ctx.enqueue_copy(h_output.unsafe_ptr(), d_output_buf)
     ctx.synchronize()
     assert_allclose(h_output_ref, h_output)
 

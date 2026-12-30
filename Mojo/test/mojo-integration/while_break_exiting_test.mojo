@@ -22,7 +22,7 @@
 
 # The test is `eq`, which is what a `while True` counting to a bound emits.
 @no_inline
-def fill_eq(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
+def fill_eq(p: Pointer[UInt8, MutUnsafeUntrackedOrigin], n: Int):
     var dest = p
     var count = n
     while True:
@@ -35,7 +35,7 @@ def fill_eq(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
 
 # The same shape with the `gt` test the pass has always recognized.
 @no_inline
-def fill_gt(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
+def fill_gt(p: Pointer[UInt8, MutUnsafeUntrackedOrigin], n: Int):
     var dest = p
     var count = n
     while True:
@@ -51,7 +51,7 @@ def fill_gt(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
 # Top-tested: the test precedes the store, so this one writes `n` bytes and
 # does raise.
 @no_inline
-def fill_top_tested(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
+def fill_top_tested(p: Pointer[UInt8, MutUnsafeUntrackedOrigin], n: Int):
     var dest = p
     var count = n
     while True:
@@ -65,7 +65,7 @@ def fill_top_tested(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
 # The decrement runs between the store and the test, so the test compares the
 # updated value and the loop writes `n` bytes.
 @no_inline
-def fill_pre_increment(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
+def fill_pre_increment(p: Pointer[UInt8, MutUnsafeUntrackedOrigin], n: Int):
     var dest = p
     var count = n
     while True:
@@ -79,8 +79,8 @@ def fill_pre_increment(p: Pointer[UInt8, MutUntrackedOrigin], n: Int):
 # Effects on both sides of the test: `a` takes the extra run, `b` does not.
 @no_inline
 def fill_both_sides(
-    pa: Pointer[UInt8, MutUntrackedOrigin],
-    pb: Pointer[UInt8, MutUntrackedOrigin],
+    pa: Pointer[UInt8, MutUnsafeUntrackedOrigin],
+    pb: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     n: Int,
 ):
     var da = pa
@@ -121,7 +121,7 @@ def written(buf: List[UInt8]) -> Int:
 def main():
     var eq = List[UInt8](length=16, fill=0)
     fill_eq(
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(eq.unsafe_ptr())
         ),
         4,
@@ -131,7 +131,7 @@ def main():
 
     var gt = List[UInt8](length=16, fill=0)
     fill_gt(
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(gt.unsafe_ptr())
         ),
         4,
@@ -141,7 +141,7 @@ def main():
 
     var top = List[UInt8](length=16, fill=0)
     fill_top_tested(
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(top.unsafe_ptr())
         ),
         4,
@@ -151,7 +151,7 @@ def main():
 
     var pre = List[UInt8](length=16, fill=0)
     fill_pre_increment(
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(pre.unsafe_ptr())
         ),
         4,
@@ -162,10 +162,10 @@ def main():
     var a = List[UInt8](length=16, fill=0)
     var b = List[UInt8](length=16, fill=0)
     fill_both_sides(
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(a.unsafe_ptr())
         ),
-        Pointer[UInt8, MutUntrackedOrigin](
+        Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(b.unsafe_ptr())
         ),
         4,

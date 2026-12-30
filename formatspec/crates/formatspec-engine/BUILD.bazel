@@ -1,0 +1,31 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+
+# gazelle:default_visibility //formatspec:__subpackages__
+
+package(default_visibility = ["//formatspec:__subpackages__"])
+
+rust_library(
+    name = "formatspec-engine",
+    srcs = glob(["src/**/*.rs"]),
+    # mach's tests use the test-util helpers; one target serves every consumer.
+    crate_features = ["test-util"],
+    edition = "2024",
+    tags = ["maybe-unused"],
+    visibility = [
+        "//formatspec:__subpackages__",
+        "//max/mach:__subpackages__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = [
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "formatspec-engine_test",
+    crate = ":formatspec-engine",
+)

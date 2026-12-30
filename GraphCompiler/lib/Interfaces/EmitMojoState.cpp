@@ -145,8 +145,8 @@ MojoValue EmitMojoState::getShapeAsCoordMojoValue(MOSH::ShapeAttr shapeAttr,
     if (auto staticDim = MOSH::ShapeAttr::getStaticDim(dim)) {
       coordElems.push_back(getComptimeIdx(*staticDim));
     } else {
-      // Scalar[DType.int], not Int, to match what the ManagedTensorSlice
-      // layout machinery rebinds to.
+      // Scalar[DType.int], not Int, to match what the layout helpers in
+      // `static_tensor_spec.mojo` rebind to.
       ASSERT_STREAM(nextDynDim < dynamicDims.size(),
                     "Missing dynamic dimension");
       MojoValue scalarInt = kStructScalar[kStructDType.get(kEnumDTypeInt)];
@@ -159,25 +159,6 @@ MojoValue EmitMojoState::getShapeAsCoordMojoValue(MOSH::ShapeAttr shapeAttr,
     coordElems.push_back(getComptimeIdx(1));
 
   return kStructCoord(coordElems);
-}
-
-void EmitMojoState::addDebugPrintTensorSpecs(const MojoValue &tensorValue,
-                                             const MojoValue &indicesValue,
-                                             bool isInput,
-                                             unsigned operandIndex) {
-  if (!enableDebugDumpFusedTensorSpecs)
-    return;
-
-  // We check if all indices are 0 to only print once.
-  ManagedTensorSliceRef mts(tensorValue);
-  file->if_(kFnAllZeros(indicesValue), [&]() {
-    file->call(kFnPrint, {},
-               {MojoValue(isInput ? kParameterInput : kParameterOutput).quote(),
-                MojoValue("#" + std::to_string(operandIndex) + ":").quote(),
-                MojoValue("shape =").quote(), mts.staticShapeTuple(),
-                MojoValue("strides =").quote(), mts.staticStridesTuple(),
-                MojoValue("alignment =").quote(), mts.alignment()});
-  });
 }
 
 void EmitMojoState::addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,
@@ -200,32 +181,4 @@ void EmitMojoState::addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,
   });
 }
 
-MojoValue EmitMojoState::mlirOpaqueTypeToMojoType(MO::OpaqueType opaqueType) {
-  // ImportPackagesPass already rewrote the symbol to a qualified Mojo name.
-  return opaqueType.getSymbol().getValue();
-}
-
-SmallVector<MojoValue>
-EmitMojoState::getOpaqueTypeParameters(MO::OpaqueType opaqueType) {
-  SmallVector<MojoValue> params;
-  DictionaryAttr paramDict = opaqueType.getParameters();
-  if (!paramDict || paramDict.empty())
-    return params;
-
-  for (NamedAttribute param : paramDict) {
-    // Emit named parameters like SIMDPair[S0=4, S1=8].
-    StringRef name = param.getName().getValue();
-    std::string valueStr;
-    if (auto intAttr = dyn_cast<IntegerAttr>(param.getValue())) {
-      // getInt() asserts signless or index; this may be signed (e.g. si32).
-      valueStr = std::to_string(intAttr.getValue().getSExtValue());
-    } else {
-      // Fallback: use the attribute's string representation.
-      llvm::raw_string_ostream ss(valueStr);
-      param.getValue().print(ss);
-    }
-    params.push_back(MojoValue(name.str() + "=" + valueStr));
-  }
-  return params;
-}
 } // namespace M::MOGG

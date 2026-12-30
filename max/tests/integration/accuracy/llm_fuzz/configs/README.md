@@ -61,7 +61,7 @@ Muse Glimmer). Read the config to see all of a pipeline's entries.
 Some configs set `exclude=` empty on purpose (the Nemotron DSpark config). For
 those, a failing test is a bug to fix, not an entry to add. If the bug is in
 the test, the fix lands in a scenario every pipeline shares: grep `configs/`
-and `mach/docs/models/` for the test's id, and re-validate each list and doc
+and `max/mach/docs/models/` for the test's id, and re-validate each list and doc
 that names it.
 
 MAX Serve and Mach run the same config, so both engines are fuzzed against the

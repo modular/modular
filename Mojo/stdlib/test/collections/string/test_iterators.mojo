@@ -55,8 +55,8 @@ def test_chars_iter() raises:
     var s0 = StringSpan("")
     var s0_iter = s0.codepoints()
 
-    with assert_raises():
-        _ = s0_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s0_iter.__next__()
     assert_true(s0_iter.peek_next() is None)
     assert_true(s0_iter.next() is None)
 
@@ -79,8 +79,8 @@ def test_chars_iter() raises:
     assert_equal(iter.__next__(), Codepoint("a"))
     # U+0301 Combining Acute Accent
     assert_equal(iter.__next__().to_u32(), 0x0301)
-    with assert_raises():
-        _ = iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = iter.__next__()
 
     # A piece of text containing, 1-byte, 2-byte, 3-byte, and 4-byte codepoint
     # sequences.
@@ -90,32 +90,32 @@ def test_chars_iter() raises:
     var s3_iter = s3.codepoints()
 
     # Iterator __len__ returns length in codepoints, not bytes.
-    assert_equal(s3_iter.__len__(), 5)
+    assert_equal(len(s3_iter), 5)
     assert_equal(s3_iter._slice.byte_length(), 13)
     assert_equal(s3_iter.__next__(), Codepoint("߷"))
 
-    assert_equal(s3_iter.__len__(), 4)
+    assert_equal(len(s3_iter), 4)
     assert_equal(s3_iter._slice.byte_length(), 11)
     assert_equal(s3_iter.__next__(), Codepoint("ക"))
 
     # Combining character, visually comes first, but codepoint-wise comes
     # after the character it combines with.
-    assert_equal(s3_iter.__len__(), 3)
+    assert_equal(len(s3_iter), 3)
     assert_equal(s3_iter._slice.byte_length(), 8)
     assert_equal(s3_iter.__next__(), Codepoint("ൈ"))
 
-    assert_equal(s3_iter.__len__(), 2)
+    assert_equal(len(s3_iter), 2)
     assert_equal(s3_iter._slice.byte_length(), 5)
     assert_equal(s3_iter.__next__(), Codepoint("🔄"))
 
-    assert_equal(s3_iter.__len__(), 1)
+    assert_equal(len(s3_iter), 1)
     assert_equal(s3_iter._slice.byte_length(), 1)
     assert_equal(s3_iter.__next__(), Codepoint("!"))
 
-    assert_equal(s3_iter.__len__(), 0)
+    assert_equal(len(s3_iter), 0)
     assert_equal(s3_iter._slice.byte_length(), 0)
-    with assert_raises():
-        _ = s3_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s3_iter.__next__()
 
 
 def test_string_slice_codepoint_slices_reversed() raises:
@@ -153,7 +153,7 @@ def test_bytes_iter_empty() raises:
     var bytes = s.bytes()
 
     assert_equal(len(bytes), 0)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(bytes)
 
 
@@ -169,7 +169,7 @@ def test_bytes_iter_ascii() raises:
     assert_equal(next(bytes), s.as_bytes()[0])
     assert_equal(next(bytes), s.as_bytes()[1])
     assert_equal(next(bytes), s.as_bytes()[2])
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(bytes)
 
     for i, byte in enumerate(s.bytes()):
@@ -183,7 +183,7 @@ def test_bytes_iter_utf8() raises:
     var bytes = s.bytes()
     assert_equal(next(bytes), Byte(0xC3))
     assert_equal(next(bytes), Byte(0xA9))
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(bytes)
 
 

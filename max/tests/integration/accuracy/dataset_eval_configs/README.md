@@ -1,6 +1,7 @@
-# Pipeline Dataset Evaluation Configurations
+# Dataset evaluation configurations
 
-These files are used by `.github/workflows/pipelineDatasetEvaluation.yaml`.
+These files are used by `utils/run-ci-dataset-eval.sh` and by the
+`utils/dataset-eval` image.
 Paths in this directory are expected to be named `<HF repo ID>.sh`. Each file
 is a shell snippet that will be sourced. It is expected to set variables
 affecting the invocation.

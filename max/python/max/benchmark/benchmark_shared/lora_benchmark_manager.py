@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import random
 
 # The import below breaks CI due to some version driver issue
 # from max.pipelines.lib.lora import ADAPTER_CONFIG_FILE
@@ -25,7 +24,9 @@ ADAPTER_CONFIG_FILE = "adapter_config.json"
 from tqdm.asyncio import tqdm
 
 from .metrics import LoRAMetrics
+from .ratio_split import RatioSplit
 from .request import async_request_lora_load, async_request_lora_unload
+from .seeds import Seeds
 
 logger = logging.getLogger(__name__)
 
@@ -46,25 +47,24 @@ class LoRABenchmarkManager:
     def __init__(
         self,
         lora_paths: list[str],
-        num_requests: int = 0,
+        seeds: Seeds,
         traffic_ratios: list[float] | None = None,
         uniform_ratio: float | None = None,
         max_num_loras: int | None = None,
-        seed: int | None = None,
         max_concurrent_lora_ops: int = 1,
     ):
         """Initialize LoRA benchmark manager.
 
         Args:
             lora_paths: List of paths to LoRA adapters (format: "path" or "name=path")
-            num_requests: Total number of requests (required if using traffic distribution)
+            seeds: Seeds of the benchmark's random draws.
             traffic_ratios: List of traffic ratios for each LoRA adapter.
                            If provided, must have same length as lora_paths.
                            Sum must not exceed 1.0. Remainder goes to base model.
-            uniform_ratio: If traffic_ratios not provided, probability of
-                          selecting any LoRA uniformly at random (vs base model)
+            uniform_ratio: If traffic_ratios not provided, the share of
+                          conversations sent to a LoRA, split evenly among the
+                          adapters; the rest go to the base model.
             max_num_loras: Accepted for call-site compatibility; unused.
-            seed: Random seed for shuffling (optional)
             max_concurrent_lora_ops: LoRA operations allowed in flight at once.
         """
         self.lora_paths = lora_paths
@@ -73,10 +73,9 @@ class LoRABenchmarkManager:
 
         self.traffic_selector = LoRATrafficSelector(
             self.lora_configs,
-            num_requests,
+            seeds,
             traffic_ratios,
             uniform_ratio,
-            seed,
         )
 
         # Initialize metrics tracking
@@ -108,11 +107,12 @@ class LoRABenchmarkManager:
         self.lora_configs = lora_configs
         self.max_rank = max_rank
 
-    def get_lora_for_request(self, request_idx: int) -> str | None:
-        """Get LoRA name for a given request index.
+    def get_lora_for_request(self, conversation: int) -> str | None:
+        """Get LoRA name for a conversation.
 
         Args:
-            request_idx: The request index
+            conversation: The conversation's position in the sampled
+                workload; a single-turn request is a one-turn conversation.
 
         Returns:
             LoRA name or None (for base model)
@@ -120,7 +120,7 @@ class LoRABenchmarkManager:
         Raises:
             ValueError: If traffic selector is not configured
         """
-        return self.traffic_selector.get_lora_id(request_idx)
+        return self.traffic_selector.get_lora_id(conversation)
 
     def log_traffic_distribution(self) -> None:
         """Get string describing the traffic distribution.
@@ -193,26 +193,24 @@ class LoRATrafficSelector:
     def __init__(
         self,
         lora_configs: dict[str, str],
-        num_requests: int,
+        seeds: Seeds,
         traffic_ratios: list[float] | None = None,
         uniform_ratio: float | None = None,
-        seed: int | None = None,
     ):
         """Initialize LoRA traffic selector.
 
         Args:
             lora_configs: Dictionary mapping LoRA names to their paths
-            num_requests: Total number of requests in the benchmark
+            seeds: Seeds of the benchmark's random draws.
             traffic_ratios: List of traffic ratios for each LoRA adapter.
                            If provided, must have same length as lora_configs.
                            Sum must not exceed 1.0. Remainder goes to base model.
-            uniform_ratio: If traffic_ratios not provided, probability of
-                          selecting any LoRA uniformly at random (vs base model)
-            seed: Random seed for shuffling (optional)
+            uniform_ratio: If traffic_ratios not provided, the share of
+                          conversations sent to a LoRA, split evenly among the
+                          adapters; the rest go to the base model.
         """
         self.lora_configs = lora_configs
         self.lora_names = list(lora_configs.keys())
-        self.num_requests = num_requests
         self.traffic_ratios = traffic_ratios
         self.uniform_ratio = uniform_ratio or 0.0
 
@@ -229,76 +227,36 @@ class LoRATrafficSelector:
                     f"Sum of traffic ratios ({total_traffic}) cannot exceed 1.0"
                 )
 
-        self._request_mapping = self._build_mapping(seed)
+        adapter_ratios = traffic_ratios or [
+            self.uniform_ratio / len(self.lora_names)
+        ] * len(self.lora_names)
+        # Category 0 is the base model and category j is adapter j - 1.
+        self._split = RatioSplit(
+            [max(1.0 - sum(adapter_ratios), 0.0), *adapter_ratios],
+            order=seeds.lora_order,
+        )
 
-    def _build_mapping(self, seed: int | None) -> list[str | None]:
-        """Build mapping from request index to LoRA name (or None for base)."""
-        if not self.traffic_ratios:
-            return []
-
-        # Use traffic ratios to build deterministic mapping
-        base_traffic = 1.0 - sum(self.traffic_ratios)
-        traffic_ratios = [base_traffic] + self.traffic_ratios
-
-        # Convert ratios to request counts
-        request_counts = [
-            int(self.num_requests * ratio) for ratio in traffic_ratios
-        ]
-
-        # Distribute remaining requests due to rounding
-        remaining = self.num_requests - sum(request_counts)
-        for i in range(remaining):
-            request_counts[i % len(request_counts)] += 1
-
-        # Create shuffled indices
-        rng = random.Random(seed) if seed is not None else random
-        all_indices = list(range(self.num_requests))
-        rng.shuffle(all_indices)
-
-        # Build mapping list
-        mapping: list[str | None] = [None] * self.num_requests
-        idx = 0
-
-        # Base model requests (None)
-        for _ in range(request_counts[0]):
-            mapping[all_indices[idx]] = None
-            idx += 1
-
-        # LoRA adapter requests
-        for lora_idx, lora_name in enumerate(self.lora_names):
-            count = request_counts[lora_idx + 1]
-            for _ in range(count):
-                mapping[all_indices[idx]] = lora_name
-                idx += 1
-
-        return mapping
-
-    def get_lora_id(self, request_idx: int) -> str | None:
-        """Get LoRA ID for a given request index.
+    def get_lora_id(self, conversation: int) -> str | None:
+        """Get LoRA ID for a conversation.
 
         Args:
-            request_idx: The request index
+            conversation: The conversation's position in the sampled workload.
 
         Returns:
             LoRA name or None (for base model)
         """
-        if self.traffic_ratios:
-            return self._request_mapping[request_idx]
-        else:
-            if random.random() < self.uniform_ratio:
-                return random.choice(self.lora_names)
-            return None
+        category = self._split.category(conversation)
+        return self.lora_names[category - 1] if category else None
 
     def __repr__(self) -> str:
         """Get string describing the traffic distribution."""
         if self.traffic_ratios:
-            base_count = sum(1 for v in self._request_mapping if v is None)
-            lora_counts = {
-                name: sum(1 for v in self._request_mapping if v == name)
-                for name in self.lora_names
-            }
-            parts = [f"Base={base_count}"] + [
-                f"{name}={count}" for name, count in lora_counts.items()
+            base_ratio = 1.0 - sum(self.traffic_ratios)
+            parts = [f"Base={base_ratio:g}"] + [
+                f"{name}={ratio:g}"
+                for name, ratio in zip(
+                    self.lora_names, self.traffic_ratios, strict=True
+                )
             ]
             return ", ".join(parts)
         else:

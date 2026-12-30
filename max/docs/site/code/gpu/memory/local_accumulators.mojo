@@ -15,7 +15,7 @@
 """Sums the columns of a matrix, keeping each thread's partial sums in a small
 per-thread array, and checks the result against the CPU.
 
-Each thread sums several columns. Its accumulators are a `LOCAL` allocation,
+Each thread sums several columns. Its accumulators are a `local` allocation,
 private to the thread, which the compiler keeps in registers because every
 index into it is known at compile time.
 """
@@ -37,8 +37,12 @@ comptime sums_layout = row_major[COLS]()
 
 
 def column_sums(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(sums_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(sums_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 1
     var acc = stack_allocation[dtype, address_space=.local](

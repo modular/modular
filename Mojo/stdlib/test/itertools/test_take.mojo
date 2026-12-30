@@ -27,7 +27,7 @@ def test_take_basic() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -39,7 +39,7 @@ def test_take_more_than_available() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -48,7 +48,7 @@ def test_take_zero() raises:
     var nums = [1, 2, 3]
     var it = take(nums, 0)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -57,7 +57,7 @@ def test_take_empty() raises:
     var empty = List[Int]()
     var it = take(empty, 5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -69,7 +69,7 @@ def test_take_all() raises:
     assert_equal(next(it), 10)
     assert_equal(next(it), 20)
     assert_equal(next(it), 30)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -79,7 +79,7 @@ def test_take_single() raises:
     var it = take(nums, 1)
 
     assert_equal(next(it), 42)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -105,7 +105,7 @@ def test_take_from_range() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -116,9 +116,9 @@ def test_take_exhausted_stays_exhausted() raises:
 
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -160,7 +160,7 @@ def test_take_owned() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -183,9 +183,9 @@ def test_take_copy_independent_advance() raises:
     assert_equal(next(it1), 4)
     assert_equal(next(it2), 4)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it1)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it2)
 
 

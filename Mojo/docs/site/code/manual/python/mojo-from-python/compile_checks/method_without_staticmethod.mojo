@@ -31,7 +31,7 @@ struct Gauge(Defaultable, Movable, Writable):
 
 
 @export
-def PyInit_method_without_staticmethod() abi("C") -> PythonObject:
+def PyInit_method_without_staticmethod() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("method_without_staticmethod")
         _ = (

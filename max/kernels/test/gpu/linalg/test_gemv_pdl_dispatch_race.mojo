@@ -53,7 +53,7 @@ comptime dtype = DType.bfloat16
 
 
 def slow_producer(
-    act: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    act: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
     delay_dev: Int32,
 ):
@@ -68,12 +68,12 @@ def slow_producer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, length, stride):
-        act[i] = Scalar[dtype](2.0)
+        act.unsafe_offset(i)[] = Scalar[dtype](2.0)
 
 
 def consumer(
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
 ):
     """Waits for the matmul grid, then copies its output."""
@@ -81,7 +81,7 @@ def consumer(
     wait_on_dependent_grids()
     var i = Int(thread_idx.x + block_idx.x * block_dim.x)
     if i < length:
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def check_routes_to_small_mn_split_k(M: Int, N: Int, K: Int) raises:

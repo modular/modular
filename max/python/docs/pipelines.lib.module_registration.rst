@@ -58,7 +58,9 @@ Module construction
    :toctree: generated
    :template: autosummary/function.rst
 
+   apply_deployment
    construct_module
+   module_runtime
 
 Registration accessors
 ----------------------
@@ -82,6 +84,7 @@ Graph input types
 
    decoder_input_types
    decoder_vision_input_types
+   token_position_type
 
 Workspace and state binding
 ---------------------------

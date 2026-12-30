@@ -88,7 +88,7 @@ def _write_gamma(gamma: MutPointer[Scalar[T], MutAnyOrigin], rnd: Int32):
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, COLS, stride):
-        gamma[i] = _gamma_value(Int(rnd), i)
+        gamma.unsafe_offset(i)[] = _gamma_value(Int(rnd), i)
 
 
 def _producer(
@@ -107,7 +107,9 @@ def _producer(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = _shard_value(Int(rnd), Int(rank), i // COLS, i % COLS)
+        dst.unsafe_offset(i)[] = _shard_value(
+            Int(rnd), Int(rank), i // COLS, i % COLS
+        )
     _write_gamma(gamma, rnd)
 
 
@@ -136,7 +138,9 @@ def _signal_producer[
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = _shard_value(Int(rnd), Int(rank), i // COLS, i % COLS)
+        dst.unsafe_offset(i)[] = _shard_value(
+            Int(rnd), Int(rank), i // COLS, i % COLS
+        )
     _write_gamma(gamma, rnd)
     _multi_gpu_barrier[ngpus, is_start=False](
         rank_sigs, rank_sigs[Int(rank)], Int(rank)
@@ -152,7 +156,7 @@ def _consumer(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _enqueue_producer(
@@ -285,10 +289,8 @@ def _run_chain[
             ctxs[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     # One init for the whole arm: the barrier counters advance across rounds,
     # as they do in a served process.
@@ -298,7 +300,7 @@ def _run_chain[
         ctxs[i].synchronize()
 
     comptime ShardType = TileTensor[
-        T, type_of(row_major(Coord(Index(0, COLS)))), ImmutAnyOrigin
+        T, type_of(row_major(Coord(Index(0, COLS)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -307,11 +309,11 @@ def _run_chain[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        T, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        T, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
-    var in_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[T], ImmutAnyOrigin]](
+    var in_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[T], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), COLS))),
@@ -361,7 +363,7 @@ def _run_chain[
                 row_major(Coord(Index(num_rows, COLS))),
             )
             var gamma_view = GammaType(
-                rebind[ImmPointer[Scalar[T], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[T], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(COLS))),

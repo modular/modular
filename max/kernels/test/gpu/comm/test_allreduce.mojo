@@ -13,7 +13,6 @@
 
 from std.sys import size_of, simd_width_of
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 from layout import (
     Coord,
@@ -29,7 +28,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     DeviceMulticastBuffer,
-    get_gpu_target,
+    default_accelerator,
 )
 from std.testing import assert_almost_equal, assert_true
 
@@ -48,6 +47,12 @@ comptime test_lengths = (
     160 * 1024 + 8,  # Ragged 2-stage; 64-thread blocks on CDNA4 (8 GPUs, bf16)
     256 * 1024,  # Smallest bandwidth bound
     256 * 1024 + 5,  # Non-multimem: mid size, +5 non-zero rem mod simd_width
+    448 * 1024,  # 8xB200 bf16: last size (896 KiB) on the 1-stage kernel
+    448 * 1024 + 8,  # 8xB200 bf16: first size on the 2-stage kernel
+    512 * 1024 + 5,  # Non-multimem: scalar tail in the 2-stage band, 1-stage
+    768 * 1024,  # 8xB200 bf16: 1.5 MiB, mid 2-stage band
+    1024 * 1024,  # 8xB200 bf16: 2 MiB, the old 1-stage bucket edge
+    1024 * 1024 + 8,  # 8xB200 bf16: just past 2 MiB
     16 * 1024 * 1024,  # Bandwidth bound
     16 * 1024 * 1024 + 8,  # Large +8 offset (SIMD-multiple on common targets)
     16 * 1024 * 1024 + 24,  # Large +24 offset (SIMD-multiple typical)
@@ -78,8 +83,9 @@ def allreduce_test[
     # Create device buffers for all GPUs
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host_buffers = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host_buffers = List[List[Scalar[dtype]]](
+        length=ngpus,
+        fill_with=lambda i: List(length=length, fill=Scalar[dtype](i + 1)),
     )
 
     # Create signal buffers for synchronization
@@ -95,14 +101,6 @@ def allreduce_test[
             in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
 
-        # Create and initialize host buffers
-        var host_buffer = unsafe_alloc[Scalar[dtype]](length)
-        host_buffers.append(host_buffer)
-
-        # Initialize host buffer with values (i + 1).0
-        for j in range(length):
-            host_buffer[j] = Scalar[dtype](i + 1)
-
         # Create and initialize signal buffers
         signal_buffers.append(
             list_of_ctx[i].create_buffer_sync[.uint8](
@@ -114,17 +112,15 @@ def allreduce_test[
         if not use_multimem:
             list_of_ctx[i].enqueue_copy(in_dev[i], host_buffers[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Build TileTensor arrays for the allreduce API.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
-    var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
+    var in_tensors: Array[InTensorType, num_buffers]
 
     if use_multimem:
         var multicast_buf = DeviceMulticastBuffer[dtype](
@@ -134,28 +130,31 @@ def allreduce_test[
             var unicast_buf = multicast_buf.unicast_buffer_for(list_of_ctx[i])
             list_of_ctx[i].enqueue_copy(unicast_buf, host_buffers[i])
         # All GPUs use the same multicast pointer
-        in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                multicast_buf.multicast_buffer_for(list_of_ctx[0]).unsafe_ptr()
-            ),
-            row_major(length),
+        in_tensors = Array[InTensorType, num_buffers](
+            fill=TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    multicast_buf.multicast_buffer_for(
+                        list_of_ctx[0]
+                    ).unsafe_ptr()
+                ),
+                row_major(length),
+            )
         )
     else:
-        for i in range(ngpus):
-            in_tensors[i] = TileTensor(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        in_tensors = Array[InTensorType, num_buffers](
+            fill_with=lambda i: TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),
             )
+        )
 
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {
-            mut out_dev, imm
-        } -> OutTensorType: TileTensor(
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )
@@ -228,10 +227,8 @@ def allreduce_test[
                 out_dev_vendor.append(
                     list_of_ctx[i].enqueue_create_buffer[dtype](length)
                 )
-            var out_tensors_vendor = Array[_, ngpus](
-                fill_with=lambda (i: Int) {
-                    mut out_dev_vendor, imm
-                } -> OutVendorTileType: TileTensor(
+            var out_tensors_vendor = Array[OutVendorTileType, ngpus](
+                fill_with=lambda i {mut out_dev_vendor, imm}: TileTensor(
                     out_dev_vendor[i], row_major(length)
                 ).as_unsafe_any_origin()
             )
@@ -281,10 +278,6 @@ def allreduce_test[
 
     # (RCCL verification is performed above within the benchmark block.)
 
-    # Cleanup
-    for i in range(ngpus):
-        host_buffers[i].unsafe_free()
-
 
 def _get_test_str[
     dtype: DType,
@@ -319,25 +312,22 @@ def allreduce_naive_test() raises -> None:
     # Allocate input/output buffers and initialize inputs
     var in_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
-    var host_ptrs = List[MutPointer[Float32, MutUntrackedOrigin]](
-        capacity=ngpus
+    var host_ptrs = List[List[Float32]](
+        length=ngpus,
+        fill_with=lambda i: List(length=length, fill=Float32(i + 1)),
     )
 
     for i in range(ngpus):
         in_dev.append(ctxs[i].enqueue_create_buffer[.float32](length))
         out_dev.append(ctxs[i].enqueue_create_buffer[.float32](length))
-        var h = unsafe_alloc[Float32](length)
-        host_ptrs.append(h)
-        for j in range(length):
-            h[j] = Float32(i + 1)
         ctxs[i].enqueue_copy(in_dev[i], host_ptrs[i])
 
     # Build TileTensor arrays for the kernel API.
     comptime InTensorType = TileTensor[
-        .float32, type_of(row_major(length)), ImmutAnyOrigin
+        .float32, type_of(row_major(length)), ImmAnyOrigin
     ]
-    var in_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+    var in_tensors = Array[InTensorType, ngpus](
+        fill_with=lambda i: TileTensor(
             in_dev[i].unsafe_ptr(),
             row_major(length),
         )
@@ -346,10 +336,8 @@ def allreduce_naive_test() raises -> None:
     comptime OutTensorType = TileTensor[
         .float32, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {
-            mut out_dev, imm
-        } -> OutTensorType: TileTensor(
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )
@@ -394,9 +382,6 @@ def allreduce_naive_test() raises -> None:
         for j in range(length):
             assert_almost_equal(host_ptrs[i][j], expected)
 
-    for i in range(ngpus):
-        host_ptrs[i].unsafe_free()
-
 
 def run_allreduce_sweep[use_multimem: Bool]() raises:
     # Run tests for each configuration.
@@ -410,7 +395,7 @@ def run_allreduce_sweep[use_multimem: Bool]() raises:
         comptime dtype = test_dtypes[dtype_idx]
         comptime length = test_lengths[length_idx]
         comptime use_custom_epilogue = epilogue_idx == 1
-        comptime simd_width = simd_width_of[dtype, get_gpu_target()]()
+        comptime simd_width = simd_width_of[dtype, default_accelerator()]()
         # Multimem needs N % simd_width == 0; non-multimem tests SIMD tail.
         comptime if use_multimem and (length % simd_width != 0):
             continue

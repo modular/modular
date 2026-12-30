@@ -318,6 +318,30 @@ def test_pipelines_cli__overlap_scheduler_unset_unless_passed(
     assert pipeline_args.runtime.enable_overlap_scheduler is expected
 
 
+def test_pipelines_cli__encode_resolves_the_embeddings_task(
+    tiny_llama_local_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Encode resolves its config for embeddings, not text generation.
+
+    Qwen3 and Qwen3-Embedding share an architecture name, so only the task
+    selects the embedding architecture.
+    """
+    seen: list[PipelineArgs] = []
+
+    def record(args: PipelineArgs) -> PipelineConfig:
+        seen.append(args)
+        raise _StopAtPipelineArgs
+
+    monkeypatch.setattr(PipelineConfig, "from_args", record)
+    with pytest.raises(_StopAtPipelineArgs):
+        pipelines.main(
+            ["encode", "--model-path", tiny_llama_local_path, "--prompt", "hi"]
+        )
+    [pipeline_args] = seen
+    assert pipeline_args.task is PipelineTask.EMBEDDINGS_GENERATION
+
+
 def _diffusers_dir(root: Path, class_name: str = "Flux2KleinPipeline") -> str:
     root.mkdir()
     (root / "model_index.json").write_text(
@@ -724,19 +748,6 @@ def test_pipelines_cli__generate_checks_the_input_image_before_loading(
             tmp_path / "fox.png",
             ("https://example.com/a.png",),
         )
-    assert image_builds == []
-
-
-def test_pipelines_cli__generate_rejects_video_models_before_loading(
-    tmp_path: Path, image_builds: list[tuple[PipelineConfig, PipelineTask]]
-) -> None:
-    with pytest.raises(ValueError) as error:
-        _generate_images(
-            _image_args(tmp_path, "WanPipeline"), tmp_path / "fox.png"
-        )
-    assert str(error.value).startswith(
-        "max generate does not support video generation."
-    )
     assert image_builds == []
 
 

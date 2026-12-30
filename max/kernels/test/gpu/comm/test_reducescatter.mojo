@@ -27,7 +27,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     DeviceMulticastBuffer,
-    get_gpu_target,
+    default_accelerator,
     HostBuffer,
 )
 from std.testing import assert_almost_equal, assert_true
@@ -74,7 +74,7 @@ def reducescatter_test[
     comptime assert axis < rank
     comptime assert axis >= 0
     comptime assert rank <= 2, "Only up to 2D supported currently"
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
 
     var num_elements = Int(shape.product())
 
@@ -137,10 +137,8 @@ def reducescatter_test[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -160,7 +158,7 @@ def reducescatter_test[
         )
     )
     comptime num_input_bufs = 1 if use_multimem else ngpus
-    var in_bufs = Array[InputTileType, num_input_bufs](uninitialized=True)
+    var in_bufs: Array[InputTileType, num_input_bufs]
 
     comptime if use_multimem:
         var multicast_buf = DeviceMulticastBuffer[dtype](
@@ -169,18 +167,21 @@ def reducescatter_test[
         for i in range(ngpus):
             var unicast_buf = multicast_buf.unicast_buffer_for(list_of_ctx[i])
             list_of_ctx[i].enqueue_copy(unicast_buf, host_in[i])
-        in_bufs[0] = InputTileType(
-            multicast_buf.multicast_buffer_for(list_of_ctx[0])
-            .unsafe_ptr()
-            .as_unsafe_any_origin(),
-            row_major(shape),
+        in_bufs = Array[InputTileType, num_input_bufs](
+            fill=InputTileType(
+                multicast_buf.multicast_buffer_for(list_of_ctx[0])
+                .unsafe_ptr()
+                .as_unsafe_any_origin(),
+                row_major(shape),
+            )
         )
     else:
-        for i in range(ngpus):
-            in_bufs[i] = InputTileType(
+        in_bufs = Array[InputTileType, num_input_bufs](
+            fill_with=lambda i: InputTileType(
                 in_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(shape),
             )
+        )
 
     comptime shape_type = DynamicCoord[.int, rank]
 
@@ -195,24 +196,24 @@ def reducescatter_test[
     comptime for i in range(ngpus):
         var runtime_shape = shape_type()
         comptime if rank == 1:
-            runtime_shape[0] = _coerce_dynamic[runtime_shape.element_types[0]](
+            runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
                 config.rank_num_elements(i)
             )
         elif rank == 2:
             comptime if axis == 0:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](config.rank_units(i))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](Int(shape[1]))
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    config.rank_units(i)
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    Int(shape[1])
+                )
             else:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](Int(shape[0]))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](config.rank_units(i) * simd_width)
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    Int(shape[0])
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    config.rank_units(i) * simd_width
+                )
 
         out_bufs[i] = OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
@@ -223,11 +224,11 @@ def reducescatter_test[
     # convert once (`outputs_lambda` below still reads the `StaticTuple`
     # directly).
     var out_bufs_arr = Array[OutputTileType, ngpus](
-        fill_with=lambda (k: Int) -> OutputTileType: out_bufs[k]
+        fill_with=lambda k: out_bufs[k]
     )
     comptime OutputLayoutType = type_of(out_bufs[0].layout)
     var out_layouts = Array[OutputLayoutType, ngpus](
-        fill_with=lambda (k: Int) -> OutputLayoutType: out_bufs[k].layout
+        fill_with=lambda k: out_bufs[k].layout
     )
 
     comptime for i in range(ngpus):
@@ -475,10 +476,8 @@ def grouped_reducescatter_test[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -498,50 +497,51 @@ def grouped_reducescatter_test[
         )
     )
     var in_bufs = StaticTuple[InputTileType, ngpus]()
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
 
     for gpu_idx in range(ngpus):
         var group_rows = rows_first if gpu_idx < group_size else rows_second
-        var local_rank = gpu_idx % group_size
-        var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
 
         var input_shape = shape_type()
-        input_shape[0] = _coerce_dynamic[input_shape.element_types[0]](
-            group_rows
-        )
-        input_shape[1] = _coerce_dynamic[input_shape.element_types[1]](D)
+        input_shape[0] = _coerce_dynamic[input_shape.Ts[0]](group_rows)
+        input_shape[1] = _coerce_dynamic[input_shape.Ts[1]](D)
         in_bufs._unsafe_ref(gpu_idx) = InputTileType(
             in_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
             row_major(input_shape),
         )
 
+    def make_out_buf(i: Int) {ref out_bufs_list, imm} -> OutputTileType:
+        var group_rows = rows_first if i < group_size else rows_second
+        var local_rank = i % group_size
+        var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
+
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(local_rank)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](D)
-        out_bufs[gpu_idx] = OutputTileType(
-            out_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](D)
+        return OutputTileType(
+            out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
         )
+
+    var out_bufs = Array[OutputTileType, ngpus](fill_with=make_out_buf)
 
     # World-view input array `reducescatter` expects (indexed by GLOBAL
     # device rank); it does its own group-local slicing internally from
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_in_bufs = Array[InputTileType, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: in_bufs[i]
+        fill_with=lambda i: in_bufs[i]
     )
 
-    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-    var world_res_ptrs = Array[ResPtrType, ngpus](uninitialized=True)
-    comptime if with_residual:
-        for i in range(ngpus):
-            world_res_ptrs[i] = rebind[ResPtrType](
-                res_bufs_list[i].unsafe_ptr()
-            )
+    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
 
     comptime for gpu_idx in range(ngpus):
         comptime if with_residual:
+            var world_res_ptrs = Array[ResPtrType, ngpus](
+                fill_with=lambda i: rebind[ResPtrType](
+                    res_bufs_list[i].unsafe_ptr()
+                )
+            )
             reducescatter[
                 ngpus=ngpus,
                 group_size=group_size,
@@ -553,7 +553,7 @@ def grouped_reducescatter_test[
                 rank_sigs,
                 list_of_ctx[gpu_idx],
                 my_rank=Optional[Int](gpu_idx),
-                residuals=Optional(world_res_ptrs.copy()),
+                residuals=Optional(world_res_ptrs^),
             )
         else:
             reducescatter[

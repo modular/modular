@@ -55,9 +55,9 @@ from max.gpu import (
     grid_dim,
     MAX_THREADS_PER_BLOCK_METADATA,
 )
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from internal_utils import arg_parse, human_readable_size
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.utils import StaticTuple
 
 comptime BLOCK_SIZE = 256
@@ -89,7 +89,7 @@ def p2p_copy_kernel[
     width: Int,
 ](
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     var global_tid = global_idx.x
@@ -179,7 +179,7 @@ def bench_p2p[
             # Push: each GPU reads local, writes remote.
             # Pull: each GPU reads remote, writes local.
             var dst: MutPointer[Scalar[dtype], MutAnyOrigin]
-            var src: ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            var src: ImmPointer[Scalar[dtype], ImmAnyOrigin]
 
             comptime if is_bidir:
                 comptime if is_push:
@@ -361,7 +361,7 @@ def main() raises:
     var num_bytes = arg_parse("num_bytes", 64 * 1024 * 1024)
     comptime dtype = get_defined_dtype["dtype", .bfloat16]()
     comptime simd_width = (
-        simd_width_of[dtype, target=get_gpu_target()]() if store_width
+        simd_width_of[dtype, target=default_accelerator()]() if store_width
         == 0 else store_width
     )
 

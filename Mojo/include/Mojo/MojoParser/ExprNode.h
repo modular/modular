@@ -89,6 +89,7 @@ public:
     kGetLitRefAsMValue,          // __get_litref_as_mvalue(x)
     kGetAddressAsUninitLValue,   // __get_address_as_uninit_lvalue(x)
     kGetAddressAsOwned,          // __get_address_as_owned_value(x)
+    kAssumeReferentLifetime,     // __unsafe_assume_referent_lifetime[...](x)
     kOriginOf,                   // origin_of(x)
     kTypeOf,                     // type_of(x)
     kConformsTo,                 // conforms_to(T, Trait)
@@ -105,7 +106,6 @@ public:
     kInvert,   // ~x
     kUnpack,   // *x
     kBoolNot,  // not x
-    kAwait,    // await x
     kTransfer, // x^
     kVarPat,   // var x
     kRefPat,   // ref x

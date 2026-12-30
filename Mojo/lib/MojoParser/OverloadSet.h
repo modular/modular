@@ -128,6 +128,9 @@ public:
   /// but without the candidate set filtered with operands.   If successful,
   /// this provides a non-null OverloadSet.
   ///
+  /// For an implicit conversion (CallSyntax::kImplicitConvert), the set holds
+  /// only the initializers marked @implicit.
+  ///
   /// On failure, this returns a null OverloadSet and invokes errorHandler if
   /// the problem hasn't already been diagnosed and it is non-null. This does
   /// not emit an error on failure.

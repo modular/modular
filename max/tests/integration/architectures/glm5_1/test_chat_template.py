@@ -31,13 +31,13 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from max.pipelines.architectures.glm5_1.chat_template import (
+from max.pipelines.architectures.glm5_1_modulev3.chat_template import (
     _QUADRATIC_TOOL_RESULT_BLOCK,
     _SORTED_ID_TOOL_RESULT_BLOCK,
     linearize_tool_results,
     order_tool_results,
 )
-from max.pipelines.architectures.glm5_1.tokenizer import GlmTokenizer
+from max.pipelines.architectures.glm5_1_modulev3.tokenizer import GlmTokenizer
 from max.pipelines.modeling.types import (
     TextGenerationRequestFunction,
     TextGenerationRequestMessage,

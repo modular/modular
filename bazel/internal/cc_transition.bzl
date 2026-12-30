@@ -1,13 +1,14 @@
 """Transition that runs the Mojo build action with the production compiler under asan.
 
-Applied to the `_mojo_override` compiler attribute of
-`_transitioned_mojo_library` / `_transitioned_mojo_shared_library` (gated behind
-`use_production_compiler_for_asan`), this flips `//:modular_config` to
-`production` ONLY when the incoming config is `asan`. Under `--config=asan` the
-Mojo build action then runs the *non-instrumented* compiler -- fast -- while
-producing the same artifact (a `.mojoc` / object is config-invariant: neither
-`mojo precompile` nor `mojo build` is passed `--sanitize`), instead of the
-ASAN-instrumented compiler that makes asan builds slow.
+Applied to the `src` attribute of `mojo_toolchain_variant`, which a `mojo_library`
+names as its `override_toolchain` when `use_production_compiler_for_asan` is set,
+this flips
+`//:modular_config` to `production` ONLY when the incoming config is `asan`.
+Under `--config=asan` the Mojo build action then runs the *non-instrumented*
+compiler -- fast -- while producing the same artifact (a `.mojoc` / object is
+config-invariant: neither `mojo precompile` nor `mojo build` is passed
+`--sanitize`), instead of the ASAN-instrumented compiler that makes asan builds
+slow.
 
 It is an ATTRIBUTE transition, not a rule-level `cfg`, and that distinction is
 load-bearing. A rule-level `cfg` reconfigures the target and everything beneath
@@ -59,8 +60,8 @@ def _cc_transition_impl(_settings, attr):
 
 # Maps the current `//:modular_config` to the config the transition should pin
 # to: `asan` -> `production` (run the fast, non-instrumented compiler), every
-# other config -> itself (no-op, no `-ST-` fork). Pass as a `mojo_library` /
-# `mojo_shared_library`'s `new_config` when `use_production_compiler_for_asan` is set.
+# other config -> itself (no-op, no `-ST-` fork). Pass as a
+# `mojo_library`'s `new_config` when `use_production_compiler_for_asan` is set.
 asan_to_production_config_select = select({
     "//:modular_config_" + config: ("production" if config == "asan" else config)
     for config in MODULAR_CONFIGS
@@ -101,5 +102,20 @@ tsan_variant = rule(
     implementation = _tsan_variant_impl,
     attrs = {
         "src": attr.label(mandatory = True, cfg = _tsan_transition),
+    },
+)
+
+def _mojo_toolchain_variant_impl(ctx):
+    return [ctx.attr.src[0][platform_common.ToolchainInfo]]
+
+# Re-exports the toolchain `src`, built in the config that `new_config` selects.
+# Pass the result as `mojo_library(override_toolchain = ...)`. Only the toolchain
+# (the compiler) is reconfigured; the library and its deps keep the incoming
+# config. See the note at the top of this file.
+mojo_toolchain_variant = rule(
+    implementation = _mojo_toolchain_variant_impl,
+    attrs = {
+        "src": attr.label(mandatory = True, providers = [platform_common.ToolchainInfo], cfg = cc_transition),
+        "new_config": attr.string(mandatory = True),
     },
 )

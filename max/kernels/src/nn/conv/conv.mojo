@@ -21,7 +21,7 @@ for 1D, 2D, and 3D convolutions in NHWC/NDHWC layouts.
 from std.collections import Optional
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import udivmod
-from std.memory import ThinAllocation, dealloc
+from std.memory import alloc, ThinAllocation, dealloc
 
 
 from std.os import abort
@@ -101,8 +101,10 @@ from max.algorithm import (
 from linalg.utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
     no_epilogue_fn,
+    no_output_epilogue_fn,
     partial_simd_load,
     partial_simd_store,
 )
@@ -111,13 +113,10 @@ from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host import HIP
 from max.gpu.host import CUDA
 from max.gpu.host.info import B200, _is_sm10x_gpu
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
+    MutTileTensor,
     TensorEngine,
     TensorLayout,
     TileTensor,
@@ -132,6 +131,7 @@ from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
 from std.sys import get_defined_bool, has_amd_rdna_gpu_accelerator
+from std.utils.fast_div import FastDiv
 from std.utils.numerics import get_accum_type
 
 
@@ -338,18 +338,18 @@ struct Naive2dConvolution[
                         # Iterate on channels dimension.
                         for c in range(C_per_group * g, C_per_group * (g + 1)):
                             # Accumulate product of input data filter data.
-                            var input_val = self.input[
+                            var input_val = self.input.unsafe_offset(
                                 c + C * (w_in + W * (h_in + H * (d_in + D * n)))
-                            ]
+                            )[]
                             var c_in_group = c % C_per_group
-                            var filter_val = self.filter[
+                            var filter_val = self.filter.unsafe_offset(
                                 f
                                 + F
                                 * (
                                     c_in_group
                                     + C_per_group * (s + S * (r + R * q))
                                 )
-                            ]
+                            )[]
                             value += (
                                 input_val.cast[Self.output_type]()
                                 * filter_val.cast[Self.output_type]()
@@ -633,7 +633,9 @@ struct ConvDirectNHWC[
         # other partition accumulates in its own slice of `scratch`.
         # Safety: the task outputs alias `output`, so cast to an untracked
         # origin here to turn off the check.
-        var output_ptr = output.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        var output_ptr = output.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         var output_size = output.num_elements()
         var scratch_size = (num_partitions[1] - 1) * output_size
         var scratch_ptr = output_ptr
@@ -926,10 +928,10 @@ struct ConvDirectNHWC[
         comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
         # Base input offsets.
-        var input_base_stack = Array[_, micro_kernel_height](
-            fill_with=lambda (i: Int) {
+        var input_base_stack = Array[Int32, micro_kernel_height](
+            fill_with=lambda i {
                 imm self, imm n, imm output_flat_coord, imm c_tile_offset
-            } -> Int32: Int32(
+            }: Int32(
                 self.conv_shape.output_flat_coord_to_input_offset(
                     n, output_flat_coord + i
                 )
@@ -959,13 +961,13 @@ struct ConvDirectNHWC[
             acc.init(0)
         else:
             acc.load[partial_load=has_residual](
-                self.output.ptr.unsafe_offset(output_offset),
+                self.output.unsafe_ptr().unsafe_offset(output_offset),
                 self.conv_shape.f,
                 self.conv_shape.f_per_group() % simd_size,
             )
         var filter_ptr: ImmPointer[
             Scalar[Self.filter_type], Self.filter_origin
-        ] = self.filter.ptr
+        ] = self.filter.unsafe_ptr()
 
         comptime if Self.filter_packed:
             # Move the pointer to the current group's start.
@@ -999,7 +1001,7 @@ struct ConvDirectNHWC[
                 # each c, we access micro_kernel_f_size contiguous elements.
                 # These contiguous segments are strided by F.
                 comptime if not Self.filter_packed:
-                    filter_ptr = self.filter.ptr.unsafe_offset(
+                    filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                         (s + r * self.conv_shape.s())
                         * self.conv_shape.c
                         * self.conv_shape.f
@@ -1017,7 +1019,7 @@ struct ConvDirectNHWC[
                     input_base_offsets,
                     input_offset,
                     c_tile_size,
-                    self.input.ptr,
+                    self.input.unsafe_ptr(),
                     filter_ptr,
                     acc,
                 )
@@ -1029,7 +1031,7 @@ struct ConvDirectNHWC[
                     )
 
         acc.store[partial_store=has_residual](
-            self.output.ptr.unsafe_offset(output_offset),
+            self.output.unsafe_ptr().unsafe_offset(output_offset),
             self.conv_shape.f,
             self.conv_shape.f_per_group() % simd_size,
         )
@@ -1343,9 +1345,9 @@ struct ConvDirectNHWC[
         var g = self.conv_shape.f_to_group(f_tile_offset)
 
         # Filter pointer to the current cf tile offset location.
-        # Use ImmutAnyOrigin to detach from self's filter_origin for aliasing.
+        # Use ImmAnyOrigin to detach from self's filter_origin for aliasing.
         var filter_ptr: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
@@ -1365,17 +1367,17 @@ struct ConvDirectNHWC[
                 * micro_kernel_f_size
             )
         else:
-            filter_ptr = self.filter.ptr.unsafe_offset(
+            filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * self.conv_shape.f + f_tile_offset
             )
 
         # Pointer to input and output of the current sample (batch dim).
         # fmt: off
-        var input_ptr  = self.input.ptr.unsafe_offset(c_tile_offset) \
+        var input_ptr  = self.input.unsafe_ptr().unsafe_offset(c_tile_offset) \
                        .unsafe_offset(self.conv_shape.input_image_flat_size() \
                        * self.conv_shape.c * n)
 
-        var output_ptr = self.output.ptr.unsafe_offset(f_tile_offset) \
+        var output_ptr = self.output.unsafe_ptr().unsafe_offset(f_tile_offset) \
                        .unsafe_offset(self.conv_shape.output_image_flat_size() \
                        * self.conv_shape.f * n)
         # fmt: on
@@ -1815,20 +1817,24 @@ struct ConvDirectNHWC[
         comptime F = Self.output_layout.static_shape[3]  # NHWC
 
         var filter_base: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 f_tile_offset * C * R * S + c_tile_offset * micro_kernel_f_size
             )
         else:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * F + f_tile_offset
             )
 
-        var input_curr_image = self.input.ptr.unsafe_offset(n * W * H * C)
-        var output_curr_image = self.output.ptr.unsafe_offset(n * WO * HO * F)
+        var input_curr_image = self.input.unsafe_ptr().unsafe_offset(
+            n * W * H * C
+        )
+        var output_curr_image = self.output.unsafe_ptr().unsafe_offset(
+            n * WO * HO * F
+        )
         var conv_attr_dyn = materialize[Self.conv_attr]()
 
         for ho in range(
@@ -2053,7 +2059,7 @@ struct ConvDirectNHWC[
         var acc = _Accumulator[
             Self.output_type, micro_kernel_height, micro_kernel_width, simd_size
         ]()
-        acc.load(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.load(output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size)
 
         comptime W = Self.input_layout.static_shape[2]  # NHWC
         comptime H = Self.input_layout.static_shape[1]  # NHWC
@@ -2120,7 +2126,9 @@ struct ConvDirectNHWC[
 
             h_shift += conv_attr_dyn.dilations()[0]
 
-        acc.store(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.store(
+            output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size
+        )
         # Store the micro tile
         self._store_output_micro_tile[
             micro_kernel_height,
@@ -2928,50 +2936,6 @@ def conv3d_update_wo_tile[
 
 
 @inline(.always)
-def pack_filter_shape_impl[
-    filter_type: DType
-](Q: Int, R: Int, S: Int, C: Int, F: Int, num_groups: Int) -> DynamicCoord[
-    DType.int, 6
-]:
-    """
-    Compute the shape of packed filter. The packed layout is FRSCf.
-    shape_ref should be allocated with size 5 outside this kernel.
-
-    Parameters:
-        filter_type: Element type of the filter, used to determine the
-            SIMD width for packing.
-
-    Args:
-        Q: Original Q filter dimension.
-        R: Original R filter dimension.
-        S: Original S filter dimension.
-        C: Original C filter dimension.
-        F: Original F filter dimension.
-        num_groups: Number of groups in the convolution.
-
-    Returns:
-        The output shape.
-    """
-    comptime simd_size = simd_width_of[filter_type]()
-    comptime micro_kernel_width = get_direct_conv_micro_kernel_width()
-    comptime micro_kernel_f_size = micro_kernel_width * simd_size
-
-    assert (
-        F % num_groups == 0
-    ), "number of filters F must be divisible by number of groups"
-    var F_per_group = F // num_groups
-
-    return Coord(
-        num_groups * ceildiv(F_per_group, micro_kernel_f_size),
-        Q,
-        R,
-        S,
-        C,
-        micro_kernel_f_size,
-    )
-
-
-@inline(.always)
 def pack_conv_filter_shape(
     filter: TileTensor, num_groups: Int
 ) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
@@ -3021,7 +2985,7 @@ def pack_filter_shape[
     dilations: Coord,
     paddings: Coord,
     num_groups: Int,
-](filter: TileTensor) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
+](filter: TileTensor) -> DynamicCoord[DType.int, filter.rank + 1]:
     """
     Compute the shape of packed filter. The packed layout is FRSCf.
     shape_ref should be allocated with size 5 outside this kernel.
@@ -3048,6 +3012,7 @@ def pack_filter_shape[
     Returns:
         The output shape.
     """
+    comptime assert filter.rank == filter.flat_rank, "filter must be flat"
     comptime simd_size = simd_width_of[filter_type]()
 
     var F = Int(filter.dim[filter.flat_rank - 1]())  # RSCF layout
@@ -3066,12 +3031,10 @@ def pack_filter_shape[
 
     # TODO: extend to 1D/3D.
     comptime WO = (
-        output_shape.element_types[2].static_value if filter.flat_rank
+        output_shape.Ts[2].static_value if filter.flat_rank
         == 4 else UNKNOWN_VALUE
     )
-    comptime F_NHWC = output_shape.element_types[
-        filter.flat_rank - 1
-    ].static_value
+    comptime F_NHWC = output_shape.Ts[filter.flat_rank - 1].static_value
     comptime micro_kernel_shape = get_micro_kernel_shape[
         filter.flat_rank - 2,
         WO,
@@ -3084,7 +3047,7 @@ def pack_filter_shape[
     comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
     # FSCf/FRSCf/FQRSCf layout.
-    var packed_shape = DynamicCoord[DType.int, filter.flat_rank + 1]()
+    var packed_shape = DynamicCoord[DType.int, filter.rank + 1]()
     packed_shape.replace_dynamic[0](
         num_groups * ceildiv(F_per_group, micro_kernel_f_size)
     )
@@ -3129,7 +3092,7 @@ def _get_group_filter_base(
                    * micro_kernel_f_size
     # fmt: on
 
-    return packed_filter.ptr.unsafe_offset(group_idx * group_size)
+    return packed_filter.unsafe_ptr().unsafe_offset(group_idx * group_size)
 
 
 @inline(.always)
@@ -3400,7 +3363,7 @@ def conv_shape[
         mut=False, paddings_type, address_space=.generic, ...
     ],
     num_groups_scalar: Scalar,
-) raises -> DynamicCoord[DType.int, input_buf.flat_rank]:
+) raises -> DynamicCoord[DType.int, input_buf.rank]:
     """
     Compute the output shape of a `conv` operation, and assert the inputs are
     compatible.
@@ -3464,7 +3427,7 @@ def conv_shape[
             "[convolution] output_channels must be divisible by num_groups"
         )
 
-    var output_shape = DynamicCoord[DType.int, input_buf.flat_rank]()
+    var output_shape = DynamicCoord[DType.int, input_buf.rank]()
     output_shape.replace_dynamic[0](batch_size)
     output_shape.replace_dynamic[input_buf.flat_rank - 1](output_channels)
 
@@ -3566,12 +3529,13 @@ def conv_nhwc_direct[
 
     # Rebuild the views with the default engine and index type that
     # `ConvDirectNHWC` is declared with.
-    var input_tt = TileTensor(input.ptr, input.layout)
-    var filter_tt = TileTensor(filter.ptr, filter.layout)
+    var input_tt = TileTensor(input.unsafe_ptr(), input.layout)
+    var filter_tt = TileTensor(filter.unsafe_ptr(), filter.layout)
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
     var output_tt = TileTensor(
-        output.ptr.unsafe_origin_cast[MutUntrackedOrigin](), output.layout
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        output.layout,
     )
 
     @inline(.always)
@@ -4080,7 +4044,7 @@ def _get_cudnn_meta(
 
     # Get or create the per-device cache dictionary.
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CuDNNConvMeta]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4210,7 +4174,7 @@ def _get_cached_cudnn_meta_nhwc_full(
     )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedCuDNNMetaNHWCFull]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4451,7 +4415,7 @@ def _conv_cudnn[
     var filter_krsc = TileTensor(
         scratch.unsafe_ptr()
         .unsafe_bitcast[Scalar[filter_type]]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(
             Int(filter.dim[0]()),
             Int(filter.dim[2]()),
@@ -4469,7 +4433,7 @@ def _conv_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
             filter_krsc.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
@@ -4480,7 +4444,7 @@ def _conv_cudnn[
             ptr_meta[].workspace_size,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
     )
     _ = scratch^
@@ -4621,7 +4585,7 @@ def _get_cached_miopen_meta[
     )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedMIOpenMeta[conv_rank]]()
         check_miopen_error(miopenSetStream(ptr[].handle, HIP(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4936,12 +4900,12 @@ def _conv_miopen[
             miopenFindConvolutionForwardAlgorithm(
                 ptr_meta[].handle,
                 ptr_meta[].input_desc,
-                input.ptr.unsafe_bitcast[NoneType](),
+                input.unsafe_ptr().unsafe_bitcast[NoneType](),
                 ptr_meta[].filter_desc,
                 filter_frsc_ptr.unsafe_bitcast[NoneType](),
                 ptr_meta[].conv_desc,
                 ptr_meta[].output_desc,
-                output.ptr.unsafe_bitcast[NoneType](),
+                output.unsafe_ptr().unsafe_bitcast[NoneType](),
                 Int32(1),
                 Pointer(to=returned_count).as_unsafe_any_origin(),
                 Pointer(to=perf).as_unsafe_any_origin(),
@@ -4983,14 +4947,14 @@ def _conv_miopen[
             ptr_meta[].handle,
             Pointer(to=alpha).as_imm().as_unsafe_any_origin(),
             ptr_meta[].input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].filter_desc,
             filter_frsc_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].conv_desc,
             ptr_meta[].algo,
             Pointer(to=beta).as_imm().as_unsafe_any_origin(),
             ptr_meta[].output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             forward_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].workspace_size,
         )
@@ -5213,7 +5177,8 @@ def _conv_gpu_with_residual_epilogue[
     # SAFETY: the caller checked `has_residual`.
     var src = TileTensor(source_ptr.value(), dense)
     var dst = TileTensor(
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), dense
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        dense,
     )
     var beta_out = Scalar[output_type](beta)
 
@@ -5445,6 +5410,43 @@ def _conv_gpu_sm100_fp16_dedicated[
     )
 
 
+struct _NhwSplit(TrivialRegisterPassable):
+    """Splits a GEMM row index `m = (n * H + h) * W + w` into `(n, h, w)`.
+
+    The SM100 conv epilogues call this once per output fragment, so it
+    divides by multiplying with precomputed 32-bit magic numbers: a 64-bit
+    divide there costs more than the convolution itself (4.7x at 1024^2
+    pixels and 128 channels). Outputs with 2^32 rows or more fall back to
+    `divmod`.
+    """
+
+    var hw: Int
+    var w: Int
+    var fast: Bool
+    var fd_hw: FastDiv[DType.uint32]
+    var fd_w: FastDiv[DType.uint32]
+
+    def __init__(out self, batch: Int, h: Int, w: Int):
+        self.hw = h * w
+        self.w = w
+        self.fast = batch * self.hw <= Int(UInt32.max)
+        self.fd_hw = FastDiv[DType.uint32](self.hw if self.fast else 1)
+        self.fd_w = FastDiv[DType.uint32](w if self.fast else 1)
+
+    @inline(.always)
+    def __call__(self, m: Int) -> Tuple[Int, Int, Int]:
+        if self.fast:
+            comptime U = Scalar[FastDiv[DType.uint32].uint_type]
+            var mu = U(m)
+            var n = self.fd_hw.__rtruediv__(mu)
+            var rem = mu - n * U(self.hw)
+            var h = self.fd_w.__rtruediv__(rem)
+            return (Int(n), Int(h), Int(rem - h * U(self.w)))
+        var n, rem = divmod(m, self.hw)
+        var h, w = divmod(rem, self.w)
+        return (n, h, w)
+
+
 def conv_gpu[
     EpilogueFnType: ConvSimdEpilogueFn = type_of(no_conv_simd_epilogue_fn),
     ComputeFnType: ConvSimdComputeFn = type_of(no_conv_simd_compute_fn),
@@ -5588,7 +5590,7 @@ def conv_gpu[
             padded_device_buffer,
             padded_shape,
             input,
-            paddings_tensor.ptr,
+            paddings_tensor.unsafe_ptr(),
             zero_scalar,
             ctx,
         )
@@ -5761,9 +5763,11 @@ def conv_gpu[
                     # store epilogue for the SM100 kernel. The kernel
                     # calls this with (m, n) coords where
                     # m = batch*H_out*W_out + h*W_out + w, n = channel.
-                    var out_h = Int(output.dim[1]())
-                    var out_w = Int(output.dim[2]())
-                    var hw = out_h * out_w
+                    var split = _NhwSplit(
+                        Int(output.dim[0]()),
+                        Int(output.dim[1]()),
+                        Int(output.dim[2]()),
+                    )
 
                     @inline(.always)
                     def sm100_epilogue[
@@ -5772,19 +5776,13 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                        var hw, var out_w, var epilogue_fn
+                        var split, var epilogue_fn
                     }:
                         comptime assert (
                             coords_2d.rank == 2
                         ), "the matmul epilogue contract is rank 2"
-                        var m = Int(coords_2d[0])
                         var n = Int(coords_2d[1])
-                        var batch_idx: Int
-                        var rem: Int
-                        var h_idx: Int
-                        var w_idx: Int
-                        batch_idx, rem = divmod(m, hw)
-                        h_idx, w_idx = divmod(rem, out_w)
+                        var batch_idx, h_idx, w_idx = split(Int(coords_2d[0]))
                         epilogue_fn(
                             (batch_idx, h_idx, w_idx, n),
                             rebind[SIMD[output_type, _width]](val),
@@ -5805,9 +5803,11 @@ def conv_gpu[
                         sm100_epilogue,
                     )
                 elif has_compute_fn and not has_residual:
-                    var out_h = Int(output.dim[1]())
-                    var out_w = Int(output.dim[2]())
-                    var hw = out_h * out_w
+                    var split = _NhwSplit(
+                        Int(output.dim[0]()),
+                        Int(output.dim[1]()),
+                        Int(output.dim[2]()),
+                    )
 
                     @inline(.always)
                     def sm100_compute[
@@ -5816,15 +5816,13 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                        var hw, var out_w, var compute_fn
+                        var split, var compute_fn
                     } -> SIMD[_dtype, _width]:
                         comptime assert (
                             coords_2d.rank == 2
                         ), "the matmul epilogue contract is rank 2"
-                        var m = Int(coords_2d[0])
                         var n = Int(coords_2d[1])
-                        var batch_idx, rem = divmod(m, hw)
-                        var h_idx, w_idx = divmod(rem, out_w)
+                        var batch_idx, h_idx, w_idx = split(Int(coords_2d[0]))
                         return rebind[SIMD[_dtype, _width]](
                             compute_fn(
                                 (batch_idx, h_idx, w_idx, n),
@@ -6011,7 +6009,7 @@ def conv_gpu[
             @inline(.always)
             @__allow_legacy_any_origin_fields
             def _amd_4wave_dispatch[
-                GemmEpilogueFnType: ElementwiseEpilogueFn,
+                GemmEpilogueFnType: ElementwiseOutputEpilogueFn,
                 GemmComputeFnType: ElementwiseComputeFn,
                 //,
                 has_gemm_epilogue_fn: Bool,
@@ -6059,9 +6057,11 @@ def conv_gpu[
                     _width: SIMDLength,
                     *,
                     alignment: Int,
-                ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                    var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn
-                }:
+                ](
+                    output_2d: MutTileTensor[_dtype, ...],
+                    coords_2d: Coord,
+                    val: SIMD[_dtype, _width],
+                ) {var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn}:
                     comptime assert (
                         coords_2d.rank == 2
                     ), "the matmul epilogue contract is rank 2"
@@ -6112,11 +6112,11 @@ def conv_gpu[
 
                 if _amd_4wave_dispatch[
                     has_gemm_epilogue_fn=False, has_gemm_compute_fn=True
-                ](no_epilogue_fn, _amd_4wave_compute):
+                ](no_output_epilogue_fn, _amd_4wave_compute):
                     return
             else:
                 if _amd_4wave_dispatch[has_gemm_epilogue_fn=False](
-                    no_epilogue_fn
+                    no_output_epilogue_fn
                 ):
                     # The 4-wave compute epilogue runs before the residual
                     # add, so a post-residual `compute_fn` runs here.
@@ -6188,7 +6188,7 @@ def conv_gpu[
             # residual reaches it as a store epilogue, folded by
             # `_conv_gpu_with_residual_epilogue`.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6253,7 +6253,7 @@ def conv_gpu[
             # compute epilogues; a residual reaches them already folded into
             # the store epilogue.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6415,10 +6415,12 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 ctx.enqueue_function[conv_gpu_n](
@@ -6429,9 +6431,11 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 comptime if has_compute_fn:
                     _conv_compute_in_place(output, compute_fn, ctx)
@@ -6445,7 +6449,7 @@ def conv_gpu[
         # filter layout; they fuse the store and compute epilogues in the
         # kernel's own store, and decline every convolution they were not
         # measured on.
-        comptime if ctx.default_device_info == B200:
+        comptime if ctx.default_device_info == B200.gpu_info():
             if dispatch_conv3d_sm100[
                 filter_is_fcrs,
                 has_epilogue_fn=has_epilogue_fn,
@@ -6564,6 +6568,7 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](
+                        output_2d: MutTileTensor[_dtype, ...],
                         coords_2d: Coord,
                         val: SIMD[_dtype, _width],
                     ) {
@@ -7104,11 +7109,11 @@ def _conv3d_cudnn_depth_tiled[
     var dilation_a = dilation_a_alloc.unsafe_ptr()
 
     # Filter dims (constant across tiles).
-    filter_dims[0] = Int32(filter.dim[0]())
-    filter_dims[1] = Int32(filter.dim[1]())
-    filter_dims[2] = Int32(filter.dim[2]())
-    filter_dims[3] = Int32(filter.dim[3]())
-    filter_dims[4] = Int32(filter.dim[4]())
+    filter_dims[] = Int32(filter.dim[0]())
+    filter_dims.unsafe_offset(1)[] = Int32(filter.dim[1]())
+    filter_dims.unsafe_offset(2)[] = Int32(filter.dim[2]())
+    filter_dims.unsafe_offset(3)[] = Int32(filter.dim[3]())
+    filter_dims.unsafe_offset(4)[] = Int32(filter.dim[4]())
 
     check_cudnn_error(
         cudnnSetFilterNdDescriptor(
@@ -7121,12 +7126,12 @@ def _conv3d_cudnn_depth_tiled[
     )
 
     # Convolution params (constant except padding for first tile).
-    stride_a[0] = Int32(stride[0])
-    stride_a[1] = Int32(stride[1])
-    stride_a[2] = Int32(stride[2])
-    dilation_a[0] = Int32(dilation[0])
-    dilation_a[1] = Int32(dilation[1])
-    dilation_a[2] = Int32(dilation[2])
+    stride_a[] = Int32(stride[0])
+    stride_a.unsafe_offset(1)[] = Int32(stride[1])
+    stride_a.unsafe_offset(2)[] = Int32(stride[2])
+    dilation_a[] = Int32(dilation[0])
+    dilation_a.unsafe_offset(1)[] = Int32(dilation[1])
+    dilation_a.unsafe_offset(2)[] = Int32(dilation[2])
 
     var alpha = Float32(1.0)
     var beta = Float32(0.0)
@@ -7170,11 +7175,11 @@ def _conv3d_cudnn_depth_tiled[
 
         # --- Set up tile descriptors ---
         # Input tile: [N, this_d_in, H, W, C]
-        input_dims[0] = Int32(N)
-        input_dims[1] = Int32(C)
-        input_dims[2] = Int32(this_d_in)
-        input_dims[3] = Int32(H)
-        input_dims[4] = Int32(W)
+        input_dims[] = Int32(N)
+        input_dims.unsafe_offset(1)[] = Int32(C)
+        input_dims.unsafe_offset(2)[] = Int32(this_d_in)
+        input_dims.unsafe_offset(3)[] = Int32(H)
+        input_dims.unsafe_offset(4)[] = Int32(W)
 
         check_cudnn_error(
             cudnnSetTensorNdDescriptorEx(
@@ -7187,11 +7192,11 @@ def _conv3d_cudnn_depth_tiled[
         )
 
         # Output tile: [N, this_d_out, H_out, W_out, F]
-        output_dims[0] = Int32(N)
-        output_dims[1] = Int32(F_out)
-        output_dims[2] = Int32(this_d_out)
-        output_dims[3] = Int32(H_out)
-        output_dims[4] = Int32(W_out)
+        output_dims[] = Int32(N)
+        output_dims.unsafe_offset(1)[] = Int32(F_out)
+        output_dims.unsafe_offset(2)[] = Int32(this_d_out)
+        output_dims.unsafe_offset(3)[] = Int32(H_out)
+        output_dims.unsafe_offset(4)[] = Int32(W_out)
 
         check_cudnn_error(
             cudnnSetTensorNdDescriptorEx(
@@ -7204,9 +7209,9 @@ def _conv3d_cudnn_depth_tiled[
         )
 
         # Convolution with tile-specific depth padding.
-        pad_a[0] = Int32(tile_pad_front)
-        pad_a[1] = Int32(padding[1])
-        pad_a[2] = Int32(padding[2])
+        pad_a[] = Int32(tile_pad_front)
+        pad_a.unsafe_offset(1)[] = Int32(padding[1])
+        pad_a.unsafe_offset(2)[] = Int32(padding[2])
 
         check_cudnn_error(
             cudnnSetConvolutionNdDescriptor(
@@ -7258,8 +7263,8 @@ def _conv3d_cudnn_depth_tiled[
         # Compute pointer offsets for input and output tiles.
         var in_offset = d_in_start * in_d_stride
         var out_offset = d_out_start * out_d_stride
-        var in_ptr = input.ptr.unsafe_offset(in_offset)
-        var out_ptr = output.ptr.unsafe_offset(out_offset)
+        var in_ptr = input.unsafe_ptr().unsafe_offset(in_offset)
+        var out_ptr = output.unsafe_ptr().unsafe_offset(out_offset)
 
         var fwd_status = cudnnConvolutionForward(
             ptr_meta[].ptr_handle,
@@ -7267,7 +7272,7 @@ def _conv3d_cudnn_depth_tiled[
             ptr_meta[].ptr_input_desc,
             in_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
@@ -7357,11 +7362,11 @@ def _conv3d_cudnn[
     # Input: NDHWC in memory, described as NHWC format with dims [N,C,D,H,W].
     var input_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var input_dims = input_dims_alloc.unsafe_ptr()
-    input_dims[0] = Int32(input.dim[0]())  # N
-    input_dims[1] = Int32(input.dim[4]())  # C
-    input_dims[2] = Int32(input.dim[1]())  # D
-    input_dims[3] = Int32(input.dim[2]())  # H
-    input_dims[4] = Int32(input.dim[3]())  # W
+    input_dims[] = Int32(input.dim[0]())  # N
+    input_dims.unsafe_offset(1)[] = Int32(input.dim[4]())  # C
+    input_dims.unsafe_offset(2)[] = Int32(input.dim[1]())  # D
+    input_dims.unsafe_offset(3)[] = Int32(input.dim[2]())  # H
+    input_dims.unsafe_offset(4)[] = Int32(input.dim[3]())  # W
 
     check_cudnn_error(
         cudnnSetTensorNdDescriptorEx(
@@ -7376,11 +7381,13 @@ def _conv3d_cudnn[
     # Filter: FCQRS layout [F, C/groups, Q, R, S], described as NCHW format.
     var filter_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var filter_dims = filter_dims_alloc.unsafe_ptr()
-    filter_dims[0] = Int32(filter.dim[0]())  # F (out_channels)
-    filter_dims[1] = Int32(filter.dim[1]())  # C (in_channels / groups)
-    filter_dims[2] = Int32(filter.dim[2]())  # Q (depth)
-    filter_dims[3] = Int32(filter.dim[3]())  # R (height)
-    filter_dims[4] = Int32(filter.dim[4]())  # S (width)
+    filter_dims[] = Int32(filter.dim[0]())  # F (out_channels)
+    filter_dims.unsafe_offset(1)[] = Int32(
+        filter.dim[1]()
+    )  # C (in_channels / groups)
+    filter_dims.unsafe_offset(2)[] = Int32(filter.dim[2]())  # Q (depth)
+    filter_dims.unsafe_offset(3)[] = Int32(filter.dim[3]())  # R (height)
+    filter_dims.unsafe_offset(4)[] = Int32(filter.dim[4]())  # S (width)
 
     check_cudnn_error(
         cudnnSetFilterNdDescriptor(
@@ -7395,21 +7402,21 @@ def _conv3d_cudnn[
     # Convolution: 3 spatial dimensions.
     var pad_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var pad_a = pad_a_alloc.unsafe_ptr()
-    pad_a[0] = Int32(padding[0])
-    pad_a[1] = Int32(padding[1])
-    pad_a[2] = Int32(padding[2])
+    pad_a[] = Int32(padding[0])
+    pad_a.unsafe_offset(1)[] = Int32(padding[1])
+    pad_a.unsafe_offset(2)[] = Int32(padding[2])
 
     var stride_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var stride_a = stride_a_alloc.unsafe_ptr()
-    stride_a[0] = Int32(stride[0])
-    stride_a[1] = Int32(stride[1])
-    stride_a[2] = Int32(stride[2])
+    stride_a[] = Int32(stride[0])
+    stride_a.unsafe_offset(1)[] = Int32(stride[1])
+    stride_a.unsafe_offset(2)[] = Int32(stride[2])
 
     var dilation_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var dilation_a = dilation_a_alloc.unsafe_ptr()
-    dilation_a[0] = Int32(dilation[0])
-    dilation_a[1] = Int32(dilation[1])
-    dilation_a[2] = Int32(dilation[2])
+    dilation_a[] = Int32(dilation[0])
+    dilation_a.unsafe_offset(1)[] = Int32(dilation[1])
+    dilation_a.unsafe_offset(2)[] = Int32(dilation[2])
 
     check_cudnn_error(
         cudnnSetConvolutionNdDescriptor(
@@ -7432,11 +7439,11 @@ def _conv3d_cudnn[
     # Output: NDHWC in memory, described as NHWC format with dims [N,C,D,H,W].
     var output_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var output_dims = output_dims_alloc.unsafe_ptr()
-    output_dims[0] = Int32(output.dim[0]())  # N
-    output_dims[1] = Int32(output.dim[4]())  # C (out_channels)
-    output_dims[2] = Int32(output.dim[1]())  # D_out
-    output_dims[3] = Int32(output.dim[2]())  # H_out
-    output_dims[4] = Int32(output.dim[3]())  # W_out
+    output_dims[] = Int32(output.dim[0]())  # N
+    output_dims.unsafe_offset(1)[] = Int32(output.dim[4]())  # C (out_channels)
+    output_dims.unsafe_offset(2)[] = Int32(output.dim[1]())  # D_out
+    output_dims.unsafe_offset(3)[] = Int32(output.dim[2]())  # H_out
+    output_dims.unsafe_offset(4)[] = Int32(output.dim[3]())  # W_out
 
     check_cudnn_error(
         cudnnSetTensorNdDescriptorEx(
@@ -7516,7 +7523,7 @@ def _conv3d_cudnn[
     var workspace_size_var: Int
 
     var ptr_cached = _get_global_or_null(cache_key)
-    if case .Some(ptr_cached) = ptr_cached:
+    if case .some(ptr_cached) = ptr_cached:
         # Cache hit — reuse previously selected algorithm.
         var entry = ptr_cached.unsafe_bitcast[_Conv3dAlgoCacheEntry]()
         algo = entry[].algo
@@ -7535,12 +7542,12 @@ def _conv3d_cudnn[
         var find_status = cudnnFindConvolutionForwardAlgorithmEx(
             ptr_meta[].ptr_handle,
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             MAX_ALGOS,
             Pointer(to=returned_count),
             perf,
@@ -7630,16 +7637,16 @@ def _conv3d_cudnn[
         ptr_meta[].ptr_handle,
         Pointer(to=alpha).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_input_desc,
-        input.ptr.unsafe_bitcast[NoneType](),
+        input.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_filter_desc,
-        filter.ptr.unsafe_bitcast[NoneType](),
+        filter.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_conv_desc,
         algo,
         workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
         workspace_size_var,
         Pointer(to=beta).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_output_desc,
-        output.ptr.unsafe_bitcast[NoneType](),
+        output.unsafe_ptr().unsafe_bitcast[NoneType](),
     )
     # Free workspace BEFORE sync to release the buffer back to the pool.
     _ = workspace_buffer^
@@ -7668,16 +7675,16 @@ def _conv3d_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             retry_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             0,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
         _ = retry_workspace^
 

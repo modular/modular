@@ -28,8 +28,6 @@ from pydantic import BaseModel
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import TypedDict
 
-DatasetMode = Literal["local", "huggingface"]
-
 
 @dataclass
 class SharedContext:
@@ -222,20 +220,42 @@ class ChatSession:
         return sum(1 for m in self.messages if m.source == "user")
 
 
+@dataclass(frozen=True)
+class IndexedChatSession:
+    """A chat session with its position in the sampled workload.
+
+    The position keys the session's random draws, so it stays with the
+    session when a run reorders the sessions.
+    """
+
+    index: int
+    session: ChatSession
+
+
 @dataclass
 class RequestSamples:
-    """Single-turn samples, with any contexts they share."""
+    """Single-turn samples, with any contexts and images they share."""
 
     requests: Sequence[SampledRequest]
     shared_contexts: list[SharedContext] = field(default_factory=list)
+    # Distinct pool images the requests carry.
+    shared_images: list[OpenAIImage] = field(default_factory=list)
 
 
 @dataclass
 class ChatSamples:
-    """Chat session samples, with any contexts they share."""
+    """Chat session samples, with any contexts and images they share."""
 
     chat_sessions: Sequence[ChatSession]
     shared_contexts: list[SharedContext] = field(default_factory=list)
+    # Distinct pool images the sessions carry.
+    shared_images: list[OpenAIImage] = field(default_factory=list)
+
+    def indexed_sessions(self) -> list[IndexedChatSession]:
+        """Returns each session paired with its position in the sample."""
+        return [
+            IndexedChatSession(i, s) for i, s in enumerate(self.chat_sessions)
+        ]
 
 
 Samples = RequestSamples | ChatSamples

@@ -26,6 +26,9 @@
 #include "Mojo/MojoParser/Lexer.h"
 #include "Mojo/MojoParser/SharedState.h"
 #include "Support/RCRef.h"
+#include "llvm/ADT/FunctionExtras.h"
+
+#include <deque>
 
 namespace M::KGEN {
 class ParamDeclAttr;
@@ -90,6 +93,10 @@ public:
   /// name table.
   FunctionTypeASTDecl &createFunctionTypeDecl(llvm::SMLoc loc,
                                               ASTDecl &parentDecl);
+
+  /// Create a function op that is not yet visible to IR symbol lookup.
+  FnOp createUnresolvedFunction(OpBuilder &builder, llvm::SMLoc loc,
+                                StringAttr name);
 
   /// Add a declaration that represents an erroneous declaration. The generated
   /// decl is treated as fully resolved, and in an error state. If `unlisted`
@@ -299,6 +306,13 @@ public:
 
   bool isAlreadyProcessing(ASTDecl &decl) const {
     return declsCurrentlyProcessing.map.contains(&decl);
+  }
+
+  /// Runs `check` once no struct is being resolved. A struct being resolved
+  /// has no conformance tables yet, so it conforms to no trait, and a check
+  /// that reaches it, as one on mutually recursive types does, would fail.
+  void runOnceNoStructIsResolving(llvm::unique_function<void()> check) {
+    checksWaitingForStructs.push_back(std::move(check));
   }
 
   /// Returns the profiler for `--parser-stats`, or null when it is off.
@@ -519,6 +533,9 @@ private:
     }
   };
   CurrentProcessingSet declsCurrentlyProcessing;
+
+  /// The checks `runOnceNoStructIsResolving` holds back, in the order they run.
+  std::deque<llvm::unique_function<void()>> checksWaitingForStructs;
 
   std::unique_ptr<ParserProfiler> profiler;
 

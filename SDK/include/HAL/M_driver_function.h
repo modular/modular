@@ -123,13 +123,15 @@ typedef M_driver_status_t (*M_driver_function_set_attribute_func_ptr_t)(
  * single multiprocessor, for the given block size and dynamic shared-memory
  * usage.
  *
+ * Optional extension (the `occupancy` group of M_driver_hal_symbols.inc): a
+ * backend without a static occupancy answer does not export it.
+ *
  * @param[in] context The context the function was loaded into.
  * @param[in] function The function to query.
  * @param[in] block_size Number of threads per block.
  * @param[in] dynamic_shared_memory_bytes Dynamic shared memory per block.
  * @param[out] num_blocks The max number of resident blocks per multiprocessor.
- * @return Standard Status Protocol. Backends that do not support occupancy
- *         queries report a non-success status.
+ * @return Standard Status Protocol.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_function_occupancy_max_active_blocks(

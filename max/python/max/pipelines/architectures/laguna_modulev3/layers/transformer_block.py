@@ -25,12 +25,9 @@ from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.quant_linear import QuantizedMLP
 from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.kv_cache import KVCacheParams
-from max.pipelines.architectures.laguna.model_config import (
-    LagunaConfig,
-    LagunaLayerSchedule,
-)
 from max.tensor import Tensor, default_dtype
 
+from ..model_config import LagunaDecoderConfig, LagunaLayerSchedule
 from .attention import LagunaAttention
 from .moe_gate import LagunaTopKRouter
 from .norm import LagunaRMSNorm
@@ -117,7 +114,7 @@ class LagunaTransformerBlock(Module[..., Tensor]):
 
     def __init__(
         self,
-        config: LagunaConfig,
+        config: LagunaDecoderConfig,
         shape: LagunaLayerShape,
         kv_params: KVCacheParams,
         rotary_dim: int,

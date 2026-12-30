@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference for HFA member-counting tests
-// Mojo test: test_struct_arguments_hfa_counting.mojo
-//
 // AAPCS64 counts HFA members after flattening nested structs: a struct of
 // two 3-float structs has six members, exceeds the four-member limit, and is
 // passed by pointer to a caller copy (returned through x8). A lowering that

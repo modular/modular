@@ -1,0 +1,30 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The SM100 fp8 indexer scorer of a 6144-wide MLA model at decode, per TP8
+# rank: 32 heads of depth 128 over a 128-token paged cache, 4 new tokens per
+# sequence (1 + 3 draft), 1, 2 and 8 sequences, 90k and 256k tokens of
+# context. `--verify=True` on the command line also compares the scores with
+# the naive scorer; the bench skips that comparison when its logits buffer
+# would exceed 1 GiB.
+name: bench_ml4_indexer_score
+file: $KERNEL_BENCHMARKS_ROOT/gpu/nn/bench_fp8_index_prefill.mojo
+
+params:
+- num_heads: [32]
+  depth: [128]
+  page_size: [128]
+  $batch_size: [1, 2, 8]
+  $seq_len: [4]
+  $cache_len: [90000, 262144]
+  $label: [ml4_decode]

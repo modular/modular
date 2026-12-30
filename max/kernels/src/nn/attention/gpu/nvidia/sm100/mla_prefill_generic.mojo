@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin._enum import EnumLike
 from std.sys import size_of, get_defined_bool
 from std.math import ceildiv
 from nn.attention.mha_operand import MHAOperand
@@ -109,7 +110,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Softmax0".value,
         "Softmax1".value,
         "Correction".value,
@@ -118,7 +119,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
         "Empty".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -555,7 +556,7 @@ __extension SM100MLA:
         # barrier publish it), and carry it by register into the shared
         # fa4_softmax / fa4_correction consumers. See the depth-512 fix: the
         # consumers must not re-read `tmem_addr_ptr()` in their bodies.
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         var role = warp_idx_to_role[Self.config.fa4_config.single_o](warp_idx)
 
@@ -749,13 +750,13 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+        comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QType = SMemTensorLT[q_elems]
@@ -1356,7 +1357,7 @@ __extension SM100MLA:
                         q_smem.unsafe_offset(q_elements),
                         tt_row_major[q_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.qk_depth,
                         decoding=False,
@@ -1517,7 +1518,7 @@ __extension SM100MLA:
                 `pipeline_v.get_v(e)`'s fixed-size auto-expect).
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             comptime produce_k_split_paged_type = type_of(paged_rows)
@@ -1577,7 +1578,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1588,7 +1589,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     mbar,
                     rope_nvp,
@@ -1619,7 +1620,7 @@ __extension SM100MLA:
                         q_smem.unsafe_offset(q_elements),
                         tt_row_major[q_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.qk_depth,
                         decoding=False,
@@ -1924,7 +1925,7 @@ __extension SM100MLA:
                 if total_iters_runtime == UInt32(1):
                     var v0_t1 = kv_desc_v + UInt32(kv_stage_bytes) * slot1
                     comptime for pv_stage in range(Self.config.num_pv_stages):
-                        _ = consumer_s0[pv_stage].wait(0)
+                        _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                         Self.UMMA1Type.mma[stage_idx=pv_stage](
                             s0_tmem, v0_t1, o0_tmem, elect=e, c_scale=0
                         )
@@ -1939,7 +1940,7 @@ __extension SM100MLA:
             # q0 + redefined k0/r0)
             comptime if num_q == 2:
                 var q1_mbar = mbars.q1_wait_mbar()
-                q1_mbar[0].wait()
+                q1_mbar[].wait()
                 Self.UMMA0Type.mma[stage_idx=0](
                     q1, k0, s1_tmem, elect=e, c_scale=0
                 )
@@ -1963,7 +1964,7 @@ __extension SM100MLA:
             var v_prev_idx: UInt32 = kv_pipeline.state.index()
             var v0 = kv_desc_v + UInt32(kv_stage_bytes) * v_prev_idx
             comptime for pv_stage in range(Self.config.num_pv_stages):
-                _ = consumer_s0[pv_stage].wait(0)
+                _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                 Self.UMMA1Type.mma[stage_idx=pv_stage](
                     s0_tmem, v0, o0_tmem, elect=e, c_scale=0
                 )
@@ -2003,7 +2004,7 @@ __extension SM100MLA:
                 # P1 @ V_{n-1} (2Q) / P_o @ V_o[n-1] (1Q)
                 var v_prev = kv_desc_v + UInt32(kv_stage_bytes) * v_prev_idx
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s1[pv_stage].wait(phase)
+                    _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s1_tmem, v_prev, o1_tmem, elect=e, c_scale=c_scale
                     )
@@ -2067,7 +2068,7 @@ __extension SM100MLA:
                 v_prev_idx = kv_pipeline.state.index()
                 var vn = kv_desc_v + UInt32(kv_stage_bytes) * v_prev_idx
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s0[pv_stage].wait(phase)
+                    _ = consumer_s0.unsafe_offset(pv_stage)[].wait(phase)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s0_tmem, vn, o0_tmem, elect=e, c_scale=1
                     )
@@ -2081,7 +2082,7 @@ __extension SM100MLA:
             # ---- Epilogue ----
             var v_prev = kv_desc_v + UInt32(kv_stage_bytes) * v_prev_idx
             comptime for pv_stage in range(Self.config.num_pv_stages):
-                _ = consumer_s1[pv_stage].wait(phase)
+                _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                 Self.UMMA1Type.mma[stage_idx=pv_stage](
                     s1_tmem, v_prev, o1_tmem, elect=e, c_scale=c_scale
                 )
@@ -2131,7 +2132,7 @@ __extension SM100MLA:
                 pipeline_v.wait_v()
                 var vi = pipeline_v.get_v()
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s0[pv_stage].wait(s_phase)
+                    _ = consumer_s0.unsafe_offset(pv_stage)[].wait(s_phase)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s0_tmem, vi, o0_tmem, elect=e, c_scale=c_scale
                     )
@@ -2191,7 +2192,7 @@ __extension SM100MLA:
                         comptime for pv_stage in range(
                             Self.config.num_pv_stages
                         ):
-                            _ = consumer_s0[pv_stage].wait(0)
+                            _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                             Self.UMMA1Type.mma[stage_idx=pv_stage](
                                 s0_tmem, vlatest_t1, o0_tmem, elect=e, c_scale=0
                             )
@@ -2202,7 +2203,7 @@ __extension SM100MLA:
                 # Q_1 @ K_0' (2Q, q1 half, same k0) / Q @ K_o[0]' (1Q,
                 # q0 + redefined k0)
                 comptime if num_q == 2:
-                    mbars.q1_wait_mbar()[0].wait()  # wait on Q1
+                    mbars.q1_wait_mbar()[].wait()  # wait on Q1
                     Self.UMMA0Type.mma(q1, k0, s1_tmem, elect=e, c_scale=0)
                     pipeline_s1.commit_mma(e)
                     pipeline_k.release_k(e)  # release K0
@@ -2218,7 +2219,7 @@ __extension SM100MLA:
                 pipeline_v.wait_v()
                 var vlatest = pipeline_v.get_v()
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s0[pv_stage].wait(0)
+                    _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s0_tmem, vlatest, o0_tmem, elect=e, c_scale=0
                     )
@@ -2254,7 +2255,7 @@ __extension SM100MLA:
 
                     # O_1 + P_1 @ V_{n-1} (2Q) / O_o + P_o @ V_o[n-1] (1Q)
                     comptime for pv_stage in range(Self.config.num_pv_stages):
-                        _ = consumer_s1[pv_stage].wait(phase)
+                        _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                         Self.UMMA1Type.mma[stage_idx=pv_stage](
                             s1_tmem, vlatest, o1_tmem, elect=e, c_scale=c_scale
                         )
@@ -2306,7 +2307,7 @@ __extension SM100MLA:
                     vlatest = pipeline_v.get_v()
                     pipeline_v.wait_v()
                     comptime for pv_stage in range(Self.config.num_pv_stages):
-                        _ = consumer_s0[pv_stage].wait(phase)
+                        _ = consumer_s0.unsafe_offset(pv_stage)[].wait(phase)
                         Self.UMMA1Type.mma[stage_idx=pv_stage](
                             s0_tmem, vlatest, o0_tmem, elect=e, c_scale=1
                         )
@@ -2325,7 +2326,7 @@ __extension SM100MLA:
                         pipeline_v.pipeline.state.step()  # no release
 
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s1[pv_stage].wait(phase)
+                    _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s1_tmem, vlatest, o1_tmem, elect=e, c_scale=c_scale
                     )
@@ -2450,7 +2451,7 @@ __extension SM100MLA:
                         comptime for pv_stage in range(
                             Self.config.num_pv_stages
                         ):
-                            _ = consumer_s0[pv_stage].wait(0)
+                            _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                             Self.UMMA1Type.mma[stage_idx=pv_stage](
                                 s0_tmem, vlatest_t1, o0_tmem, elect=e, c_scale=0
                             )
@@ -2461,7 +2462,7 @@ __extension SM100MLA:
                 # Q_1 @ K_0' (2Q, q1 half, same K) / Q @ K_o[0]' (1Q,
                 # q0 + recomputed descriptors at the next K slot)
                 comptime if num_q == 2:
-                    mbars.q1_wait_mbar()[0].wait()
+                    mbars.q1_wait_mbar()[].wait()
                     Self.UMMA0Type.mma[stage_idx=0](
                         q1_nope, k0_nope, s1_tmem, elect=e, c_scale=0
                     )
@@ -2490,7 +2491,7 @@ __extension SM100MLA:
                 pipeline_v.wait_v()
                 var vlatest = pipeline_v.get_v()
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s0[pv_stage].wait(0)
+                    _ = consumer_s0.unsafe_offset(pv_stage)[].wait(0)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s0_tmem, vlatest, o0_tmem, elect=e, c_scale=0
                     )
@@ -2535,7 +2536,7 @@ __extension SM100MLA:
 
                     # O_1 + P_1 @ V_{n-1} (2Q) / O_o + P_o @ V_o[n-1] (1Q)
                     comptime for pv_stage in range(Self.config.num_pv_stages):
-                        _ = consumer_s1[pv_stage].wait(phase)
+                        _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                         Self.UMMA1Type.mma[stage_idx=pv_stage](
                             s1_tmem, vlatest, o1_tmem, elect=e, c_scale=c_scale
                         )
@@ -2591,7 +2592,7 @@ __extension SM100MLA:
                     vlatest = pipeline_v.get_v()
                     pipeline_v.wait_v()
                     comptime for pv_stage in range(Self.config.num_pv_stages):
-                        _ = consumer_s0[pv_stage].wait(phase)
+                        _ = consumer_s0.unsafe_offset(pv_stage)[].wait(phase)
                         Self.UMMA1Type.mma[stage_idx=pv_stage](
                             s0_tmem, vlatest, o0_tmem, elect=e, c_scale=1
                         )
@@ -2609,7 +2610,7 @@ __extension SM100MLA:
 
                 # ---- Epilogue ----
                 comptime for pv_stage in range(Self.config.num_pv_stages):
-                    _ = consumer_s1[pv_stage].wait(phase)
+                    _ = consumer_s1.unsafe_offset(pv_stage)[].wait(phase)
                     Self.UMMA1Type.mma[stage_idx=pv_stage](
                         s1_tmem, vlatest, o1_tmem, elect=e, c_scale=c_scale
                     )
@@ -2689,7 +2690,7 @@ def mla_sm100_prefill_generic[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_tma_op = q_tma_prefill[
@@ -2699,7 +2700,7 @@ def mla_sm100_prefill_generic[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q.ptr,
+        q.unsafe_ptr(),
         num_rows_q,
     )
 

@@ -35,6 +35,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Support/DebugStringHelper.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace M;
 using namespace KGEN;
@@ -575,6 +576,29 @@ StringRef SpecialFunctionInfo::getCanonicalSpelling(StringRef name) {
   return name == "__del__" ? "__deinit__" : name;
 }
 
+StringRef SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind kind) {
+  switch (kind) {
+  case SpecialFunctionKind::kDeinit:
+    return "__unsafe_is_trivially_deinitable";
+  case SpecialFunctionKind::kMoveCtor:
+    return "__unsafe_is_trivially_movable";
+  case SpecialFunctionKind::kCopyCtor:
+    return "__unsafe_is_trivially_copyable";
+  default:
+    llvm_unreachable("special function has no triviality flag");
+  }
+}
+
+SpecialFunctionKind
+SpecialFunctionInfo::lookupIsTrivialFlagKind(StringRef name) {
+  for (SpecialFunctionKind kind :
+       {SpecialFunctionKind::kDeinit, SpecialFunctionKind::kMoveCtor,
+        SpecialFunctionKind::kCopyCtor})
+    if (name == getIsTrivialFlagName(kind))
+      return kind;
+  return SpecialFunctionKind::kNormal;
+}
+
 /// If this is a special function like __init__ return the enum that
 /// identifies it, otherwise return kNormal.
 const SpecialFunctionInfo &SpecialFunctionInfo::get(SpecialFunctionKind kind) {
@@ -703,10 +727,11 @@ static ParseResult parseLITFunctionSignature(
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  bool isUnsafeNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
-  bool isEnforcedNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("nested_origins_read_only"));
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    nestedOriginAccess = NestedOriginAccess::ReadOnly;
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    nestedOriginAccess = NestedOriginAccess::ReadNone;
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -797,8 +822,7 @@ static ParseResult parseLITFunctionSignature(
                        /*bodyConstraints=*/{});
   auto metadata = FnOriginMetadataAttr::get(
       p.getContext(), originDecls.size(), captureOrigins,
-      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isEnforcedNestedOriginsReadOnly, accessSets);
+      definesInteriorOrigins, nestedOriginAccess, accessSets);
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -833,16 +857,12 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (originData.getIsUnsafeNestedOriginsReadOnly()) {
+  if (originData.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
-    p << "no_nested_origin_exclusivity";
-  }
-  if (originData.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        originData.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
+    p << (originData.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
   }
 
   ParameterEvaluator evaluator;
@@ -1057,6 +1077,28 @@ LogicalResult FnOp::verify() {
            << " implicit origins and "
            << getFuncTypeGenerator().getInputParamTypes().size()
            << " input params";
+  }
+
+  // Function types do not carry the enclosing declarations needed to check
+  // named access roots. Check them here while that scope is available.
+  std::optional<llvm::SmallPtrSet<StringAttr, 8>> parameterNames;
+  for (OriginAccessSetAttr set :
+       getFuncTypeGenerator().getFnOriginMetadata().getAccessSets()) {
+    TypedAttr root =
+        OriginType::stripMutCastAndRebind(getCanonicalAttr(set.getRoot()));
+    while (TypedAttr base = OriginType::getProjectionBase(root))
+      root = OriginType::stripMutCastAndRebind(base);
+    auto ref = dyn_cast<ParamDeclRefAttr>(root);
+    if (!ref)
+      continue;
+    if (!parameterNames) {
+      parameterNames.emplace();
+      for (ParamDeclAttr param : collectAllParams(/*includeImplOrigins=*/true))
+        parameterNames->insert(param.getName());
+    }
+    if (!parameterNames->contains(ref.getName()))
+      return emitOpError("access root references undeclared parameter ")
+             << ref.getName();
   }
 
   return success();
@@ -1346,6 +1388,15 @@ void StructDeclOp::getFieldTypes(SmallVectorImpl<TypedAttr> &types,
     types.push_back(TypeParamAttr::get(field.getType(), metaType));
 }
 
+/// Read the default already attached to the stored field. The parser handles
+/// lazy resolution before a typed initializer is available on the op.
+FailureOr<TypedAttr> StructDeclOp::getFieldDefault(size_t index) {
+  for (auto [idx, field] : llvm::enumerate(getFieldDecls()))
+    if (idx == index)
+      return field.getInitValueAttr();
+  return failure();
+}
+
 FailureOr<ArrayAttr> StructDeclOp::getAnnotations(std::optional<int> fieldIdx) {
   if (!fieldIdx.has_value())
     return getAnnotationsAttr();
@@ -1481,14 +1532,14 @@ Type StructFieldOp::getReboundType(StructType structSelfType,
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          StringAttr name, Type type) {
+                          StringAttr name, Type type, TypedAttr initValue) {
   build(builder, odsState, name, type, /*docString=*/{}, /*isDocHidden=*/false,
-        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{});
+        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{}, initValue);
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          const Twine &name, Type type) {
-  build(builder, odsState, builder.getStringAttr(name), type);
+                          const Twine &name, Type type, TypedAttr initValue) {
+  build(builder, odsState, builder.getStringAttr(name), type, initValue);
 }
 
 //===----------------------------------------------------------------------===//
@@ -2031,38 +2082,83 @@ LogicalResult RefUpcastOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// RefFromPointerOp
+// Local reference declarations
 //===----------------------------------------------------------------------===//
 
-void RefFromPointerOp::build(OpBuilder &builder, OperationState &result,
-                             Value pointer, TypedAttr origin, StringAttr name,
-                             bool startsUninit, bool endsUninit) {
-  auto ptr = cast<PointerType>(pointer.getType());
-  auto refType =
-      RefType::get(ptr.getElementType(), origin, ptr.getAddressSpace());
-  build(builder, result, refType, pointer, name, startsUninit, endsUninit);
+static ParseResult parseVarDeclType(AsmParser &p, Type &resultType,
+                                    ParamDeclAttr &originDecl) {
+  if (p.parseType(resultType))
+    return failure();
+  auto refType = dyn_cast<RefType>(resultType);
+  if (!refType || !refType.isMutableKnown(true))
+    return p.emitError(p.getNameLoc(),
+                       "expected a mutable !lit.ref<> result type");
+  auto origin = dyn_cast<ParamDeclRefAttr>(refType.getOrigin());
+  if (!origin)
+    return p.emitError(p.getNameLoc(),
+                       "expected a !lit.ref<> with named origin");
+  originDecl = ParamDeclAttr::get(origin);
+  return success();
 }
 
-//===----------------------------------------------------------------------===//
-// RefToKgenPtrOp
-//===----------------------------------------------------------------------===//
+static void printVarDeclType(AsmPrinter &p, Operation *op, Type resultType,
+                             ParamDeclAttr decl) {
+  p.printType(resultType);
+}
 
-LogicalResult RefToKgenPtrOp::verify() {
-  auto refType = getRef().getType();
-  auto ptrType = getResult().getType();
+void RefFromPointerOp::build(OpBuilder &builder, OperationState &result,
+                             Value pointer, StringAttr originName,
+                             StringAttr name, bool startsUninit,
+                             bool endsUninit) {
+  auto ptr = cast<PointerType>(pointer.getType());
+  auto decl = ParamDeclAttr::get(originName, builder.getType<OriginType>(true));
+  auto refType = RefType::get(ptr.getElementType(), ParamDeclRefAttr::get(decl),
+                              ptr.getAddressSpace());
+  build(builder, result, refType, pointer, name, startsUninit, endsUninit,
+        decl);
+}
 
-  // Note: Element type correspondence between lit.ref and kgen.pointer is
-  // intentionally not verified. The kgen element type should be the lowered
-  // form of the lit element type (e.g., lit.struct -> kgen.struct), but this
-  // correspondence is enforced by usage context rather than the verifier.
-  // This flexibility enables using kgen.struct.gep on lit references.
+void RefFromPointerOp::walkDefinitions(
+    function_ref<void(ParamDeclAttr, const ParamDefValue &)> walkDef) {
+  walkDef(getParamDecl(), ParamDefValue());
+}
 
-  // Verify address spaces match - this is the critical safety invariant.
-  if (refType.getAddressSpace() != ptrType.getAddressSpace())
-    return emitOpError("address space mismatch: ref has address space ")
-           << refType.getAddressSpace() << " but result has "
-           << ptrType.getAddressSpace();
+LogicalResult RefFromPointerOp::verify() {
+  if (!getRef().getType().isMutableKnown(true) ||
+      getRef().getType().getOrigin() != ParamDeclRefAttr::get(getParamDecl()))
+    return emitOpError("expected a mutable reference to the declared origin");
+  return success();
+}
 
+void RefAssumeReferentLifetimeOp::build(OpBuilder &builder,
+                                        OperationState &result, Value source,
+                                        StringAttr originName, StringAttr name,
+                                        ReferentLifetimeMode mode) {
+  auto sourceType = cast<RefType>(source.getType());
+  auto decl = ParamDeclAttr::get(originName, builder.getType<OriginType>(true));
+  auto refType =
+      RefType::get(sourceType.getElementType(), ParamDeclRefAttr::get(decl),
+                   sourceType.getAddressSpace());
+  build(builder, result, refType, source, name, mode, decl);
+}
+
+void RefAssumeReferentLifetimeOp::walkDefinitions(
+    function_ref<void(ParamDeclAttr, const ParamDefValue &)> walkDef) {
+  walkDef(getParamDecl(), ParamDefValue());
+}
+
+LogicalResult RefAssumeReferentLifetimeOp::verify() {
+  auto sourceType = getSource().getType();
+  auto resultType = getRef().getType();
+  if (!sourceType.isMutableKnown(true))
+    return emitOpError("expected a mutable source reference");
+  if (!resultType.isMutableKnown(true) ||
+      resultType.getOrigin() != ParamDeclRefAttr::get(getParamDecl()) ||
+      sourceType.getOrigin() == resultType.getOrigin())
+    return emitOpError("expected a mutable reference to a fresh origin");
+  if (!isEqualCanon(sourceType.getElementType(), resultType.getElementType()) ||
+      !isEqualCanon(sourceType.getAddressSpace(), resultType.getAddressSpace()))
+    return emitOpError("must preserve the pointee type and address space");
   return success();
 }
 
@@ -2128,6 +2224,40 @@ void TraitDeclOp::build(OpBuilder &builder, OperationState &result,
 TraitSymbolAttr TraitDeclOp::bindReference(ArrayRef<TypedAttr> paramValues) {
   assert(paramValues.size() == this->getInputParams().size() - 1);
   return TraitSymbolAttr::get(getFullyResolvedSymbolRef(*this), paramValues);
+}
+
+//===----------------------------------------------------------------------===//
+// AccessScopeOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AccessScopeOp::verify() {
+  if (getReadOnlyOrigins().empty())
+    return emitOpError("requires at least one read-only origin");
+  for (TypedAttr origin : getReadOnlyOrigins())
+    if (!isa<OriginType>(origin.getType()))
+      return emitOpError("expected a read-only origin, got ") << origin;
+  return success();
+}
+
+void AccessScopeOp::getEntryTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(0);
+}
+
+ValueRange AccessScopeOp::getEntryArguments(std::optional<unsigned> target) {
+  if (!target)
+    return getResults();
+  assert(*target == 0);
+  return {};
+}
+
+bool AccessYieldOp::isParentNode(Operation *op) {
+  return isa<AccessScopeOp>(op);
+}
+
+void AccessYieldOp::getBranchTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(std::nullopt, getOperands());
 }
 
 //===----------------------------------------------------------------------===//
@@ -2427,29 +2557,6 @@ StringAttr AliasDeclOp::getDeclName() {
 // VarDeclOp
 //===----------------------------------------------------------------------===//
 
-static ParseResult parseVarDeclType(AsmParser &p, Type &resultType,
-                                    ParamDeclAttr &originDecl) {
-  if (p.parseType(resultType))
-    return failure();
-  auto refType = dyn_cast<RefType>(resultType);
-  if (!refType || !refType.isMutableKnown(true))
-    return p.emitError(p.getNameLoc(),
-                       "expected a mutable !lit.ref<> result type");
-  // The origin must be a simple name, which becomes the name we are
-  // declaring.
-  auto origin = dyn_cast<ParamDeclRefAttr>(refType.getOrigin());
-  if (!origin)
-    return p.emitError(p.getNameLoc(),
-                       "expected a !lit.ref<> with named origin");
-  originDecl = ParamDeclAttr::get(origin);
-  return success();
-}
-
-static void printVarDeclType(AsmPrinter &p, Operation *op, Type resultType,
-                             ParamDeclAttr decl) {
-  p.printType(resultType);
-}
-
 void VarDeclOp::getAsmResultNames(
     function_ref<void(Value, StringRef)> setNameFn) {
   setNameFn(getResult(), getName());
@@ -2746,7 +2853,9 @@ RefPackExtractOp::inferReturnTypes(MLIRContext *context,
   // type list.  Extract the element from the type list.
   auto typeAttr = ParamListGetAttr::get(refPackTy.getVariadic(), indexAttr);
   Type type = ParamType::get(typeAttr);
-  inferredReturnTypes.push_back(refPackTy.getElementRefTypeFor(type));
+  auto origin = OriginElementAttr::get(refPackTy.getOrigin(), indexAttr);
+  inferredReturnTypes.push_back(
+      RefType::get(type, origin, refPackTy.getAddressSpace()));
   return success();
 }
 

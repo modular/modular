@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import abort
-from std.pathlib import Path
+from std.path import Path
 from std.sys import size_of
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import CStringSpan, _Global, OwnedDLHandle, _try_find_dylib
@@ -20,7 +20,7 @@ from std.sys.defines import get_defined_int
 
 from std.utils.variant import Variant
 
-from ..info import default_accelerator
+from ..info import default_accelerator, try_default_accelerator_succeeds
 
 # ===-----------------------------------------------------------------------===#
 # Library Load
@@ -49,7 +49,7 @@ comptime _TraceType_MAX = 4
 
 @inline(.always)
 def _setup_category(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType,
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType,
     value: Int,
     name: StaticString,
 ):
@@ -57,7 +57,7 @@ def _setup_category(
 
 
 def _setup_categories(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
 ):
     _setup_category(name_category, _TraceType_OTHER, "Other")
     _setup_category(name_category, _TraceType_ASYNCRT, "AsyncRT")
@@ -113,7 +113,7 @@ def _init_dylib() -> OwnedDLHandle:
         if dylib:
             _setup_categories(
                 dylib._handle.get_function[
-                    def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+                    def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
                 ]("nvtxNameCategoryA")
             )
 
@@ -156,7 +156,7 @@ struct Color(Intable, TrivialRegisterPassable):
     comptime YELLOW = Self(0xFFFF00)
 
     def __init__(out self, colorname: StaticString):
-        """Initialize Color from a StaticString color name.
+        """Initializes Color from a StaticString color name.
 
         Args:
             colorname: The name of the color to use.
@@ -221,8 +221,8 @@ struct _C_EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
 
 def c_event_attrs_ffi(
     attrs: _C_EventAttributes[_],
-) -> _C_EventAttributes[ImmUntrackedOrigin]:
-    return rebind[_C_EventAttributes[ImmUntrackedOrigin]](attrs)
+) -> _C_EventAttributes[ImmUnsafeUntrackedOrigin]:
+    return rebind[_C_EventAttributes[ImmUnsafeUntrackedOrigin]](attrs)
 
 
 @inline(.always)
@@ -251,13 +251,15 @@ struct EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
     ):
         comptime ASCII = 1
         var resolved_color: Color
-        if case .Some(color) = color:
+        if case .some(color) = color:
             resolved_color = color
         else:
             resolved_color = color_from_category(category)
         self._value = _C_EventAttributes(
             version=NVTXVersion,
-            size=UInt16(size_of[_C_EventAttributes[ImmUntrackedOrigin]]()),
+            size=UInt16(
+                size_of[_C_EventAttributes[ImmUnsafeUntrackedOrigin]]()
+            ),
             category=UInt32(category),
             color_type=Color.FORMAT,
             color=UInt32(Int(resolved_color)),
@@ -285,7 +287,7 @@ struct _dylib_function[fn_name: StaticString, fn_type: TrivialRegisterPassable](
 comptime _nvtxMarkEx = _dylib_function[
     "nvtxMarkEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUnsafeUntrackedOrigin], ImmAnyOrigin]
     ) thin -> NoneType,
 ]
 
@@ -293,7 +295,7 @@ comptime _nvtxMarkEx = _dylib_function[
 comptime _nvtxRangeStartEx = _dylib_function[
     "nvtxRangeStartEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUnsafeUntrackedOrigin], ImmAnyOrigin]
     ) thin -> RangeID,
 ]
 
@@ -309,13 +311,13 @@ comptime _nvtxRangeEnd = _dylib_function[
 
 # ROCTX_API void roctxMarkA(const char* message) ROCTX_VERSION_4_1;
 comptime _roctxMarkA = _dylib_function[
-    "roctxMarkA", def(CStringSpan[ImmutAnyOrigin]) thin -> NoneType
+    "roctxMarkA", def(CStringSpan[ImmAnyOrigin]) thin -> NoneType
 ]
 
 # ROCTX_API roctx_range_id_t roctxRangeStartA(const char* message)
 comptime _roctxRangeStartA = _dylib_function[
     "roctxRangeStartA",
-    def(CStringSpan[ImmutAnyOrigin]) thin -> RangeID,
+    def(CStringSpan[ImmAnyOrigin]) thin -> RangeID,
 ]
 
 # ROCTX_API void roctxRangeStop(roctx_range_id_t id) ROCTX_VERSION_4_1;
@@ -393,10 +395,13 @@ def _has_annotation_library() -> Bool:
     # NVTX and roctx are the only backends here. Any other accelerator has no
     # range API to call, so annotation stays off rather than falling into the
     # roctx branch and failing its AMD-only assertions at compile time.
-    return (
-        default_accelerator().is_nvidia_gpu()
-        or default_accelerator().is_amd_gpu()
-    )
+    comptime if try_default_accelerator_succeeds():
+        return (
+            default_accelerator().is_nvidia_gpu()
+            or default_accelerator().is_amd_gpu()
+        )
+    else:
+        return False
 
 
 def _is_enabled_details() -> Bool:

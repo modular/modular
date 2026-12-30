@@ -20,16 +20,21 @@ from max import functional as F
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.pipelines.lib import KVCacheConfig
+from max.pipelines.lib import (
+    CheckpointRole,
+    KVCacheConfig,
+    WeightEntry,
+    WeightTransform,
+)
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.speculative import artifact_draft_window
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..speculators_common.draft_config import DSparkSpeculatorsDraftArchConfig
 from .dspark_muse_spark import MuseSparkDraftConfig, MuseSparkDSpark
-from .weight_adapters import convert_draft_state_dict
 
 
 def check_pairing(target_text: Any, draft: MuseSparkDraftConfig) -> None:
@@ -75,8 +80,8 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
     ) -> tuple[MuseSparkDSpark, MuseSparkDraftConfig]:
         """Builds the drafter for the draft checkpoint context names.
 
-        The module holds no weights: it compiles with those
-        :meth:`checkpoint_weights` returns.
+        The module holds no weights: its graph names them through
+        :meth:`weight_entries`.
 
         Raises:
             ValueError: If the method isn't dspark, or the drafter can't
@@ -110,25 +115,32 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
         return draft, config
 
     @classmethod
-    def checkpoint_weights(
+    def weight_entries(
         cls, context: ModelLoadContext, config: MuseSparkDraftConfig
-    ) -> dict[str, Any]:
-        """Returns the weights the built drafter compiles with."""
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the drafter's own checkpoint.
+
+        This drafter's graph takes no ``d2t``, so it needs no gate on the
+        entry, unlike the speculators draft's.
+        """
         del config
-        return convert_draft_state_dict(dict(context.weights.items()))
+        assert isinstance(context.adapter, WeightTransform)
+        return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]
 
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> KVCacheParams:
-        """Returns the drafter's own KV leaf, BF16 and full-length.
+        """Returns the drafter's own KV leaf, BF16.
 
-        The drafter's sliding window is its attention mask's, not its cache's.
+        Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the drafter's attention window.
         """
         del cache_dtype
         spec = MuseSparkDraftConfig.from_huggingface_config(
@@ -138,6 +150,8 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
         assert speculative is not None
         return kv_cache_config.to_params(
             dtype=DType.bfloat16,
+            mha_num_q_heads=spec.num_attention_heads,
+            mha_attention_mask_window=spec.sliding_window,
             n_kv_heads=spec.num_key_value_heads,
             head_dim=spec.head_dim,
             num_layers=spec.num_hidden_layers,
@@ -145,4 +159,8 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
             speculative_method=speculative.speculative_method,
             num_draft_tokens=speculative.draft_width,
+            window_size=artifact_draft_window(
+                spec.cache_window,
+                artifact_export=pipeline_config.artifact_export,
+            ),
         )

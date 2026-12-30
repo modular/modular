@@ -36,7 +36,6 @@ import numpy as np
 import yaml
 from max.benchmark.benchmark_shared.config import (
     Backend,
-    BenchmarkTask,
     ServingBenchmarkConfig,
 )
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
@@ -63,6 +62,7 @@ from max.benchmark.benchmark_shared.percentile_metrics import (
     json_safe,
 )
 from max.benchmark.benchmark_shared.server_metrics import print_server_metrics
+from max.benchmark.benchmark_shared.tasks import BenchmarkTask
 from max.benchmark.benchmark_shared.utils import print_section
 from max.benchmark.benchmark_shared.workload_stats import (
     Distribution,
@@ -865,7 +865,6 @@ def print_benchmark_summary(
                 ),
                 ("Steady-state detected:", diag.steady_state_detected),
                 ("Steady-state windows:", diag.steady_state_window_count),
-                ("Outliers rejected:", diag.num_outliers_rejected),
                 (
                     "Worst client loop lag (ms, incl. pauses):",
                     diag.client_loop_lag_max_ms,

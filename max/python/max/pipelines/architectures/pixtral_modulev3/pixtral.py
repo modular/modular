@@ -28,6 +28,7 @@ from max.nn.kv_cache import (
 )
 from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
 from max.tensor import Tensor
 
@@ -167,7 +168,7 @@ class PixtralVision(Module[..., tuple[Tensor, ...]]):
         return (F.reshape(projected, [-1, projected.shape[-1]]),)
 
 
-class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
+class PixtralLanguage(Module[..., TailOutputs]):
     """Language model with multimodal embedding merge for batched inference."""
 
     language_model: Transformer
@@ -183,11 +184,11 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
         self,
         input_ids: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         *variadic_args: Tensor,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the language model over the tokens and image embeddings."""
         assert self.kv_params is not None
         kv_collections = per_device_caches(self.kv_params, variadic_args)
@@ -206,7 +207,7 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
             )
 
         return self.language_model(
-            merged, kv_collections[0], return_n_logits, input_row_offsets
+            merged, kv_collections[0], logit_rows, input_row_offsets
         )
 
     @staticmethod
@@ -274,5 +275,4 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
             output=output,
             embedding=embedding_layer,
             kv_params=kv_params,
-            return_logits=config.return_logits,
         )

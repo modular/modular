@@ -44,7 +44,6 @@
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import randint, randn, seed
 from std.sys import size_of
 from std.sys.defines import get_defined_int
@@ -125,8 +124,8 @@ def corrupt_src_info_kernel[
     var n_rows = Int(n_rows_dev)
     var gid = global_idx.x
     if gid < n_rows:
-        src_info[gid * 2] = bad_src_idx
-        src_info[gid * 2 + 1] = bad_topk_idx
+        src_info.unsafe_offset(gid * 2)[] = bad_src_idx
+        src_info.unsafe_offset(gid * 2 + 1)[] = bad_topk_idx
 
 
 @fieldwise_init
@@ -222,21 +221,21 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     )
 
     # ----- legitimate inputs: random unique top-k expert ids + token values
-    var host_topk = unsafe_alloc[Int32](n_tokens_per_rank * top_k)
-    var host_tokens = unsafe_alloc[Scalar[input_type]](
-        n_tokens_per_rank * hidden_size
+    var host_topk = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
     )
     seed(0)
-    randint(host_topk, n_tokens_per_rank * top_k, 0, n_experts - 1)
+    randint(host_topk, 0, n_experts - 1)
     # Make each token's top-k expert ids unique (a token isn't sent to one
     # expert twice).
     for tok in range(n_tokens_per_rank):
-        var base = host_topk.unsafe_offset(tok * top_k)
+        var base = host_topk.unsafe_ptr().unsafe_offset(tok * top_k)
 
         def dup() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if base[i] == base[j]:
+                    if base.unsafe_offset(i)[] == base.unsafe_offset(j)[]:
                         return i
             return -1
 
@@ -244,7 +243,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         while d != -1:
             randint(base.unsafe_offset(d), 1, 0, n_experts - 1)
             d = dup()
-    randn(host_tokens, n_tokens_per_rank * hidden_size)
+    randn(host_tokens)
     ctx.enqueue_copy(topk_ids_dev, host_topk)
     ctx.enqueue_copy(input_tokens_dev, host_tokens)
 
@@ -277,26 +276,32 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
 
     var format_handler = token_fmt_type(out_t)
 
-    var recv_bufs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks] = [
-        dispatch_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    var recv_bufs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
+    ] = [
+        dispatch_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         dispatch_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
     var combine_recv_bufs: Array[
-        MutPointer[UInt8, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
-        combine_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        combine_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var combine_recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         combine_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
 
@@ -398,8 +403,9 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     )
     ctx.synchronize()
 
-    host_topk.unsafe_free()
-    host_tokens.unsafe_free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = host_topk^
+    _ = host_tokens^
     _ = dispatch_send
     _ = dispatch_recv
     _ = dispatch_recv_count

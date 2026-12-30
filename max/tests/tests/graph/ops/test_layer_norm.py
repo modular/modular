@@ -223,3 +223,43 @@ def test_group_norm__error__device_mismatch(
         x, gamma, beta = (v.tensor for v in graph.inputs)
         with pytest.raises(ValueError, match="same device"):
             ops.group_norm(x, gamma, beta, num_groups=2, epsilon=1e-5)
+
+
+def test_layer_norm__symbolic_width_is_checked_at_run_time(
+    graph_builder: GraphBuilder,
+) -> None:
+    """A gamma and beta of another symbolic width get a run-time check."""
+    input_type = TensorType(DType.float32, ["batch", "c"], DeviceRef.CPU())
+    weight_type = TensorType(DType.float32, ["d"], DeviceRef.CPU())
+
+    with graph_builder(
+        input_types=[input_type, weight_type, weight_type]
+    ) as graph:
+        out = ops.layer_norm(
+            graph.inputs[0].tensor,
+            graph.inputs[1].tensor,
+            graph.inputs[2].tensor,
+            1e-5,
+        )
+        graph.output(out)
+    ir = str(graph._mlir_op)
+    assert "Gamma size does not match dimension of reduction." in ir
+    assert "Beta size does not match dimension of reduction." in ir
+
+
+def test_layer_norm__error__gamma_rank(graph_builder: GraphBuilder) -> None:
+    """A gamma that is not 1-D raises."""
+    input_type = TensorType(DType.float32, ["batch", "c"], DeviceRef.CPU())
+    gamma_type = TensorType(DType.float32, [1, "c"], DeviceRef.CPU())
+    beta_type = TensorType(DType.float32, ["c"], DeviceRef.CPU())
+
+    with graph_builder(
+        input_types=[input_type, gamma_type, beta_type]
+    ) as graph:
+        with pytest.raises(ValueError, match="must be 1-D"):
+            ops.layer_norm(
+                graph.inputs[0].tensor,
+                graph.inputs[1].tensor,
+                graph.inputs[2].tensor,
+                1e-5,
+            )

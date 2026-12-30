@@ -47,7 +47,6 @@ from pathlib import Path
 
 import pytest
 from max import functional as F
-from max import tree
 from max.driver import (
     Accelerator,
     set_virtual_device_api,
@@ -55,14 +54,17 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, TensorType
+from max.graph import DeviceRef, TensorType
 from max.nn import Module
-from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
+from max.nn.legacy.graph_groups import BatchContext, DecoderGraphInputs
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import DISABLE_FUSED_SWIGLU_NVFP4_ENV
+from max.pipelines.architectures.mistral_large4_modulev3 import (
+    config as ml4_config,
+)
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
     MistralLarge4Config,
     build_kv_params,
@@ -70,23 +72,29 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
 from max.pipelines.architectures.mistral_large4_modulev3.layers import (
     MistralLarge4ExpertParallelMoE,
     _dispatch,
-    transformer_block,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.layers.sparse_mla import (
     sparse_selection_width,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
-    MistralLarge4,
     _log_row_invariance_off,
-    concat_taps,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     ML4_DSPARK_VERIFY_ROWS,
     MistralLarge4NormalizedConfig,
 )
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
+)
 from max.pipelines.lib import KVCacheConfig
-from max.pipelines.lib.interfaces.batch_processor import (
-    modulev3_ragged_kv_symbolic_inputs,
+from max.pipelines.lib.module_registration import (
+    _DecoderGraph,
+    decoder_input_types,
+)
+from max.pipelines.lib.output_tail import TapRecorder, concat_taps
+from max.pipelines.lib.registration_runtime import (
+    batch_context_length_types,
+    ep_input_tree,
 )
 from max.tensor import Tensor, default_device
 from max.tensor.sharding import DeviceMesh
@@ -279,10 +287,9 @@ def _build(
     taps: tuple[int, ...] = (),
     graph_mode: str = "decode",
     cache_dtype: DType = DType.float8_e4m3fn,
-    config_cache_dtype: DType | None = None,
     speculative: bool = False,
-) -> tuple[MistralLarge4, list[BufferType | TensorType]]:
-    """The module, its config and the decode graph's symbolic inputs.
+) -> tuple[MistralLarge4Decoder, DecoderGraphInputs]:
+    """The registered decoder and its graph's named inputs.
 
     Args:
         devices: The ranks the graph is staged for.
@@ -291,16 +298,12 @@ def _build(
         graph_mode: ``"decode"`` for a decode-only worker's graph, ``"auto"``
             for the combined prefill/decode graph Mach serves.
         cache_dtype: The MLA latent cache's dtype.
-        config_cache_dtype: The dtype the config's own cache tree declares,
-            when it differs from the cache the graph takes, as
-            ``MistralLarge4Config.initialize``'s FP8 tree does under a
-            pipeline with a BF16 cache.
         speculative: Whether the cache is sized for a DSpark verify.
     """
     normalized = MistralLarge4NormalizedConfig.from_params_json(_params())
-
-    def cache_tree(dtype: DType) -> MultiKVCacheParams:
-        return build_kv_params(
+    config = MistralLarge4Config.from_normalized(
+        normalized,
+        kv_params=build_kv_params(
             rope_layers=list(normalized.layers.rope),
             kv_source_layers=list(normalized.layers.kv_source),
             indexer_types=[
@@ -312,20 +315,19 @@ def _build(
             index_topk=normalized.index_topk,
             devices=devices,
             kv_cache_config=KVCacheConfig(kv_cache_page_size=128),
-            cache_dtype=dtype,
+            cache_dtype=cache_dtype,
             speculative_method="dspark" if speculative else None,
             num_draft_tokens=ML4_DSPARK_VERIFY_ROWS - 1 if speculative else 0,
-        )
-
-    kv_params = cache_tree(cache_dtype)
-    config = MistralLarge4Config.from_normalized(
-        normalized,
-        kv_params=cache_tree(config_cache_dtype or cache_dtype),
+        ),
         devices=devices,
         max_seq_len=MAX_SEQ_LEN,
         graph_mode=graph_mode,
     )
     config.target_layer_ids = list(taps)
+    if taps:
+        config.taps = (
+            TapSpec(layers=tuple(taps), rows=LogitRows.ALL, per_device=True),
+        )
     n_devices = len(devices)
     mesh = DeviceMesh(
         tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
@@ -337,24 +339,34 @@ def _build(
         config.ep_config = _ep_config(config, config.nvfp4_config)
 
     with F.lazy(), default_device(mesh):
-        module = MistralLarge4(config, kv_params, config.ep_config)
-    if taps:
-        module.language_model.return_hidden_states = (
-            ReturnHiddenStates.SELECTED_LAYERS
-        )
-
-    inputs: list[BufferType | TensorType] = list(
-        modulev3_ragged_kv_symbolic_inputs(
-            kv_params=kv_params, device_refs=devices
-        )
+        decoder = MistralLarge4Decoder(config)
+    # Built after the decoder, which pins the verify split on the cache tree
+    # the graph's inputs are declared from.
+    inputs = decoder_input_types(
+        config.kv_params,
+        devices[0],
+        batch_context_lengths=BatchContext(
+            length=batch_context_length_types(1)
+        ),
+        ep=(
+            None
+            if config.ep_config is None
+            else ep_input_tree(config, config.ep_config)
+        ),
+        logit_rows=True,
+        input_layout=MistralLarge4Decoder.input_layout,
     )
-    # `MistralLarge4.forward` peels one host `batch_context_length` off its
-    # variadic arguments before the cache tree, as the ModuleV3 batch
-    # processor arranges it.
-    inputs.insert(3, TensorType(DType.int32, shape=[1], device=DeviceRef.CPU()))
-    if config.ep_config is not None:
-        inputs.extend(tree.leaves(payload_types(config.ep_config)))
-    return module, inputs
+    return decoder, inputs
+
+
+def _trace(decoder: MistralLarge4Decoder, inputs: DecoderGraphInputs) -> str:
+    """Stages the registered decoder graph as the framework does."""
+    graph = _DecoderGraph(
+        decoder,
+        taps=decoder.model.language_model.taps,
+        ep_mesh=decoder.model.config.mesh,
+    )
+    return str(graph.trace(inputs))
 
 
 @pytest.fixture(scope="module")
@@ -362,7 +374,7 @@ def staged_decode_graph() -> str:
     """The TP8 decode graph's staged text, traced once for this module."""
     with _virtual_devices(DEVICES):
         module, inputs = _build([DeviceRef.GPU(i) for i in range(DEVICES)])
-        return str(module.trace(*inputs))
+        return _trace(module, inputs)
 
 
 @pytest.fixture(scope="module")
@@ -376,7 +388,7 @@ def staged_tap_graph() -> str:
         module, inputs = _build(
             [DeviceRef.GPU(i) for i in range(DEVICES)], taps=TAPS
         )
-        return str(module.trace(*inputs))
+        return _trace(module, inputs)
 
 
 @pytest.fixture(scope="module")
@@ -391,7 +403,7 @@ def staged_combined_graphs() -> dict[str, str]:
     with _virtual_devices(DEVICES):
         for name, taps in (("base", ()), ("spec", TAPS)):
             module, inputs = _build(devices, taps=taps, graph_mode="auto")
-            graphs[name] = str(module.trace(*inputs))
+            graphs[name] = _trace(module, inputs)
     return graphs
 
 
@@ -420,11 +432,11 @@ def staged_overlap_graphs() -> dict[str, tuple[str, int]]:
                     devices, taps=taps, graph_mode=graph_mode
                 )
                 moe_blocks = {
-                    module.language_model._block_name(layer)
-                    for layer in module.language_model.layers
+                    module.model.language_model._block_name(layer)
+                    for layer in module.model.language_model.layers
                     if isinstance(layer.mlp, MistralLarge4ExpertParallelMoE)
                 }
-                graphs[name] = (str(module.trace(*inputs)), len(moe_blocks))
+                graphs[name] = (_trace(module, inputs), len(moe_blocks))
     finally:
         if saved is None:
             del os.environ[OVERLAP_SHARED_EXPERT]
@@ -467,22 +479,47 @@ def test_decode_launches_take_the_verify_kernels(
     )
 
 
-def _graph_cache_leaves(module: MistralLarge4) -> dict[str, MLAKVCacheParams]:
+@pytest.mark.parametrize("arm", ["base", "spec"])
+def test_the_combined_sparse_op_applies_ssmax_itself(
+    staged_combined_graphs: dict[str, str], arm: str
+) -> None:
+    """Each combined sparse MLA op takes the SSMax operands and the query
+    unscaled, so no layer multiplies the query by the factor in its own
+    launch."""
+    graph = staged_combined_graphs[arm]
+    sparse = [
+        line
+        for line in graph.splitlines()
+        if '"attention.mla.graph.prefill.decode.paged.sparse"' in line
+    ]
+    assert sparse, "no combined sparse MLA op in the graph"
+    unfolded = [
+        line.strip() for line in sparse if "has_ssmax = true" not in line
+    ]
+    assert not unfolded, (
+        "sparse MLA ops that leave SSMax outside:\n" + "\n".join(unfolded)
+    )
+
+
+def _graph_cache_leaves(
+    module: MistralLarge4Decoder,
+) -> dict[str, MLAKVCacheParams]:
     """The latent leaves of the cache tree the graph's inputs flatten from.
 
     The pipeline resolves the capture key from the tree the graph's inputs are
     flattened from, so that is the tree these assertions have to read.
     """
-    assert isinstance(module.kv_params, MultiKVCacheParams)
+    kv_params = module.model.kv_params
+    assert isinstance(kv_params, MultiKVCacheParams)
     leaves: dict[str, MLAKVCacheParams] = {}
-    for group in module.language_model.kv_slots:
-        leaf = module.kv_params.children[group]
+    for group in module.model.language_model.kv_slots:
+        leaf = kv_params.children[group]
         assert isinstance(leaf, MLAKVCacheParams)
         leaves[group] = leaf
     return leaves
 
 
-def _verify_split_pins(module: MistralLarge4) -> dict[str, bool]:
+def _verify_split_pins(module: MistralLarge4Decoder) -> dict[str, bool]:
     """The row-invariant pin on each latent leaf of the graph's tree."""
     return {
         group: leaf.sparse_row_invariant_verify
@@ -507,7 +544,7 @@ def test_the_capture_key_takes_the_split_the_launch_takes(arm: str) -> None:
             graph_mode="auto",
             speculative=arm == "spec",
         )
-        graph = str(module.trace(*inputs))
+        graph = _trace(module, inputs)
     assert re.search(
         rf"split_rows_per_request = {ML4_DSPARK_VERIFY_ROWS}\b", graph
     )
@@ -533,8 +570,8 @@ def test_a_decode_only_worker_keys_what_it_launches() -> None:
         module, inputs = _build(
             [DeviceRef.GPU(i) for i in range(DEVICES)], graph_mode="decode"
         )
-        graph = str(module.trace(*inputs))
-    assert module.language_model.row_invariant_decode
+        graph = _trace(module, inputs)
+    assert module.model.language_model.row_invariant_decode
     assert "split_rows_per_request" not in graph
     assert set(_verify_split_pins(module).values()) == {False}
 
@@ -543,7 +580,6 @@ def _stage_combined(
     n_devices: int,
     *,
     cache_dtype: DType = DType.float8_e4m3fn,
-    config_cache_dtype: DType | None = None,
     speculative: bool = False,
 ) -> str:
     """Stages the combined graph at ``n_devices`` ranks and returns its text."""
@@ -552,10 +588,9 @@ def _stage_combined(
             [DeviceRef.GPU(i) for i in range(n_devices)],
             graph_mode="auto",
             cache_dtype=cache_dtype,
-            config_cache_dtype=config_cache_dtype,
             speculative=speculative,
         )
-        graph = str(module.trace(*inputs))
+        graph = _trace(module, inputs)
     assert '"attention.mla.graph.prefill.decode.paged.sparse"' in graph
     return graph
 
@@ -570,43 +605,39 @@ def test_tp4_is_the_largest_head_group_the_pins_cover() -> None:
 
 
 @pytest.mark.parametrize(
-    ("n_devices", "arch", "cache_dtype", "config_cache_dtype"),
+    ("n_devices", "arch", "cache_dtype"),
     [
-        (2, "sm_100a", DType.float8_e4m3fn, None),
-        (4, "sm_90a", DType.float8_e4m3fn, None),
-        (4, "sm_100a", DType.bfloat16, None),
-        (4, "sm_100a", DType.bfloat16, DType.float8_e4m3fn),
+        (2, "sm_100a", DType.float8_e4m3fn),
+        (4, "sm_90a", DType.float8_e4m3fn),
+        (4, "sm_100a", DType.bfloat16),
     ],
-    ids=["tp2_fp8", "tp4_fp8_sm90", "tp4_bf16", "tp4_bf16_graph_fp8_config"],
+    ids=["tp2_fp8", "tp4_fp8_sm90", "tp4_bf16"],
 )
 def test_outside_the_regime_the_model_declines_the_pins(
     monkeypatch: pytest.MonkeyPatch,
     n_devices: int,
     arch: str,
     cache_dtype: DType,
-    config_cache_dtype: DType | None,
 ) -> None:
     """A configuration the pins cannot cover keeps the default kernels.
 
     At TP2 the 32 heads times a 4-row verify overflow one head group, a BF16
     cache has no FP8 verify split, and only SM100 honors the row-invariant
     matmul, so the kernels' compile-time checks would reject the pins. The
-    decision reads the cache the graph takes, not the config's own tree. The
     virtual devices stay SM100 (the process creates them once), so the target
     the decision reads is patched instead. Staging a declined graph is
     checked once, at TP1, by the warning test below.
     """
     monkeypatch.setattr(
-        transformer_block, "accelerator_architecture_name", lambda: arch
+        ml4_config, "accelerator_architecture_name", lambda: arch
     )
     with _virtual_devices(n_devices):
         module, _ = _build(
             [DeviceRef.GPU(i) for i in range(n_devices)],
             graph_mode="auto",
             cache_dtype=cache_dtype,
-            config_cache_dtype=config_cache_dtype,
         )
-    assert not module.language_model.row_invariant_decode
+    assert not module.model.language_model.row_invariant_decode
     # The key follows the same decision: nothing left a leaf pinned while the
     # launch took the dispatcher's own count.
     assert set(_verify_split_pins(module).values()) == {False}
@@ -764,7 +795,7 @@ def test_the_router_moves_the_activation_cast_into_its_gemv(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
-        routers = graph.count('"moe.single.group.router"')
+        routers = graph.count('"moe.single.group.router.softmax"')
         assert routers, f"the {name} graph stages no router"
         fused = graph.count('"moe.router.gate.mixed.gemv"')
         assert fused == routers, (
@@ -822,21 +853,22 @@ def test_a_target_without_that_gemv_keeps_the_cast(
     assert '"moe.router.gate.mixed.gemv"' not in graph
     assert '"mo.mixed.gemv.epilogue"' not in graph
     assert _FP32_ACTIVATION_CAST.search(graph)
-    assert '"moe.single.group.router"' in graph
+    assert '"moe.single.group.router.softmax"' in graph
 
 
 def test_the_indexer_takes_the_fused_epilogues(
     staged_decode_graph: str, staged_tap_graph: str
 ) -> None:
-    """Each indexer quantizes its query and stores its key in one launch each.
+    """Each indexer quantizes its query and stores its key in one launch.
 
-    The query's SSMax, rope and FP8 quantize are one op, and the key's whole
-    tail -- the LayerNorm, the rope, the FP8 quantize and both cache stores --
-    is another. The separate key-scale store and the FP8 quantize of the old
-    chain are gone from both arms, and so are the key's own LayerNorm and rope
-    launches; the key's columns come out of the merged projection in place, so
-    no copy of them is staged either. Each rank runs every indexer, so each op
-    appears once per indexer owner and rank.
+    The query's SSMax, rope and FP8 quantize and the key's whole tail -- the
+    LayerNorm, the rope, the FP8 quantize and both cache stores -- are one op,
+    and the separate query and key ops it replaced are gone. The separate
+    key-scale store and the FP8 quantize of the old chain are gone from both
+    arms, and so are the key's own LayerNorm and rope launches; the key's
+    columns come out of the merged projection in place, so no copy of them is
+    staged either. Each rank runs every indexer, so each op appears once per
+    indexer owner and rank.
     """
     owners = len(
         MistralLarge4NormalizedConfig.from_params_json(
@@ -847,14 +879,18 @@ def test_the_indexer_takes_the_fused_epilogues(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
+        fused = '"indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged"'
+        found = graph.count(fused)
+        assert found == owners * DEVICES, (
+            f"the {name} graph stages {found} {fused}; expected {owners} per"
+            " rank"
+        )
         for op in (
             '"indexer.q.ssmax_rope_quantize.fp8"',
             '"indexer.k.quantize_store.fp8.paged.ragged"',
         ):
-            found = graph.count(op)
-            assert found == owners * DEVICES, (
-                f"the {name} graph stages {found} {op}; expected {owners} per"
-                " rank"
+            assert op not in graph, (
+                f"the {name} graph still stages the separate {op}"
             )
         # Only the old chain quantized with E8M0 scales; every projection's
         # activation quantize keeps float32 scales.
@@ -878,7 +914,7 @@ def test_the_indexer_takes_the_fused_epilogues(
         key_norms = [
             line.strip()
             for line in graph.splitlines()
-            if "mo.reduce.layer_norm" in line and "[128]" in line
+            if "mo.composite.reduce.layer_norm" in line and "[128]" in line
         ]
         assert not key_norms, (
             f"the {name} graph stages the key's LayerNorm again:\n"
@@ -1047,7 +1083,7 @@ def staged_chain_graphs() -> dict[str, str]:
         with _virtual_devices(DEVICES):
             for name, taps in (("decode", ()), ("DSpark", TAPS)):
                 module, inputs = _build(devices, taps=taps)
-                graphs[name] = str(module.trace(*inputs))
+                graphs[name] = _trace(module, inputs)
     finally:
         if saved is None:
             del os.environ[DISABLE_FUSED_SWIGLU_NVFP4_ENV]
@@ -1189,29 +1225,27 @@ def test_the_tap_arm_emits_the_concatenated_taps(
 
 
 class _TapConcat(Module[..., Tensor]):
-    """Traces one tap concat, so its column order is read off the graph."""
-
-    def __init__(self, order: tuple[int, ...]) -> None:
-        """Records the declared order to concatenate in."""
-        super().__init__()
-        self.order = order
+    """Traces one tap's concat, so its column order is read off the graph."""
 
     def forward(self, first: Tensor, second: Tensor) -> Tensor:
-        """Concatenates the two taps in the declared order."""
-        # Keyed in the opposite order on purpose: the columns follow ``order``,
-        # not the mapping's insertion order.
-        return concat_taps({3: second, 1: first}, self.order)
+        """Joins layer 1's and layer 3's captures as the tap declares."""
+        recorder = TapRecorder((TapSpec((1, 3), rows=LogitRows.ALL),))
+        # Recorded in the opposite order on purpose: the columns follow the
+        # declared layers, not the order the layers ran in.
+        recorder(3, second)
+        recorder(1, first)
+        return concat_taps(recorder.captures(first))
 
 
 def test_the_taps_are_concatenated_in_the_declared_order() -> None:
-    """Tap ``1``'s columns come before tap ``3``'s, as the checkpoint names them.
+    """Layer 1's columns come before layer 3's, as the tap declares them.
 
     The drafter's projection columns are order-dependent, so this reads the
     staged concat's operand order rather than trusting the list literal.
     """
     cpu = DeviceRef.CPU()
     with F.lazy():
-        module = _TapConcat((1, 3))
+        module = _TapConcat()
     graph = str(
         module.trace(
             TensorType(DType.bfloat16, ["rows", 8], device=cpu),
@@ -1220,9 +1254,8 @@ def test_the_taps_are_concatenated_in_the_declared_order() -> None:
     )
     concat = [line.strip() for line in graph.splitlines() if "concat" in line]
     assert len(concat) == 1, graph
-    # The operands are the op's parenthesized list; the trace names the first
-    # input ``%arg0`` and the second ``%arg1``, so the declared order is the one
-    # that lists ``%arg0`` first.
+    # The trace names the first input ``%arg0`` and the second ``%arg1``, so
+    # the declared order is the one that lists ``%arg0`` first.
     operands = re.search(r"concat\(([^)]*)\)", concat[0])
     assert operands is not None, concat[0]
     first, second = [

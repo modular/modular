@@ -21,7 +21,7 @@ from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
 from extensibility import Input, Output, Tensor, TileTensorable
 
-from std.utils.coord import Coord, coord_to_index_list
+from std.utils.coord import Coord
 
 
 @extensibility.register("grayscale")
@@ -34,7 +34,7 @@ struct Grayscale:
         img_in: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
-        """Execute grayscale conversion on the input image tensor.
+        """Executes grayscale conversion on the input image tensor.
 
         Args:
             img_out: Output tensor for grayscale image (height x width).
@@ -54,7 +54,7 @@ struct Grayscale:
         def color_to_grayscale[
             simd_width: Int, element_alignment: Int = 1
         ](idx: Coord) {var out_tile, var in_tile}:
-            """Convert one RGB pixel to grayscale using perceptual weighting.
+            """Converts one RGB pixel to grayscale using perceptual weighting.
 
             Args:
                 idx: Index into the output tensor (row, col).
@@ -68,9 +68,8 @@ struct Grayscale:
                     Coord(row, col, channel)
                 ).cast[.float32]()
 
-            var idx_l = coord_to_index_list(idx)
-            var row = idx_l[0]
-            var col = idx_l[1]
+            var row = Int(idx[0])
+            var col = Int(idx[1])
 
             # Load RGB values from input tensor
             var r = load(row, col, 0)

@@ -16,8 +16,11 @@
 Writes accumulated results from TMEM → Registers → SMEM → GMEM (via TMA).
 
 Usage:
-    var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
-    writer.write(smem.c_tiles(), stage, coord, shape, elect)
+
+```mojo
+var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
+writer.write(smem.c_tiles(), stage, coord, shape, elect)
+```
 """
 
 from std.collections import Array
@@ -75,7 +78,6 @@ from .tile_pipeline import OutputStage
 from .output_writer_trait import OutputWriter
 from .tile_scheduler_splitk import SplitKTileCounters, TileScheduler, WorkInfo
 from .epilogue_components import (
-    AccumBarrier,
     AccumTile,
     EpilogueApplier,
     EpilogueConfig,
@@ -106,7 +108,7 @@ comptime P5_SEND_MBX_INTS = 32
 comptime P5_SEND_MBX_STRIDE = 4
 
 comptime P5SendMailboxPtr = MutPointer[
-    Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
+    Int32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -142,8 +144,8 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     dereferenced -- gated behind `p3_control >= 0`) and 0-valued scalars.
     """
 
-    var atomic_counter: MutPointer[Int32, MutUntrackedOrigin]
-    var src_info_ptr: ImmPointer[Int32, ImmUntrackedOrigin]
+    var atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var src_info_ptr: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     # Per-ROW resolved destination cache, one UInt64 per absolute row, zeroed
     # once per launch by the caller.
     #
@@ -160,9 +162,9 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     # base pointer. A real base pointer is never 0 or 1. Two tiles racing on
     # the same row both compute the SAME value, so the store is idempotent and
     # needs no ordering.
-    var row_base_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var row_base_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     var recv_buf_ptrs: StaticTuple[
-        MutPointer[UInt8, MutUntrackedOrigin], P3_MAX_RANKS
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], P3_MAX_RANKS
     ]
     var n_ranks: Int
     var p2p_world_size: Int
@@ -180,7 +182,7 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     # UInt64 per physical CTA -- [2*cta] = first peer store issued, [2*cta+1] =
     # last. Zeroed once per launch by the caller; `first` is written only while
     # still 0, `last` on every tile.
-    var send_stamp_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var send_stamp_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     # `send_stamp_ptr` is `unsafe_dangling()` in every arm that does not supply
     # a buffer, and a dangling pointer is NOT a valid "uninitialized" sentinel,
     # so the writes need their own runtime enable -- the same shape as
@@ -190,7 +192,7 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     var send_stamp_on: Int
     # `-D P5_TRACE_EPI=true` (default OFF): per-CTA accumulator for the send
     # warps' own busy time, which nothing outside this file can see.
-    var trace_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var trace_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     # Own runtime enable, for the same reason `send_stamp_on` has one: a
     # dangling pointer is not a valid "uninitialized" sentinel, and the arms
     # that share this instantiation pass no buffer.
@@ -203,12 +205,12 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     @staticmethod
     def disabled() -> Self:
         return Self(
-            MutPointer[Int32, MutUntrackedOrigin].unsafe_dangling(),
-            ImmPointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
-            StaticTuple[MutPointer[UInt8, MutUntrackedOrigin], P3_MAX_RANKS](
-                MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
-            ),
+            MutPointer[Int32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            StaticTuple[
+                MutPointer[UInt8, MutUnsafeUntrackedOrigin], P3_MAX_RANKS
+            ](MutPointer[UInt8, MutUnsafeUntrackedOrigin].unsafe_dangling()),
             0,
             1,
             1,
@@ -216,9 +218,9 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
             0,
             0,
             P5SendMailboxPtr.unsafe_dangling(),
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             0,
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             0,
             -1,
         )
@@ -848,7 +850,7 @@ struct TileWriter[
 
         # If not last split, signal and exit early
         if not is_last_split:
-            AccumBarrier[Self.cta_group].arrive(stage.pipeline, stage.index)
+            stage.pipeline.arrive_consumer[Self.cta_group](stage.index)
             return
 
         self._copy_to_gmem(c_tiles, stage, (work_info.m, work_info.n), shape)
@@ -890,7 +892,7 @@ struct TileWriter[
         scheduler.store_partial_slot(
             stage.tmem.address(), workspace, epilogue_thread_idx, work_info
         )
-        AccumBarrier[Self.cta_group].arrive(stage.pipeline, stage.index)
+        stage.pipeline.arrive_consumer[Self.cta_group](stage.index)
         scheduler.reduce_slice_to_output[
             transpose_c=Self.transpose_c, pieces_per_batch=pieces_per_batch
         ](
@@ -1089,8 +1091,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # Scale by alpha and cast to c_type in SIMD chunks of at
@@ -1436,8 +1438,8 @@ struct TileWriter[
 
             comptime if stage == Self.num_stages - 1:
                 Self.AccumTmemArray.Tile.wait_load()
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # Scale by alpha and cast to epilogue dtype in SIMD chunks
@@ -1719,8 +1721,8 @@ struct TileWriter[
 
             # Phase 2: Barrier Arrive
             comptime if loop_stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             var upper_frag_casted = Self._scale_to_epilogue_dtype(
@@ -1778,10 +1780,18 @@ struct TileWriter[
                 if p3_control >= 0 and p3_cfg.n_ranks > 0:
                     if warp_id == 0 and lane == 0:
                         var mbx_off = loop_stage * P5_SEND_MBX_STRIDE
-                        p3_cfg.send_mbx[mbx_off + 0] = Int32(m_abs)
-                        p3_cfg.send_mbx[mbx_off + 1] = Int32(n_abs)
-                        p3_cfg.send_mbx[mbx_off + 2] = Int32(m_end)
-                        p3_cfg.send_mbx[mbx_off + 3] = p3_expert_id
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 0)[] = Int32(
+                            m_abs
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 1)[] = Int32(
+                            n_abs
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 2)[] = Int32(
+                            m_end
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(
+                            mbx_off + 3
+                        )[] = p3_expert_id
                     Self.P5SendRelease.arrive()
 
             # `-D P3_INLINE_SEND=true` (default OFF): peer scatter-send direct
@@ -1875,9 +1885,11 @@ struct TileWriter[
                             + p3_vec_chunkM_idx
                         ) * UInt32(p3_simd_size)
                         (
-                            p3_unswiz.ptr.unsafe_offset(
+                            p3_unswiz.unsafe_ptr()
+                            .unsafe_offset(
                                 p3_n_idx * UInt32(Self.stage_contiguous_size)
-                            ).unsafe_offset(p3_local_col)
+                            )
+                            .unsafe_offset(p3_local_col)
                         ).unsafe_store[alignment=p3_smem_alignment](p3_val_vec)
 
                     WarpGroupBarrier[Self.num_output_warps * WARP_SIZE].sync()
@@ -2038,7 +2050,7 @@ struct TileWriter[
                                     cp_async_bulk_global_shared_cta(
                                         p3_dst_ptr,
                                         (
-                                            p3_unswiz.ptr.unsafe_offset(
+                                            p3_unswiz.unsafe_ptr().unsafe_offset(
                                                 UInt32(p3_tid)
                                                 * UInt32(
                                                     Self.stage_contiguous_size
@@ -2391,8 +2403,8 @@ struct TileWriter[
             Self.rep * per_wg
         ]()
         Self.AccumTmemArray.Tile.wait_load()
-        AccumBarrier[Self.cta_group].arrive(
-            output_stage.pipeline, output_stage.index
+        output_stage.pipeline.arrive_consumer[Self.cta_group](
+            output_stage.index
         )
         var upper_wg = rebind[WidePartial](frags_wg.upper).copy()
         var lower_wg = WidePartial(uninitialized=True)
@@ -2898,20 +2910,16 @@ struct TileWriter[
             Self.AccumTmemArray.Tile.wait_load()
             var casted = frags.cast[Self.epilogue_dtype]()
 
-            var upper_frag_casted = Array[_, Self.rep_frag_size](
-                fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                    Self.epilogue_dtype
-                ]: casted.upper[i]
-            )
-            var lower_frag_casted = Array[_, Self.rep_frag_size](
-                fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                    Self.epilogue_dtype
-                ]: casted.lower[i]
-            )
+            var upper_frag_casted = Array[
+                Scalar[Self.epilogue_dtype], Self.rep_frag_size
+            ](fill_with_unrolled=lambda [i](): casted.upper[i])
+            var lower_frag_casted = Array[
+                Scalar[Self.epilogue_dtype], Self.rep_frag_size
+            ](fill_with_unrolled=lambda [i](): casted.lower[i])
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Apply residual: D = accum + beta * C in registers.
@@ -2947,7 +2955,7 @@ struct TileWriter[
             lower_frag_casted = _residual_result[1].copy()
             # Release this source stage and advance — every epilogue thread
             # arrives on the consumer mbar (arv_count = 128).
-            _ = src_pipeline[].consumer_mbar(_src_idx)[0].arrive()
+            _ = src_pipeline[].consumer_mbar(_src_idx)[].arrive()
             src_pipeline[].consumer_step()
 
             # 3. Final store. With `has_epilogue_fn` the epilogue owns the
@@ -3099,8 +3107,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast to epilogue dtype
@@ -3373,8 +3381,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast to epilogue dtype
@@ -3415,14 +3423,14 @@ struct TileWriter[
                 comptime if Self.transpose_c:
                     var n_top = local_row + top_u[0]
                     var n_bot = local_row + bot_u[0]
-                    var b_top = epilogue_tile._storage[Int(n_top)].cast[
-                        Self.epilogue_dtype
-                    ]()
+                    var b_top = epilogue_tile._storage.unsafe_offset(
+                        Int(n_top)
+                    )[].cast[Self.epilogue_dtype]()
                     upper_frag_casted[frag_offset] += b_top
                     upper_frag_casted[frag_offset + 1] += b_top
-                    var b_bot = epilogue_tile._storage[Int(n_bot)].cast[
-                        Self.epilogue_dtype
-                    ]()
+                    var b_bot = epilogue_tile._storage.unsafe_offset(
+                        Int(n_bot)
+                    )[].cast[Self.epilogue_dtype]()
                     upper_frag_casted[frag_offset + 2] += b_bot
                     upper_frag_casted[frag_offset + 3] += b_bot
                 else:
@@ -3448,14 +3456,14 @@ struct TileWriter[
                     comptime if Self.transpose_c:
                         var n_top_l = local_row + top_l[0]
                         var n_bot_l = local_row + bot_l[0]
-                        var b_top_l = epilogue_tile._storage[Int(n_top_l)].cast[
-                            Self.epilogue_dtype
-                        ]()
+                        var b_top_l = epilogue_tile._storage.unsafe_offset(
+                            Int(n_top_l)
+                        )[].cast[Self.epilogue_dtype]()
                         lower_frag_casted[frag_offset] += b_top_l
                         lower_frag_casted[frag_offset + 1] += b_top_l
-                        var b_bot_l = epilogue_tile._storage[Int(n_bot_l)].cast[
-                            Self.epilogue_dtype
-                        ]()
+                        var b_bot_l = epilogue_tile._storage.unsafe_offset(
+                            Int(n_bot_l)
+                        )[].cast[Self.epilogue_dtype]()
                         lower_frag_casted[frag_offset + 2] += b_bot_l
                         lower_frag_casted[frag_offset + 3] += b_bot_l
                     else:
@@ -3560,8 +3568,8 @@ struct TileWriter[
             var upper_partial = rebind[PartialType](frags.upper).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast upper (and lower) accumulator fragments to epilogue dtype
@@ -3658,9 +3666,9 @@ struct TileWriter[
                                 3
                             ].cast[Self.epilogue_dtype]()
 
-                _ = epilogue_pipeline.consumer_mbar(UInt32(epi_stage_idx))[
-                    0
-                ].arrive()
+                _ = epilogue_pipeline.consumer_mbar(
+                    UInt32(epi_stage_idx)
+                )[].arrive()
                 epilogue_pipeline.consumer_step()
 
             # 4. Write to output SMEM and TMA store to GMEM

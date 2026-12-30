@@ -129,6 +129,59 @@ def test_tile_based_fusion_add_mul() -> None:
     np.testing.assert_allclose(out, (a + b) * c, rtol=1e-5, atol=1e-5)
 
 
+def test_tile_based_fusion_add_mul_reuse() -> None:
+    """``(a + b) * a``: ``a`` has a later user, so the fusion copies it before
+    the sum overwrites it."""
+    if accelerator_count() == 0:
+        pytest.skip("GPU not available")
+
+    session = InferenceSession(devices=[Accelerator()])
+    gpu = DeviceRef.GPU(0)
+    with Graph(
+        "tile_based_fusion_add_mul_reuse",
+        input_types=[
+            TensorType(DType.float32, _SHAPE, device=gpu),
+            TensorType(DType.float32, _SHAPE, device=gpu),
+        ],
+    ) as graph:
+        lhs, rhs = (v.tensor for v in graph.inputs)
+        graph.output(ops.mul(ops.add(lhs, rhs), lhs))
+
+    a = np.random.randn(*_SHAPE).astype(np.float32)
+    b = np.random.randn(*_SHAPE).astype(np.float32)
+    out = _run_tile_based_fusion(session, graph, a, b)
+
+    np.testing.assert_allclose(out, (a + b) * a, rtol=1e-5, atol=1e-5)
+
+
+def test_tile_based_fusion_add_mul_scratch() -> None:
+    """``((a + b) + a * b) * a``: ``a`` is copied twice, and the second copy
+    takes a scratch tile."""
+    if accelerator_count() == 0:
+        pytest.skip("GPU not available")
+
+    session = InferenceSession(devices=[Accelerator()])
+    gpu = DeviceRef.GPU(0)
+    with Graph(
+        "tile_based_fusion_add_mul_scratch",
+        input_types=[
+            TensorType(DType.float32, _SHAPE, device=gpu),
+            TensorType(DType.float32, _SHAPE, device=gpu),
+        ],
+    ) as graph:
+        lhs, rhs = (v.tensor for v in graph.inputs)
+        graph.output(
+            ops.mul(ops.add(ops.add(lhs, rhs), ops.mul(lhs, rhs)), lhs)
+        )
+
+    a = np.random.randn(*_SHAPE).astype(np.float32)
+    b = np.random.randn(*_SHAPE).astype(np.float32)
+    out = _run_tile_based_fusion(session, graph, a, b)
+
+    expected = ((a + b) + a * b) * a
+    np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-5)
+
+
 def test_tile_based_fusion_matmul() -> None:
     """A standalone ``mo.matmul`` graph runs under the tile programming model."""
     if accelerator_count() == 0:

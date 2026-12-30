@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <future>
@@ -27,6 +28,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <time.h>
 #include <unordered_map>
 #include <vector>
 
@@ -748,5 +750,49 @@ TEST(WorkQueueTest, AwaitWakeupStress) {
     EXPECT_EQ(remaining.load(std::memory_order_relaxed), 0u);
   }
 }
+
+#if defined(__linux__)
+/// await() posts the awaiting worker's semaphore whether or not the worker
+/// went to sleep. Each surplus post ends a later sleep at once and costs one
+/// more busy-wait round, so a pinned worker that awaited thousands of times
+/// kept a core busy for seconds after its work stopped.
+TEST(WorkQueueTest, WorkerSleepsAfterManyNestedAwaits) {
+  CPUDeviceOptions options;
+  options.numThreads = 8;
+  options.mainWillDonate = false;
+  options.threadBusyWaitTime = 200;
+  CPUDeviceRef cpuDevice = getOrCreateCPUDevice(CPUDeviceSource::Test, options);
+  WorkQueue *workQueue = cpuDevice->getWorkQueue();
+
+  constexpr int kNumAwaits = 3000;
+  auto finished = AsyncValueRef<Chain>::allocate(*cpuDevice);
+  workQueue->addTask(
+      WorkItem([&, finished = finished.copy()]() mutable {
+        for (int i = 0; i < kNumAwaits; ++i) {
+          auto chain = AsyncValueRef<Chain>::allocate(*cpuDevice);
+          workQueue->addTask(WorkItem(
+              [chain = chain.copy()]() mutable { chain.copy().emplace(); }));
+          await(chain);
+        }
+        finished.copy().emplace();
+      }),
+      /*taskId=*/1);
+  await(finished);
+
+  auto cpuSeconds = [] {
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) +
+           1e-9 * static_cast<double>(ts.tv_nsec);
+  };
+  // Let the legitimate busy wait expire before measuring.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  double before = cpuSeconds();
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  double burned = cpuSeconds() - before;
+  EXPECT_LT(burned, 0.1) << "the pool kept spinning for " << burned
+                         << " CPU-seconds in a 0.5 s window";
+}
+#endif
 
 } // namespace

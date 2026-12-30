@@ -16,7 +16,6 @@ modular_py_library(
     imports = ["."],
     visibility = [
         "//:__pkg__",
-        "//mach/tools/gen-mef:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],
@@ -26,12 +25,13 @@ modular_py_library(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/dflash_mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+        requirement("pytest"),
     ],
 )
 
@@ -49,7 +49,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         # The pairing resolves its target and drafter by name.
-        "//max/python/max/pipelines/architectures/dflash_mimo_v2_modulev3",
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
     ],
 )
 
@@ -76,6 +76,7 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max:tree",
         "//max/python/max/nn",
         ":mimo_dflash_v3_fixtures",
@@ -84,13 +85,12 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn:core",
-        "//max/python/max/nn/_graph_ops",
         "//max/python/max/nn/kv_cache",
         # The pairing resolves its target and drafter by name.
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/dflash_mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
     ],
 )
 
@@ -123,12 +123,10 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/mlir",
         "//max/python/max/nn:core",
-        "//max/python/max/nn/_graph_ops",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         # The pairing resolves its target and drafter by name.
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/dflash_mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/kv_cache/connectors/dkv",
@@ -184,7 +182,8 @@ modular_py_test(
         # `nn` target owns; `:core` holds only the graph-free configs.
         "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/dflash_mimo_v2_modulev3",
+        # The drafter lives in the target's architecture package.
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/tests/integration/test_common:simple_kv_cache",
         requirement("numpy"),
         requirement("ml-dtypes"),
@@ -220,8 +219,54 @@ modular_py_test(
     ],
 )
 
+# The per-row export's staging signature and compile, on a real GPU: the
+# W4A8 and paged-attention kernels have no CPU dispatch, so the fused
+# graph's on-arm build (per-row verify at the widths 3,5,7) compiles only
+# here. `precompile_mefs` records the compile on the CPU build host and
+# initializes the artifacts on the GPU.
+modular_py_test(
+    name = "test_per_row_compile_gpu",
+    size = "large",
+    srcs = ["test_per_row_compile_gpu.py"],
+    exec_properties = {
+        # bt-perf, two runs: TestRunner 7.1 to 12.9 s of GPU time and 2.07
+        # to 2.43 GB peak.
+        "test.resources:gpu-memory": "4",
+    },
+    # MiMo's MXFP4 experts with MXFP8 activations have B200 kernels only.
+    gpu_constraints = ["//:b200_gpu"],
+    # The interpreter imports these ops lazily, so pydeps sees them as unused.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        ":mimo_dflash_v3_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+    ],
+)
+
 # The Python files, which test_no_legacy_ep_imports scans.
 filegroup(
     name = "py_srcs",
     srcs = glob(["**/*.py"]),
+)
+
+# The adaptive verify rows' per-replica live-end rebase, traced on a CPU mesh.
+modular_py_test(
+    name = "test_rebased_ends_trace",
+    srcs = ["test_rebased_ends_trace.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+    ],
 )

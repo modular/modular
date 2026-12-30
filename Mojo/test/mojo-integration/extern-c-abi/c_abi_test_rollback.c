@@ -10,8 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference for rollback-to-stack tests
-// Mojo test: test_struct_arguments_rollback.mojo
 // A small by-value struct passed after enough integer-class args to exhaust
 // the argument registers must still arrive intact: x86-64 SysV passes it
 // entirely on the stack rather than splitting it across a register and memory.

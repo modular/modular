@@ -19,7 +19,7 @@ gate-up rows, ``N2 = 4096`` over ``K2 = 512``), the geometry
 ``max/kernels/src``'s ``mega_ffn.mega_ffn_mimo`` is locked to.
 
 The op is the graph-level entry to the TileTensor port of the W4A8 Moka
-component ``Kernels/test/gpu/Moka/kernels/ffn/megaffn_plan.mojo``; the chain is
+component ``Kernels/moka/kernels/moka_ffn/megaffn_plan.mojo``; the chain is
 the fused SwiGLU grouped matmul followed by the grouped block-scaled matmul,
 which is what a routed MoE layer calls today and what the port reproduces byte
 for byte.

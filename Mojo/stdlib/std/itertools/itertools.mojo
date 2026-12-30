@@ -27,7 +27,7 @@ These utilities enable functional-style iteration patterns and composable iterat
 operations.
 """
 
-from std.memory import forget_deinit
+from std.memory import unsafe_forget_deinit
 
 # ===-----------------------------------------------------------------------===#
 # count
@@ -36,7 +36,7 @@ from std.memory import forget_deinit
 
 @fieldwise_init
 struct _CountIterator(
-    Iterable, IterableOwned, Iterator, TrivialRegisterPassable
+    Copyable, Iterable, IterableOwned, Iterator, RegisterPassable
 ):
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
@@ -48,11 +48,11 @@ struct _CountIterator(
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self
+        return self.copy()
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
-        return self
+        return self^
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> Int:
@@ -166,8 +166,8 @@ struct _Product2[IteratorTypeA: Iterator, IteratorTypeB: Copyable & Iterator](
         var initial_b_bounds = self._initial_inner_b.bounds()
 
         var lower_bound = a_bounds[0] * initial_b_bounds[0] + b_bounds[0]
-        if case .Some(a_upper) = a_bounds[1]:
-            if case .Some(initial_b_upper) = initial_b_bounds[1]:
+        if case .some(a_upper) = a_bounds[1]:
+            if case .some(initial_b_upper) = initial_b_bounds[1]:
                 var b_upper = b_bounds[1].or_else(0)
                 return (lower_bound, a_upper * initial_b_upper + b_upper)
         return (lower_bound, None)
@@ -224,8 +224,8 @@ def _flatten[
     # TODO(MOCO-4359): Use `out result: Tuple[T, *InnerTs]` once trailing
     # unpacking is supported.
     out result: Tuple[
-        *TypeList._concat[
-            TypeList.of[Trait=Movable, T]().values,
+        *TypeList._Concat[
+            TypeList.Of[Trait=Movable, T]().values,
             TypeList[Trait=Movable, InnerTs.values]().values,
         ]()
     ],
@@ -254,7 +254,7 @@ def _flatten[
 
     # Every element has been moved out and the `!kgen.struct` destructor is
     # trivial, so discard `arg` without running a destructor.
-    forget_deinit(arg^)
+    unsafe_forget_deinit(arg^)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1222,7 +1222,7 @@ struct _TakeIterator[InnerIteratorType: Iterator](
         var remaining = max(0, self._remaining)
         var lower, upper = self._inner.bounds()
         lower = min(lower, remaining)
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower, min(upper, remaining))
         return (lower, remaining)
 
@@ -1365,7 +1365,7 @@ struct _DropIterator[InnerIteratorType: Iterator](
         var to_drop = max(0, self._to_drop)
         var lower, upper = self._inner.bounds()
         lower = max(0, lower - to_drop)
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower, max(0, upper - to_drop))
         return (lower, None)
 

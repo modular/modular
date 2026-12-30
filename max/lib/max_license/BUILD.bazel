@@ -55,13 +55,14 @@ modular_shared_library(
         "//MLRT:Driver/DeviceContext",
         "//MLRT:Driver/Runtime",
         "//Mojo:CompilerRT",
+        "//Mojo:KGENPassCLOptions",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],
     linkopts = select({
-        "@platforms//os:linux": ["-Wl,--version-script,$(location :libmax.map)"],
+        "@platforms//os:linux": ["-Wl,--version-script,$(execpath :libmax.map)"],
         "@platforms//os:macos": [
-            "-Wl,-exported_symbols_list,$(location :libmax.exports)",
+            "-Wl,-exported_symbols_list,$(execpath :libmax.exports)",
             # ld64.lld warns for every hidden symbol an export glob matches,
             # and only -w, which silences all warnings, turns that off.
             "-Wl,-w",
@@ -69,8 +70,8 @@ modular_shared_library(
         "//conditions:default": [],
     }),
     visibility = [
-        "//mach:__subpackages__",
         "//max:consumers",
+        "//max/mach:__subpackages__",
     ],
     # For mach's Rust crates, which can only link a library through CcInfo.
     with_import = True,

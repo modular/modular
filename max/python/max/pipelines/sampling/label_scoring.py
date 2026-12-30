@@ -26,22 +26,25 @@ only ``batch x num_labels`` floats ever cross to the host.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 from max.driver import CPU, Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import DeviceRef, TensorType, TensorValue, Value, ops
+from max.nn.legacy import Module
 from max.profiler import traced
 
 
-def _build_label_scoring_graph(
-    device: DeviceRef,
-    in_dtype: DType,
-    unpadded_vocab_size: int,
-) -> Graph:
-    """Builds the label-gather graph.
+class LabelScoringGraph(Module):
+    """The label-gather graph: candidate-token log-probabilities from logits.
+
+    The graph maps ``logits[batch, vocab_size]`` and
+    ``label_ids[batch, num_labels]`` (int64) to float32
+    ``label_log_probabilities[batch, num_labels]``: each row's log-softmax
+    over the unpadded vocabulary, read at its candidate ids.
 
     Args:
         device: The device the graph runs on (the model device).
@@ -50,46 +53,54 @@ def _build_label_scoring_graph(
             past it are masked to ``-inf`` before the normalization, so a
             padded ``lm_head`` cannot take probability mass.
 
-    Returns:
-        A graph mapping ``logits[batch, vocab]`` and
-        ``label_ids[batch, num_labels]`` (int64) to float32
-        ``label_log_probabilities[batch, num_labels]``.
-
     Raises:
         ValueError: If ``unpadded_vocab_size`` is not positive.
     """
-    if unpadded_vocab_size <= 0:
-        raise ValueError(
-            f"unpadded_vocab_size must be positive, got {unpadded_vocab_size}"
-        )
-    logits_type = TensorType(in_dtype, ["batch", "vocab_size"], device=device)
-    label_ids_type = TensorType(
-        DType.int64, ["batch", "num_labels"], device=device
-    )
-    with Graph(
-        "label_scoring",
-        input_types=[logits_type, label_ids_type],
-    ) as graph:
-        logits = ops.cast(graph.inputs[0].tensor, DType.float32)
-        label_ids = graph.inputs[1].tensor
 
-        vocab_dim = logits.shape[1]
+    GRAPH_NAME = "label_scoring"
+
+    def __init__(
+        self, device: DeviceRef, in_dtype: DType, unpadded_vocab_size: int
+    ) -> None:
+        super().__init__()
+        if unpadded_vocab_size <= 0:
+            raise ValueError(
+                f"unpadded_vocab_size must be positive, got {unpadded_vocab_size}"
+            )
+        self._unpadded_vocab_size = unpadded_vocab_size
+        self.input_types: list[TensorType] = [
+            TensorType(in_dtype, ["batch", "vocab_size"], device=device),
+            TensorType(DType.int64, ["batch", "num_labels"], device=device),
+        ]
+
+    def __call__(
+        self, logits: Value[Any], label_ids: Value[Any]
+    ) -> TensorValue:
+        """Gathers each row's candidate log-probabilities.
+
+        Args:
+            logits: The ``[batch, vocab_size]`` next-token logits.
+            label_ids: The ``[batch, num_labels]`` candidate ids per row.
+
+        Returns:
+            The float32 ``[batch, num_labels]`` log-probabilities.
+        """
+        scores = ops.cast(logits.tensor, DType.float32)
+        vocab_dim = scores.shape[1]
         token_ids = ops.range(
             0,
             vocab_dim,
             out_dim=vocab_dim,
             dtype=DType.int64,
-            device=logits.device,
+            device=scores.device,
         )
-        logits = ops.where(
-            token_ids >= unpadded_vocab_size, float("-inf"), logits
+        scores = ops.where(
+            token_ids >= self._unpadded_vocab_size, float("-inf"), scores
         )
-        logprobs = ops.logsoftmax(logits, axis=-1)
-        gathered = ops.gather_nd(
-            logprobs, ops.unsqueeze(label_ids, -1), batch_dims=1
+        logprobs = ops.logsoftmax(scores, axis=-1)
+        return ops.gather_nd(
+            logprobs, ops.unsqueeze(label_ids.tensor, -1), batch_dims=1
         )
-        graph.output(gathered)
-    return graph
 
 
 class LabelScorer:
@@ -125,10 +136,14 @@ class LabelScorer:
     ) -> None:
         self._device = device
         self._unpadded_vocab_size = unpadded_vocab_size
-        graph = _build_label_scoring_graph(
+        graph = LabelScoringGraph(
             DeviceRef.from_device(device), in_dtype, unpadded_vocab_size
         )
-        self._model: Model = session.load(graph)
+        self._model: Model = graph.compile(
+            *graph.input_types,
+            session=session,
+            name=LabelScoringGraph.GRAPH_NAME,
+        )
 
     @traced
     def score(

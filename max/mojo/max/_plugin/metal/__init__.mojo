@@ -14,18 +14,29 @@
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import bitcast
+from std.path import Path
 from std.sys import bit_width_of, llvm_intrinsic
 from std.sys.info import CompilationTarget
 
+from max.gpu.host.compile import _compile_code
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
 )
 
+from .._dumper import _dump_llvm, _no_dump_code, _write_dump
 from .._trait import MaxPlugin, MaxPluginHooks
-from max._driver.max_license.hal._plugin.metal.metal_plugin import (
-    MetalHalPluginHooks,
+from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
 )
+from max._driver.max_license.hal.kernel_args import (
+    HalKernelArgs,
+    UntypedKernelArgsSpan,
+)
+from max._driver.max_license.hal.plugins import FunctionHandle
+from max._driver.max_license.hal.queue import Queue
+from max._driver.max_license.hal.status import HALError
 
 
 @inline(.always)
@@ -116,11 +127,86 @@ struct MetalMaxPlugin(MaxPlugin):
 struct MetalMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
 
-    comptime HalHooks = MetalHalPluginHooks
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_constant_memory=True
+    ]
+    comptime extensions = MetalHALExtensions
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
 
-    @inline(.always)
+    comptime dump_form_names: StaticString = "vendor_ir,llvm"
+    """Apple GPUs have no assembly form, so `asm` is skipped."""
+
+    @staticmethod
+    def dump_form[
+        func_type: TrivialRegisterPassable,
+        //,
+        func: func_type,
+        *,
+        form: StaticString,
+        target: CompilationTarget,
+        compile_options: StaticString,
+        link_options: StaticString,
+    ](stem: Optional[Path]) raises:
+        """Writes the AIR, Apple's IR for Metal, to `<stem>.air` for
+        `vendor_ir`, or the optimized LLVM IR to `<stem>.ll` for `llvm`.
+
+        Parameters:
+            func_type: The type of `func` (inferred).
+            func: The function to dump, as a launch compiles it.
+            form: The form to dump.
+            target: The Apple target `func` is compiled for.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+
+        Args:
+            stem: The path to write the form to, with its file extension
+                appended; with none, the form prints.
+
+        Raises:
+            If the dump can't be written.
+        """
+        # The compiler's assembly emission on Apple GPUs is the AIR.
+        comptime if form == "vendor_ir":
+            var air = _compile_code[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ]().asm
+            _write_dump(air, stem, ".air")
+        else:
+            comptime assert form == "llvm", _no_dump_code(form)
+            _dump_llvm[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](stem)
+
+    @staticmethod
+    def enqueue[
+        target: CompilationTarget,
+        Args: HalKernelArgs,
+        //,
+    ](
+        queue: Queue[target],
+        func: FunctionHandle,
+        args: Args,
+        execution_config: Self.ExecutionConfigType,
+    ) raises HALError:
+        """Launches `func` as a grid/block kernel."""
+        var slots = args.slots()
+        queue.execute_grid_block(
+            func,
+            execution_config,
+            args=UntypedKernelArgsSpan(
+                slots.addrs.unsafe_ptr(),
+                slots.sizes.unsafe_ptr(),
+                UInt32(args.num_slots()),
+            ),
+        )
+
     @staticmethod
     def shuffle_idx_fn[
         dtype: DType, simd_width: SIMDLength, //

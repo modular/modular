@@ -13,6 +13,9 @@
 # tests.mojo
 # Tests for expressions.mdx code examples.
 #
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+#
 # Not tested (intentional errors, type-only forms, or interactive
 # constructs):
 #   - Set/dict mix errors (`{"a": 1, 2}`, `{1, "b": 2}`)
@@ -27,8 +30,12 @@
 #     types per the doc; they're exercised via `where` clauses
 #     elsewhere in the test corpus
 #   - Identifier expressions section (bare names, not standalone code)
+#   - A `start:stop` List slice with a negative or out-of-range bound
+#     (stops the program)
+#   - A non-`thin` function type on a variable, and effects after a bare
+#     lambda argument list (compile errors)
 from std.collections import Set
-from std.testing import assert_equal
+from std.testing import assert_true, assert_equal
 
 
 # --- Parenthesized expressions ---
@@ -45,7 +52,15 @@ def test_paren_multiline() raises:
     var first_value = 1
     var second_value = 2
     var third_value = 3
-    var result = first_value + second_value + third_value
+    # `mojo format` removes the parentheses, which would remove what this
+    # test checks.
+    # fmt: off
+    var result = (
+        first_value
+        + second_value
+        + third_value
+    )
+    # fmt: on
     assert_equal(result, 6)
 
 
@@ -66,6 +81,12 @@ def test_tuple_destructuring() raises:
     var x, y = b
     assert_equal(x, 2)
     assert_equal(y, 3)
+
+    var c = "four"
+    var d = "five"
+    var (e, f) = (c^, d^)
+    assert_equal(e, "four")
+    assert_equal(f, "five")
 
 
 def test_tuple_one_element() raises:
@@ -97,6 +118,13 @@ def test_list_display() raises:
     assert_equal(numbers[0], 1)
     assert_equal(strings[2], "three")
     assert_equal(len(empty), 0)
+    # Without type context, an array literal builds an Array
+    assert_true("Array[" in String(reflect[type_of(numbers)].name()))
+    # Annotated as List, it builds a List that later assignments keep
+    var listed: List = [1, 2, 3]
+    assert_equal(len(listed), 3)
+    listed = [4, 5, 6, 7]
+    assert_equal(len(listed), 4)
 
 
 def test_list_display_with_expressions() raises:
@@ -151,6 +179,20 @@ def test_initializer_list_call() raises:
     assert_equal(process({1, "hello"}), "hello")
 
 
+@fieldwise_init
+struct Tagged(Copyable, Movable):
+    var label: String
+    var z: Int
+
+
+def test_initializer_list_keyword_then_positional() raises:
+    # A call can't put a positional value after a keyword argument, but an
+    # initializer list can.
+    var tagged: Tagged = {z = 4, "foo"}
+    assert_equal(tagged.z, 4)
+    assert_equal(tagged.label, "foo")
+
+
 def test_initializer_list_keyword() raises:
     var p: Pair = {a = 7, b = "kw"}
     assert_equal(p.a, 7)
@@ -176,7 +218,7 @@ def test_member_access() raises:
 
 
 def greet(name: String, loud: Bool = False) -> String:
-    return String("HELLO, ").upper() if loud else String("Hello, ") + name
+    return String(t"Hello, {name if not loud else name.upper()}!")
 
 
 def add(a: Int, b: Int) -> Int:
@@ -192,9 +234,9 @@ def test_call_keyword() raises:
 
 
 def test_call_mixed_with_default() raises:
-    assert_equal(greet("Alice"), "Hello, Alice")
-    assert_equal(greet("Alice", loud=True), "HELLO, ")
-    assert_equal(greet(name="Bob"), "Hello, Bob")
+    assert_equal(greet("Alice"), "Hello, Alice!")
+    assert_equal(greet("Alice", loud=True), "Hello, ALICE!")
+    assert_equal(greet(name="Bob"), "Hello, Bob!")
 
 
 # --- Subscripts and slices ---
@@ -214,6 +256,8 @@ def test_subscript_dict() raises:
 def test_slice_start_stop() raises:
     var items: List = [0, 1, 2, 3, 4, 5]
     var first_three = items[0:3]
+    # A start:stop slice of a List is a Span view
+    assert_true(".span.Span[" in String(reflect[type_of(first_three)].name()))
     assert_equal(len(first_three), 3)
     assert_equal(first_three[0], 0)
     assert_equal(first_three[2], 2)
@@ -242,6 +286,42 @@ def test_slice_negative_stride() raises:
     assert_equal(len(reversed_items), 6)
     assert_equal(reversed_items[0], 5)
     assert_equal(reversed_items[5], 0)
+    # With a negative stride, start defaults to the last element
+    var back_two: List[Int] = items[::-2]
+    assert_equal(back_two, [5, 3, 1])
+
+
+def test_slice_strided_bounds() raises:
+    # A slice with a stride is a new List and accepts out-of-range bounds
+    var items: List[Int] = [0, 1, 2, 3, 4, 5]
+    var tail: List[Int] = items[-2::1]
+    var clipped: List[Int] = items[0:10:2]
+    assert_equal(tail, [4, 5])
+    assert_equal(clipped, [0, 2, 4])
+
+
+# --- Function types and lambdas ---
+
+
+def apply(step: Some[def(Int) -> Int], value: Int) -> Int:
+    return step(value)
+
+
+def triple(value: Int) -> Int:
+    return value * 3
+
+
+def test_thin_function_variable() raises:
+    var op: def(Int) thin -> Int = triple
+    assert_equal(op(4), 12)
+    assert_equal(apply(triple, 4), 12)
+
+
+def test_lambda_inference() raises:
+    # Argument and return types come from context; parentheses are optional
+    assert_equal(apply(lambda x: x + 1, 4), 5)
+    var double = lambda (x: Int): x * 2
+    assert_equal(double(21), 42)
 
 
 # --- Ternary conditional ---
@@ -425,3 +505,7 @@ def main() raises:
     test_dict_comprehension_basic()
     test_dict_comprehension_string_keys()
     test_multi_clause_comprehension()
+    test_initializer_list_keyword_then_positional()
+    test_slice_strided_bounds()
+    test_thin_function_variable()
+    test_lambda_inference()

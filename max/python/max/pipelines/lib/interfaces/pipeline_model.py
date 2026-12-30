@@ -19,7 +19,7 @@ import os
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
@@ -32,8 +32,13 @@ from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, Value
+from max.graph.ops._pure_collectives import use_pure_collectives
 from max.graph.weights import WeightData, Weights, WeightsAdapter
-from max.nn._weight_utils import _SAFE_CAST_DTYPES, log_casts
+from max.nn._weight_utils import (
+    _SAFE_CAST_DTYPES,
+    declaring_parameters,
+    log_casts,
+)
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     CacheLeafParamInterface,
@@ -45,7 +50,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy.comm.ep import EPCommInitializer
 from max.nn.legacy.layer import Module as LayerModule
 from max.nn.module import Module as _ModuleV3
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import BaseContextType, LogProbabilities
 from max.pipelines.kv_cache.config import (
     KVCacheConfig,
@@ -54,6 +59,10 @@ from max.pipelines.kv_cache.config import (
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
+from max.pipelines.lib.decode_buckets import (
+    DecodeBuckets,
+    default_decode_buckets,
+)
 from max.pipelines.lib.ep_initializer import EPInitializerLike
 from max.pipelines.lib.graph_specs import (
     GraphRole,
@@ -61,6 +70,12 @@ from max.pipelines.lib.graph_specs import (
     _EagerCallable,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.interfaces.arch_config import ArchConfig
+from max.pipelines.lib.output_tail import (
+    TailOutputs,
+    without_last_rows_input,
+)
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.utils import (
     CompilationTimer,
     parse_state_dict_from_weights,
@@ -85,10 +100,11 @@ from max.pipelines.weights.weight_loading import auto_cast_weights_from_env
 from max.profiler import traced
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
+    from max.pipelines.lib.arch_lookup import SupportedArchitecture
     from max.pipelines.lib.config import PipelineConfig
     from max.pipelines.lib.memory_plan import MemoryPlan
 
@@ -228,6 +244,11 @@ class AlwaysSignalBuffersMixin:
     pipeline_config: PipelineConfig
     """Pipeline config that must be provided by the model class."""
 
+    supports_pure_collectives: ClassVar[bool] = False
+    """Whether every collective the model builds has a pure form, so it takes
+    no signal buffers while ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is
+    ``1``. Its graph must then declare no signal-buffer inputs."""
+
     @cached_property
     def signal_buffers(self) -> list[Buffer]:
         """Override to always create signal buffers.
@@ -241,8 +262,15 @@ class AlwaysSignalBuffersMixin:
 
         Returns:
             List of signal buffer tensors, one per device, or empty list
-            in compile-only mode.
+            in compile-only mode or when the graph compiler supplies them.
         """
+        # The graph compiler allocates the buffers for the pure collectives, so a
+        # second set would only take memory from the KV cache.
+        # TODO(GEX-4624): Skipping the buffers also skips the NVLS multicast pool,
+        # which is allocated with them. Allocate it on its own before a kernel
+        # reads it (MulticastPool.ENABLED).
+        if self.supports_pure_collectives and use_pure_collectives():
+            return []
         # Import here to avoid circular dependency
         from max.nn.legacy.comm import MulticastPool, Signals
 
@@ -264,51 +292,74 @@ class ModelOutputs:
     - ``B``: batch size
     - ``V``: vocabulary size
     - ``H``: hidden-state width
-    - ``T``: number of returned logit rows (depends on return mode)
+    - ``T``: number of returned logit rows (depends on the row request)
 
-    The shape depends on the value of the :class:`ReturnLogits` and :class:`ReturnHiddenStates`
-    enums. Unless we are running with spec decoding, we use ``ReturnLogits.LAST_TOKEN``
-    and ``ReturnHiddenStates.NONE``.
+    The shape depends on the :class:`~max.nn.outputs.LogitRows` a pipeline
+    asks for. Unless we are running with spec decoding or echo, rows are the
+    last token of every request: ``T = B``.
     """
 
     logits: Buffer
-    """Primary logits buffer.
+    """Primary logits buffer, shape ``[T, V]``.
 
-    For text generation this has shape ``[T, V]`` where:
-    - last-token mode: ``T = B`` (default)
-    - all-token mode: ``T = total_input_tokens``
-    - variable mode: ``T = logit_offsets[-1]`` (typically ``B * return_n_logits``)
+    For text generation ``T`` is:
+    - last rows: ``T = B`` (default)
+    - verify rows: ``T = B * return_n_logits``
+    - all rows: ``T = total_input_tokens``
     """
 
     next_token_logits: Buffer | None = None
-    """Next-token logits for text generation, shape ``[B, V]`` when present."""
+    """Last-token logits, shape ``[B, V]``.
+
+    A decoder that returns one ``logits`` tensor supplies none; the mapping
+    that builds this sets it with :func:`next_token_logits_for`, which
+    reuses :attr:`logits` under last rows. Otherwise the consumers read
+    the last row of every request from :attr:`logits`.
+    """
 
     next_tokens: Buffer | None = None
-    """Greedy next tokens the model sampled itself, int64 of shape ``[B]``.
+    """Next tokens the model sampled itself, int32 of shape ``[B]``.
 
-    Set only for a batch where ``greedy_argmax_suffices`` holds; the pipeline
-    then uses these tokens instead of running the sampler and does not read
-    :attr:`logits`, which a model may fill with any buffer of the right
-    dtype (a vocab shard, say) rather than the full logits.
+    Set only for a batch where ``greedy_argmax_suffices`` holds, or where
+    ``top_k_sampling_suffices`` holds and the model samples each row as the
+    sampler would; the pipeline then uses these tokens instead of running
+    the sampler and does not read :attr:`logits`, which a model may fill
+    with any buffer of the right dtype (a vocab shard, say) rather than the
+    full logits.
     """
 
-    logit_offsets: Buffer | None = None
-    """Cumulative row offsets into ``logits`` for text generation.
+    hidden_states: Sequence[Buffer] = ()
+    """The declared taps' hidden-state buffers, in declaration order.
 
-    Shape is ``[B + 1]``. Per-sequence logits are:
-    ``logits[logit_offsets[i]:logit_offsets[i + 1], :]``.
+    A tap returns one ``[T_h, H]`` buffer on the first device, or one per
+    device, in device order, when it is per-device.
     """
 
-    hidden_states: Buffer | None = None
-    """Optional hidden states for text generation.
 
-    Single-device shape is ``[T_h, H]`` where:
-    - none mode: NONE (default)
-    - last-token mode: ``T_h = B``
-    - all-token mode: ``T_h = total_input_tokens``
+def next_token_logits_for(
+    logits: Buffer,
+    next_token_logits: Buffer | None,
+    logit_row_kind: LogitRows,
+) -> Buffer | None:
+    """Returns the :attr:`ModelOutputs.next_token_logits` a mapping sets.
 
-    For data parallel models, the hs will be on the first gpu since it is replicated.
+    Under last rows a one-logits decoder's tensor already holds each
+    request's last row in request order, so the sampler reads it in place
+    and the step pays no copy. Other rows leave the field unset, and the
+    consumers gather the last rows from ``logits``.
+
+    Args:
+        logits: The step's row logits.
+        next_token_logits: The decoder's own last-token logits, if any.
+        logit_row_kind: The rows the decoder projected.
+
+    Returns:
+        ``next_token_logits`` when the decoder returned them, else
+        ``logits`` under last rows, else ``None``.
     """
+    if next_token_logits is None and logit_row_kind is LogitRows.LAST:
+        return logits
+    return next_token_logits
 
 
 _OutputTensorT = TypeVar("_OutputTensorT", default=Tensor)
@@ -318,14 +369,22 @@ _OutputTensorT = TypeVar("_OutputTensorT", default=Tensor)
 class ModuleV3Outputs(Generic[_OutputTensorT]):
     """The outputs a ModuleV3 text model's ``forward`` returns.
 
-    :class:`ModuleV3PipelineModelWithKVCache` maps each field to the
-    :class:`ModelOutputs` field of the same name. A field left ``None`` is not
-    a graph output. A registered graph-API decoder returns the same fields as
-    :class:`~max.graph.TensorValue`.
+    :class:`ModuleV3PipelineModelWithKVCache` maps these by name to
+    :class:`ModelOutputs`; a field left ``None`` is not a graph output. The
+    one logits tensor a converted decoder returns is
+    :class:`~max.pipelines.lib.output_tail.TailOutputs`, which the same
+    method maps. A registered graph-API decoder returns these fields as
+    :class:`~max.graph.TensorValue`. Mach plans only the shared ``logits``
+    entry, so a decoder that returns ``next_token_logits`` and
+    ``logit_offsets`` does not serve there.
     """
 
-    next_token_logits: _OutputTensorT
-    """Last-token logits, shape ``[B, V]``."""
+    next_token_logits: _OutputTensorT | None = None
+    """Last-token logits, shape ``[B, V]``, when the decoder returns them.
+
+    Only graph-API decoders return it. A unified tail has none: its one logits tensor carries every projected
+    row, and the consumers select each request's last row from it.
+    """
 
     logits: _OutputTensorT | None = None
     """All or variable logits, shape ``[T, V]``, when the model returns them.
@@ -335,10 +394,17 @@ class ModuleV3Outputs(Generic[_OutputTensorT]):
     """
 
     logit_offsets: _OutputTensorT | None = None
-    """Row offsets into :attr:`logits`, shape ``[B + 1]``; set with it."""
+    """Row offsets into :attr:`logits`, shape ``[B + 1]``; set with it.
 
-    hidden_states: _OutputTensorT | None = None
-    """Hidden states, when the model returns them."""
+    Only graph-API decoders return it.
+    """
+
+    hidden_states: _OutputTensorT | tuple[_OutputTensorT, ...] | None = None
+    """Hidden states, when the model returns them.
+
+    A graph-API decoder returns one tensor. The registered path returns one
+    per declared tap, in declaration order.
+    """
 
     state: tuple[_OutputTensorT, ...] | None = None
     """The per-request state a registered decoder returns for its next step,
@@ -439,15 +505,15 @@ class UnifiedEagleOutputs(ModelOutputs):
     ``[batch_size, num_speculative_tokens, vocab_size]``. Only populated when
     the graph was built with ``draft_proposal="sampled"``."""
     next_draft_probs_replicas: list[Buffer] | None = None
-    """The same distributions under ``draft_probs_layout="replica"``: one
-    tensor per data-parallel replica, holding its rows on its own device."""
+    """The same distributions for a block draft under data parallelism: one
+    tensor per replica, holding its rows on its own device."""
 
     # HACK: These are required to inherit from ModelOutputs but are unused
     # for UnifiedEagleOutputs!
     logits: Buffer | None = None  # type: ignore[assignment]
     next_token_logits: None = None
-    logit_offsets: None = None
-    hidden_states: None = None
+    # No taps: the spec-decode graph returns no hidden states.
+    hidden_states: Sequence[Buffer] = ()
 
     @classmethod
     def from_buffers(
@@ -458,8 +524,8 @@ class UnifiedEagleOutputs(ModelOutputs):
         ``(num_accepted_draft_tokens, next_tokens, next_draft_tokens)``,
         then ``skip`` confidence outputs a score-on export emits, then
         under ``draft_proposal="sampled"`` the distributions: one tensor,
-        or one per replica (always more than one) under
-        ``draft_probs_layout="replica"``.
+        or one per replica (always more than one) for a block draft under
+        data parallelism.
 
         Raises:
             RuntimeError: If there are fewer than three buffers.
@@ -500,7 +566,7 @@ class UnifiedSpecDecodeInputs(ModelInputs):
     exactly when the compiled graph declares it (``draft_proposal="sampled"``),
     so the tail packs it whenever it is present."""
     draft_probs_replicas: list[Buffer] | None = None
-    """``draft_probs_full`` under ``draft_probs_layout="replica"``: each
+    """``draft_probs_full`` for a block draft under data parallelism: each
     replica's rows on its own device, packed in its place."""
     seed: Buffer | None = None
     temperature: Buffer | None = None
@@ -553,11 +619,16 @@ class UnifiedSpecDecodeInputs(ModelInputs):
         and passes over any group :attr:`spec` leaves out.
 
         Raises:
-            ValueError: If :attr:`spec` declares the per-row verify inputs,
-                which this pipeline never feeds.
+            ValueError: If :attr:`spec` declares request-pool or per-row
+                verify inputs, which this pipeline never feeds.
         """
         spec = self.spec
         assert spec is not None, "the batch processor sets the graph's spec"
+        if spec.request_pools is not None:
+            raise ValueError(
+                "an export's graph is not served by MAX Serve's speculative"
+                " pipeline: it does not own the pools of the request state"
+            )
         if spec.include_per_row_verify:
             raise ValueError(
                 "per_row_verify is not served by MAX Serve's speculative"
@@ -645,10 +716,10 @@ class ModelLoadContext:
     weights: Weights
     adapter: WeightsAdapter | None
     memory_plan: MemoryPlan
-    return_logits: ReturnLogits
-    return_hidden_states: ReturnHiddenStates
+    logit_row_kind: LogitRows
+    taps: tuple[TapSpec, ...]
     target_layer_ids: tuple[int, ...] = ()
-    """Layers whose outputs ``SELECTED_LAYERS`` hidden states return."""
+    """Layers whose outputs a graph-API config's selected-layer mode returns."""
     kv_params: CacheLeafParamInterface | None = None
     """The KV params the module runs on, when the caller sized its cache.
 
@@ -664,6 +735,9 @@ class ModelLoadContext:
     weight_loads: list[WeightLoad] | None = None
     """The queue :meth:`defer_weight_load` adds to, for a caller that runs
     host-side weight loads once the module's graph is built."""
+    target_config: ArchConfig | None = None
+    """The finalized config of the target that a draft runs beside. A draft that
+    takes its layer settings from its target reads it."""
 
     @classmethod
     def from_pipeline_model(cls, model: PipelineModel[Any]) -> ModelLoadContext:
@@ -673,8 +747,8 @@ class ModelLoadContext:
             weights=model.weights,
             adapter=model.adapter,
             memory_plan=model.memory_plan,
-            return_logits=model.return_logits,
-            return_hidden_states=model.return_hidden_states,
+            logit_row_kind=model.logit_row_kind,
+            taps=model.taps,
         )
 
     def start_ep(self, ep_config: EPConfig | None) -> EPConfig | None:
@@ -726,7 +800,7 @@ class ModelLoadContext:
         return self.memory_plan.planned_max_batch_total_tokens
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the main model's HuggingFace config."""
         config = self.pipeline_config.model.huggingface_config
         if config is None:
@@ -757,6 +831,10 @@ class PipelineModel(
     #: The ModuleV3 LoRA target projections this arch wraps. Read by the base
     #: to construct ``LoRAManagerV3``; empty for non-ModuleV3-LoRA archs.
     lora_targets: ClassVar[tuple[LoRATargetModule, ...]] = ()
+    #: Whether every collective the model builds has a pure form, so it takes
+    #: no signal buffers while ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is
+    #: ``1``. Its graph must then declare no signal-buffer inputs.
+    supports_pure_collectives: ClassVar[bool] = False
     #: The graphs this model runs, by role. Empty for a model that compiles
     #: its graphs without registering them (see
     #: :func:`~max.pipelines.lib.graph_specs.compile_and_init_graphs`). With
@@ -771,6 +849,13 @@ class PipelineModel(
     #: The entries that name each graph's weights, by role. Empty for a
     #: model whose naming isn't rules, which exports no ``weight_loader``.
     weight_naming: Mapping[str, Sequence[WeightEntry]] = MappingProxyType({})
+    #: The steps this model's graphs run, for graphs that pad to static
+    #: shapes. ``None`` for graphs that run any step within the batch limits.
+    step_limits: StepLimits | None = None
+    #: The rows of the batch's hidden states the head projects.
+    logit_row_kind: LogitRows
+    #: The hidden-state taps the model returns, one output each.
+    taps: tuple[TapSpec, ...]
 
     def __init__(
         self,
@@ -780,10 +865,10 @@ class PipelineModel(
         kv_cache_config: KVCacheConfig,
         weights: Weights,
         adapter: WeightsAdapter | None,
-        return_logits: ReturnLogits,
+        logit_row_kind: LogitRows,
         *,
         memory_plan: MemoryPlan,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         self.pipeline_config = pipeline_config
@@ -795,8 +880,8 @@ class PipelineModel(
         self.kv_cache_config = kv_cache_config
         self.weights = weights
         self.adapter = adapter
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
+        self.logit_row_kind = logit_row_kind
+        self.taps = taps
 
         # Graph modules read the length off this config.
         model_config_cls = type(self).model_config_cls
@@ -860,13 +945,13 @@ class PipelineModel(
                 BatchProcessorRuntime(
                     pipeline_config=pipeline_config,
                     devices=devices,
-                    return_logits=return_logits,
+                    logit_row_kind=logit_row_kind,
                     max_batch_size=self.max_batch_size,
                     max_seq_len=self.max_seq_len,
                     max_batch_input_tokens=pipeline_config.runtime.max_batch_input_tokens,
                     enable_chunked_prefill=pipeline_config.runtime.enable_chunked_prefill,
                     data_parallel_degree=pipeline_config.model.data_parallel_degree,
-                    return_hidden_states=return_hidden_states,
+                    taps=taps,
                     signal_buffers=self.signal_buffers,
                     lora_manager=self._lora_manager,
                     pad_token_id=pad_token_id or 0,
@@ -952,7 +1037,7 @@ class PipelineModel(
         logger.info("Released host weight memory after model load.")
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the HuggingFace config from pipeline config.
 
         For multimodal models (such as Pixtral, Gemma3 multimodal), this
@@ -961,7 +1046,7 @@ class PipelineModel(
         .vision_config as needed.
 
         Returns:
-            The HuggingFace AutoConfig for this model.
+            The HuggingFace PreTrainedConfig for this model.
 
         Raises:
             ValueError: If HuggingFace config could not be loaded.
@@ -989,9 +1074,14 @@ class PipelineModel(
 
         Returns:
             List of signal buffer tensors, one per device for multi-device setups,
-            or an empty list for single-device setups or compile-only mode.
+            or an empty list for single-device setups, compile-only mode, or
+            when the graph compiler supplies them.
         """
         if len(self.devices) <= 1:
+            return []
+        # TODO(GEX-4624): As in AlwaysSignalBuffersMixin, this also skips the
+        # NVLS multicast pool.
+        if self.supports_pure_collectives and use_pure_collectives():
             return []
 
         # Import here to avoid circular dependency
@@ -1197,6 +1287,51 @@ class PipelineModel(
             f"{type(self).__qualname__} must implement `graph_specs`."
         )
 
+    @classmethod
+    def registers_decoder_graph(cls) -> bool:
+        """Returns whether loading registers a decoder graph by role.
+
+        ``max export`` reads the decoder from :attr:`compiled_modules`, which
+        :meth:`load_graphs` fills from :meth:`graph_specs`, so it can't
+        export a model that compiles its graphs any other way.
+        """
+        return cls.graph_specs is not PipelineModel.graph_specs
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether loading *config* names the decoder's weights.
+
+        ``max export`` records the names in :attr:`weight_naming`, and the
+        Mach engine loads the decoder's checkpoint weights by them. A model
+        whose loading fills :attr:`weight_naming` overrides this.
+
+        Args:
+            config: The resolved config.
+            arch: The architecture *config* runs, whose pipeline model this
+                is.
+        """
+        del config, arch
+        return False
+
+    @classmethod
+    def deployment_architecture(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> SupportedArchitecture:
+        """Returns the architecture whose deployment config *config* runs.
+
+        A model that fuses another's graphs overrides this with the one that
+        sets its parallelism, such as speculative decoding's target.
+
+        Args:
+            config: The resolved config.
+            arch: The architecture *config* runs, whose pipeline model this
+                is.
+        """
+        del config
+        return arch
+
     def vision_metadata(self) -> VisionMetadata | None:
         """Returns this model's media layout and prompt-run tokens.
 
@@ -1298,6 +1433,25 @@ class PipelineModel(
             for role, module in self.compiled_modules.items()
             if isinstance(module, CompiledCallable)
         }
+
+    @property
+    def logits_dtype(self) -> DType:
+        """The dtype of the logits the decoder hands the sampler.
+
+        It is the dtype of the decoder graph's first output, which holds those
+        logits, so the samplers compile for what the graph returns. A model
+        that compiles its decoder without registering it overrides this.
+
+        Raises:
+            ValueError: If no decoder graph is registered.
+        """
+        decoder = self.compiled_modules.get(GraphRole.DECODER)
+        if decoder is None:
+            raise ValueError(
+                f"{type(self).__qualname__} registers no decoder graph, so it"
+                " must override logits_dtype"
+            )
+        return decoder.signature.outputs.layouts[0].dtype
 
     @traced
     def load_graphs(self, session: InferenceSession) -> dict[str, Model]:
@@ -1421,6 +1575,27 @@ class PipelineModel(
         )
 
 
+def _deployment_config(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> object:
+    """Returns the config class that sets *arch*'s parallelism under *config*.
+
+    A pipeline model that fuses another's graphs, such as speculative
+    decoding, names the architecture that owns the parallelism through
+    :meth:`PipelineModel.deployment_architecture`. Serving and export both
+    read the expert-parallel policy from the class this returns, so they
+    agree on it.
+
+    Args:
+        config: The resolved config.
+        arch: The architecture *config* runs.
+    """
+    model = arch.pipeline_model
+    if isinstance(model, type) and issubclass(model, PipelineModel):
+        return model.deployment_architecture(config, arch).config
+    return arch.config
+
+
 class PipelineModelWithKVCache(
     PipelineModel[BaseContextType, _ModelConfigT, _CompiledModelT]
 ):
@@ -1436,10 +1611,10 @@ class PipelineModelWithKVCache(
         kv_cache_config: KVCacheConfig,
         weights: Weights,
         adapter: WeightsAdapter | None,
-        return_logits: ReturnLogits,
+        logit_row_kind: LogitRows,
         *,
         memory_plan: MemoryPlan,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -1449,8 +1624,8 @@ class PipelineModelWithKVCache(
             kv_cache_config=kv_cache_config,
             weights=weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -1476,7 +1651,7 @@ class PipelineModelWithKVCache(
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1510,7 +1685,7 @@ class PipelineModelWithKVCache(
             hf_config=self._hf_config_for_weights(),
         )
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         """HuggingFace config passed to the weight adapter, if any."""
         return None
 
@@ -1601,6 +1776,19 @@ class GraphPipelineModelWithKVCache(
         """Initializes EP/NVSHMEM or other distributed runtime (no-op by default)."""
         del session, model_config
 
+    @classmethod
+    def registers_decoder_graph(cls) -> bool:
+        """Returns whether loading registers a decoder graph by role.
+
+        A subclass that overrides :meth:`_build_graph_for_compile` loads
+        through :meth:`load_model`, which registers nothing.
+        """
+        return (
+            super().registers_decoder_graph()
+            and cls._build_graph_for_compile
+            is GraphPipelineModelWithKVCache._build_graph_for_compile
+        )
+
     def _build_graph_for_compile(
         self,
         session: InferenceSession,
@@ -1611,10 +1799,6 @@ class GraphPipelineModelWithKVCache(
         raise NotImplementedError(
             f"{type(self).__qualname__} must implement `_build_graph_for_compile`."
         )
-
-
-def _driver_buffer(tensor: Tensor | None) -> Buffer | None:
-    return None if tensor is None else tensor.driver_tensor
 
 
 class ModuleV3PipelineModelWithKVCache(
@@ -1650,10 +1834,9 @@ class ModuleV3PipelineModelWithKVCache(
         adapter: The weight adapter that renames checkpoint keys to the root
             module's parameter names. Defaults to ``None``, which loads the
             checkpoint keys unchanged.
-        return_logits: Which logits the model returns. Defaults to
-            :obj:`ReturnLogits.LAST_TOKEN`.
-        return_hidden_states: Which hidden states the model returns. Defaults
-            to :obj:`ReturnHiddenStates.NONE`.
+        logit_row_kind: The rows of the batch's hidden states the head
+            projects. Defaults to :obj:`LogitRows.LAST`.
+        taps: The hidden-state taps the model returns, one output each.
         max_batch_size: The maximum number of requests in one batch. Defaults
             to ``1``.
 
@@ -1663,7 +1846,7 @@ class ModuleV3PipelineModelWithKVCache(
             that doesn't set ``lora_modulev3``.
     """
 
-    model: Callable[..., ModuleV3Outputs]
+    model: Callable[..., ModuleV3Outputs | TailOutputs]
     _session: InferenceSession
     _modulev3_extra_input_types: list[Any]
     _checkpoint: dict[str, Any]
@@ -1678,8 +1861,8 @@ class ModuleV3PipelineModelWithKVCache(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -1689,11 +1872,21 @@ class ModuleV3PipelineModelWithKVCache(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
+        if (
+            logit_row_kind is LogitRows.VERIFY
+            and pipeline_config.model.data_parallel_degree > 1
+        ):
+            # Only a fused speculative target builds each replica's verify
+            # frames; an ordinary decoder, registered or positional, has none.
+            raise NotImplementedError(
+                "an ordinary decoder serves no verify rows under data "
+                "parallelism"
+            )
         # Expert parallelism starts its exchange while the decoder builds.
         self._session = session
         self.model = self._load_decoder(session)
@@ -1710,8 +1903,16 @@ class ModuleV3PipelineModelWithKVCache(
         """
         return self._to_model_outputs(self.model(*model_inputs.buffers))
 
-    def _to_model_outputs(self, outputs: ModuleV3Outputs) -> ModelOutputs:
-        """Maps the compiled model's outputs to :class:`ModelOutputs` by name.
+    def _to_model_outputs(
+        self, outputs: ModuleV3Outputs | TailOutputs
+    ) -> ModelOutputs:
+        """Maps the compiled model's outputs to :class:`ModelOutputs`.
+
+        A converted decoder's :class:`TailOutputs` maps its one logits
+        tensor and its taps; any other tree maps its fields by name. A
+        decoder with one logits tensor gets the next-token field from
+        :func:`next_token_logits_for`. A per-device tap gives one buffer per
+        device, in mesh order, as a captured graph returns it.
 
         Args:
             outputs: The outputs returned by :attr:`model`.
@@ -1719,14 +1920,41 @@ class ModuleV3PipelineModelWithKVCache(
         Returns:
             The outputs as driver buffers.
         """
-        logits = outputs.logits
-        if logits is None:
-            logits = outputs.next_token_logits
+        taps: tuple[Tensor, ...]
+        logits: Tensor | None
+        next_token_logits: Tensor | None = None
+        if isinstance(outputs, TailOutputs):
+            logits = outputs.logits
+            taps = tuple(outputs.hidden_states)
+        else:
+            next_token_logits = outputs.next_token_logits
+            if outputs.logits is None:
+                logits = next_token_logits
+            else:
+                logits = outputs.logits
+                if next_token_logits is logits:
+                    next_token_logits = None
+            assert logits is not None, "a decoder returns no logits"
+            if outputs.hidden_states is None:
+                taps = ()
+            elif isinstance(outputs.hidden_states, tuple):
+                taps = outputs.hidden_states
+            else:
+                taps = (outputs.hidden_states,)
+        logits_buffer = logits.driver_tensor
         return ModelOutputs(
-            logits=logits.driver_tensor,
-            next_token_logits=outputs.next_token_logits.driver_tensor,
-            logit_offsets=_driver_buffer(outputs.logit_offsets),
-            hidden_states=_driver_buffer(outputs.hidden_states),
+            logits=logits_buffer,
+            next_token_logits=next_token_logits_for(
+                logits_buffer,
+                None
+                if next_token_logits is None
+                else next_token_logits.driver_tensor,
+                self.logit_row_kind,
+            ),
+            # A per-device tap adds one buffer per device, in device order.
+            hidden_states=tuple(
+                buffer for tap in taps for buffer in tap.buffers
+            ),
         )
 
     def graph_specs(self, model_config: _ModelConfigT) -> dict[str, GraphSpec]:
@@ -1744,7 +1972,14 @@ class ModuleV3PipelineModelWithKVCache(
         module_default_dtype = self._module_default_dtype(
             state_dict, model_config
         )
-        with F.lazy(), default_dtype(module_default_dtype):
+        # ``construct_module`` declares the module's own parameters. This
+        # covers the layers built on top of it here, which quantizing a
+        # checkpoint on load and wrapping for LoRA both add.
+        with (
+            F.lazy(),
+            declaring_parameters(),
+            default_dtype(module_default_dtype),
+        ):
             nn_model = self._instantiate_module(model_config)
             if isinstance(self._lora_manager, LoRAManagerV3):
                 nn_model = self._lora_manager.wrap(nn_model)
@@ -1752,14 +1987,54 @@ class ModuleV3PipelineModelWithKVCache(
                     self._lora_manager.symbolic_inputs(self.device_refs[0])
                 )
         state_dict = _cast_to_parameter_dtypes(nn_model, state_dict)
-        return {
-            GraphRole.DECODER: GraphSpec(
-                nn_model,
-                self._graph_name(nn_model),
-                self._get_compile_input_types(model_config),
-                weights=state_dict,
+        module, input_types = without_last_rows_input(
+            nn_model,
+            self._get_compile_input_types(model_config),
+            self.logit_row_kind,
+        )
+        spec = GraphSpec(
+            module,
+            self._graph_name(nn_model),
+            input_types,
+            weights=state_dict,
+        )
+        return {GraphRole.DECODER: self._bucket_decode(spec)}
+
+    def _bucket_decode(self, spec: GraphSpec) -> GraphSpec:
+        """Returns the decoder spec, with static decode shapes when bucketed.
+
+        With shape bucketing on and no prefill buckets,
+        a compiled decoder runs static shapes on a decode step of a bucket's
+        rows, and an eager one keeps its symbolic shapes.
+
+        Raises:
+            ValueError: If a compiled decoder has shape bucketing on
+                with no prefill buckets,
+                and the config sets data parallelism or a pipeline stage.
+        """
+        runtime = self.pipeline_config.runtime
+        if (
+            self._runs_eagerly
+            or not runtime.enable_shape_bucketing
+            or runtime.prefill_seq_len_buckets
+        ):
+            return spec
+        model = self.pipeline_config.model
+        if model.pipeline_stage is not None or model.data_parallel_degree > 1:
+            raise ValueError(
+                "enable_shape_bucketing with no prefill_seq_len_buckets needs"
+                " one replica and no pipeline stages, so set"
+                " prefill_seq_len_buckets or turn off enable_shape_bucketing"
             )
-        }
+        assert isinstance(spec.module, _ModuleV3)
+        return replace(
+            spec,
+            module=DecodeBuckets(
+                spec.module,
+                runtime.decode_batch_buckets
+                or default_decode_buckets(self.max_batch_size),
+            ),
+        )
 
     def _graph_name(self, nn_model: _ModuleV3[..., Any]) -> str:
         """Returns the decoder graph's name, part of its precompiled MEF key."""

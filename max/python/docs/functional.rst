@@ -3,9 +3,6 @@
 :type: module
 :lang: python
 
-.. This page uses automodule with :imported-members:, so it lists every
-   public op without curated sections. A curated autosummary would group them.
-
 max.functional
 ============================
 

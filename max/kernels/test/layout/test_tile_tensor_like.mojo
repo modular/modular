@@ -19,7 +19,7 @@ from layout import DefaultEngine, TileTensor, row_major
 from layout.tile_tensor import _TileTensorLike
 
 comptime _Layout = type_of(row_major[128, 1]())
-comptime _Tile = TileTensor[DType.float32, _Layout, MutUntrackedOrigin]
+comptime _Tile = TileTensor[DType.float32, _Layout, MutUnsafeUntrackedOrigin]
 
 
 def test_tile_tensor_is_tile_tensor_like() raises:
@@ -29,8 +29,8 @@ def test_tile_tensor_is_tile_tensor_like() raises:
 
 def test_tile_tensor_like_exposes_parameters() raises:
     comptime assert _Tile._dtype == DType.float32
-    comptime assert TypeList.of[_Layout]().contains[_Tile._LayoutType]()
-    comptime assert TypeList.of[DefaultEngine[element_width=1]]().contains[
+    comptime assert TypeList.Of[_Layout]().contains[_Tile._LayoutType]()
+    comptime assert TypeList.Of[DefaultEngine[element_width=1]]().contains[
         _Tile._Engine
     ]()
 

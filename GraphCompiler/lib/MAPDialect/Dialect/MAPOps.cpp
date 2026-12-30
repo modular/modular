@@ -15,7 +15,6 @@
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MODialect/MOUtils.h"
-#include "GraphCompiler/MOGGDialect/Analysis/KernelDeclAdaptor.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/AsmSyntax.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
@@ -26,7 +25,6 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/OpImplementation.h"
-#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -68,11 +66,16 @@ BroadcastIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   return result;
 }
 
-// Only a reshape that adds or drops unit dims maps coordinates one to one.
 std::optional<SmallVector<int64_t>>
 ReshapeIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   ViewSignatureAttr signature = getSpec().getSignature();
-  MOSH::ShapeAttr in = signature.getIn(), out = signature.getOut();
+  return mapLoopDimsThroughUnitDims(signature.getIn(), signature.getOut(),
+                                    dims);
+}
+
+// Only a reshape that adds or drops unit dims maps coordinates one to one.
+std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapLoopDimsThroughUnitDims(
+    MOSH::ShapeAttr in, MOSH::ShapeAttr out, ArrayRef<int64_t> dims) {
   auto nonUnitDims = [](MOSH::ShapeAttr shape) {
     SmallVector<int64_t> dims;
     for (int64_t d = 0, e = shape.getRank(); d < e; ++d)
@@ -93,15 +96,33 @@ ReshapeIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   return result;
 }
 
+std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapIdentityLoopDims() {
+  ViewSignatureAttr signature = getSpec().getSignature();
+  return mapLoopDimsThroughUnitDims(
+      signature.getIn(), signature.getOut(),
+      llvm::to_vector(llvm::seq<int64_t>(signature.getOut().getRank())));
+}
+
 // Each coordinate the slice moves must be `axis`'s.
-std::optional<SmallVector<int64_t>>
-SliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t> axis) {
-  SliceSpecAttr spec = getSpec();
+static std::optional<SmallVector<int64_t>>
+mapSliceLoopDims(SliceSpecAttr spec, ArrayRef<int64_t> dims,
+                 std::optional<int64_t> axis) {
   for (auto [d, start, step] : llvm::enumerate(spec.getStarts().asArrayRef(),
                                                spec.getSteps().asArrayRef()))
     if ((start != 0 || step != 1) && dims[d] != axis)
       return std::nullopt;
   return llvm::to_vector(dims);
+}
+
+std::optional<SmallVector<int64_t>>
+SliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t> axis) {
+  return mapSliceLoopDims(getSpec(), dims, axis);
+}
+
+std::optional<SmallVector<int64_t>>
+StaticSliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims,
+                                std::optional<int64_t> axis) {
+  return mapSliceLoopDims(getSpec(), dims, axis);
 }
 
 std::optional<SmallVector<int64_t>>
@@ -111,17 +132,6 @@ TransposeIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   for (auto [i, p] : llvm::enumerate(perm))
     result[p] = dims[i];
   return result;
-}
-
-//===----------------------------------------------------------------------===//
-// map.call.elementwise
-//===----------------------------------------------------------------------===//
-
-bool CallElementwiseOp::readsIndex() {
-  auto decl = SymbolTable::lookupNearestSymbolFrom<MOGG::KernelDeclOp>(
-      *this, getCalleeAttr());
-  return !decl ||
-         MOGG::KernelDeclAdaptor(decl).elementwiseFunction->takesIndex();
 }
 
 //===----------------------------------------------------------------------===//

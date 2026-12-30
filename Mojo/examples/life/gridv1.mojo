@@ -76,7 +76,7 @@ struct Grid(Copyable, Writable):
 
     @staticmethod
     def random(rows: Int, cols: Int, seed: Optional[Int] = None) -> Self:
-        if case .Some(seed) = seed:
+        if case .some(seed) = seed:
             random.seed(seed)
         else:
             # Seed the random number generator using the current time.

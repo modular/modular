@@ -16,7 +16,11 @@ from __future__ import annotations
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import (
+    GraphRole,
+    SupportedArchitecture,
+    TextTokenizer,
+)
 from max.pipelines.modeling.types import PipelineTask
 
 from ..glm5_next.model_config import Glm5NextConfig
@@ -48,4 +52,8 @@ mtp_glm5_next_draft_arch = SupportedArchitecture(
     # step replays under capture like any decode step. Eager, the fused step
     # is launch-bound.
     supports_device_graph_capture=True,
+    # Only Mach serves this draft, which keeps it out of the models table.
+    # Serving never runs a draft alone, and the fused `+mtp` architecture
+    # copies the target's mark.
+    mach_only=True,
 )

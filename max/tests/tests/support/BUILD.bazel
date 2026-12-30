@@ -10,7 +10,10 @@ modular_py_test(
     name = "tests",
     srcs = glob(
         ["**/*.py"],
-        exclude = ["test_host_memory.py"],
+        exclude = [
+            "test_host_cpu.py",
+            "test_host_memory.py",
+        ],
     ),
     deps = [
         "@mojo//:python",
@@ -25,4 +28,10 @@ modular_py_test(
     name = "host_memory",
     srcs = ["test_host_memory.py"],
     deps = ["//max/python/max/support"],
+)
+
+modular_py_test(
+    name = "host_cpu",
+    srcs = ["test_host_cpu.py"],
+    deps = ["//max/python/max/support:host_cpu"],
 )

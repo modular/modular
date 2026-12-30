@@ -129,7 +129,7 @@ def test_aiperf_and_gpu_constraints_do_not_overlap() -> None:
 
     constraints, gpu_constraints = dependency.constraints()
     # py >= 3.11 on linux is already covered by the aiperf plain constraint;
-    # only the uncovered py3.10 nvidia GPU platform needs its own constraint.
+    # only the uncovered py3.10 nvidia GPU platforms need their own constraint.
     assert constraints == [
         ":_env_python_3.11_aarch64-unknown-linux-gnu",
         ":_env_python_3.11_x86_64-unknown-linux-gnu",
@@ -147,6 +147,7 @@ def test_aiperf_and_gpu_constraints_do_not_overlap() -> None:
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded",
     ]
     assert gpu_constraints == [
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu",
     ]
 
@@ -191,12 +192,20 @@ def test_nvidia_only_constraints() -> None:
     constraints, gpu_constraints = dependency.constraints()
     assert not constraints
     assert gpu_constraints == [
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu",
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu",
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu",
         ":_env_python_3.15_x86_64-unknown-linux-gnu_nvidia_gpu",
     ]
@@ -257,18 +266,26 @@ def test_multi_gpu_constraints() -> None:
     constraints, gpu_constraints = dependency.constraints()
     assert not constraints
     assert gpu_constraints == [
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.10_x86_64-unknown-linux-gnu_amd_gpu",
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.11_x86_64-unknown-linux-gnu_amd_gpu",
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.12_x86_64-unknown-linux-gnu_amd_gpu",
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.13_x86_64-unknown-linux-gnu_amd_gpu",
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu",
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_amd_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu_amd_gpu",
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu",
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu",
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu",
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_amd_gpu",
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu",
         ":_env_python_3.15_x86_64-unknown-linux-gnu_amd_gpu",

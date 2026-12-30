@@ -1,0 +1,23 @@
+load("//bazel:api.bzl", "copy_files", "modular_py_library")
+
+package(default_visibility = ["//max:consumers"])
+
+# The extension sits beside `__init__.py`, so it imports as
+# `max.serve.fast_tokenizer._fast_tokenizer`.
+copy_files(
+    name = "_fast_tokenizer",
+    srcs = ["//tokenizer/crates/tokenizer-pyo3:_fast_tokenizer_so"],
+    outs = ["_fast_tokenizer.so"],
+)
+
+modular_py_library(
+    name = "fast_tokenizer",
+    srcs = ["__init__.py"],
+    data = [":_fast_tokenizer"],
+    tags = ["no-pydeps"],
+    # The tokenizer's own Python tests and its internal wheel use it too.
+    visibility = [
+        "//max:consumers",
+        "//tokenizer:__subpackages__",
+    ],
+)

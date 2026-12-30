@@ -17,11 +17,7 @@ from std.sys.info import simd_width_of
 
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     Idx,
@@ -191,9 +187,9 @@ def tpool_patch_merger[
     BoundsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[dtype, output_layout, MutAnyOrigin, Engine=OutputEngine],
-    x: TileTensor[dtype, x_layout, ImmutAnyOrigin, Engine=XEngine],
+    x: TileTensor[dtype, x_layout, ImmAnyOrigin, Engine=XEngine],
     bounds: TileTensor[
-        .int64, bounds_layout, ImmutAnyOrigin, Engine=BoundsEngine
+        .int64, bounds_layout, ImmAnyOrigin, Engine=BoundsEngine
     ],
     kH: Int,
     kW: Int,
@@ -257,9 +253,11 @@ def tpool_patch_merger[
             Int32(kW),
             Int32(D),
             Int32(n_vids),
-            grid_dim=(max_pat, grid_y, n_vids),
-            block_dim=(num_threads, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(max_pat, grid_y, n_vids),
+                block_dim=(num_threads, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
     else:
         var grid_y = ceildiv(D, num_threads * 1)
@@ -285,7 +283,9 @@ def tpool_patch_merger[
             Int32(kW),
             Int32(D),
             Int32(n_vids),
-            grid_dim=(max_pat, grid_y, n_vids),
-            block_dim=(num_threads, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(max_pat, grid_y, n_vids),
+                block_dim=(num_threads, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )

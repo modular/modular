@@ -24,8 +24,6 @@ honored one of two mutually exclusive ways:
     vendor (cuBLAS) all apply a compute closure, so correctness is universal.
     No tensor is passed, so there is no double-add.
 """
-
-from std.collections import OptionalReg
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.sys import size_of
@@ -68,7 +66,7 @@ def fused_bias_residual_matmul_dispatch_sm100[
     epilogue_tensor: TileTensor[
         c_type,
         RowMajorLayout[Int64, Int64],
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=EpilogueEngine,
     ],
     ctx: DeviceContext,
@@ -147,8 +145,7 @@ def fused_bias_residual_matmul_dispatch_sm100[
     )
 
     comptime small_MN_gemms_configs = small_MN_gemms_table.find(
-        rule=lambda (x: TuningConfigSmallMNGemms) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     comptime if small_MN_gemms_configs:
@@ -198,7 +195,7 @@ def fused_bias_residual_matmul_dispatch_sm100[
                 no_epilogue_fn,
                 identity_compute_fn,
                 ctx,
-                epilogue_tensor=OptionalReg(epilogue_tensor),
+                epilogue_tensor=Optional(epilogue_tensor),
             )
             if status:
                 logger.info(

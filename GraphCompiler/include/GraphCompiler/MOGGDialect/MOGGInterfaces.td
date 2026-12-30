@@ -187,14 +187,13 @@ def MOGG_KernelTerminator : OpInterface<"KernelTerminator"> {
     function with the following calling convention:
 
     ```mojo
-    // mogg.kernel_terminator input(%1, %2) dps_output(%3) -> mo.opaque(...)
+    // mogg.kernel_terminator input(%1, %2) dps_output(%3)
     def kernel[...]  (
        out : OutputTensor[...] // <- %3
 
        in0 : InputTensor[...]  // <- %1
-       in1 : Opaque[...]       // <- %2
-
-    ) -> Opaque[...] {         // <- kernel returns.
+       in1 : InputTensor[...]  // <- %2
+    ) {
        ...
     }
     ```

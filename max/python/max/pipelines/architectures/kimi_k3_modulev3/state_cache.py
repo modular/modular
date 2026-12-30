@@ -27,6 +27,7 @@ this is the only reader of the order the leaves are declared in.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from typing import Generic, TypeVar
@@ -34,10 +35,18 @@ from typing import Generic, TypeVar
 from max import tree
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue
-from max.nn._graph_ops.state_space.kimi_delta import kda_ring_record_elements
+from max.nn._graph_ops.state_space.kimi_delta import (
+    amd_kda_chunk_eligible,
+    kda_gate_mode,
+    kda_ring_record_elements,
+)
 from max.nn.kv_cache import (
+    CheckpointNone,
+    CheckpointWritten,
     KVCacheParamInterface,
     KVCacheParams,
+    KVCacheQuantizationConfig,
+    MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
@@ -45,16 +54,15 @@ from max.nn.kv_cache import (
 )
 from max.tensor import Tensor
 
-from ..qwen3_5.state_cache import (
-    COMPILED_RING_LENS,
-    RING_DTYPE,
-    ring_record_stride,
-)
+from ..deepseekV3_2_modulev3.model_config import sparse_selection_width
 
 __all__ = [
     "ATTN_CACHE_KEY",
     "COMPILED_RING_LENS",
     "CONV_LEAF_ID",
+    "INDEXER_CACHE_KEY",
+    "KDA_CHECKPOINT_GRANULARITY",
+    "KDA_CHECKPOINT_SLOTS",
     "RECURRENT_LEAF_ID",
     "RING_DTYPE",
     "STATE_CACHE_KEY",
@@ -64,17 +72,97 @@ __all__ = [
     "LeafValue",
     "attn_cache",
     "has_verify_ring",
+    "indexer_cache_params",
+    "kda_in_forward_checkpoints",
     "kda_state_regions",
     "layer_row",
     "layer_state_access",
     "leaf_inputs",
+    "ring_len_for_window",
+    "ring_record_stride",
+    "sparse_mla_cache",
     "verify_ring_leaf",
     "with_verify_ring",
 ]
 
+RING_DTYPE = DType.float32
+"""Dtype of the ring pool. Float32 keeps the fold bit-exact against a
+forward over the accepted prefix alone."""
+
+COMPILED_RING_LENS = (2, 4, 8)
+"""Ring lengths this cache declares. The KDA ring kernels the verify runs
+compile only up to 8."""
+
+_RING_RECORD_ALIGN = 32
+"""Elements a ring record's stride is a multiple of, one 128-byte line."""
+
+
+def ring_len_for_window(window: int) -> int:
+    """Returns the shortest compiled ring length that fits ``window``.
+
+    Args:
+        window: Tokens one verify advances a request by, ``K + 1``.
+
+    Returns:
+        The smallest entry of :data:`COMPILED_RING_LENS` that is at least
+        ``window``.
+
+    Raises:
+        ValueError: If no compiled ring length is long enough.
+    """
+    for compiled in COMPILED_RING_LENS:
+        if window <= compiled:
+            return compiled
+    raise ValueError(
+        f"a {window}-token verify window needs a ring longer than any the "
+        f"KDA ring kernels are compiled for ({COMPILED_RING_LENS}); "
+        "add the length to both the kernel dispatch and COMPILED_RING_LENS"
+    )
+
+
+def ring_record_stride(
+    *, record_elements: int, bytes_per_element: int, page_multiple_of: int
+) -> int:
+    """Returns the padded stride of one ring record.
+
+    A huge block is the least common multiple of every leaf's page, so the
+    ring's page is padded to divide ``page_multiple_of``, the live leaves'
+    least common multiple, and never enlarges it. The kernels lay a record
+    out as ``gated_delta_ring_record_elements`` does, the raw key and then
+    each value head's delta row and decay, which ``record_elements`` counts.
+
+    Args:
+        record_elements: Elements one record holds before padding.
+        bytes_per_element: Page bytes one element of stride costs.
+        page_multiple_of: Bytes the ring's page must divide.
+
+    Returns:
+        The smallest aligned stride whose page divides ``page_multiple_of``,
+        or the aligned record itself when no stride that small does.
+    """
+    aligned = -(-record_elements // _RING_RECORD_ALIGN) * _RING_RECORD_ALIGN
+    for stride in range(
+        aligned,
+        page_multiple_of // bytes_per_element + 1,
+        _RING_RECORD_ALIGN,
+    ):
+        if page_multiple_of % (stride * bytes_per_element) == 0:
+            return stride
+    return aligned
+
+
 ATTN_CACHE_KEY = "attn"
 STATE_CACHE_KEY = "state"
-"""The two children of a K3 cache tree."""
+INDEXER_CACHE_KEY = "indexer"
+"""The three children of a K3.1 cache tree; K3 declares the first two.
+
+:data:`INDEXER_CACHE_KEY` is K3.1's DSA indexer K cache, named exactly as
+DeepSeek-V3.2's and GLM-5.3's trees name it, so a Mach registry entry can be
+written against the same leaf those models serve: the ``indexer`` group (FP8
+keys, ``index_head_dim`` wide) and the scales that ride in its record (one
+fp32 per token per layer, quantization granularity = the key width). Absent
+from a dense K3 tree.
+"""
 
 CONV_LEAF_ID = "linear_attn/conv"
 RECURRENT_LEAF_ID = "linear_attn/recurrent"
@@ -92,6 +180,61 @@ Declared only by a speculative cache, after the live leaves. Each request
 draws one block when it is admitted, holds it until release, and never
 publishes it. See :func:`kda_state_regions`.
 """
+
+KDA_CHECKPOINT_GRANULARITY = 32
+"""Token multiple a recurrent-state checkpoint lands on: the gfx950 chunk
+pipeline's chunk, which ``kda_decode_checkpoint``'s token-serial arm accepts
+too. The conv writes one at any token."""
+
+KDA_CHECKPOINT_SLOTS = 2
+"""Checkpoints the KDA layers write per row inside one forward: the engine
+asks for at most a branch point and the prompt's last page boundary."""
+
+
+def kda_in_forward_checkpoints(
+    *,
+    head_dim: int,
+    gate_lower_bound: float | None,
+    recurrent_dtype: DType,
+    page_size: int,
+    staged: bool,
+    speculative: bool,
+) -> bool:
+    """Returns whether the KDA layers write prompt checkpoints in the forward.
+
+    A plain forward runs the conv as ``gated_delta_conv1d_fwd_checkpoint``,
+    which writes a window at any token, and the recurrence as
+    ``kda_decode_checkpoint``, which writes the state on every arm it routes
+    a batch to, the gfx950 chunk pipeline's 32-token chunks setting the
+    granularity. The prompt rows of a prefill batch take that chunk pipeline
+    only on gfx950, under its contract: the ``"safe"`` gate, a float32 pool
+    and 128-wide heads. A speculative graph's prompt rows run the verify ops,
+    which write none, so only a non-speculative graph checkpoints. The engine
+    lands checkpoints on page boundaries. A pipeline stage takes none, since
+    the engine stamps no in-forward checkpoint across stages.
+
+    Temporary, as the checkpoint declaration is: it exists while the
+    recurrent kernels move to writing checkpoints inside the forward, and
+    goes away with the engine's page-boundary cut.
+
+    Args:
+        head_dim: The KDA key and value head width.
+        gate_lower_bound: ``config.kda_gate_lower_bound``.
+        recurrent_dtype: Storage dtype of the recurrent state pool.
+        page_size: Tokens per KV page.
+        staged: Whether this export is one pipeline stage.
+        speculative: Whether the graph verifies drafts.
+    """
+    # TODO(MXSERV-1194): drop this gate, and the declaration with it, once
+    # the NVIDIA and verify paths write KDA checkpoints in the forward.
+    gate_mode = kda_gate_mode(gate_lower_bound)
+    return (
+        not staged
+        and not speculative
+        and page_size % KDA_CHECKPOINT_GRANULARITY == 0
+        and amd_kda_chunk_eligible(head_dim, gate_mode, recurrent_dtype)
+    )
+
 
 _LEAF_IDS = (CONV_LEAF_ID, RECURRENT_LEAF_ID)
 """Declaration order of the leaves.
@@ -261,6 +404,7 @@ def kda_state_regions(
     recurrent_dtype: DType,
     num_devices: int,
     ring_len: int = 0,
+    in_forward_checkpoints: bool = False,
 ) -> tuple[RecurrentStateRegion, ...]:
     """Returns the pool leaves one request's KDA state occupies, per device.
 
@@ -279,11 +423,18 @@ def kda_state_regions(
         ring_len: Record capacity of the speculative verify's ring, one of
             :data:`COMPILED_RING_LENS`, or zero to declare no ring; see
             :func:`with_verify_ring` for the row layout.
+        in_forward_checkpoints: Whether every path a prompt row takes writes
+            the live leaves' checkpoints inside the forward
+            (:func:`kda_in_forward_checkpoints`): the conv at any token, the
+            recurrence at :data:`KDA_CHECKPOINT_GRANULARITY`. Otherwise the
+            engine cuts the prefill at a page boundary to checkpoint there.
+            Temporary, as :func:`kda_in_forward_checkpoints` says.
 
     Raises:
         ValueError: If the conv width or head count does not divide across the
-            devices, which would leave a rank owning a fraction of a head, or
-            if ``ring_len`` is neither zero nor a compiled ring length.
+            devices, which would leave a rank owning a fraction of a head, if
+            ``ring_len`` is neither zero nor a compiled ring length, or if a
+            cache with a ring asks for in-forward checkpoints.
     """
     if conv_dim % num_devices or num_heads % num_devices:
         raise ValueError(
@@ -291,18 +442,33 @@ def kda_state_regions(
             f" {num_heads} must both divide by the tensor-parallel degree"
             f" {num_devices}"
         )
+    if in_forward_checkpoints and ring_len:
+        raise ValueError(
+            "Kimi K3 state pools: a speculative graph's verify ops write no"
+            " in-forward checkpoints, so a cache with a verify ring declares"
+            " none"
+        )
+    conv_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    recurrent_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    if in_forward_checkpoints:
+        conv_checkpoint = CheckpointWritten(granularity=1)
+        recurrent_checkpoint = CheckpointWritten(
+            granularity=KDA_CHECKPOINT_GRANULARITY
+        )
     regions = (
         RecurrentStateRegion(
             leaf_id=CONV_LEAF_ID,
             num_layers=num_kda_layers,
             row_shape=(conv_dim // num_devices, conv_kernel_size - 1),
             dtype=conv_dtype,
+            checkpoint=conv_checkpoint,
         ),
         RecurrentStateRegion(
             leaf_id=RECURRENT_LEAF_ID,
             num_layers=num_kda_layers,
             row_shape=(num_heads // num_devices, head_dim, head_dim),
             dtype=recurrent_dtype,
+            checkpoint=recurrent_checkpoint,
         ),
     )
     assert tuple(region.leaf_id for region in regions) == _LEAF_IDS
@@ -377,3 +543,89 @@ def attn_cache(params: KVCacheParamInterface) -> KVCacheParams:
     child = params.children[ATTN_CACHE_KEY]
     assert isinstance(child, KVCacheParams)
     return child
+
+
+def sparse_mla_cache(
+    mla_params: MLAKVCacheParams, *, index_topk: int
+) -> MLAKVCacheParams:
+    """Keys the MLA leaf for sparse attention.
+
+    The sparse attention op names physical cache rows and splits *them* rather
+    than the context, and its dispatch key is sized from the selection width.
+    Both are leaf fields, so a DSA build must build them rather than leave the
+    dense defaults: with the dense key, ``mla_num_partitions`` (the split-K
+    count the layer passes to the kernel every step) is sized for a dense step.
+
+    Args:
+        mla_params: The dense MLA latent leaf, as K3's own config builds it.
+        index_topk: ``dsa_config.index_topk`` -- the rows each query selects.
+
+    Returns:
+        A copy of ``mla_params`` with ``sparse_indices_stride`` set to the
+        indexer's selection width and physical rows declared.
+    """
+    return dataclasses.replace(
+        mla_params,
+        sparse_indices_stride=sparse_selection_width(mla_params, index_topk),
+        sparse_physical_indices=True,
+    )
+
+
+def indexer_cache_params(
+    mla_params: MLAKVCacheParams,
+    *,
+    num_layers: int,
+    index_head_dim: int,
+    dtypes: tuple[DType, DType],
+) -> MLAKVCacheParams:
+    """Builds a K3.1 DSA indexer's K cache leaf, beside the MLA latent's.
+
+    One slot per DSA layer, one key per token: ``index_head_dim``-wide keys,
+    quantized over the whole key so the leaf carries exactly one scale per
+    token per layer. Everything else follows the MLA leaf -- devices, page
+    size, data parallelism, prefix caching, the speculative draft width and,
+    through :meth:`joining_sparse_dispatch_of`, the sparse dispatch identity
+    the parent captures on -- so the two leaves of one step cannot disagree
+    about the batch they were sized for.
+
+    Args:
+        mla_params: The MLA latent leaf of the same build, already keyed sparse
+            by :func:`sparse_mla_cache`.
+        num_layers: Slots to allocate -- one per DSA layer, which is every
+            full-attention layer because ``index_topk_freq`` is 1.
+        index_head_dim: ``dsa_config.index_head_dim``, the key width, and the
+            quantization block, so the leaf stores one scale per token.
+        dtypes: The leaf's ``(values, scales)`` storage dtypes, from
+            :attr:`~.dsa_config.KimiDSAConfig.indexer_cache_dtypes`: the
+            indexer scores against its own FP8 simulation of the keys, so the
+            storage format is part of the trained numerics and is resolved
+            once, with the same indexer's DeepSeek-V3.2 leaf, rather than
+            picked here.
+
+    Returns:
+        The indexer leaf, keyed on ``mla_params``'s sparse dispatch.
+
+    Raises:
+        ValueError: If the values dtype is not FP8, which the indexer's scoring
+            would have to dequantize every key out of.
+    """
+    values, scales = dtypes
+    if not values.is_float8():
+        raise ValueError(
+            "Kimi K3.1's indexer K cache stores FP8 keys; got"
+            f" {values}. Its scoring reads the quantized keys and their"
+            " per-token scales directly."
+        )
+    return dataclasses.replace(
+        mla_params,
+        dtype=values,
+        head_dim=index_head_dim,
+        num_layers=num_layers,
+        # One scale per token: the indexer quantizes each key over the whole
+        # ``index_head_dim``, so a finer granularity would give the page more
+        # slots per token than there are scales to fill them.
+        kvcache_quant_config=KVCacheQuantizationConfig(
+            scale_dtype=scales,
+            quantization_granularity=index_head_dim,
+        ),
+    ).joining_sparse_dispatch_of(mla_params)

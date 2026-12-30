@@ -13,7 +13,7 @@
 
 import std.os
 from std.os import remove
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import gettempdir
 from std.testing import TestSuite, assert_equal
 

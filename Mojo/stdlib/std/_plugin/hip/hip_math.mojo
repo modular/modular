@@ -51,7 +51,7 @@ def _amdgcn_unary_math_fn[op: _UnaryMathOp, dtype: DType]() -> _MathFn:
             return comptime (
                 _lowering[_amdgcn_tanh_f32, dtype == DType.float32]
             )
-        case .exp | .log | .sqrt | .sin | .cos:
+        case .exp | .log | .sqrt | .sin | .cos | .round:
             return None
 
 

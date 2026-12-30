@@ -393,7 +393,7 @@ class QuantConfig:
     """
 
     targets: tuple[str, ...] = ()
-    """Tensor-name regexes of the linears to wrap for on-the-fly quantization.
+    """Regexes searched for in module paths to pick the linears to quantize.
 
     Used when ``source`` is :attr:`WeightSource.QUANTIZE` and layers are
     selected by name rather than by :attr:`mlp_quantized_layers` /
@@ -412,10 +412,14 @@ class QuantConfig:
     """Whether to print the patched module before the on-the-fly quantizer count."""
 
     source_format: str | None = None
-    """Optional asserted storage format of targeted on-the-fly weights.
+    """Optional storage format of the weights quantized on load.
 
-    ``bf16`` or ``fp8``. When set, a targeted weight stored as anything else
-    raises. When unset, each weight's own format decides.
+    ``bf16`` or ``fp8`` asserts what the weights that on-the-fly
+    quantization targets are stored as: one stored as anything else raises.
+    When unset, each weight's own format decides. ``nvfp4`` says the
+    checkpoint stores them as NVFP4:
+    :func:`~max.nn.common_layers.quant_ops.quantized_weight` then builds each
+    as an NVFP4 container that its quantizer decodes.
     """
 
     @classmethod

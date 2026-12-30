@@ -21,3 +21,9 @@ modular_py_test(
     srcs = ["test_pydeps_xml.py"],
     deps = [":pydeps_test"],
 )
+
+modular_py_test(
+    name = "test_import_dependency_compare",
+    srcs = ["test_import_dependency_compare.py"],
+    deps = [":pydeps_test"],
+)

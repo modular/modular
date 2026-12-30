@@ -39,15 +39,20 @@ def _in[T: DType](t: Some[Input & Tensor]) -> In[T]:
     comptime assert conforms_to(type_of(t), TileTensorable)
     return (
         t.to_tile_tensor[T]()
-        .ptr.unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_ptr()
+        .unsafe_mut_cast[False]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
 
 @always_inline
 def _out[T: DType](t: Some[Output & Tensor]) -> Out[T]:
     comptime assert conforms_to(type_of(t), TileTensorable)
-    return t.to_tile_tensor[T]().ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    return (
+        t.to_tile_tensor[T]()
+        .unsafe_ptr()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    )
 
 
 @extensibility.register("gated_residual_rms_norm")

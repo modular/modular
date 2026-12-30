@@ -86,7 +86,8 @@ M_driver_function::load(M_driver_context &ctx, M_driver_runtime_bundle_t bundle,
         hipErrorStatus(&device.getDriver(), r,
                        "hipModuleGetFunction " + llvm::Twine(function_name)));
 
-  return new M_driver_function{.function = std::move(func)};
+  return new M_driver_function{.function = std::move(func),
+                               .module = bundle->module};
 }
 
 M_driver_status_t M_driver_function::unload(M_driver_function_t func) {

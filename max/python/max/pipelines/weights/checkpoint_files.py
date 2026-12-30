@@ -79,7 +79,8 @@ def write_quantization_config(
 ) -> None:
     """Writes ``dst/config.json`` from ``src``, with ``quantization_config`` set."""
     config_path = src / "config.json"
-    assert config_path.exists()
+    if not config_path.is_file():
+        raise FileNotFoundError(f"No config.json to copy at {config_path}")
     config = json.loads(config_path.read_text())
     config["quantization_config"] = dict(quantization_config)
     (dst / "config.json").write_text(json.dumps(config, indent=2))

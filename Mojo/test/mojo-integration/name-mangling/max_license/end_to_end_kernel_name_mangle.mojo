@@ -36,7 +36,7 @@ from max.gpu.host import DeviceContext
 def digit_prefix_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + 1.0
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + 1.0
 
 
 # Same linkage name for two different instantiations.
@@ -47,7 +47,7 @@ def name_conflict_kernel[
 ](data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + Float32(x)
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + Float32(x)
 
 
 def main() raises:

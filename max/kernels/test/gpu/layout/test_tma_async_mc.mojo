@@ -46,8 +46,8 @@ def test_tma_mcast_load_kernel[
     dst: TileTensor[dtype, type_of(layout), dst_origin],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var block_rank = block_rank_in_cluster()
@@ -71,7 +71,7 @@ def test_tma_mcast_load_kernel[
         alignment=8,
     ]()
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     barrier()
 
@@ -80,12 +80,12 @@ def test_tma_mcast_load_kernel[
     fence_mbarrier_init()
 
     if thread_idx.x == 0:
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].expect_bytes(Int32(expected_bytes))
         if rank_n == 0:
             var multicast_mask = tma_multicast_mask << (rank_m * CLUSTER_N)
             tma_tile.async_multicast_load(
                 tile,
-                mbar[0],
+                mbar[],
                 (
                     block_idx.x * tileN,
                     block_idx.y * tileM,
@@ -96,7 +96,7 @@ def test_tma_mcast_load_kernel[
     barrier()
 
     # Wait for this CTA's multicast transfer to finish.
-    mbar[0].wait()
+    mbar[].wait()
 
     # Keep every CTA alive until all multicast recipients have finished.
     cluster_sync()
@@ -129,12 +129,8 @@ def test_tma_multicast_load_row_major[
     var tma_tensor = create_tma_tile[tileM, tileN](ctx, src.device_tensor())
     ctx.synchronize()
 
-    comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value
-    )
-    comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value
-    )
+    comptime __tileM = Int(type_of(tma_tensor).tile_shape.Ts[0].static_value)
+    comptime __tileN = Int(type_of(tma_tensor).tile_shape.Ts[1].static_value)
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime kernel = test_tma_mcast_load_kernel[
         type_of(tma_tensor).dtype,
@@ -210,7 +206,7 @@ def test_tma_sliced_multicast_load_kernel[
         alignment=8,
     ]()
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     barrier()
 
@@ -219,7 +215,7 @@ def test_tma_sliced_multicast_load_kernel[
     fence_mbarrier_init()
 
     if thread_idx.x == 0:
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].expect_bytes(Int32(expected_bytes))
         var slice_cord = Int(
             UInt32(block_idx.y) * UInt32(tileM)
             + UInt32(Int(block_rank % CLUSTER_N) * tileM) // CLUSTER_N
@@ -229,7 +225,7 @@ def test_tma_sliced_multicast_load_kernel[
             tile.tile[tileM // Int(CLUSTER_N), tileN](
                 Int(block_rank % CLUSTER_N), 0
             ),
-            mbar[0],
+            mbar[],
             (0, slice_cord),
             multicast_mask.cast[.uint16](),
         )
@@ -237,7 +233,7 @@ def test_tma_sliced_multicast_load_kernel[
     barrier()
 
     # Wait for this CTA's multicast transfer to finish.
-    mbar[0].wait()
+    mbar[].wait()
 
     # Keep every CTA alive until all multicast recipients have finished.
     cluster_sync()

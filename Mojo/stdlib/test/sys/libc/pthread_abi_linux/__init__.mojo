@@ -22,9 +22,9 @@ from test_utils.cabi_check import AbiConstant, AbiTypedefLike, AbiTypedef
 
 # the linux structs are actually all unions for alignment
 # reasons
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType]()
+comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 
 comptime CABI_CONSTANTS: List[AbiConstant] = []
-comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike,]()
+comptime CABI_TYPEDEFS = TypeList.Of[Trait=AbiTypedefLike,]()
 
 comptime CABI_INCLUDES: List[StaticString] = ["<pthread.h>"]

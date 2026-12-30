@@ -1,6 +1,7 @@
 // RUN: kgen-opt -lower-kgen-to-llvm --split-input-file %s | FileCheck %s
 
 !struct1 = !kgen.struct<(struct<(f32)>, array<4, f32>)>
+!union1 = !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
 
@@ -67,6 +68,76 @@ kgen.func @struct_gep_as(%a: !kgen.pointer<struct<(i32, i64)>, 4>) -> !kgen.poin
   // CHECK: llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr<4>) -> !llvm.ptr<4>
   %0 = kgen.struct.gep %a[1] : <struct<(i32, i64)>, 4>
   hlcf.return %0 : !kgen.pointer<i64, 4>
+}
+
+// CHECK-LABEL: @struct_gep_nested
+kgen.func @struct_gep_nested(%a: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>) -> !kgen.pointer<f32> {
+  // CHECK: llvm.getelementptr %{{.*}}[0, 0, 1, 1] : (!llvm.ptr) -> !llvm.ptr
+  %0 = kgen.struct.gep %a[0][1][1] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  hlcf.return %0 : !kgen.pointer<f32>
+}
+
+// CHECK-LABEL: @struct_gep_nested_as
+kgen.func @struct_gep_nested_as(%a: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>) -> !kgen.pointer<i64, 4> {
+  // CHECK: llvm.getelementptr %{{.*}}[0, 0, 1] : (!llvm.ptr<4>) -> !llvm.ptr<4>
+  %0 = kgen.struct.gep %a[0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  hlcf.return %0 : !kgen.pointer<i64, 4>
+}
+
+// CHECK-LABEL: @struct_gep_nested_padded
+// Explicit padding in the outer struct shifts its field index. The struct
+// lowers to !llvm.struct<(i32, array<4 x i8>, struct<(i32, array<4 x i8>)>)>,
+// so logical field 1 is LLVM field 2.
+kgen.func @struct_gep_nested_padded(
+    %a: !kgen.pointer<struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>>)
+    -> !kgen.pointer<i32> {
+  // CHECK: llvm.getelementptr %{{.*}}[0, 2, 0] : (!llvm.ptr) -> !llvm.ptr
+  %0 = kgen.struct.gep %a[1][0] : <struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>>
+  hlcf.return %0 : !kgen.pointer<i32>
+}
+
+// An untagged union occupies its full size, 64: the largest member's 40 bytes,
+// rounded up to the union's alignment. The LLVM type of the union fills these
+// 64 bytes, so the field after it needs no padding field.
+// CHECK-LABEL: @struct_gep_union_field
+// CHECK: llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr,
+// CHECK-SAME: !llvm.struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>
+kgen.func @struct_gep_union_field(
+    %a: !kgen.pointer<struct<(!union1, i64)>>) -> !kgen.pointer<i64> {
+  %0 = kgen.struct.gep %a[1] : <struct<(!union1, i64)>>
+  hlcf.return %0 : !kgen.pointer<i64>
+}
+
+// A chain reaches past a union the same way a step at a time does.
+// CHECK-LABEL: @struct_gep_union_nested
+// CHECK: llvm.getelementptr %{{.*}}[0, 0, 1] : (!llvm.ptr) -> !llvm.ptr,
+// CHECK-SAME: !llvm.struct<(struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>)>
+kgen.func @struct_gep_union_nested(
+    %a: !kgen.pointer<struct<(struct<(!union1, i64)>)>>) -> !kgen.pointer<i64> {
+  %0 = kgen.struct.gep %a[0][1] : <struct<(struct<(!union1, i64)>)>>
+  hlcf.return %0 : !kgen.pointer<i64>
+}
+
+// A union reached by the chain, rather than walked past.
+// CHECK-LABEL: @struct_gep_union_element
+// CHECK: llvm.getelementptr %{{.*}}[0, 0, 0] : (!llvm.ptr) -> !llvm.ptr,
+// CHECK-SAME: !llvm.struct<(struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>)>
+kgen.func @struct_gep_union_element(
+    %a: !kgen.pointer<struct<(struct<(!union1, i64)>)>>) -> !kgen.pointer<!union1> {
+  %0 = kgen.struct.gep %a[0][0] : <struct<(struct<(!union1, i64)>)>>
+  hlcf.return %0 : !kgen.pointer<!union1>
+}
+
+// CHECK-LABEL: @struct_gep_inner_padded
+// The shift is at the inner level here, so an outer-only remap would leave
+// index 1 alone and reach the padding instead of the field.
+kgen.func @struct_gep_inner_padded(
+    %a: !kgen.pointer<struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>>)
+    -> !kgen.pointer<struct<(i32) align(8)>> {
+  // CHECK: llvm.getelementptr %{{.*}}[0, 0, 2] : (!llvm.ptr) -> !llvm.ptr
+  %0 = kgen.struct.gep %a[0][1]
+    : <struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>>
+  hlcf.return %0 : !kgen.pointer<struct<(i32) align(8)>>
 }
 
 // CHECK-LABEL: @struct_aligned_64_1
@@ -150,6 +221,106 @@ kgen.func @struct_aligned_64_nested_3(%a: i32, %b: i8) -> !kgen.struct<(i32, !kg
   %0 = kgen.struct.create(%a) : !kgen.struct<(i32) align(16)>
   %1 = kgen.struct.create(%a, %0, %b) : !kgen.struct<(i32, !kgen.struct<(i32) align(16)>, i8) align(8)>
   hlcf.return %1 : !kgen.struct<(i32, !kgen.struct<(i32) align(16)>, i8) align(8)>
+}
+
+}
+
+// -----
+
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // CHECK: llvm.extractvalue %{{.*}}[0, 1, 1] : !llvm.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : f32
+}
+
+// CHECK-LABEL: @struct_extract_nested_padded
+// Explicit padding in the outer struct shifts its field index. The struct
+// lowers to !llvm.struct<(i32, array<4 x i8>, struct<(i32, array<4 x i8>)>)>,
+// so logical field 1 is LLVM field 2.
+kgen.func @struct_extract_nested_padded(
+    %s: !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>) -> i32 {
+  // CHECK: llvm.extractvalue %{{.*}}[2, 0] :
+  %0 = kgen.struct.extract %s[1][0]
+    : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+  hlcf.return %0 : i32
+}
+
+// CHECK-LABEL: @struct_extract_inner_padded
+// The shift is at the inner level here, so an outer-only remap would leave
+// index 1 alone and read the padding instead of the field.
+kgen.func @struct_extract_inner_padded(
+    %s: !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>)
+    -> !kgen.struct<(i32) align(8)> {
+  // CHECK: llvm.extractvalue %{{.*}}[0, 2] :
+  %0 = kgen.struct.extract %s[0][1]
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+  hlcf.return %0 : !kgen.struct<(i32) align(8)>
+}
+
+// CHECK-LABEL: @struct_replace_nested
+kgen.func @struct_replace_nested(
+    %v: f32, %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+    -> !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[0, 1, 1] : !llvm.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.replace %v, %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+}
+
+// CHECK-LABEL: @struct_replace_nested_padded
+kgen.func @struct_replace_nested_padded(
+    %v: i32, %s: !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)
+    -> !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[2, 0] :
+  %0 = kgen.struct.replace %v, %s[1][0]
+    : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+  hlcf.return %0 : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+}
+
+// CHECK-LABEL: @struct_replace_inner_padded
+// The shift is at the inner level here, so an outer-only remap would leave
+// index 1 alone and write over the padding instead of the field.
+kgen.func @struct_replace_inner_padded(
+    %v: !kgen.struct<(i32) align(8)>,
+    %s: !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>)
+    -> !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[0, 2] :
+  %0 = kgen.struct.replace %v, %s[0][1]
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+  hlcf.return %0
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+}
+
+// A bool field has its memory type, `i8`.
+// CHECK-LABEL: @struct_bool_field
+// CHECK-SAME: !llvm.struct<(i32, i8)>
+kgen.func @struct_bool_field(%a: !kgen.scalar<si32>, %b: !kgen.scalar<bool>,
+                             %s: !kgen.struct<(scalar<si32>, scalar<bool>)>)
+    -> !kgen.scalar<bool> {
+  // CHECK: %[[B:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.struct.create(%a, %b) : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[R:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: %[[S:.*]] = llvm.insertvalue %[[R]], %arg2[1] : !llvm.struct<(i32, i8)>
+  %1 = kgen.struct.replace %b, %s[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[BYTE:.*]] = llvm.extractvalue %[[S]][1] : !llvm.struct<(i32, i8)>
+  // CHECK: llvm.trunc %[[BYTE]] overflow<nuw> : i8 to i1
+  %2 = kgen.struct.extract %1[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  hlcf.return %2 : !kgen.scalar<bool>
+}
+
+// CHECK-LABEL: @struct_bool_field_constant
+kgen.func @struct_bool_field_constant() -> !kgen.struct<(scalar<si32>, scalar<bool>)> {
+  // CHECK: %[[TRUE:.*]] = llvm.mlir.constant(true) : i1
+  // CHECK: %[[B:.*]] = llvm.zext %[[TRUE]] : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.param.constant: struct<(scalar<si32>, scalar<bool>)> = <{ 7, true }>
+  hlcf.return %0 : !kgen.struct<(scalar<si32>, scalar<bool>)>
 }
 
 }

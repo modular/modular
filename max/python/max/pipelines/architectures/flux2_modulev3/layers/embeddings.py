@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 timestep, guidance, and rotary position embeddings."""
+"""FLUX.2 timestep, guidance, and rotary position embeddings."""
 
 from __future__ import annotations
 
@@ -228,7 +228,7 @@ class TimestepEmbedding(Module[[Tensor], Tensor]):
 
     Activation is hardcoded to ``silu`` to match FLUX.2; the
     ``act_fn`` / ``post_act_fn`` / ``cond_proj_dim`` extension points
-    from the legacy implementation are intentionally rejected here
+    of diffusers' ``TimestepEmbedding`` are intentionally rejected here
     because FLUX.2 never uses them.
     """
 
@@ -274,8 +274,6 @@ class TimestepEmbedding(Module[[Tensor], Tensor]):
 class Flux2TimestepGuidanceEmbeddings(Module[..., Tensor]):
     """Combined timestep + guidance embeddings used by FLUX.2.
 
-    Mirrors the legacy
-    :class:`max.pipelines.architectures.flux2.flux2.Flux2TimestepGuidanceEmbeddings`.
     Shares a single ``Timesteps`` projector across both inputs and
     sums the two MLP outputs into a single conditioning vector that
     drives every modulation in the transformer body.

@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference for HVA (Homogeneous Vector Aggregate) tests
-// Mojo test: test_struct_arguments_hva.mojo
-//
 // AAPCS64 tests short vectors by size (64 or 128 bits), not element type:
 // a struct of two 128-bit integer vectors is an HVA in v0-v1, and so is a
 // mix of float32x4 and float64x2. A lowering that requires float elements

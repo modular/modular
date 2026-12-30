@@ -19,14 +19,13 @@ from std.math import ceildiv
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
 
 def color_to_grayscale_kernel(
-    p_out: MutPointer[UInt8, MutUntrackedOrigin],
-    p_in: MutPointer[UInt8, MutUntrackedOrigin],
+    p_out: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    p_in: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):
@@ -52,20 +51,26 @@ def color_to_grayscale_kernel(
         # One can think of the RGB image having CHANNELS
         # times more columns than the gray scale image
         var rgb_offset = gray_offset * CHANNELS
-        var r = p_in[rgb_offset].cast[.float32]()  # Red value
-        var g = p_in[rgb_offset + 1].cast[.float32]()  # Green value
-        var b = p_in[rgb_offset + 2].cast[.float32]()  # Blue value
+        var r = p_in.unsafe_offset(rgb_offset)[].cast[.float32]()  # Red value
+        var g = p_in.unsafe_offset(rgb_offset + 1)[].cast[
+            .float32
+        ]()  # Green value
+        var b = p_in.unsafe_offset(rgb_offset + 2)[].cast[
+            .float32
+        ]()  # Blue value
         # Perform the rescaling and store it
         # We multiply by floating point constants
-        p_out[gray_offset] = UInt8(0.21 * r + 0.71 * g + 0.07 * b)
+        p_out.unsafe_offset(gray_offset)[] = UInt8(
+            0.21 * r + 0.71 * g + 0.07 * b
+        )
 
 
 # ========================== TEST CODE ==========================
 
 
 def color_to_grayscale(
-    h_input: MutPointer[UInt8, MutUntrackedOrigin],
-    h_output: MutPointer[UInt8, MutUntrackedOrigin],
+    h_input: ImmPointer[UInt8, _],
+    h_output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
     ctx: DeviceContext,
@@ -117,7 +122,7 @@ def color_to_grayscale(
 
 def color_to_grayscale_cpu(
     input: ImmPointer[UInt8, _],
-    output: MutPointer[UInt8, MutUntrackedOrigin],
+    output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
 ):
@@ -134,15 +139,15 @@ def color_to_grayscale_cpu(
     for row, col in product(range(height), range(width)):
         var gray_offset = row * width + col
         var rgb_offset = gray_offset * CHANNELS
-        var r = input[rgb_offset].cast[.float32]()
-        var g = input[rgb_offset + 1].cast[.float32]()
-        var b = input[rgb_offset + 2].cast[.float32]()
-        output[gray_offset] = UInt8(0.21 * r + 0.71 * g + 0.07 * b)
+        var r = input.unsafe_offset(rgb_offset)[].cast[.float32]()
+        var g = input.unsafe_offset(rgb_offset + 1)[].cast[.float32]()
+        var b = input.unsafe_offset(rgb_offset + 2)[].cast[.float32]()
+        output.unsafe_offset(gray_offset)[] = UInt8(
+            0.21 * r + 0.71 * g + 0.07 * b
+        )
 
 
-def initialize_image(
-    image: MutPointer[UInt8, MutUntrackedOrigin], width: Int, height: Int
-):
+def initialize_image(image: MutPointer[UInt8, _], width: Int, height: Int):
     """Initialize a test image with gradient pattern.
 
     Args:
@@ -155,9 +160,11 @@ def initialize_image(
     for row, col in product(range(height), range(width)):
         var idx = (row * width + col) * CHANNELS
         # Create a simple gradient pattern
-        image[idx] = UInt8((col * 255) // width)  # R
-        image[idx + 1] = UInt8((row * 255) // height)  # G
-        image[idx + 2] = UInt8(((col + row) * 128) // (width + height))  # B
+        image.unsafe_offset(idx)[] = UInt8((col * 255) // width)  # R
+        image.unsafe_offset(idx + 1)[] = UInt8((row * 255) // height)  # G
+        image.unsafe_offset(idx + 2)[] = UInt8(
+            ((col + row) * 128) // (width + height)
+        )  # B
 
 
 def verify_results(
@@ -182,16 +189,19 @@ def verify_results(
 
     for i in range(total_pixels):
         # Allow 1 unit difference due to floating point rounding
-        var diff = abs(Int(cpu_output[i]) - Int(gpu_output[i]))
+        var diff = abs(
+            Int(cpu_output.unsafe_offset(i)[])
+            - Int(gpu_output.unsafe_offset(i)[])
+        )
         if diff > 1:
             if errors < 10:
                 print(
                     "Mismatch at index",
                     i,
                     ": CPU =",
-                    cpu_output[i],
+                    cpu_output.unsafe_offset(i)[],
                     ", GPU =",
-                    gpu_output[i],
+                    gpu_output.unsafe_offset(i)[],
                 )
             errors += 1
 
@@ -217,35 +227,41 @@ def main() raises:
     print("Grayscale output size:", gray_size, "bytes")
 
     # Allocate host memory
-    var h_rgb_input = unsafe_alloc[UInt8](rgb_size)
-    var h_gray_output_gpu = unsafe_alloc[UInt8](gray_size)
-    var h_gray_output_cpu = unsafe_alloc[UInt8](gray_size)
+    var h_rgb_input = List(length=rgb_size, fill=UInt8(0))
+    var h_gray_output_gpu = List(length=gray_size, fill=UInt8(0))
+    var h_gray_output_cpu = List(length=gray_size, fill=UInt8(0))
 
     # Initialize test image
-    initialize_image(h_rgb_input, width, height)
+    initialize_image(h_rgb_input.unsafe_ptr(), width, height)
 
     # Run CPU version
-    color_to_grayscale_cpu(h_rgb_input, h_gray_output_cpu, width, height)
+    color_to_grayscale_cpu(
+        h_rgb_input.unsafe_ptr(), h_gray_output_cpu.unsafe_ptr(), width, height
+    )
 
     # Run GPU version
     with DeviceContext() as ctx:
-        color_to_grayscale(h_rgb_input, h_gray_output_gpu, width, height, ctx)
+        color_to_grayscale(
+            h_rgb_input.unsafe_ptr(),
+            h_gray_output_gpu.unsafe_ptr(),
+            width,
+            height,
+            ctx,
+        )
 
     # Verify results
     print("Verifying results...")
     var success = verify_results(
-        h_gray_output_cpu, h_gray_output_gpu, width, height
+        h_gray_output_cpu.unsafe_ptr(),
+        h_gray_output_gpu.unsafe_ptr(),
+        width,
+        height,
     )
 
     if success:
         print("✓ PASSED: GPU results match CPU results!")
     else:
         print("✗ FAILED: GPU results do not match CPU results!")
-
-    # Cleanup
-    h_rgb_input.unsafe_free()
-    h_gray_output_gpu.unsafe_free()
-    h_gray_output_cpu.unsafe_free()
 
     print("\n===========================================")
     if success:

@@ -36,9 +36,11 @@ from max.graph import (
     TensorValue,
     Weight,
 )
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.graph.weights import WeightsFormat
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.nn.legacy.comm import Signals
 from max.nn.legacy.comm.ep import EPCommInitializer
 from max.nn.legacy.graph_groups import (
     BatchContext,
@@ -47,7 +49,7 @@ from max.nn.legacy.graph_groups import (
     TPSignals,
 )
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
@@ -61,6 +63,7 @@ from max.pipelines.lib.registration_graph_api import (
     GraphApiDecoderModelInputs,
     GraphApiDecoderPipelineModel,
     _DecoderGraph,
+    _takes_signals,
     graph_api_decoder_input_types,
     graph_api_pipeline_model,
     graph_name,
@@ -75,7 +78,7 @@ from max.pipelines.lib.registration_runtime import (
 )
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.pipelines.modeling.types import PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 CPU_REF = DeviceRef.CPU()
@@ -101,13 +104,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> ToyConfig:
@@ -127,6 +130,7 @@ def _toy_logits(
     scale: Scale, inputs: DecoderInputs[TensorValue]
 ) -> TensorValue:
     """Weighs each input differently, so a misplaced input changes it."""
+    assert inputs.return_n_logits is not None
     logits = (
         scale(inputs.tokens)
         + inputs.input_row_offsets * 10
@@ -167,6 +171,14 @@ class TupleOutputsDecoder(Module):
 
 class SignalDecoder(ToyDecoder):
     always_signal_buffers = True
+
+
+class PureCollectivesDecoder(ToyDecoder):
+    supports_pure_collectives = True
+
+
+class PureCollectivesSignalDecoder(SignalDecoder):
+    supports_pure_collectives = True
 
 
 class DataParallelDecoder(ToyDecoder):
@@ -335,7 +347,7 @@ def _batch_processor(
         BatchProcessorRuntime(
             pipeline_config=pipeline_config,
             devices=[CPU(), CPU()],
-            return_logits=ReturnLogits.LAST_TOKEN,
+            logit_row_kind=LogitRows.LAST,
             max_batch_size=4,
             max_seq_len=16,
             max_batch_input_tokens=16,
@@ -483,6 +495,56 @@ def test_a_registration_builds_a_graph_api_pipeline_model() -> None:
     assert pickle.loads(pickle.dumps(model)) is model
 
 
+def test_a_decoder_without_pure_collectives_keeps_its_signals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1")
+    assert _takes_signals(SignalDecoder, [CPU_REF], 1)
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+@pytest.mark.parametrize(
+    ("switch", "takes_signals"), [("0", True), ("1", False)]
+)
+def test_a_decoder_with_pure_collectives_takes_signals_only_without_the_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    takes_signals: bool,
+    num_devices: int,
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, switch)
+    devices = [CPU_REF] * num_devices
+    assert (
+        _takes_signals(PureCollectivesSignalDecoder, devices, 1)
+        == takes_signals
+    )
+
+
+@pytest.mark.parametrize("pure", [False, True])
+@pytest.mark.parametrize(
+    "decoder", [PureCollectivesDecoder, PureCollectivesSignalDecoder]
+)
+def test_a_decoder_with_pure_collectives_allocates_signals_only_without_the_switch(
+    monkeypatch: pytest.MonkeyPatch, decoder: type[ToyDecoder], pure: bool
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if pure else "0")
+    buffers = [Buffer.zeros((1,), DType.int8)] * 2
+    monkeypatch.setattr(Signals, "allocate", lambda devices: buffers)
+
+    model_cls = _arch(modules={GraphRole.DECODER: decoder}).pipeline_model
+    assert isinstance(model_cls, type)
+    assert issubclass(model_cls, GraphApiDecoderPipelineModel)
+    model = model_cls.__new__(model_cls)
+    model.devices = [CPU(), CPU()]
+    monkeypatch.setattr(
+        model,
+        "pipeline_config",
+        SimpleNamespace(multicast_pool_bytes=lambda: 0),
+        raising=False,
+    )
+    assert model.signal_buffers == ([] if pure else buffers)
+
+
 def test_a_decoder_that_always_takes_signals_allocates_them() -> None:
     model = _arch(modules={GraphRole.DECODER: SignalDecoder}).pipeline_model
     assert isinstance(model, type)
@@ -520,7 +582,6 @@ class _HostEPInputs(ExpertParallelInputs):
 @dataclass(frozen=True)
 class _DeploymentConfig(ToyConfig, ExpertParallelDeploymentConfig):
     takes_batch_context_lengths: ClassVar[bool] = True
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
     expert_parallel_inputs: ClassVar[ExpertParallelInputs] = _HostEPInputs()
     runtime: ModuleRuntime | None = None
     events: list[str] = field(default_factory=list, compare=False)
@@ -556,8 +617,8 @@ def _deployment_model(config: ToyConfig, *, ep_size: int) -> Any:
         ),
     )
     model.arch_config = config
-    model.return_logits = ReturnLogits.LAST_TOKEN
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model.memory_plan = SimpleNamespace(planned_max_batch_total_tokens=32)
     model.devices = [CPU(), CPU()]
     model.device_refs = [CPU_REF, CPU_REF]
@@ -619,7 +680,6 @@ def test_deployment_is_completed_before_constructing_the_decoder(
     ]
     assert isinstance(spec.input_types["batch_context_lengths"], BatchContext)
     assert isinstance(spec.input_types["ep"], EPPayload)
-    assert type(model).ep_dispatch_token_layout == "tp_sharded"
 
 
 def test_a_plain_config_cannot_silently_ignore_expert_parallelism() -> None:

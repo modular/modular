@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
-from std.os.path import exists, split
-from std.pathlib import Path
+from std.os.path import basename, exists, split
+from std.path import Path
 from std.sys import size_of
 from std.tempfile import (
     NamedTemporaryFile,
@@ -22,7 +22,13 @@ from std.tempfile import (
     mkdtemp,
 )
 
-from std.testing import assert_equal, assert_false, assert_true, TestSuite
+from std.testing import (
+    assert_equal,
+    assert_false,
+    assert_raises,
+    assert_true,
+    TestSuite,
+)
 
 
 def test_mkdtemp() raises:
@@ -35,8 +41,7 @@ def test_mkdtemp() raises:
 
     dir_name = mkdtemp(prefix="my_prefix", suffix="my_suffix")
     assert_true(exists(dir_name), "Failed to create temporary directory")
-    var parts = dir_name.split(std.os.sep)
-    var name = parts[len(parts) - 1]
+    var name = basename(dir_name)
     assert_true(name.startswith("my_prefix"))
     assert_true(name.endswith("my_suffix"))
 
@@ -45,9 +50,8 @@ def test_mkdtemp() raises:
 
     dir_name = mkdtemp(dir=Path().__fspath__())
     assert_true(exists(dir_name), "Failed to create temporary directory")
-    var dir_parts = dir_name.split(std.os.sep)
     assert_true(
-        exists(Path() / dir_parts[len(dir_parts) - 1]),
+        exists(Path() / basename(dir_name)),
         "Expected directory to be created in cwd",
     )
     std.os.rmdir(dir_name)
@@ -175,8 +179,7 @@ def test_temporary_directory() raises -> None:
     with TemporaryDirectory(suffix="my_suffix", prefix="my_prefix") as tmp_dir:
         assert_true(exists(tmp_dir), "Failed to create temp dir " + tmp_dir)
         assert_true(tmp_dir.endswith("my_suffix"))
-        var tmp_parts = tmp_dir.split(std.os.sep)
-        assert_true(tmp_parts[len(tmp_parts) - 1].startswith("my_prefix"))
+        assert_true(basename(tmp_dir).startswith("my_prefix"))
         tmp_dir2 = tmp_dir
     assert_false(exists(tmp_dir2), "Failed to delete temp dir " + tmp_dir2)
 
@@ -197,8 +200,7 @@ def test_named_temporary_file_deletion() raises:
         prefix="my_prefix", suffix="my_suffix", dir=Path().__fspath__()
     ) as my_tmp_file:
         file_path = my_tmp_file.name
-        var file_parts = file_path.split(std.os.sep)
-        var file_name = String(file_parts[len(file_parts) - 1])
+        var file_name = basename(file_path)
         assert_true(exists(file_path), "Failed to create file " + file_path)
         assert_true(file_name.startswith("my_prefix"))
         assert_true(file_name.endswith("my_suffix"))
@@ -239,13 +241,66 @@ def test_named_temporary_file_write() raises:
     std.os.remove(file_name)
 
 
+def test_symlinks_are_cleaned_up_on_exit() raises:
+    var path: String
+    with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        path = std.os.path.join(tmp, "link")
+        var keep = mkdtemp()
+        std.os.symlink(keep, path)
+    assert_false(exists(path), "path is cleaned up " + path)
+
+
+def test_temporary_directory_propagates_error() raises:
+    var tmp_dir = String()
+    with assert_raises(contains="raised in the block"):
+        with TemporaryDirectory() as tmp:
+            tmp_dir = tmp
+            raise Error("raised in the block")
+    assert_false(exists(tmp_dir), "Failed to delete temp dir " + tmp_dir)
+
+
+def test_temporary_directory_propagates_error_ignoring_cleanup_errors() raises:
+    with assert_raises(contains="raised in the block"):
+        with TemporaryDirectory(ignore_cleanup_errors=True):
+            raise Error("raised in the block")
+
+
+def test_temporary_directory_error_hides_cleanup_failure() raises:
+    var tmp = TemporaryDirectory()
+    std.os.rmdir(tmp.name)
+    with assert_raises(contains="raised in the block"):
+        with tmp:
+            raise Error("raised in the block")
+
+
+@fieldwise_init
+struct BlockError(Movable, Writable):
+    var message: String
+
+
+def test_temporary_directory_typed_error_hides_cleanup_failure() raises:
+    var tmp = TemporaryDirectory()
+    std.os.rmdir(tmp.name)
+    with assert_raises(contains="raised in the block"):
+        with tmp:
+            raise BlockError("raised in the block")
+
+
+def test_temporary_directory_raises_cleanup_failure_without_error() raises:
+    var tmp = TemporaryDirectory()
+    std.os.rmdir(tmp.name)
+    with assert_raises():
+        with tmp:
+            pass
+
+
 def test_optional_named_temporary_file_uses_niche() raises:
     comptime assert (
         size_of[Optional[NamedTemporaryFile]]() == size_of[NamedTemporaryFile]()
     )
 
     var maybe = Optional(NamedTemporaryFile())
-    guard case .Some(temp_file) = maybe else:
+    guard case .some(temp_file) = maybe else:
         raise Error("expected a temporary file")
     var file_path = temp_file.name
     maybe = None

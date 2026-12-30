@@ -28,7 +28,6 @@ from max.gpu.primitives.cluster import (
     elect_one_sync_with_mask,
 )
 from std.math.uutils import udivmod, ufloordiv
-from layout.tma_async import SharedMemBarrier
 from layout import (
     ComptimeInt,
     Coord,
@@ -43,8 +42,7 @@ from std.utils.static_tuple import StaticTuple
 
 from .smem_types import SMemPtr, SMemArray
 from .pipeline import ProducerConsumerPipeline
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
+from .pipeline_backend import MbarPtr
 
 
 # =============================================================================
@@ -618,8 +616,8 @@ def init_clc_barriers[
             each CLC empty barrier.
     """
     comptime for i in range(num_clc_stages):
-        clc_full_ptr[i].init(clc_producer_arv_count)
-        clc_empty_ptr[i].init(clc_consumer_arv_count)
+        clc_full_ptr.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_ptr.unsafe_offset(i)[].init(clc_consumer_arv_count)
 
 
 # =============================================================================
@@ -628,7 +626,7 @@ def init_clc_barriers[
 
 
 comptime _Batched3DLayout[L: TensorLayout] = RowMajorLayout[
-    *Coord[ComptimeInt[1], L._shape_types[0], L._shape_types[1]].element_types,
+    *Coord[ComptimeInt[1], L._shape_types[0], L._shape_types[1]].Ts,
 ]
 """3D batched layout from a 2D layout: prepend batch=1, preserve shape types."""
 

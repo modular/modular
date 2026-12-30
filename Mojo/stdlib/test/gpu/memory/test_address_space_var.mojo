@@ -22,7 +22,7 @@ comptime _THREADS = 32
 
 # Every thread runs the initializer, so a shared variable starts uninitialized
 # and only thread 0 writes it.
-def _broadcast_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
+def _broadcast_kernel(output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(.shared)
     var value = Array[Int32, 1](uninitialized=True)
     if thread_idx.x == 0:
@@ -33,7 +33,7 @@ def _broadcast_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
 
 def _broadcast_parametric_kernel[
     address_space: AddressSpace
-](output: MutPointer[Int32, MutUntrackedOrigin]):
+](output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(address_space)
     var value = Array[Int32, 1](uninitialized=True)
     if thread_idx.x == 0:
@@ -46,7 +46,7 @@ def _broadcast_parametric_kernel[
 # each thread can initialize it.
 def _private_parametric_kernel[
     address_space: AddressSpace
-](output: MutPointer[Int32, MutUntrackedOrigin]):
+](output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(address_space)
     var value = Int32(thread_idx.x)
     output.unsafe_offset(Int(thread_idx.x)).unsafe_store(value)

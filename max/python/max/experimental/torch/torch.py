@@ -125,7 +125,11 @@ class CustomOpLibrary:
     .. code-block:: mojo
        :caption: my_library/grayscale.mojo
 
-        @register("grayscale")
+        import extensibility
+        from extensibility import Input, Output, Tensor
+        from max.gpu.host import DeviceContext
+
+        @extensibility.register("grayscale")
         struct Grayscale:
             @staticmethod
             def execute(

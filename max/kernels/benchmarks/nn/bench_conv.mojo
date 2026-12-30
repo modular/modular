@@ -196,7 +196,7 @@ def bench_conv(mut m: Bench, spec: ConvSpec) raises:
             except e:
                 print(e)
 
-            keep(output.ptr)
+            keep(output.unsafe_ptr())
 
         b.iter(bench_fn)
 

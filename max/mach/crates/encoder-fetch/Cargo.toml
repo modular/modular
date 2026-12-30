@@ -1,0 +1,37 @@
+[package]
+name = "encoder-fetch"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Media acquisition for the multimodal encoder: RFC 2397 data: URL decode and (behind a default-deny SSRF guard) http(s) fetch, turning a media reference into the raw encoded bytes the routing hash consumes. Ported from mammoth's Go media acquisition."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[features]
+# The default-deny SSRF-guarded http(s) fetcher. Off by default so the pure
+# core (data: decode + SSRF classifier + the Fetcher seam) stays dependency-
+# light for callers that only handle inline media; enabling it pulls a TLS
+# stack via ureq.
+http = ["dep:ureq", "dep:webpki-roots"]
+# Test-only relaxations of the SSRF guard (`HttpFetcherBuilder::allow_loopback`),
+# so a caller's tests can fetch from a server on 127.0.0.1 through the real
+# client. Enable it from `[dev-dependencies]` only.
+test-util = []
+
+[dependencies]
+base64 = "0.22"
+ureq = { version = "2", optional = true }
+# The root store ureq's own connector uses on a build without `native-certs`,
+# for the connector that bounds a handshake by the fetch's deadline.
+webpki-roots = { version = "0.26", optional = true }

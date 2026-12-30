@@ -43,13 +43,13 @@ from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor, default_dtype
 
 from ..model_config import Glm5NextConfig
+from .artifact import (
+    glm5_next_vision_metadata,
+    glm5_next_vision_preprocess_video_spec,
+)
 from .attention import Glm5NextVisionAttention
 from .config import Glm5NextVisionConfig
-from .preprocess import (
-    glm5_next_vision_metadata,
-    image_preprocess_spec,
-    processor_for,
-)
+from .preprocess import image_preprocess_spec, processor_for
 
 if TYPE_CHECKING:
     from max.pipelines.lib.config import PipelineConfig
@@ -449,12 +449,9 @@ class Glm5NextVisionEncoder(Glm5NextVisionTransformer):
         cls, pipeline_config: PipelineConfig, config: Glm5NextConfig
     ) -> VisionMetadata | None:
         """Returns the media layout the checkpoint is served with."""
-        del config
-        huggingface_config = pipeline_config.model.huggingface_config
-        assert huggingface_config is not None
-        return glm5_next_vision_metadata(
-            huggingface_config, processor_for(pipeline_config)
-        )
+        if config.vision_config is None:
+            return None
+        return glm5_next_vision_metadata(pipeline_config)
 
     @classmethod
     def vision_preprocess_spec(
@@ -469,6 +466,7 @@ class Glm5NextVisionEncoder(Glm5NextVisionTransformer):
     def vision_preprocess_video_spec(
         cls, pipeline_config: PipelineConfig, config: Glm5NextConfig
     ) -> GraphSpec | None:
-        """Returns no clip graph: an artifact serves images only for now."""
-        del pipeline_config, config
-        return None
+        """Returns the graph that preprocesses one temporal patch of a clip."""
+        if config.vision_config is None:
+            return None
+        return glm5_next_vision_preprocess_video_spec(pipeline_config)

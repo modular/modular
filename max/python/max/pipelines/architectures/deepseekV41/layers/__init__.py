@@ -10,8 +10,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Layers specific to the DeepSeek-V4.1-Flash architecture."""
-
-from .hyper_connection import final_collapse, fused_hc_step
-
-__all__ = ["final_collapse", "fused_hc_step"]
+"""Deepseek-V4.1 ModuleV3 layer modules."""

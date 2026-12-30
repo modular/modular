@@ -550,7 +550,7 @@ LogicalResult BroadcastShapeOp::verify() {
   TensorType inputXType = getInputX().getType();
   TensorType inputYType = getInputY().getType();
   TensorType resultType = getResult().getType();
-  // For dynamically ranked/shaped result, we defer to shape inference
+  // For a dynamically shaped result, we defer to shape inference
   if (!resultType.hasStaticShape())
     return success();
 
@@ -584,26 +584,23 @@ LogicalResult BroadcastShapeOp::verify() {
 // BroadcastToOp
 //===----------------------------------------------------------------------===//
 
-/// Check if the input type can be broadcasted to the result type, assuming both
-/// have static ranks.
+/// Check if the input type can be broadcasted to the result type.
 static ErrorOrSuccess verifyBroadcastStaticRanks(TensorType inputTy,
                                                  TensorType resTy) {
-  if (inputTy.hasRank() && resTy.hasRank()) {
-    if (inputTy.getRank() > resTy.getRank())
-      return Error("result rank must be at least the input rank");
+  if (inputTy.getRank() > resTy.getRank())
+    return Error("result rank must be at least the input rank");
 
-    ArrayRef<TypedAttr> fromDims = inputTy.getShape().getValues();
-    ArrayRef<TypedAttr> toDims = resTy.getShape().getValues();
-    for (auto [fromDim, toDim] :
-         llvm::zip(llvm::reverse(fromDims), llvm::reverse(toDims))) {
-      auto fromIntDim = tryGetConstantInt(fromDim);
-      auto toIntDim = tryGetConstantInt(toDim);
-      if (fromIntDim && toIntDim) {
-        // We can only assert anything if both dimensions are known constants.
-        int64_t inDim = *fromIntDim;
-        if (inDim > 1 && (inDim != *toIntDim))
-          return Error("input shape not broadcastable to result shape");
-      }
+  ArrayRef<TypedAttr> fromDims = inputTy.getShape().getValues();
+  ArrayRef<TypedAttr> toDims = resTy.getShape().getValues();
+  for (auto [fromDim, toDim] :
+       llvm::zip(llvm::reverse(fromDims), llvm::reverse(toDims))) {
+    auto fromIntDim = tryGetConstantInt(fromDim);
+    auto toIntDim = tryGetConstantInt(toDim);
+    if (fromIntDim && toIntDim) {
+      // We can only assert anything if both dimensions are known constants.
+      int64_t inDim = *fromIntDim;
+      if (inDim > 1 && (inDim != *toIntDim))
+        return Error("input shape not broadcastable to result shape");
     }
   }
   return success();
@@ -613,17 +610,9 @@ LogicalResult BroadcastToOp::verify() {
   TensorType resTy = getType();
   TensorType newShapeTy = getNewShape().getType();
 
-  if (!newShapeTy.hasStaticShape()) {
-    if (!resTy.hasRank())
-      return success();
-    return emitError(
-        "result must be dynamically ranked if new shape has unknown size");
-  }
-
-  if (!resTy.hasRank()) {
-    return emitError(
-        "result must be statically ranked if new shape has static size");
-  }
+  // The new shape's length is the result rank, so it must be known.
+  if (!newShapeTy.hasStaticShape())
+    return emitError("new shape must have a static size");
 
   if ((int64_t)resTy.getRank() != newShapeTy.getIntDim(0))
     return emitError("new shape size and output rank must match");
@@ -740,8 +729,7 @@ LogicalResult ConcatOp::verify() {
 
   tensors.emplace_back(getResult());
   if (failed(::Impl::verifyMatchingRanks(tensors))) {
-    return emitError(
-        "input and output ranks must be all dynamic, or all static and match");
+    return emitError("input and output ranks must match");
   }
 
   auto elementTypes = llvm::map_range(
@@ -784,6 +772,18 @@ static ErrorOrSuccess verifyMatchingSplitShapes(ArrayRef<TensorValue> outputs,
   return success();
 }
 
+// A reduction over no axis would need `count` and `m2` as constants, so it's
+// rejected rather than folded. `count` is exact only in f32 or f64.
+LogicalResult ReduceMeanVarOp::verify() {
+  ErrorOr<int64_t> axis = getReductionAxis(getInput(), getResultTypes());
+  if (axis.isError())
+    return emitOpError() << axis.getError();
+  DType dtype = getInput().getType().getDtype();
+  if (dtype != DType::f32 && dtype != DType::f64)
+    return emitOpError("results must be f32 or f64");
+  return success();
+}
+
 LogicalResult SplitOp::verify() {
   SmallVector<TensorValue> tensors;
   tensors.emplace_back(getInput());
@@ -791,8 +791,7 @@ LogicalResult SplitOp::verify() {
     tensors.emplace_back(cast<TensorValue>(output));
 
   if (failed(::Impl::verifyMatchingRanks(tensors))) {
-    return emitError(
-        "input and output ranks must be all dynamic, or all static and match");
+    return emitError("input and output ranks must match");
   }
 
   TensorType inputTy = getInput().getType();
@@ -830,15 +829,6 @@ LogicalResult GatherOp::verify() {
 
   if (paramsType.getDtype() != resultType.getDtype())
     return emitError("input and output must have the same element type");
-
-  // Nothing we can say if either input or indices is dynamically ranked
-  if (!paramsType.hasRank() || !indicesType.hasRank())
-    return success();
-
-  if (!resultType.hasRank()) {
-    return emitError(
-        "result must be ranked if both param and indices are ranked");
-  }
 
   if (paramsType.getRank() - 1 + indicesType.getRank() !=
       resultType.getRank()) {
@@ -896,22 +886,9 @@ LogicalResult ScatterOp::verify() {
     return emitError("input and result shapes must match if both static");
   }
 
-  // Input, updates, indices and result must share a rank when ranked.
-  uint64_t expectedRank = 0;
-  bool haveExpected = false;
-  auto rankMatches = [&](TensorValue tensor) -> bool {
-    TensorType ty = tensor.getType();
-    if (!ty.hasRank())
-      return true;
-    if (!haveExpected) {
-      expectedRank = ty.getRank();
-      haveExpected = true;
-      return true;
-    }
-    return ty.getRank() == expectedRank;
-  };
-  if (!rankMatches(getInput()) || !rankMatches(getUpdates()) ||
-      !rankMatches(getIndices()) || !rankMatches(getResult())) {
+  uint64_t rank = inputTy.getRank();
+  if (getUpdates().getType().getRank() != rank ||
+      getIndices().getType().getRank() != rank || resTy.getRank() != rank) {
     return emitError(
         "output and inputs (except axis) of a scatter op must have the "
         "same rank");
@@ -946,12 +923,11 @@ LogicalResult ArgNonzeroOp::verify() {
   TensorType resTy = getResult().getType();
   TensorType inputTy = getInput().getType();
 
-  if (!resTy.hasRank() || resTy.getRank() != 2)
+  if (resTy.getRank() != 2)
     return emitError("mo.arg_nonzero: invalid output shape: rank must be 2");
 
-  if ((inputTy.hasRank() && (int64_t)inputTy.getRank() > 0 &&
-       resTy.getIntDim(1) != (int64_t)inputTy.getRank()) ||
-      (!inputTy.hasRank() && !ShapedType::isDynamic(resTy.getIntDim(1))))
+  if ((int64_t)inputTy.getRank() > 0 &&
+      resTy.getIntDim(1) != (int64_t)inputTy.getRank())
     return emitError(
         "mo.arg_nonzero: invalid output shape: inner_dim != input_rank");
 
@@ -987,17 +963,6 @@ verifyWithRankedInput(Op *op, int64_t axis, bool isReductionAxis,
   return success();
 }
 
-static void verifyWithUnrankedInput(int64_t axis, int64_t resDim,
-                                    size_t &dynamicOutDims,
-                                    size_t &reducedDims) {
-  if (mlir::ShapedType::isDynamic(resDim)) {
-    ++dynamicOutDims;
-    return;
-  }
-  if (resDim == 1)
-    ++reducedDims;
-}
-
 template <typename Op>
 static LogicalResult argVerify(Op *op) {
   static_assert(std::is_same_v<Op, ArgMaxOp> || std::is_same_v<Op, ArgMinOp>,
@@ -1008,44 +973,36 @@ static LogicalResult argVerify(Op *op) {
 
   // TODO(#12939): Refactor this into verifyReduction.
 
-  if ((inputTy.hasRank() && resTy.hasRank()) &&
-      (inputTy.getRank() != resTy.getRank()))
+  if (inputTy.getRank() != resTy.getRank())
     return op->emitOpError(Op::getOperationName() +
                            ": output rank must match input rank");
 
-  if (resTy.hasRank()) {
-    // `axis` is a compile-time `index` attribute and is always known.
-    int64_t optAxis = op->getAxisAttr().getInt();
-    size_t reducedDims = 0;
-    size_t dynamicOutDims = 0;
+  // `axis` is a compile-time `index` attribute and is always known.
+  int64_t optAxis = op->getAxisAttr().getInt();
+  size_t reducedDims = 0;
+  size_t dynamicOutDims = 0;
 
-    for (int64_t axis = 0, rank = resTy.getRank(); axis < rank; ++axis) {
-      int64_t resDim = resTy.getShape().getIntDim(axis);
+  for (int64_t axis = 0, rank = resTy.getRank(); axis < rank; ++axis) {
+    int64_t resDim = resTy.getShape().getIntDim(axis);
 
-      if ((axis == optAxis) && (resDim != 1) &&
-          !mlir::ShapedType::isDynamic(resDim))
-        return op->emitOpError(
-            Op::getOperationName() +
-            ": output dimensions must be 1 at the reduction axis");
-
-      // Note: we don't check that non-reduction axes match directly. The code
-      // below does it, which handles the dynamic cases as well.
-
-      if (inputTy.hasRank()) {
-        if (failed(verifyWithRankedInput(op, axis, axis == optAxis, resDim,
-                                         inputTy, dynamicOutDims, reducedDims)))
-          return failure();
-      } else {
-        verifyWithUnrankedInput(axis, resDim, dynamicOutDims, reducedDims);
-      }
-    }
-
-    if ((reducedDims > 1) || (!reducedDims && !dynamicOutDims)) {
+    if ((axis == optAxis) && (resDim != 1) &&
+        !mlir::ShapedType::isDynamic(resDim))
       return op->emitOpError(
           Op::getOperationName() +
-          ": output dimensions must match input "
-          "dimensions, except for exactly one dimension, the reduction axis");
-    }
+          ": output dimensions must be 1 at the reduction axis");
+
+    // Note: we don't check that non-reduction axes match directly. The code
+    // below does it, which handles the dynamic cases as well.
+    if (failed(verifyWithRankedInput(op, axis, axis == optAxis, resDim, inputTy,
+                                     dynamicOutDims, reducedDims)))
+      return failure();
+  }
+
+  if ((reducedDims > 1) || (!reducedDims && !dynamicOutDims)) {
+    return op->emitOpError(
+        Op::getOperationName() +
+        ": output dimensions must match input "
+        "dimensions, except for exactly one dimension, the reduction axis");
   }
 
   return success();
@@ -1132,8 +1089,7 @@ LogicalResult ConvOp::verify() {
   // gives a more specific error.
   if (failed(
           ::Impl::verifyMatchingRanks({getInput(), getResult(), getFilter()})))
-    return emitError("filter, input and output ranks must be all dynamic, or "
-                     "all static and match");
+    return emitError("filter, input and output ranks must match");
 
   auto op = cast<SlidingWindow>(this->getOperation());
   return op.verifyWindowParamSizes({getDilations(), getStrides()});
@@ -1148,8 +1104,7 @@ LogicalResult ConvTransposeOp::verify() {
   // gives a more specific error.
   if (failed(
           ::Impl::verifyMatchingRanks({getInput(), getResult(), getFilter()})))
-    return emitError("filter, input and output ranks must be all dynamic, or "
-                     "all static and match");
+    return emitError("filter, input and output ranks must match");
 
   auto op = cast<SlidingWindow>(this->getOperation());
   return op.verifyWindowParamSizes(
@@ -1163,7 +1118,7 @@ LogicalResult BatchMatmulOp::verify() {
 
   // Note MO_MatmulLike interface verifies ranks are consistent between ops.
   auto violatedRankProperty = [&](TensorType ty) -> bool {
-    return ty.hasRank() && ty.getRank() < 3;
+    return ty.getRank() < 3;
   };
   if (violatedRankProperty(aType) || violatedRankProperty(bType) ||
       violatedRankProperty(cType)) {
@@ -1202,12 +1157,8 @@ LogicalResult RebindOp::verify() {
                      " must match result device " +
                      outTy.getDeviceRef().toString() + " in rebind");
 
-  // Nothing to check if either type is dynamically ranked
-  if (!inTy.hasRank() || !outTy.hasRank())
-    return success();
-
   if (inTy.getRank() != outTy.getRank())
-    return emitError("input and output static ranks must match");
+    return emitError("input and output ranks must match");
 
   SmallDenseMap<KGEN::ParamDeclRefAttr, TypedAttr> dimParamToConst;
   auto tryUnifyParamToConstDim = [&](TypedAttr srcDimAttr,
@@ -1413,22 +1364,36 @@ LogicalResult Static::ReshapeOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// Static::SliceOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult Static::SliceOp::verify() {
+  size_t rank = getInput().getType().getRank();
+  if (getType().getRank() != rank)
+    return emitOpError("input and result ranks do not match");
+
+  if (getStarts().size() != rank || getSteps().size() != rank)
+    return emitOpError("starts and steps must each have ")
+           << rank << " entries, one per dimension";
+
+  if (llvm::is_contained(getSteps(), 0))
+    return emitOpError("steps must be nonzero");
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ShapeOfOp
 //===----------------------------------------------------------------------===//
 
 LogicalResult ShapeOfOp::verify() {
   TensorType resTy = getResult().getType();
   TensorType inputTy = getInput().getType();
-  if (resTy.hasStaticShape()) {
-    if (!inputTy.hasRank())
-      return emitError("input must have static rank if result has known size");
-    if ((int64_t)inputTy.getRank() != resTy.getIntDim(0))
-      return emitError("input rank and output size must match");
-    return success();
-  }
-
-  if (inputTy.hasRank())
-    return emitError("input must have dynamic rank if result has unknown size");
+  // The result's length is the input rank, so it must be known.
+  if (!resTy.hasStaticShape())
+    return emitError("result must have a static size");
+  if ((int64_t)inputTy.getRank() != resTy.getIntDim(0))
+    return emitError("input rank and output size must match");
   return success();
 }
 
@@ -1441,33 +1406,16 @@ LogicalResult SliceOp::verify() {
   TensorType startTy = getStart().getType();
   TensorType stopTy = getStop().getType();
   TensorType stepTy = getStep().getType();
-  if (inputTy.hasRank()) {
-    int64_t inputRank = inputTy.getRank();
-    if (startTy.hasStaticShape() && startTy.getIntDim(0) != inputRank)
-      return emitError("start shape must be [inputRank] if it's static");
+  int64_t inputRank = inputTy.getRank();
+  if (startTy.hasStaticShape() && startTy.getIntDim(0) != inputRank)
+    return emitError("start shape must be [inputRank] if it's static");
 
-    if (stopTy.hasStaticShape() && stopTy.getIntDim(0) != inputRank)
-      return emitError("stop shape must be [inputRank] if it's static");
+  if (stopTy.hasStaticShape() && stopTy.getIntDim(0) != inputRank)
+    return emitError("stop shape must be [inputRank] if it's static");
 
-    if (stepTy.hasStaticShape() && stepTy.getIntDim(0) != inputRank)
-      return emitError("step shape must be [inputRank] if it's static");
+  if (stepTy.hasStaticShape() && stepTy.getIntDim(0) != inputRank)
+    return emitError("step shape must be [inputRank] if it's static");
 
-  } else {
-    if (startTy.hasStaticShape()) {
-      return emitError(
-          "start shape must be dynamic if input is has dynamic rank");
-    }
-
-    if (stopTy.hasStaticShape()) {
-      return emitError(
-          "stop shape must be dynamic if input is has dynamic rank");
-    }
-
-    if (stepTy.hasStaticShape()) {
-      return emitError(
-          "step shape must be dynamic if input is has dynamic rank");
-    }
-  }
   return success();
 }
 
@@ -1476,23 +1424,12 @@ LogicalResult SliceOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult TransposeOp::verify() {
-  // The permutation has known shape iff the argument and result are
-  // statically ranked.
   TensorType permTy = getPerm().getType();
   TensorType inputTy = getInput().getType();
   TensorType resTy = getResult().getType();
-  if (!permTy.hasStaticShape()) {
-    if (inputTy.hasRank() || resTy.hasRank()) {
-      return emitError("argument and result must be dynamically ranked if perm "
-                       "has unknown shape");
-    }
-    return success();
-  }
-
-  if (!inputTy.hasRank() || !resTy.hasRank()) {
-    return emitError("argument and result must be statically ranked if perm "
-                     "has known shape");
-  }
+  // The permutation's length is the operand rank, so it must be known.
+  if (!permTy.hasStaticShape())
+    return emitError("perm must have a static size");
 
   size_t opRank = resTy.getRank();
   if (inputTy.getRank() != opRank)
@@ -1526,23 +1463,12 @@ LogicalResult TransposeOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult TileOp::verify() {
-  // `repeats` has known shape iff the argument and result are statically
-  // ranked.
   TensorType repeatsTy = getRepeats().getType();
   TensorType inputTy = getInput().getType();
   TensorType resTy = getResult().getType();
-  if (!repeatsTy.hasStaticShape()) {
-    if (inputTy.hasRank() || resTy.hasRank()) {
-      return emitError("argument and result must be dynamically ranked if "
-                       "repeats has unknown shape");
-    }
-    return success();
-  }
-
-  if (!inputTy.hasRank() || !resTy.hasRank()) {
-    return emitError("argument and result must be statically ranked if "
-                     "repeats has known shape");
-  }
+  // The length of `repeats` is the operand rank, so it must be known.
+  if (!repeatsTy.hasStaticShape())
+    return emitError("repeats must have a static size");
 
   if (inputTy.getRank() != resTy.getRank())
     return emitError("input and result ranks do not match");
@@ -1572,7 +1498,8 @@ LogicalResult InvokeShapeFuncOp::verify() {
   if (llvm::any_of(getOutputParamDecls(), [&](ParamDeclAttr decl) {
         return isa<MOSH::ShapeType>(decl.getType());
       }))
-    return emitError() << "dynamic rank isn't supported in shape function";
+    return emitError()
+           << "shape function cannot declare a whole-shape parameter";
   return success();
 }
 
@@ -1614,42 +1541,84 @@ LogicalResult MutableStoreSliceOp::verify() {
 // AllReduceSumOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult AllReduceSumOp::verify() {
-  auto inputs = getInputs();
+// Shared by AllReduceSumOp and PureAllReduceSumOp.
+static LogicalResult verifyAllReduceInputs(auto op) {
+  auto inputs = op.getInputs();
   if (inputs.empty())
-    return emitError("allreduce requires at least one input");
+    return op.emitError("allreduce requires at least one input");
 
   // Zero (the attribute default) means all devices form one group.
   int64_t ngpus = inputs.size();
-  int64_t groupSize = getGroupSizeAttr().getInt();
+  int64_t groupSize = op.getGroupSizeAttr().getInt();
   if (groupSize < 0)
-    return emitError("group_size must be non-negative");
+    return op.emitError("group_size must be non-negative");
   if (groupSize == 0)
     groupSize = ngpus;
   if (ngpus % groupSize != 0)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "group_size must evenly divide the number of inputs ({0}), but got {1}",
         ngpus, groupSize));
 
   // Groups may differ in shape (e.g. per-DP-replica row counts). Inputs
   // differ in device (one per GPU), so AllTypesMatch can't be used.
-  // Output-input type matching and signal buffer count are TableGen traits.
-  auto firstInputType = getInputTensor(0).getType();
+  // Output-input type matching (and, on AllReduceSumOp, the signal buffer
+  // count) are TableGen traits.
+  auto firstInputType = op.getInputTensor(0).getType();
   for (size_t i = 1; i < inputs.size(); ++i) {
-    auto inputType = getInputTensor(i).getType();
+    auto inputType = op.getInputTensor(i).getType();
     if (inputType.getElementType() != firstInputType.getElementType())
-      return emitError("all inputs must have the same element type");
+      return op.emitError("all inputs must have the same element type");
   }
   for (int64_t groupStart = 0; groupStart < ngpus; groupStart += groupSize) {
-    auto groupInputType = getInputTensor(groupStart).getType();
+    auto groupInputType = op.getInputTensor(groupStart).getType();
     for (int64_t i = groupStart + 1, e = groupStart + groupSize; i < e; ++i) {
-      auto inputType = getInputTensor(i).getType();
+      auto inputType = op.getInputTensor(i).getType();
       if (inputType.getShape() != groupInputType.getShape())
-        return emitError(
+        return op.emitError(
             "all inputs in each allreduce group must have the same shape");
     }
   }
 
+  return success();
+}
+
+LogicalResult AllReduceSumOp::verify() { return verifyAllReduceInputs(*this); }
+
+//===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult PureAllReduceSumOp::verify() {
+  return verifyAllReduceInputs(*this);
+}
+
+//===----------------------------------------------------------------------===//
+// SignalBuffersCreateOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult SignalBuffersCreateOp::verify() {
+  auto buffers = getBuffers();
+  if (buffers.empty())
+    return emitOpError("must create at least one signal buffer");
+
+  llvm::SmallDenseSet<DeviceRefAttr> devices;
+  for (Value buffer : buffers) {
+    TensorType type = castFromTensorLike(buffer.getType());
+    std::optional<int64_t> size = type.getNumElements();
+    if (type.getDtype() != DType::ui8 || type.getRank() != 1 || !size)
+      return emitOpError("signal buffers must be static rank-1 ui8 buffers");
+    // Initialization writes the Lamport region at a fixed offset.
+    if (*size != kNumBytes)
+      return emitOpError() << "signal buffers must be " << kNumBytes
+                           << " bytes, but got " << *size;
+
+    DeviceRefAttr device = type.getDeviceRef();
+    if (!device)
+      return emitOpError("signal buffers must be on a known device");
+    if (!devices.insert(device).second)
+      return emitOpError() << "creates more than one signal buffer on "
+                           << device;
+  }
   return success();
 }
 
@@ -2020,37 +1989,54 @@ LogicalResult AllToAllOp::verify() {
     }
   }
 
-  for (int64_t devIdx = 0; devIdx < ngpus; ++devIdx) {
-    auto inputType = getInputTensor(devIdx).getType();
-    auto outputType = getOutputTensor(devIdx).getType();
-    if (outputType.getElementType() != firstInputType.getElementType())
-      return emitError("output element type must match input element type");
-    if (static_cast<int64_t>(outputType.getRank()) != rank)
-      return emitError("output rank must match input rank");
+  // Output j's extent along the split axis sizes chunk j of its group, so
+  // the chunks may differ in size; dynamic dims stay unchecked.
+  for (int64_t groupStart = 0; groupStart < ngpus; groupStart += groupSize) {
+    int64_t extent = getInputTensor(groupStart).getType().getIntDim(splitAxis);
+    int64_t chunkSum = 0;
+    bool chunksKnown = true;
+    for (int64_t devIdx = groupStart; devIdx < groupStart + groupSize;
+         ++devIdx) {
+      auto inputType = getInputTensor(devIdx).getType();
+      auto outputType = getOutputTensor(devIdx).getType();
+      if (outputType.getElementType() != firstInputType.getElementType())
+        return emitError("output element type must match input element type");
+      if (static_cast<int64_t>(outputType.getRank()) != rank)
+        return emitError("output rank must match input rank");
 
-    // The input's shape with the split axis divided by the group size and
-    // the concat axis multiplied by it; dynamic dims stay unchecked.
-    SmallVector<int64_t> expected;
-    for (int64_t i = 0; i < rank; ++i)
-      expected.push_back(inputType.getIntDim(i));
-    if (!mlir::ShapedType::isDynamic(expected[splitAxis])) {
-      if (expected[splitAxis] % groupSize != 0)
-        return emitError(llvm::formatv(
-            "split axis of size {0} does not divide into {1} chunks",
-            expected[splitAxis], groupSize));
-      expected[splitAxis] /= groupSize;
+      for (int64_t i = 0; i < rank; ++i) {
+        int64_t inputDim = inputType.getIntDim(i);
+        int64_t outputDim = outputType.getIntDim(i);
+        if (i == splitAxis) {
+          if (mlir::ShapedType::isDynamic(outputDim)) {
+            chunksKnown = false;
+            continue;
+          }
+          if (splitAxis == concatAxis) {
+            if (outputDim % groupSize != 0)
+              return emitError(llvm::formatv(
+                  "output {0} dim {1} of size {2} does not hold {3} chunks",
+                  devIdx, i, outputDim, groupSize));
+            outputDim /= groupSize;
+          }
+          chunkSum += outputDim;
+          continue;
+        }
+        if (mlir::ShapedType::isDynamic(inputDim) ||
+            mlir::ShapedType::isDynamic(outputDim))
+          continue;
+        int64_t expected = i == concatAxis ? inputDim * groupSize : inputDim;
+        if (outputDim != expected)
+          return emitError(llvm::formatv("output {0} dim {1} should be {2}",
+                                         devIdx, i, expected));
+      }
     }
-    if (!mlir::ShapedType::isDynamic(expected[concatAxis]))
-      expected[concatAxis] *= groupSize;
-    for (int64_t i = 0; i < rank; ++i) {
-      int64_t outputDim = outputType.getIntDim(i);
-      if (mlir::ShapedType::isDynamic(expected[i]) ||
-          mlir::ShapedType::isDynamic(outputDim))
-        continue;
-      if (outputDim != expected[i])
-        return emitError(llvm::formatv("output {0} dim {1} should be {2}",
-                                       devIdx, i, expected[i]));
-    }
+    if (chunksKnown && !mlir::ShapedType::isDynamic(extent) &&
+        chunkSum != extent)
+      return emitError(llvm::formatv(
+          "the chunks of the group at device {0} sum to {1}, but the split "
+          "axis has size {2}",
+          groupStart, chunkSum, extent));
   }
 
   return success();
@@ -2302,7 +2288,7 @@ LogicalResult Composite::DistributedMatmulReduceScatterSumOp::verify() {
         signalBuffers.size(), inputsA.size()));
 
   auto firstAType = cast<TensorType>(inputsA[0].getType());
-  if (!firstAType.hasRank() || firstAType.getRank() != 2)
+  if (firstAType.getRank() != 2)
     return emitError("A inputs must be rank-2 tensors");
 
   for (size_t i = 1; i < inputsA.size(); ++i) {
@@ -2314,7 +2300,7 @@ LogicalResult Composite::DistributedMatmulReduceScatterSumOp::verify() {
   }
 
   auto firstBType = cast<TensorType>(inputsB[0].getType());
-  if (!firstBType.hasRank() || firstBType.getRank() != 2)
+  if (firstBType.getRank() != 2)
     return emitError("B inputs must be rank-2 tensors");
 
   for (size_t i = 1; i < inputsB.size(); ++i) {
@@ -2342,7 +2328,7 @@ LogicalResult Composite::DistributedMatmulReduceScatterSumOp::verify() {
                         residualPeer, inputsA.size()));
 
     auto residualType = cast<TensorType>(getResidual().getType());
-    if (!residualType.hasRank() || residualType.getRank() != 2)
+    if (residualType.getRank() != 2)
       return emitError("residual must be a rank-2 tensor");
 
     // The residual must live on the same device as the peer that applies it,
@@ -2379,39 +2365,45 @@ LogicalResult Composite::DistributedMatmulReduceScatterSumOp::verify() {
 // AllGatherOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult AllGatherOp::verify() {
-  auto outputs = getOutputs();
-  auto inputs = getInputs();
-  auto signalBuffers = getSignalBuffers();
-
-  if (signalBuffers.size() != inputs.size())
-    return emitError(
-        llvm::formatv("number of signal buffers should match number of inputs. "
-                      "Expected {0} signal buffers but got {1}",
-                      inputs.size(), signalBuffers.size()));
+// Shared by AllGatherOp and PureAllGatherOp.
+static LogicalResult verifyAllGatherInputs(auto op) {
+  auto outputs = op.getOutputs();
+  auto inputs = op.getInputs();
 
   int64_t numInputs = inputs.size();
-  int64_t groupSize = getGroupSize();
+  int64_t groupSize = op.getGroupSize();
   if (groupSize < 1)
-    return emitError("group_size must be at least 1");
+    return op.emitError("group_size must be at least 1");
   if (numInputs % groupSize != 0)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "group_size must evenly divide the number of inputs ({0}), but got {1}",
         numInputs, groupSize));
 
   int64_t expectedOutputs = numInputs * groupSize;
   if (static_cast<int64_t>(outputs.size()) != expectedOutputs)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "number of outputs must be num_inputs * group_size for all-gather; "
         "expected {0} outputs, found {1} (num_inputs={2}, group_size={3})",
         expectedOutputs, outputs.size(), inputs.size(), groupSize));
-  if (getSliceRows() && groupSize != numInputs)
-    return emitError(llvm::formatv(
-        "slice_rows requires one full-world group, but group_size is {0} "
-        "for {1} inputs",
-        groupSize, numInputs));
   return success();
 }
+
+LogicalResult AllGatherOp::verify() {
+  auto inputs = getInputs();
+  auto signalBuffers = getSignalBuffers();
+  if (signalBuffers.size() != inputs.size())
+    return emitError(
+        llvm::formatv("number of signal buffers should match number of inputs. "
+                      "Expected {0} signal buffers but got {1}",
+                      inputs.size(), signalBuffers.size()));
+  return verifyAllGatherInputs(*this);
+}
+
+//===----------------------------------------------------------------------===//
+// PureAllGatherOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult PureAllGatherOp::verify() { return verifyAllGatherInputs(*this); }
 
 //===----------------------------------------------------------------------===//
 // AllGatherConcatOp
@@ -2545,12 +2537,54 @@ LogicalResult DistributedBroadcastOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// BundledAllReduceAddRMSNormQuantFP8Op
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::BundledAllReduceAddRMSNormQuantFP8Op::verify() {
+  auto outputType = cast<TensorType>(getOutput().getType());
+  if (failed(verifyPeerRank(getOperation(), getPeerRank(), getSignalBuffers(),
+                            outputType.getDeviceRef())))
+    return failure();
+  if (std::optional<int64_t> peerRank = getPeerRank()) {
+    auto peerType = cast<TensorType>(getInputs()[*peerRank].getType());
+    if (outputType.getShape() != peerType.getShape())
+      return emitOpError(llvm::formatv(
+          "the output must have the same shape as input {0}, this device's "
+          "own input",
+          *peerRank));
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ReduceRMSNormOp
 //===----------------------------------------------------------------------===//
 
 LogicalResult Composite::ReduceRMSNormOp::verify() {
   if (cast<TensorType>(getWeight().getType()).getRank() != 1)
     return emitOpError("weight must be rank 1");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::ReduceLayerNormOp::verify() {
+  auto inputTy = cast<TensorType>(getInput().getType());
+  if (inputTy.getRank() < 1)
+    return emitOpError("input must have a row to normalize");
+  if (!inputTy.getDtype().isFloat())
+    return emitOpError("input must be a float tensor");
+  TypedAttr cols = inputTy.getDim(inputTy.getRank() - 1);
+  for (auto [name, weight] :
+       {std::pair{"gamma", getGamma()}, std::pair{"beta", getBeta()}}) {
+    auto weightTy = cast<TensorType>(weight.getType());
+    if (weightTy.getRank() != 1)
+      return emitOpError() << name << " must be rank 1";
+    if (weightTy.getDim(0) != cols)
+      return emitOpError() << name << " must have the input's last dimension";
+  }
   return success();
 }
 

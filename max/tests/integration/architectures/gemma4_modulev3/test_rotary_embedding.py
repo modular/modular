@@ -25,9 +25,7 @@ from conftest import (
     torch_compute_proportional_rope_inv_freqs,
 )
 from max.driver import CPU
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
 )

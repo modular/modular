@@ -26,7 +26,7 @@ mo.graph @twoOutputsRead(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], 
     }
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %v, %acc) : !map.index<2>, f32, f32 -> f32
+      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %acc) : f32, f32 -> f32
       map.store %h[%j] = %hv : !mo.tensor<[8, 128], f32>
       map.store %g[%j] = %v : !mo.tensor<[8, 128], f32>
     }
@@ -42,7 +42,7 @@ mo.graph @twoOutputsRead(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], 
     map.iter.map index (%j: !map.index<2>) {
       %hv = map.load %hg#0[%j] : !mo.tensor<[8, 128], f32>
       %gv = map.load %hg#1[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %hv, %gv) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%hv, %gv) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -71,7 +71,7 @@ mo.graph @oneOutputRead(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f
     }
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %v, %acc) : !map.index<2>, f32, f32 -> f32
+      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %acc) : f32, f32 -> f32
       map.store %ho[%j] = %hv : !mo.tensor<[8, 128], f32>
     }
   }
@@ -85,7 +85,7 @@ mo.graph @oneOutputRead(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f
     }
     map.iter.map index (%j: !map.index<2>) {
       %hv = map.load %h[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %hv, %acc) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%hv, %acc) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }

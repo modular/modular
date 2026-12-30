@@ -16,6 +16,8 @@ The module includes the `ConstantMemoryMapping` struct which represents a mappin
 constant memory that can be used for efficient data transfer between host and GPU device.
 """
 
+from std.memory import OpaquePointer
+
 
 @fieldwise_init
 struct ConstantMemoryMapping(TrivialRegisterPassable):
@@ -39,7 +41,7 @@ struct ConstantMemoryMapping(TrivialRegisterPassable):
     kernel references to constant memory symbols.
     """
 
-    var ptr: OpaquePointer[MutUntrackedOrigin]
+    var ptr: OpaquePointer[MutUnsafeUntrackedOrigin]
     """Pointer to the host memory location that will be mapped to device constant memory.
 
     This raw pointer represents the starting address of the memory region that will be

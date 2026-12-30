@@ -36,7 +36,6 @@ from structured_kernels.kernel_common import _to_batched_3d
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import SharedMemBarrier, TMATensorTile, create_tensor_tile
 from std.logger import Logger
@@ -103,7 +102,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
@@ -192,14 +191,14 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         BM,
         BK,
         1,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         1,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == a_size, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == b_size, "B SMEM tile size mismatch"
@@ -233,8 +232,8 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
     var elect_one_thread = elect_one_warp and elect_one_sync()
 
     if elect_one_thread:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -247,7 +246,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
     # wait for tensor memory to be allocated
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var mma_op = MmaOpSM100_SS[
         c_type,
@@ -280,11 +279,11 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
     for k_iter in range(_num_iters):
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             a_tma_op.async_copy_3d(
                 a_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     k_iter * BK,
                     block_idx.y * BM,
@@ -294,7 +293,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
             a_scales_tma_op.async_copy_3d(
                 a_scales_smem_tile_3D_view,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     block_idx.y * BM,
                     k_iter,
@@ -304,7 +303,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
             b_tma_op.async_copy_3d(
                 b_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     k_iter * BK,
                     block_idx.x * BN,
@@ -316,7 +315,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
                 ),
             )
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1  # flips between 0 and 1 representing the pipeline stage
 
         # Preload a_scales into registers so the scaling loop below reads no
@@ -335,7 +334,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
             mma_op.commit(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
         comptime for ld_iter in range(total_repeat // repeat):
@@ -538,7 +537,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,

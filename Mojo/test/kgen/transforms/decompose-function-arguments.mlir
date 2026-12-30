@@ -164,6 +164,22 @@ kgen.func @whole_pointer_use(%arg0: !kgen.struct<(pointer<struct<(memref<128xf32
 
 // -----
 
+// A chain compacted into one extract names its levels outermost-first, so the
+// leaf it resolves to is the second field of the first, not the other way
+// round.
+// CHECK-LABEL: kgen.func @compact_chain_to_leaf
+// CHECK-SAME:    (%[[A:[^:]+]]: memref<128xf32>, %[[B:[^:]+]]: i32, %[[C:[^:]+]]: f32)
+// CHECK:         "use"(%[[B]])
+kgen.func @compact_chain_to_leaf(
+    %arg0: !kgen.struct<(struct<(memref<128xf32>, i32)>, f32)>) {
+  %0 = kgen.struct.extract %arg0[0][1]
+    : <(struct<(memref<128xf32>, i32)>, f32)>
+  "use"(%0) : (i32) -> ()
+  hlcf.return
+}
+
+// -----
+
 // An intermediate sub-struct — narrowed partway, short of either leaf under
 // it — is rebuilt from just the leaves it actually contains.
 // CHECK-LABEL: kgen.func @nested_struct_use

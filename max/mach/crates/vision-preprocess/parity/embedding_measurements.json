@@ -1,0 +1,274 @@
+{
+  "checkpoint": "MiniMaxAI/MiniMax-M3-MXFP8@d2be410f483297907301ec94fdf0ca5385f9b169",
+  "checkpoint_config_sha256": "a3698fff231a6cd92f632dcbe50f0b1dbda716994f29ccde9f0fa9d2a87698bf",
+  "pixel_manifest_sha256": "ddf8f0c9db2281fe585b2a3ad858cce799c97a411919c229fe6529ff27b48675",
+  "max_revision": "20b280a012014b02c0c8b83023f5ce954bca6979",
+  "global_cosine_min": 0.999,
+  "passed": true,
+  "cases": [
+    {
+      "name": "media-0-336",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000004
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      }
+    },
+    {
+      "name": "media-0-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000002
+      }
+    },
+    {
+      "name": "media-1-336",
+      "hidden": {
+        "min_token_cosine": 0.9976527034936493,
+        "global_cosine": 0.9998237508049789
+      },
+      "projected": {
+        "min_token_cosine": 0.990667123122561,
+        "global_cosine": 0.9998876962078559
+      }
+    },
+    {
+      "name": "media-1-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      }
+    },
+    {
+      "name": "media-2-336",
+      "hidden": {
+        "min_token_cosine": 0.9922475370429833,
+        "global_cosine": 0.9998645614668934
+      },
+      "projected": {
+        "min_token_cosine": 0.9965582917731556,
+        "global_cosine": 0.9998928006862225
+      }
+    },
+    {
+      "name": "media-2-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000002
+      }
+    },
+    {
+      "name": "media-3-336",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    },
+    {
+      "name": "media-3-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000002
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      }
+    },
+    {
+      "name": "media-4-336",
+      "hidden": {
+        "min_token_cosine": 0.9980643646685332,
+        "global_cosine": 0.9998798417317499
+      },
+      "projected": {
+        "min_token_cosine": 0.9944708301197757,
+        "global_cosine": 0.9998497321334257
+      }
+    },
+    {
+      "name": "media-4-672",
+      "hidden": {
+        "min_token_cosine": 0.996070676386017,
+        "global_cosine": 0.9998802267901523
+      },
+      "projected": {
+        "min_token_cosine": 0.9897805370810643,
+        "global_cosine": 0.9998723007301851
+      }
+    },
+    {
+      "name": "media-5-336",
+      "hidden": {
+        "min_token_cosine": 0.9153685198159387,
+        "global_cosine": 0.9997056074421168
+      },
+      "projected": {
+        "min_token_cosine": 0.8388679952195156,
+        "global_cosine": 0.9998144327001081
+      }
+    },
+    {
+      "name": "media-5-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000002
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    },
+    {
+      "name": "media-6-336",
+      "hidden": {
+        "min_token_cosine": 0.9980643646685332,
+        "global_cosine": 0.9998798417317499
+      },
+      "projected": {
+        "min_token_cosine": 0.9944708301197757,
+        "global_cosine": 0.9998497321334257
+      }
+    },
+    {
+      "name": "media-6-672",
+      "hidden": {
+        "min_token_cosine": 0.996070676386017,
+        "global_cosine": 0.9998802267901523
+      },
+      "projected": {
+        "min_token_cosine": 0.9897805370810643,
+        "global_cosine": 0.9998723007301851
+      }
+    },
+    {
+      "name": "media-8-336",
+      "hidden": {
+        "min_token_cosine": 0.9974725972964585,
+        "global_cosine": 0.9998536258793852
+      },
+      "projected": {
+        "min_token_cosine": 0.9959098629998216,
+        "global_cosine": 0.9998692386617609
+      }
+    },
+    {
+      "name": "media-8-672",
+      "hidden": {
+        "min_token_cosine": 0.9865351527673357,
+        "global_cosine": 0.9998575802303624
+      },
+      "projected": {
+        "min_token_cosine": 0.9919201252135481,
+        "global_cosine": 0.9998908777950309
+      }
+    },
+    {
+      "name": "media-9-336",
+      "hidden": {
+        "min_token_cosine": 0.9975235872958286,
+        "global_cosine": 0.9998790000130827
+      },
+      "projected": {
+        "min_token_cosine": 0.9989496106243967,
+        "global_cosine": 0.9998891189222338
+      }
+    },
+    {
+      "name": "media-9-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    },
+    {
+      "name": "media-10-336",
+      "hidden": {
+        "min_token_cosine": 0.9927224465742734,
+        "global_cosine": 0.9997818526513804
+      },
+      "projected": {
+        "min_token_cosine": 0.9881981249493554,
+        "global_cosine": 0.9998608507855193
+      }
+    },
+    {
+      "name": "media-10-672",
+      "hidden": {
+        "min_token_cosine": 0.9878753548263236,
+        "global_cosine": 0.9997655031922156
+      },
+      "projected": {
+        "min_token_cosine": 0.8440831010085407,
+        "global_cosine": 0.9995395656282008
+      }
+    },
+    {
+      "name": "media-11-336",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    },
+    {
+      "name": "media-11-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0000000000000002
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999997
+      }
+    },
+    {
+      "name": "media-12-336",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    },
+    {
+      "name": "media-12-672",
+      "hidden": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 0.9999999999999999
+      },
+      "projected": {
+        "min_token_cosine": 0.9999999999999998,
+        "global_cosine": 1.0
+      }
+    }
+  ]
+}

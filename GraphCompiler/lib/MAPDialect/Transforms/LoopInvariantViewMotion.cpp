@@ -22,6 +22,7 @@
 
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
+#include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/Support/DataflowUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
@@ -52,17 +53,17 @@ SmallVector<IndexTransformOpInterface> collectIndexTransformChain(Value index) {
   return chain;
 }
 
-// Whether `op`'s result reaches a `map.store` index, directly or through
-// further index transforms. Such an op maps an INDEX, not a tensor, so it
-// cannot become a `.stride` view and stays in the closure. A load-side view
-// composed on a store-index transform still hoists (e.g. a broadcast on a
-// reshaped store index hoists; the reshape stays). The walk stays in index
-// space, so a store consuming a loaded VALUE does not count.
-bool transitivelyFeedsStore(IndexTransformOpInterface op) {
+// Whether `op`'s result reaches a `map.store` index or a concat select's
+// index, directly or through further index transforms. Such an op maps an
+// INDEX, not a tensor, so it cannot become a `.stride` view and stays in the
+// closure. A load-side view composed on such a transform still hoists (e.g. a
+// broadcast on a reshaped store index hoists; the reshape stays). The walk
+// stays in index space, so a store consuming a loaded VALUE does not count.
+bool transitivelyFeedsIndex(IndexTransformOpInterface op) {
   return walkDataflowGraph<WalkDirection::Consumers>(
              op.getOperation(),
              [](Operation *user) -> WalkResult {
-               if (isa<StoreOp>(user))
+               if (isa<StoreOp, ConcatSelectOp>(user))
                  return WalkResult::interrupt();
                if (isa<IndexTransformOpInterface>(user))
                  return WalkResult::advance();
@@ -71,12 +72,43 @@ bool transitivelyFeedsStore(IndexTransformOpInterface op) {
       .wasInterrupted();
 }
 
-// Length of the leading run of `chain` that does not feed a store. Feeding a
-// store is monotonic toward the loop index, so the hoistable ops are a prefix.
+// Whether `op` lowers to MOGG inside the closure, so it can stay there.
+bool lowersInClosure(IndexTransformOpInterface op) {
+  return isa<LowerableToMOGGInterface>(*op);
+}
+
+// Whether `op`'s strided view would read a source that isn't contiguous: it
+// needs one, and a view hoisted before it (`hoisted`) isn't.
+bool readsNonContiguousSource(IndexTransformOpInterface op,
+                              ArrayRef<IndexTransformOpInterface> hoisted) {
+  return op.requiresContiguousSource() &&
+         !llvm::all_of(hoisted, [](IndexTransformOpInterface view) {
+           return view.requiresContiguousSource();
+         });
+}
+
+// Length of the leading run of `chain` that hoists into views. Feeding an
+// index is monotonic toward the loop index, so the run stops at the first op
+// that does. It also stops at an op whose view needs a contiguous source over
+// a view that isn't one, such as a reshape over a broadcast. That op and the
+// ops below it, toward the loop index, stay in the closure, which works when
+// they all lower there:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[reshape(%i)]
+//
+// TODO(GEX-3346): when an op below it can't lower in the closure (a slice under
+// the reshape), the reshape still hoists over the non-contiguous view and
+// reads the wrong elements. Fix it when such a chain shows up: materialize the
+// view, or lower the other index ops in the closure.
 size_t hoistablePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
   size_t n = 0;
-  while (n < chain.size() && !transitivelyFeedsStore(chain[n]))
+  while (n < chain.size() && !transitivelyFeedsIndex(chain[n])) {
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)) &&
+        llvm::all_of(chain.drop_front(n), lowersInClosure))
+      break;
     ++n;
+  }
   return n;
 }
 
@@ -100,33 +132,58 @@ void hoistChain(LoadOp loadOp, ArrayRef<IndexTransformOpInterface> chain,
   loadOp.getIndexMutable().assign(outermost.getIndex());
 }
 
-// A fused elementwise producer shares its consumer's transformed index like a
-// fused load; rewire it the same way, with nothing to hoist. Rewiring changes
-// the index the kernel sees, which is wrong for an index reader. Input fusion
-// does not fuse an index reader under a view, so this fails only on a fusion
-// bug.
-LogicalResult rewireElementwiseIndices(Region &body) {
-  // Only operands change, so rewiring in-walk is safe.
-  WalkResult result = body.walk([&](CallElementwiseOp call) {
-    SmallVector<IndexTransformOpInterface> chain =
-        collectIndexTransformChain(call.getIndex());
-    size_t prefix = hoistablePrefixLen(chain);
-    if (prefix == 0)
-      return WalkResult::advance();
-    if (call.readsIndex()) {
-      call.emitError() << "kernel '" << call.getCallee()
-                       << "' reads its element index but is fused under a "
-                          "view; input fusion should prevent this";
-      return WalkResult::interrupt();
-    }
-    // The loop index, or the result of the first store-index transform.
-    call.getIndexMutable().assign(chain[prefix - 1].getIndex());
-    return WalkResult::advance();
-  });
-  return failure(result.wasInterrupted());
+// Whether `load` reads a tensor of one element, the same value at every index.
+bool readsOneElement(LoadOp load) {
+  auto type = dyn_cast<MO::TensorType>(load.getTensor().getType());
+  return type && type.getNumElements() == 1;
 }
 
-LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
+// Length of the leading run of `chain` that feeds no index.
+size_t indexFreePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
+  return llvm::find_if(chain, transitivelyFeedsIndex) - chain.begin();
+}
+
+// Whether a view in `chain` needs a contiguous source over one that isn't.
+bool stacksViewOnNonContiguousView(ArrayRef<IndexTransformOpInterface> chain) {
+  for (size_t n = 0; n < chain.size(); ++n)
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)))
+      return true;
+  return false;
+}
+
+// Hoists the views a one-element tensor is read through as one broadcast to
+// the shape the chain's outermost op addresses. Any chain of views reads that
+// one element, so this replaces a reshape over a broadcast, which would need a
+// contiguous source:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[%i]
+//
+// Returns false, hoisting nothing, when `%t` has more dims than that shape.
+bool hoistOneElementChain(LoadOp loadOp,
+                          ArrayRef<IndexTransformOpInterface> chain,
+                          OpBuilder &builder, CapturingFusionClosure closure,
+                          const IRMapping &outerValues) {
+  IndexTransformOpInterface outermost = chain.back();
+  MOSH::ShapeAttr shape = outermost.getSignature().getOut();
+  Value outerTensor = outerValues.lookupOrDefault(loadOp.getTensor());
+  auto inputTy = M::MO::castFromTensorLike(outerTensor.getType());
+  if (inputTy.getShape().getRank() > shape.getRank())
+    return false;
+
+  MLIRContext *ctx = loadOp.getContext();
+  auto spec = BroadcastSpecAttr::get(
+      ctx, ViewSignatureAttr::get(ctx, inputTy.getShape(), shape));
+  Value view = BroadcastStrideOp::create(
+      builder, loadOp.getLoc(),
+      M::MO::TensorType::get(shape, inputTy.getElementType()), spec,
+      outerTensor);
+  loadOp.getTensorMutable().assign(closure.addCapture(view));
+  loadOp.getIndexMutable().assign(outermost.getIndex());
+  return true;
+}
+
+void loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   Region &body = closure.getBody();
   OpBuilder builder(closure.getOperation());
   builder.setInsertionPoint(closure.getOperation());
@@ -143,6 +200,11 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   for (LoadOp loadOp : loads) {
     SmallVector<IndexTransformOpInterface> chain =
         collectIndexTransformChain(loadOp.getIndex());
+    ArrayRef<IndexTransformOpInterface> indexFree =
+        ArrayRef(chain).take_front(indexFreePrefixLen(chain));
+    if (readsOneElement(loadOp) && stacksViewOnNonContiguousView(indexFree) &&
+        hoistOneElementChain(loadOp, indexFree, builder, closure, outerValues))
+      continue;
     size_t prefix = hoistablePrefixLen(chain);
     if (prefix == 0)
       continue;
@@ -150,17 +212,12 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
     hoistChain(loadOp, chain, builder, closure, outerValues);
   }
 
-  if (failed(rewireElementwiseIndices(body)))
-    return failure();
-
   // Erase closest-to-load first so each outer hop is unused when reached.
   SmallVector<IndexTransformOpInterface> transforms;
   body.walk([&](IndexTransformOpInterface op) { transforms.push_back(op); });
   for (IndexTransformOpInterface transform : llvm::reverse(transforms))
     if (transform->use_empty())
       transform->erase();
-
-  return success();
 }
 
 struct LoopInvariantViewMotionPass
@@ -172,17 +229,12 @@ struct LoopInvariantViewMotionPass
     MO::GraphOp graphOp = getOperation();
 
     // Walk, since a kernel can sit inside control flow (e.g. mo.while).
-    WalkResult liftResult = graphOp.walk([&](CapturingFusionClosure closure) {
-      if (failed(loopInvariantViewMotionInClosure(closure)))
-        return WalkResult::interrupt();
-      return WalkResult::advance();
-    });
-    if (liftResult.wasInterrupted())
-      return signalPassFailure();
+    graphOp.walk(loopInvariantViewMotionInClosure);
 
-    // Invariant: only store-feeding index-transform ops remain.
+    // Invariant: only index-transform ops that feed an index or lower inside
+    // the closure remain.
     WalkResult invariant = graphOp.walk([&](IndexTransformOpInterface op) {
-      if (transitivelyFeedsStore(op))
+      if (transitivelyFeedsIndex(op) || lowersInClosure(op))
         return WalkResult::advance();
       op.emitError(
           "LoopInvariantViewMotion: an index-transform op survived hoisting "

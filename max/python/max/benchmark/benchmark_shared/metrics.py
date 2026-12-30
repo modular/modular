@@ -1007,6 +1007,15 @@ class PixelGenAggregates(_CompletedRunBase):
 BenchmarkType = Literal["text", "pixel"]
 
 
+@dataclass(frozen=True)
+class RunTokenRates:
+    """Server-reported tokens per minute over a whole run."""
+
+    # Prompt tokens the prefix cache did not serve.
+    uncached_input: float
+    output: float
+
+
 class BenchmarkResult(BaseModel):
     """Per-iteration benchmark result for text- and pixel-generation tasks."""
 
@@ -1077,6 +1086,19 @@ class BenchmarkResult(BaseModel):
         """Records the run's prefix-cache hit rate."""
         self._run_cache_hit_rate = rate
 
+    # Covers the same requests as ``_run_cache_hit_rate``, and is kept out
+    # of the serialized result for the same reason.
+    _run_token_rates: RunTokenRates | None = PrivateAttr(default=None)
+
+    @property
+    def run_token_rates(self) -> RunTokenRates | None:
+        """Token rates over the whole run; None when not reported."""
+        return self._run_token_rates
+
+    def record_run_token_rates(self, rates: RunTokenRates | None) -> None:
+        """Records the run's token rates."""
+        self._run_token_rates = rates
+
     # Text-generation-only fields. Stay ``None`` for pixel workloads.
     spec_decode_stats: SpecDecodeStats | None = None
     session_server_stats: dict[str, list[ServerTokenStats]] | None = None
@@ -1090,9 +1112,6 @@ class BenchmarkResult(BaseModel):
     steady_state_window_count: int | None = None
     steady_state_mode: str | None = None
     steady_state_warning: str | None = None
-    # Per-request TTFT outliers rejected in the steady-state window
-    # (bounded by the request count). See build_text_generation_result.
-    num_outliers_rejected: int | None = None
 
     # Client-side reads behind the ITL series, pooled over the iteration:
     # how many socket reads carried generated text, how many of those carried
@@ -1125,6 +1144,10 @@ class BenchmarkResult(BaseModel):
         default=None, json_schema_extra={"csv_mode": "opaque"}
     )
     client_warning: str | None = None
+    # The load generator that produced the result, as a pip requirement such
+    # as ``agentx-harness==1.0.15``. ``None`` for MAX's own load generator,
+    # which the result's git commit pins.
+    client_version: str | None = None
 
     # Namespaced presentation groups (summary / gpu / latency / …). Part of
     # the stored result — console, local JSON, and BigQuery all serialize
@@ -1151,7 +1174,6 @@ class BenchmarkResult(BaseModel):
             self.steady_state_window_count,
             self.steady_state_mode,
             self.steady_state_warning,
-            self.num_outliers_rejected,
             self.stream_reads,
             self.stream_reads_bunched,
             self.events_per_read_max,
@@ -1396,7 +1418,6 @@ class BenchmarkResult(BaseModel):
             d["steady_state_window_count"] = self.steady_state_window_count
             d["steady_state_mode"] = self.steady_state_mode
             d["steady_state_warning"] = self.steady_state_warning
-            d["num_outliers_rejected"] = self.num_outliers_rejected
         for name, pm in [
             ("client_loop_lag_ms", self.client_loop_lag_ms),
             ("client_loop_busy", self.client_loop_busy),
@@ -1574,7 +1595,6 @@ def build_result_groups(result: BenchmarkResult) -> BenchmarkResultGroups:
         or result.steady_state_window_count is not None
         or result.steady_state_mode is not None
         or result.steady_state_warning is not None
-        or result.num_outliers_rejected is not None
         or result.stream_reads is not None
         or result.client_loop_lag_ms is not None
         or result.client_loop_lag_max_ms is not None
@@ -1588,7 +1608,6 @@ def build_result_groups(result: BenchmarkResult) -> BenchmarkResultGroups:
             steady_state_window_count=result.steady_state_window_count,
             steady_state_mode=result.steady_state_mode,
             steady_state_warning=result.steady_state_warning,
-            num_outliers_rejected=result.num_outliers_rejected,
             client_loop_lag_ms=result.client_loop_lag_ms,
             client_loop_lag_max_ms=result.client_loop_lag_max_ms,
             client_loop_busy=result.client_loop_busy,

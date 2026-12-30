@@ -34,7 +34,7 @@ struct MemType(Movable):
     # This has a fixed address space, parametric origin.
     # CHECK-LABEL: lit.fn @"__init__[LITMutOrigin](::SIMD[DType.int, 1],::SIMD[DType.int, 1])
     # CHECK-SAME: %self: !lit.ref<!MemType, mut *"self_is_origin`2x", sugar_preserved({{.*}}, 1)> byref_result)
-    def __init__(a: Int, b: Int, out[AddressSpace.GLOBAL] self):
+    def __init__(a: Int, b: Int, out[AddressSpace.global] self):
         self.value = 0
 
     # This is a copy constructor that supports copying from/to different address spaces.
@@ -55,7 +55,7 @@ struct RPType(RegisterPassable):
 def use_out_address_space[addr_space: AddressSpace, o1: Origin[mut=True], o2: Origin[mut=True]](
     ref[o1] mem1: MemType,
     ref[o2, addr_space] mem2: MemType,
-    ref[o2, AddressSpace.GLOBAL] mem3: MemType,
+    ref[o2, AddressSpace.global] mem3: MemType,
     ref[o2, addr_space] rp: RPType):
 
    # CHECK-NEXT: lit.call {{.*}}MemType::@"__init__

@@ -23,7 +23,7 @@ from std.utils.coord import (
     coord_to_index_list,
     crd2idx,
     idx2crd,
-    _IsNotTuplePredicate,
+    _is_not_tuple_predicate,
     _CeilDiv,
     _CoordToDynamic,
     _Divide,
@@ -32,6 +32,8 @@ from std.utils.coord import (
     _Multiply,
     _MultiplyByScalar,
     _NestedDynamicCoord,
+    _unflatten,
+    _MapLeaves,
 )
 
 comptime UNKNOWN_VALUE = -1

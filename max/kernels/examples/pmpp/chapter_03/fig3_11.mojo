@@ -18,15 +18,14 @@ from std.math import ceildiv
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
 
 def matrix_mul_kernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
 ):
     """GPU kernel for matrix multiplication.
@@ -45,8 +44,11 @@ def matrix_mul_kernel(
     if row < Width and col < Width:
         var Pvalue = Float32(0)
         for k in range(Width):
-            Pvalue += M[row * Width + k] * N[k * Width + col]
-        P[row * Width + col] = Pvalue
+            Pvalue += (
+                M.unsafe_offset(row * Width + k)[]
+                * N.unsafe_offset(k * Width + col)[]
+            )
+        P.unsafe_offset(row * Width + col)[] = Pvalue
 
 
 # ========================== TEST CODE ==========================
@@ -70,13 +72,16 @@ def matmul_cpu(
         var out_idx = i * Width + j
         var tmp = Float32(0)
         for k in range(Width):
-            tmp += A_host[i * Width + k] * B_host[k * Width + j]
-        C_ref[out_idx] = tmp
+            tmp += (
+                A_host.unsafe_offset(i * Width + k)[]
+                * B_host.unsafe_offset(k * Width + j)[]
+            )
+        C_ref.unsafe_offset(out_idx)[] = tmp
 
 
 def initialize_host(
-    A_host: MutPointer[Float32, MutUntrackedOrigin],
-    B_host: MutPointer[Float32, MutUntrackedOrigin],
+    A_host: MutPointer[Float32, _],
+    B_host: MutPointer[Float32, _],
     Width: Int,
 ):
     """Initialize input matrices with test data.
@@ -88,8 +93,8 @@ def initialize_host(
     """
     for i, j in product(range(Width), range(Width)):
         var idx = i * Width + j
-        A_host[idx] = Float32(idx)
-        B_host[idx] = Float32(idx)
+        A_host.unsafe_offset(idx)[] = Float32(idx)
+        B_host.unsafe_offset(idx)[] = Float32(idx)
 
 
 def main() raises:
@@ -98,13 +103,13 @@ def main() raises:
     var num_elements = Width * Width
 
     # Allocate host memory
-    var A_h = unsafe_alloc[Float32](num_elements)
-    var B_h = unsafe_alloc[Float32](num_elements)
-    var C_h = unsafe_alloc[Float32](num_elements)
-    var C_ref = unsafe_alloc[Float32](num_elements)
+    var A_h = List(length=num_elements, fill=Float32(0))
+    var B_h = List(length=num_elements, fill=Float32(0))
+    var C_h = List(length=num_elements, fill=Float32(0))
+    var C_ref = List(length=num_elements, fill=Float32(0))
 
     # Initialize host arrays
-    initialize_host(A_h, B_h, Width)
+    initialize_host(A_h.unsafe_ptr(), B_h.unsafe_ptr(), Width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
@@ -142,7 +147,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU matrix multiplication
-    matmul_cpu(A_h, B_h, C_ref, Width)
+    matmul_cpu(A_h.unsafe_ptr(), B_h.unsafe_ptr(), C_ref.unsafe_ptr(), Width)
 
     # Compare results (allow small floating point error)
     var errors = 0
@@ -170,9 +175,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success")
-
-    # Cleanup
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    C_ref.unsafe_free()

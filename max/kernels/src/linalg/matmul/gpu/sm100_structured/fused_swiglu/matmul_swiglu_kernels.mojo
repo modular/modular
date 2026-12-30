@@ -28,7 +28,6 @@ Weight layout: natural row-interleaved (gate, up) pairs in both swap modes.
 """
 
 from std.math import ceildiv, exp, recip
-from std.collections import OptionalReg
 from std.sys import size_of
 from std.math.uutils import umod, ufloordiv
 
@@ -76,7 +75,6 @@ from layout import (
 from layout.tma_async import SharedMemBarrier, TMATensorTile, _idx_product
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
     static_row_major,
     tma_desc_layout_3d,
 )
@@ -88,13 +86,12 @@ from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 
 from linalg.arch.sm100 import MmaOpSM100_SS
-from linalg.structuring import SMemArray
+from structured_kernels.smem_types import SMemArray
 
 from .config import FusedSwiGLUMatmulConfig
 from ..structured_kernels.tile_scheduler import TileScheduler
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from ..structured_kernels.epilogue_components import (
-    AccumBarrier,
     EpilogueApplier,
     EpilogueConfig,
     FragmentCoords,
@@ -291,8 +288,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = stage_in
     comptime if claim_stage:
@@ -319,7 +316,7 @@ def load_AB[
     if elect_one_sync():
         comptime if claim_stage:
             if elect_one_cta:
-                tma_mbar[0].expect_bytes(Int32(expected_bytes))
+                tma_mbar[].expect_bytes(Int32(expected_bytes))
 
         for jj in range(k_group_size):
             var j = UInt32(jj)
@@ -343,7 +340,7 @@ def load_AB[
             comptime if load_a:
                 a_tma_op.async_multicast_load_3d[cta_group](
                     a_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         a_gmem_slice_coord,
@@ -355,7 +352,7 @@ def load_AB[
             comptime if load_b:
                 b_tma_op.async_multicast_load_3d[cta_group](
                     b_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         b_gmem_slice_coord,
@@ -575,9 +572,7 @@ def _swiglu_epilogue_gmem[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         comptime for r1 in range(rep):
             comptime if AB_swapped:
@@ -614,8 +609,12 @@ def _swiglu_epilogue_gmem[
                     own_u1
                 )
                 comptime if config.use_bias:
-                    var bias_gate_top = Float32(bias_smem_ptr[bias_base])
-                    var bias_up_top = Float32(bias_smem_ptr[bias_base + 1])
+                    var bias_gate_top = Float32(
+                        bias_smem_ptr.unsafe_offset(bias_base)[]
+                    )
+                    var bias_up_top = Float32(
+                        bias_smem_ptr.unsafe_offset(bias_base + 1)[]
+                    )
                     gate_u0 += bias_gate_top
                     up_u0 += bias_up_top
                     gate_u1 += bias_gate_top
@@ -660,8 +659,12 @@ def _swiglu_epilogue_gmem[
                     own_u3
                 )
                 comptime if config.use_bias:
-                    var bias_gate_bu = Float32(bias_smem_ptr[bias_base + 8])
-                    var bias_up_bu = Float32(bias_smem_ptr[bias_base + 9])
+                    var bias_gate_bu = Float32(
+                        bias_smem_ptr.unsafe_offset(bias_base + 8)[]
+                    )
+                    var bias_up_bu = Float32(
+                        bias_smem_ptr.unsafe_offset(bias_base + 9)[]
+                    )
                     gate_u2 += bias_gate_bu
                     up_u2 += bias_up_bu
                     gate_u3 += bias_gate_bu
@@ -710,9 +713,11 @@ def _swiglu_epilogue_gmem[
                     ) if lane_row_is_even else Float32(own_l1)
                     comptime if config.use_bias:
                         var bias_gate_tl = Float32(
-                            bias_smem_ptr[bias_base + 16]
+                            bias_smem_ptr.unsafe_offset(bias_base + 16)[]
                         )
-                        var bias_up_tl = Float32(bias_smem_ptr[bias_base + 17])
+                        var bias_up_tl = Float32(
+                            bias_smem_ptr.unsafe_offset(bias_base + 17)[]
+                        )
                         gate_l0 += bias_gate_tl
                         up_l0 += bias_up_tl
                         gate_l1 += bias_gate_tl
@@ -757,9 +762,11 @@ def _swiglu_epilogue_gmem[
                     ) if lane_row_is_even else Float32(own_l3)
                     comptime if config.use_bias:
                         var bias_gate_bl = Float32(
-                            bias_smem_ptr[bias_base + 24]
+                            bias_smem_ptr.unsafe_offset(bias_base + 24)[]
                         )
-                        var bias_up_bl = Float32(bias_smem_ptr[bias_base + 25])
+                        var bias_up_bl = Float32(
+                            bias_smem_ptr.unsafe_offset(bias_base + 25)[]
+                        )
                         gate_l2 += bias_gate_bl
                         up_l2 += bias_up_bl
                         gate_l3 += bias_gate_bl
@@ -807,8 +814,12 @@ def _swiglu_epilogue_gmem[
                 var gcol_bu = c_h_base + (staged_bu[1] >> 1)
 
                 comptime if config.use_bias:
-                    var bias_gate = Float32(bias_smem_ptr[Int(staged_tu[1])])
-                    var bias_up = Float32(bias_smem_ptr[Int(staged_tu[1]) + 1])
+                    var bias_gate = Float32(
+                        bias_smem_ptr.unsafe_offset(Int(staged_tu[1]))[]
+                    )
+                    var bias_up = Float32(
+                        bias_smem_ptr.unsafe_offset(Int(staged_tu[1]) + 1)[]
+                    )
                     gate_tu += bias_gate
                     up_tu += bias_up
                     gate_bu += bias_gate
@@ -852,10 +863,10 @@ def _swiglu_epilogue_gmem[
 
                     comptime if config.use_bias:
                         var bias_gate_l = Float32(
-                            bias_smem_ptr[Int(staged_tl[1])]
+                            bias_smem_ptr.unsafe_offset(Int(staged_tl[1]))[]
                         )
                         var bias_up_l = Float32(
-                            bias_smem_ptr[Int(staged_tl[1]) + 1]
+                            bias_smem_ptr.unsafe_offset(Int(staged_tl[1]) + 1)[]
                         )
                         gate_tl += bias_gate_l
                         up_tl += bias_up_l
@@ -996,9 +1007,7 @@ def _swiglu_epilogue_smem_tma[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         var buf_base = c_out_smem.unsafe_offset(
             Int(store_idx & 1) * c_out_tile_elems
@@ -1037,8 +1046,14 @@ def _swiglu_epilogue_smem_tma[
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
-                        gate_ua += Float32(bias_smem_ptr[Int(h_row_top) * 2])
-                        up_ua += Float32(bias_smem_ptr[Int(h_row_top) * 2 + 1])
+                        gate_ua += Float32(
+                            bias_smem_ptr.unsafe_offset(Int(h_row_top) * 2)[]
+                        )
+                        up_ua += Float32(
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 1
+                            )[]
+                        )
                 var sig_ua = recip(Float32(1.0) + exp(-gate_ua))
                 if lane_row_is_even:
                     pair_base.unsafe_store(
@@ -1056,8 +1071,14 @@ def _swiglu_epilogue_smem_tma[
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
-                        gate_ub += Float32(bias_smem_ptr[Int(h_row_top) * 2])
-                        up_ub += Float32(bias_smem_ptr[Int(h_row_top) * 2 + 1])
+                        gate_ub += Float32(
+                            bias_smem_ptr.unsafe_offset(Int(h_row_top) * 2)[]
+                        )
+                        up_ub += Float32(
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 1
+                            )[]
+                        )
                 var sig_ub = recip(Float32(1.0) + exp(-gate_ub))
                 if lane_row_is_even:
                     pair_base.unsafe_store(
@@ -1076,9 +1097,15 @@ def _swiglu_epilogue_smem_tma[
                 comptime if config.use_bias:
                     if lane_row_is_even:
                         gate_uc += Float32(
-                            bias_smem_ptr[Int(h_row_top) * 2 + 8]
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 8
+                            )[]
                         )
-                        up_uc += Float32(bias_smem_ptr[Int(h_row_top) * 2 + 9])
+                        up_uc += Float32(
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 9
+                            )[]
+                        )
                 var sig_uc = recip(Float32(1.0) + exp(-gate_uc))
                 if lane_row_is_even:
                     pair_base.unsafe_store(
@@ -1097,9 +1124,15 @@ def _swiglu_epilogue_smem_tma[
                 comptime if config.use_bias:
                     if lane_row_is_even:
                         gate_ud += Float32(
-                            bias_smem_ptr[Int(h_row_top) * 2 + 8]
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 8
+                            )[]
                         )
-                        up_ud += Float32(bias_smem_ptr[Int(h_row_top) * 2 + 9])
+                        up_ud += Float32(
+                            bias_smem_ptr.unsafe_offset(
+                                Int(h_row_top) * 2 + 9
+                            )[]
+                        )
                 var sig_ud = recip(Float32(1.0) + exp(-gate_ud))
                 if lane_row_is_even:
                     pair_base.unsafe_store(
@@ -1119,10 +1152,14 @@ def _swiglu_epilogue_smem_tma[
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_la += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 16]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 16
+                                )[]
                             )
                             up_la += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 17]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 17
+                                )[]
                             )
                     var sig_la = recip(Float32(1.0) + exp(-gate_la))
                     if lane_row_is_even:
@@ -1143,10 +1180,14 @@ def _swiglu_epilogue_smem_tma[
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_lb += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 16]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 16
+                                )[]
                             )
                             up_lb += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 17]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 17
+                                )[]
                             )
                     var sig_lb = recip(Float32(1.0) + exp(-gate_lb))
                     if lane_row_is_even:
@@ -1167,10 +1208,14 @@ def _swiglu_epilogue_smem_tma[
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_lc += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 24]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 24
+                                )[]
                             )
                             up_lc += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 25]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 25
+                                )[]
                             )
                     var sig_lc = recip(Float32(1.0) + exp(-gate_lc))
                     if lane_row_is_even:
@@ -1191,10 +1236,14 @@ def _swiglu_epilogue_smem_tma[
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_ld += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 24]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 24
+                                )[]
                             )
                             up_ld += Float32(
-                                bias_smem_ptr[Int(h_row_top) * 2 + 25]
+                                bias_smem_ptr.unsafe_offset(
+                                    Int(h_row_top) * 2 + 25
+                                )[]
                             )
                     var sig_ld = recip(Float32(1.0) + exp(-gate_ld))
                     if lane_row_is_even:
@@ -1211,8 +1260,10 @@ def _swiglu_epilogue_smem_tma[
                         Int(frag_coords.top_upper[1] + UInt32(inc))
                         + bias_stage_offset
                     )
-                    gate_tu += Float32(bias_smem_ptr[n_col_tu])
-                    up_tu += Float32(bias_smem_ptr[n_col_tu + 1])
+                    gate_tu += Float32(bias_smem_ptr.unsafe_offset(n_col_tu)[])
+                    up_tu += Float32(
+                        bias_smem_ptr.unsafe_offset(n_col_tu + 1)[]
+                    )
                 var sig_tu = recip(Float32(1.0) + exp(-gate_tu))
                 var row_tu = smem_row_base + frag_coords.top_upper[0]
                 var col_tu = (frag_coords.top_upper[1] + UInt32(inc)) >> 1
@@ -1228,8 +1279,10 @@ def _swiglu_epilogue_smem_tma[
                         Int(frag_coords.bottom_upper[1] + UInt32(inc))
                         + bias_stage_offset
                     )
-                    gate_bu += Float32(bias_smem_ptr[n_col_bu])
-                    up_bu += Float32(bias_smem_ptr[n_col_bu + 1])
+                    gate_bu += Float32(bias_smem_ptr.unsafe_offset(n_col_bu)[])
+                    up_bu += Float32(
+                        bias_smem_ptr.unsafe_offset(n_col_bu + 1)[]
+                    )
                 var sig_bu = recip(Float32(1.0) + exp(-gate_bu))
                 var row_bu = smem_row_base + frag_coords.bottom_upper[0]
                 var col_bu = (frag_coords.bottom_upper[1] + UInt32(inc)) >> 1
@@ -1246,8 +1299,12 @@ def _swiglu_epilogue_smem_tma[
                             Int(frag_coords.top_lower[1] + UInt32(inc))
                             + bias_stage_offset
                         )
-                        gate_tl += Float32(bias_smem_ptr[n_col_tl])
-                        up_tl += Float32(bias_smem_ptr[n_col_tl + 1])
+                        gate_tl += Float32(
+                            bias_smem_ptr.unsafe_offset(n_col_tl)[]
+                        )
+                        up_tl += Float32(
+                            bias_smem_ptr.unsafe_offset(n_col_tl + 1)[]
+                        )
                     var sig_tl = recip(Float32(1.0) + exp(-gate_tl))
                     var row_tl = smem_row_base + frag_coords.top_lower[0]
                     var col_tl = (frag_coords.top_lower[1] + UInt32(inc)) >> 1
@@ -1263,8 +1320,12 @@ def _swiglu_epilogue_smem_tma[
                             Int(frag_coords.bottom_lower[1] + UInt32(inc))
                             + bias_stage_offset
                         )
-                        gate_bl += Float32(bias_smem_ptr[n_col_bl])
-                        up_bl += Float32(bias_smem_ptr[n_col_bl + 1])
+                        gate_bl += Float32(
+                            bias_smem_ptr.unsafe_offset(n_col_bl)[]
+                        )
+                        up_bl += Float32(
+                            bias_smem_ptr.unsafe_offset(n_col_bl + 1)[]
+                        )
                     var sig_bl = recip(Float32(1.0) + exp(-gate_bl))
                     var row_bl = smem_row_base + frag_coords.bottom_lower[0]
                     var col_bl = (
@@ -1487,7 +1548,7 @@ struct SwiGLUKernelConstants[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
@@ -1530,9 +1591,9 @@ def blackwell_swiglu_warp_specialized_kernel[
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin],
     c_gmem_stride: UInt32,
-    bias_1d_tile: OptionalReg[
+    bias_1d_tile: Optional[
         SwiGLUKernelConstants[
             a_type,
             b_type,
@@ -1544,7 +1605,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     ],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutUntrackedOrigin],
+    workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
 ):
     """Fused GEMM+SwiGLU warp-specialized kernel for SM100.
 
@@ -1676,8 +1737,8 @@ def blackwell_swiglu_warp_specialized_kernel[
     ref smem = smem_bytes.unsafe_bitcast[SmemType]()[]
     var ptr_tmem_addr: MutPointer[
         UInt32, origin_of(smem.tmem_addr), address_space=.shared
-    ] = smem.tmem_addr.unsafe_ptr()
-    var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.unsafe_ptr()
+    ] = smem.tmem_addr.ptr()
+    var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.ptr()
     var c_out_smem = smem_bytes.unsafe_offset(c_out_smem_offset).unsafe_bitcast[
         Scalar[c_type]
     ]()
@@ -1688,14 +1749,14 @@ def blackwell_swiglu_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](smem.a_smem.unsafe_ptr())
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](smem.b_smem.unsafe_ptr())
 
     # ===== Pipelines =====
@@ -1947,7 +2008,7 @@ def blackwell_swiglu_warp_specialized_kernel[
         # Signal to epilogue warps that TMEM address is ready.
         named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         for _ in scheduler.work_iterator():
             if elect_one_cta:
@@ -2028,8 +2089,9 @@ def blackwell_swiglu_warp_specialized_kernel[
                         0
                     )
                     var src_ptr = (
-                        bias_1d_tile.value()
-                        .ptr.unsafe_offset(gmem_offset)
+                        bias_1d_tile.unsafe_value()
+                        .unsafe_ptr()
+                        .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)
                     ).unsafe_address_space_cast[.global]()
                     var bias_smem_base: MutPointer[
@@ -2045,15 +2107,15 @@ def blackwell_swiglu_warp_specialized_kernel[
                     )
                 var mbar = epi_load_pl.producer_mbar(stage)
                 if lane_start < bias_dim:
-                    async_copy_arrive(mbar[0].unsafe_ptr())
-                    _ = mbar[0].arrive()
+                    async_copy_arrive(mbar[].unsafe_ptr())
+                    _ = mbar[].arrive()
                 epi_load_pl.producer_step()
 
     # ===== Epilogue Warps (SwiGLU) =====
     if WarpRole.is_epilogue():
         # Wait for MMA warp to allocate TMEM and write address.
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         # User-frame (M, H) bounds from kernel-frame (M, N=2H).
         var out_M: UInt32
@@ -2139,7 +2201,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         out_H,
                         bias_smem_ptr,
                     )
-                _ = epi_load_pl.consumer_mbar(UInt32(epi_stage))[0].arrive()
+                _ = epi_load_pl.consumer_mbar(UInt32(epi_stage))[].arrive()
                 epi_load_pl.consumer_step()
                 mma_output_pipeline.consumer_step()
         else:

@@ -44,7 +44,6 @@ from max.pipelines.modeling.types.task import PipelineTask
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative.config import SpeculativeConfig
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -88,12 +87,16 @@ def _nest_flat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     nested = dict(kwargs)
     for path, config_class in _FLAT_KWARG_SUBTREES:
+        names = (
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        )
         popped = {
-            field: nested.pop(field)
-            for field in config_class.model_fields
-            if field in nested
-            and field not in _SHARED_CONFIG_FIELDS
-            and field not in _SECTION_NAMES
+            name: nested.pop(name)
+            for name in names
+            if name in nested
+            and name not in _SHARED_CONFIG_FIELDS
+            and name not in _SECTION_NAMES
         }
         # ``None`` means "flag not supplied", so dropping it lets the config
         # file (then the field default) win instead of a placeholder.
@@ -130,59 +133,34 @@ def _draft_flag_name(field_name: str) -> str:
     )
 
 
-def _flatten_set_fields(args: PipelineArgs) -> dict[str, Any]:
-    """Inverse of :func:`_nest_flat_kwargs` over a cyclopts-built instance.
+CASCADE_LOCAL_MODEL_PATHS: frozenset[str] = frozenset(
+    {"dummy_textgen", "dummy_imgen"}
+)
+"""Model paths Cascade serves from in-process fixtures.
 
-    The cascade CLI binds :class:`PipelineArgs` with cyclopts, which
-    constructs the instance directly from the parsed flat flags. That path
-    skips :meth:`PipelineArgs.from_flat_kwargs`, whose merge logic (draft
-    inheritance, config-file merge, manifest probing) every ``max serve``
-    flag relies on. This helper flattens the instance back into the flat
-    kwargs namespace so the serve entrypoint can rebuild it through
-    ``from_flat_kwargs`` and get ``max serve`` semantics.
+These have no Hugging Face repository, config, or weights, so the manifest
+probe in :meth:`PipelineArgs.from_flat_kwargs` must skip them. Every other
+model path is probed on both serve paths. The builders that claim these names
+live in ``max.experimental.cascade.pipelines.all_pipelines``.
+"""
 
-    Only fields the user actually supplied appear: cyclopts sets exactly
-    the parsed flags, so ``model_fields_set`` (recursively, per subtree)
-    marks them. Unset flags fall through to defaults and config files,
-    matching the click path where an absent flag never sends a value.
+CASCADE_ECHO_PREFIX = "echo:"
+"""Prefix that makes Cascade serve a real tokenizer with no model forward pass.
+
+The rest of the path names the tokenizer's Hugging Face repository, so it is
+probed like any other model.
+"""
+
+
+def is_cascade_local_model_path(model_path: str) -> bool:
+    """Return whether *model_path* names a Cascade in-process fixture.
+
+    Args:
+        model_path: The model path exactly as the user supplied it.
     """
-    flat: dict[str, Any] = {}
-    for name, value in args:
-        if name not in args.model_fields_set:
-            continue
-        if name == "draft_model" and isinstance(value, MAXModelConfig):
-            # Emit draft_-prefixed flat kwargs so from_flat_kwargs runs
-            # _apply_draft_model_defaults (device/trust/parallelism
-            # inheritance), exactly like the click path's --draft-* flags.
-            for field in value.model_fields_set:
-                if field in MAXModelConfig.model_fields:
-                    flat[f"draft_{field}"] = getattr(value, field)
-        elif name in _SECTION_NAMES and isinstance(value, ConfigModel):
-            subtree_set = value.model_fields_set - _SHARED_CONFIG_FIELDS
-            for field in subtree_set:
-                flat[field] = _leaf_value(getattr(value, field))
-        else:
-            flat[name] = _leaf_value(value)
-    return flat
-
-
-def _leaf_value(value: Any) -> Any:
-    """Converts a nested pydantic sub-model into a dict of its set fields.
-
-    The config-file merges (``_deep_merge`` and
-    ``deep_merge_max_configs``) reconcile per field only when both
-    sides are dicts. A pydantic instance is a leaf to them. Emitting
-    the instance verbatim would replace the recipe's whole subtree.
-    For ``kv_connector_config``, that resets a recipe's connector
-    ``type`` to the default ``null``. KV offloading then switches off
-    silently.
-    """
-    if isinstance(value, BaseModel):
-        return {
-            field: _leaf_value(getattr(value, field))
-            for field in value.model_fields_set
-        }
-    return value
+    return model_path in CASCADE_LOCAL_MODEL_PATHS or model_path.startswith(
+        CASCADE_ECHO_PREFIX
+    )
 
 
 class PipelineArgs(ConfigFileModel):
@@ -207,17 +185,14 @@ class PipelineArgs(ConfigFileModel):
     a pydantic ``ValidationError``.
     """
 
-    # config_file/section_name are re-declared from ConfigFileModel only to
-    # add the cyclopts annotation: the cascade CLI must not route
-    # --config-file into this model's constructor, because the
-    # ConfigFileModel validator would load the YAML there and a
-    # PipelineConfig-shaped recipe (a ``model:`` section) fails pydantic as
-    # an extra field. The serve entrypoint takes the flag itself and passes
-    # it to from_flat_kwargs, which owns the merge. parse=False also stops
-    # every flattened sub-config from registering a duplicate --config-file.
-    config_file: Annotated[str | None, Parameter(parse=False)] = None
+    # Re-declared from ConfigFileModel: the serve entrypoint takes these flags
+    # itself and passes them to from_flat_kwargs, which owns the merge. Routing
+    # them into this model's constructor would make the ConfigFileModel
+    # validator load the YAML there, and a PipelineConfig-shaped recipe (a
+    # ``model:`` section) fails pydantic as an extra field.
+    config_file: str | None = None
 
-    section_name: Annotated[str | None, Parameter(parse=False)] = None
+    section_name: str | None = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -253,28 +228,14 @@ class PipelineArgs(ConfigFileModel):
     tokenizer_impl: str | None = Field(
         default=None,
         description=(
-            "Import path of an alternative tokenizer implementation, as "
-            "``'module.path:ClassName'``. Left unset, uses the HuggingFace "
-            "tokenizer."
-        ),
-    )
-
-    model_worker_impl: str | None = Field(
-        default=None,
-        description=(
-            "[--cascade] Import path of an alternative model worker "
-            "implementation, as ``'module.path:ClassName'``. Left unset, uses "
-            "the MAX Serve model worker."
-        ),
-    )
-
-    cascade: bool = Field(
-        default=False,
-        description=(
-            "Route ``max serve`` to the experimental Cascade server "
-            "(:func:`max.experimental.cascade.serve.main.serve`) "
-            "instead of the standard API server + model worker path. The "
-            "constructed ``PipelineArgs`` is forwarded verbatim."
+            "Import path of an alternative tokenizer, as "
+            "``'module.path:ClassName'``. It never changes the engine. On "
+            "Mach it names cascade's tokenizer worker; left unset, a model "
+            "the Rust tokenizer serves gets it and any other model the "
+            "HuggingFace tokenizer. On the Python engine it names the chat "
+            "encoder; left unset, the fast encoder that declares the "
+            "checkpoint's ``tokenizer.json`` is used, and the HuggingFace "
+            "tokenizer when none does."
         ),
     )
 
@@ -433,6 +394,14 @@ class PipelineArgs(ConfigFileModel):
         description=("Whether to use subgraphs for the model."),
     )
 
+    deterministic: bool = Field(
+        default=True,
+        description=(
+            "Whether the model's top-k selections and token sampler take "
+            "their deterministic kernels."
+        ),
+    )
+
     data_parallel_degree: int = Field(
         default=1,
         description=("Data-parallelism parameter."),
@@ -441,22 +410,24 @@ class PipelineArgs(ConfigFileModel):
     decode_context_parallel_degree: int = Field(
         default=1,
         description=(
-            "Decode context parallel degree; only `max export` offers it."
+            "Decode context parallel degree; ``max serve`` and "
+            "``max export`` take it, and ``max generate`` refuses it."
         ),
     )
 
     decode_context_parallel_interleave: int = Field(
         default=1,
         description=(
-            "Decode context parallel interleave; only `max export` offers it."
+            "Decode context parallel interleave; honored where "
+            "``decode_context_parallel_degree`` is."
         ),
     )
 
     prefill_context_parallel: bool | None = Field(
         default=None,
         description=(
-            "Whether prefill steps run prefill context parallelism; only "
-            "`max export` offers it."
+            "Whether prefill steps run prefill context parallelism; honored "
+            "where ``decode_context_parallel_degree`` is."
         ),
     )
 
@@ -532,8 +503,9 @@ class PipelineArgs(ConfigFileModel):
     targets: list[str] = Field(
         default_factory=list,
         description=(
-            "Tensor-name regexes of the linears to quantize (repeatable). "
-            "Required when ``quantization_format`` is set."
+            "Regexes searched for in each linear layer's module path, such as "
+            "``language_model.layers.0.mlp.down_proj``. Matching layers are "
+            "quantized. Required when ``quantization_format`` is set."
         ),
     )
 
@@ -673,7 +645,9 @@ class PipelineArgs(ConfigFileModel):
           kwargs win per field, ``--model-override`` entries win over both.
         - ``draft_``-prefixed kwargs build :attr:`draft_model`, inheriting
           ``trust_remote_code``/``device_specs``/``data_parallel_degree``/
-          ``header_only_weights`` from the target model when unset.
+          ``header_only_weights`` from the target model when unset. A draft
+          that names a ``subfolder`` but no ``model_path`` reads from that
+          subfolder of the target's ``model_path``.
         - Multi-component (such as diffusion) model paths are detected via
           :meth:`ModelManifest.from_model_path` and carried as a manifest
           override.
@@ -773,6 +747,10 @@ class PipelineArgs(ConfigFileModel):
             and key[len("draft_") :] in MAXModelConfig.model_fields
             and (value := kwargs.pop(key)) is not None
         }
+        if draft_model_kwarg is None:
+            cls._inherit_draft_model_path(
+                flat_draft_kwargs, kwargs.get("model_path")
+            )
         draft_model: MAXModelConfig | None = None
         if flat_draft_kwargs.get("model_path", "") != "":
             cls._apply_draft_model_defaults(flat_draft_kwargs, kwargs)
@@ -785,47 +763,44 @@ class PipelineArgs(ConfigFileModel):
         elif isinstance(draft_model_kwarg, MAXModelConfig):
             draft_model = draft_model_kwarg
         elif draft_model_kwarg is not None:
-            draft_model = MAXModelConfig(
-                **{**draft_model_kwarg, **component_overrides.get("draft", {})}
+            section_draft_kwargs = {
+                **draft_model_kwarg,
+                **component_overrides.get("draft", {}),
+            }
+            cls._inherit_draft_model_path(
+                section_draft_kwargs, kwargs.get("model_path")
             )
+            draft_model = MAXModelConfig(**section_draft_kwargs)
 
         if manifest is None and model_kwarg is None:
             model_path = kwargs.get("model_path")
-            if model_path:
-                # TODO(Cascade): unskip this probe when Cascade gets rid of dummy pipelines
-                if kwargs.get("cascade"):
-                    _logger.warning(
-                        "HuggingFace manifest probing is disabled under "
-                        "``--cascade``; multi-component model detection is skipped "
-                        "for %r.",
-                        kwargs["model_path"],
-                    )
-                else:
-                    # KV-cache CLI flags are excluded from the probe, matching
-                    # the flat path's historical behavior: they are merged into
-                    # the main model's kv_cache during from_args(), and diffusion
-                    # manifests forbid extra kwargs.
-                    probe_kwargs = _strip_default_model_kwargs(
-                        {
-                            field: value
-                            for field, value in kwargs.items()
-                            if field in MAXModelConfig.model_fields
-                            and field not in ("model_path", "kv_cache")
-                        }
-                    )
-                    if isinstance(kwargs.get("kv_cache"), KVCacheConfig):
-                        probe_kwargs["kv_cache"] = kwargs["kv_cache"]
-                        probe_kwargs = _strip_default_model_kwargs(probe_kwargs)
-                    revision = probe_kwargs.pop(
-                        "huggingface_model_revision", None
-                    )
-                    probe = ModelManifest.from_model_path(
-                        model_path,
-                        revision=revision,
-                        **probe_kwargs,
-                    )
-                    if "main" not in probe:
-                        manifest = probe
+            # Cascade's in-process fixtures have no Hugging Face config, so
+            # probing them would reach the network for a repository that does
+            # not exist. Every real model is probed, on both serve paths.
+            if model_path and not is_cascade_local_model_path(model_path):
+                # KV-cache CLI flags are excluded from the probe, matching
+                # the flat path's historical behavior: they are merged into
+                # the main model's kv_cache during from_args(), and diffusion
+                # manifests forbid extra kwargs.
+                probe_kwargs = _strip_default_model_kwargs(
+                    {
+                        field: value
+                        for field, value in kwargs.items()
+                        if field in MAXModelConfig.model_fields
+                        and field not in ("model_path", "kv_cache")
+                    }
+                )
+                if isinstance(kwargs.get("kv_cache"), KVCacheConfig):
+                    probe_kwargs["kv_cache"] = kwargs["kv_cache"]
+                    probe_kwargs = _strip_default_model_kwargs(probe_kwargs)
+                revision = probe_kwargs.pop("huggingface_model_revision", None)
+                probe = ModelManifest.from_model_path(
+                    model_path,
+                    revision=revision,
+                    **probe_kwargs,
+                )
+                if "main" not in probe:
+                    manifest = probe
         elif manifest is not None and "main" in manifest:
             # An explicitly passed manifest is the canonical model source, so
             # flat model kwargs and kv-cache flags must be merged into it --
@@ -859,6 +834,41 @@ class PipelineArgs(ConfigFileModel):
             raise ValueError(f"Unmatched kwargs: {unmatched}")
 
         return cls(models=manifest, draft_model=draft_model, **kwargs)
+
+    @staticmethod
+    def _inherit_draft_model_path(
+        draft_kwargs: dict[str, Any], target_model_path: str | None
+    ) -> None:
+        """Points a draft that names only a subfolder at the target's checkpoint.
+
+        A draft often ships inside its target's checkpoint, so a draft
+        ``subfolder`` without a draft ``model_path`` reads the draft from
+        ``{target model_path}/{subfolder}``, for a local directory or a
+        Hugging Face repo alike.
+
+        Args:
+            draft_kwargs: The draft model's fields, updated in place.
+            target_model_path: The target model's ``model_path``.
+
+        Raises:
+            ValueError: If the draft names a subfolder, but neither the draft
+                nor the target names a model path.
+        """
+        subfolder = draft_kwargs.get("subfolder")
+        if not subfolder or draft_kwargs.get("model_path"):
+            return
+        if not target_model_path:
+            raise ValueError(
+                f"The draft model's subfolder {subfolder!r} needs a model"
+                " path. Pass --draft-model-path, or --model-path for a draft"
+                " inside the target's checkpoint."
+            )
+        _logger.info(
+            "Reading the draft model from subfolder %r of the target model %r",
+            subfolder,
+            target_model_path,
+        )
+        draft_kwargs["model_path"] = target_model_path
 
     @staticmethod
     def _apply_draft_model_defaults(

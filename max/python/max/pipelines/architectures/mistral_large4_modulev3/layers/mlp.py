@@ -32,8 +32,11 @@ from __future__ import annotations
 from max import functional as F
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.quant_linear import QuantizedLinear, QuantizedMLP
+from max.nn.common_layers.quant_tensor import FP8BlockActivation
 from max.nn.legacy.quant_config import QuantConfig
 from max.tensor import Tensor
+
+from .fp8_block import checkpoint_linear
 
 
 class MistralLarge4MLP(QuantizedMLP):
@@ -64,31 +67,41 @@ class MistralLarge4MLP(QuantizedMLP):
         # the checkpoint's three instead.
         self.hidden_dim = hidden_dim
         self.feed_forward_length = feed_forward_length
-        self.w1 = QuantizedLinear(
-            in_dim=hidden_dim,
-            out_dim=feed_forward_length,
-            bias=False,
-            quant_config=quant_config,
+        self.w1 = checkpoint_linear(
+            hidden_dim, feed_forward_length, quant_config
         )
-        self.w3 = QuantizedLinear(
-            in_dim=hidden_dim,
-            out_dim=feed_forward_length,
-            bias=False,
-            quant_config=quant_config,
+        self.w3 = checkpoint_linear(
+            hidden_dim, feed_forward_length, quant_config
         )
-        self.w2 = QuantizedLinear(
-            in_dim=feed_forward_length,
-            out_dim=hidden_dim,
-            bias=False,
-            quant_config=quant_config,
+        self.w2 = checkpoint_linear(
+            feed_forward_length, hidden_dim, quant_config
         )
 
-    def forward(self, x: Tensor) -> Tensor:
-        """Runs the gated MLP over ``x``."""
+    def __call__(
+        self, x: Tensor, activation: FP8BlockActivation | None = None
+    ) -> Tensor:
+        """Runs :meth:`forward` with an optional FP8 block activation.
+
+        The override widens the parent's one-tensor call signature.
+        Without an activation it makes the parent's one-tensor call.
+        """
+        if activation is None:
+            return self.forward(x)
+        return self.forward(x, activation)
+
+    def forward(
+        self, x: Tensor, activation: FP8BlockActivation | None = None
+    ) -> Tensor:
+        """Runs the gated MLP over ``x``.
+
+        ``activation`` is ``x`` already in the gate and up projections' FP8
+        block form, from a fused norm; ``None`` quantizes ``x`` here.
+        """
         # One matmul over the concatenated gate and up rows: the two weight
         # tiles stack exactly, block scales included.
         gate_up = quant_ops.matmul(
-            x, quant_ops.concat_weights(self.w1.weight, self.w3.weight, axis=0)
+            x if activation is None else activation,
+            quant_ops.concat_weights(self.w1.weight, self.w3.weight, axis=0),
         )
         # The two projections stack into one output, so the split is on its own
         # width rather than on ``feed_forward_length``: a mesh-mapped tensor

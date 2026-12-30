@@ -30,7 +30,7 @@ def baz[D: Int]() -> Int:
 
 # expected-note @below {{function instantiation failed}}
 def foo[D: Int]() -> Int:
-    # expected-note @below {{recursively instantiated through here}}
+    # expected-note @below @times(2) {{recursively instantiated through here}}
     var x = bar[D]()
     # expected-note @below {{call expansion failed with parameter value(s): ("D": 2)}}
     var y = baz[D]()

@@ -1,0 +1,25 @@
+.vscode
+bazel-*
+.derived
+
+tags
+compile_commands.json
+.cache/
+/external
+/bazel-*
+
+# Ignore vscode directories, except for files intended to be shared.
+.vscode/*
+!.vscode/extensions.json
+!.vscode/recommended_settings.json
+
+config.bazelrc
+local.bazelrc
+
+# Local model weights -- not for git
+examples/models/qualcomm_gpt2_fused/models/
+# GPT-2 benchmark weight exports generated on demand by the MAX kbench runner.
+max/tests/qaic/data/models/
+
+**/__pycache__/
+

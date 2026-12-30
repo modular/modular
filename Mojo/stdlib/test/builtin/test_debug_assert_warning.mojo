@@ -16,12 +16,15 @@
 # ===----------------------------------------------------------------------=== #
 
 
+from std.reflection import source_location
+
+
 # CHECK-LABEL: test_ok
 def main():
     print("== test_ok")
-    # CHECK: test_debug_assert_warning.mojo:23:17: Assert Error: failed, but we don't terminate
+    # CHECK: test_debug_assert_warning.mojo:[[@LINE+1]]:17: Assert Error: failed, but we don't terminate
     debug_assert(False, "failed, but we don't terminate")
-    # CHECK: test_debug_assert_warning.mojo:25:17: Assert Error: also failed, but in a Boolable
+    # CHECK: test_debug_assert_warning.mojo:[[@LINE+1]]:17: Assert Error: also failed, but in a Boolable
     debug_assert(Bool(0), Error("also failed, but in a Boolable"))
 
     # A no-message assertion must report the caller's location.
@@ -34,5 +37,19 @@ def main():
     assert zero > 0
     # CHECK: test_debug_assert_warning.mojo:[[@LINE+1]]:17: Assert Error: assertion failed
     debug_assert(is_positive)
+
+    # A closure with a string literal message, then closures that report an
+    # explicit location instead of their own.
+    # CHECK: test_debug_assert_warning.mojo:[[@LINE+1]]:17: Assert Error: closure literal
+    debug_assert(is_positive, "closure literal")
+    # CHECK: test_debug_assert_warning.mojo:[[#HERE:@LINE+1]]:{{[0-9]+}}: Assert Error: closure literal at a location
+    var here = source_location()
+    debug_assert(is_positive, "closure literal at a location", location=here)
+    # CHECK: test_debug_assert_warning.mojo:[[#HERE]]:{{[0-9]+}}: Assert Error: closure value 0 at a location
+    debug_assert(
+        is_positive, "closure value ", zero, " at a location", location=here
+    )
+    # CHECK: test_debug_assert_warning.mojo:[[#HERE]]:{{[0-9]+}}: Assert Error: assertion failed
+    debug_assert(is_positive, location=here)
     # CHECK: is reached
     print("is reached")

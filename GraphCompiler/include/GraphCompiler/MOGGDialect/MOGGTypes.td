@@ -85,8 +85,8 @@ def MOGG_LaunchConfig : MOGG_Type<"LaunchConfig", "launch_config"> {
 def MOGG_TaskHandle : MOGG_Type<"TaskHandle", "task_handle"> {
   let summary = "Handle to an asynchronously dispatched task";
   let description = [{
-    A Mojo task from `create_task`, emitted as a `(Task, Optional[Error])`
-    pair. Produced by `mogg.call.async`, consumed by `mogg.async.join`.
+    A Mojo task, emitted as a `(Fork, Optional[Error])` pair. Produced by
+    `mogg.call.async`, consumed by `mogg.async.join`.
   }];
 }
 
@@ -242,10 +242,11 @@ def MOGG_ScalarOfAnyRank : ConfinedType<
 //===----------------------------------------------------------------------===//
 
 def MOGG_Pointer : MOGG_Type<"Pointer", "pointer"> {
-  let summary = "An opaque pointer to a tensor's backing data.";
+  let summary = "The bytes backing a tensor.";
   let description = [{
-    Kernels take pointers plus dimensions rather than tensor objects; the body
-    reconstructs the tensor with `mogg.tensor.create`.
+    Kernels take a tensor's bytes plus dimensions rather than tensor objects;
+    the body reconstructs the tensor with `mogg.tensor.create`. Lowers to the
+    byte `TileTensor` `MutByteBuffer`.
   }];
 }
 
@@ -268,6 +269,14 @@ def MOGG_Buffer : MOGG_Type<"Buffer", "buffer",
     operand (e.g. a collective's signal buffers). Requires `mut = true` on the
     creating op. Reports as `Buffer`, so operand inference matches it to a
     `MutableInput` argument without inspecting the creating op.
+  }];
+}
+
+def MOGG_Workspace : MOGG_Type<"Workspace", "workspace"> {
+  let summary = "An opaque handle to a kernel's workspace buffer.";
+  let description = [{
+    Produced by `mogg.workspace.create`. It is the kernel's `Workspace`
+    argument, and binds none of the kernel's operands.
   }];
 }
 

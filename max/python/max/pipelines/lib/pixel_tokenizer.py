@@ -142,10 +142,6 @@ class PipelineClassName(str, Enum):
     FLUX2_KLEIN = "Flux2KleinPipeline"
     ZIMAGE = "ZImagePipeline"
     IDEOGRAM4 = "Ideogram4Pipeline"
-    WAN = "WanPipeline"
-    WAN_I2V = "WanImageToVideoPipeline"
-    QWEN_IMAGE_EDIT = "QwenImageEditPipeline"
-    QWEN_IMAGE_EDIT_PLUS = "QwenImageEditPlusPipeline"
 
     @classmethod
     def from_class_name(cls, class_name: str) -> PipelineClassName:
@@ -697,6 +693,10 @@ class PixelGenerationTokenizer(
 
         Returns:
             PIL Image if found, None otherwise.
+
+        Raises:
+            InputError: If the data URI is malformed or its bytes are not an
+                image.
         """
         # Only check list inputs
         if not isinstance(request.body.input, list):
@@ -717,11 +717,23 @@ class PixelGenerationTokenizer(
                 # Parse data URI and convert to PIL Image
                 image_url = item.image_url
                 if image_url.startswith("data:"):
-                    # Extract base64 data from data URI
-                    # Format: data:image/png;base64,<base64_data>
-                    _, base64_data = image_url.split(",", 1)
-                    image_bytes = base64.b64decode(base64_data)
-                    return PIL.Image.open(BytesIO(image_bytes))
+                    # Format: data:image/png;base64,<base64_data>. Decode the
+                    # whole image here so a bad one is a 400 for the client
+                    # rather than a failure inside the model worker.
+                    try:
+                        _, base64_data = image_url.split(",", 1)
+                        image_bytes = base64.b64decode(base64_data)
+                        image = PIL.Image.open(BytesIO(image_bytes))
+                        image.load()
+                    except (
+                        ValueError,
+                        OSError,
+                        PIL.Image.DecompressionBombError,
+                    ) as e:
+                        raise InputError(
+                            f"input_image couldn't be decoded as an image: {e}"
+                        ) from e
+                    return image
 
         return None
 
@@ -738,7 +750,6 @@ class PixelGenerationTokenizer(
 
         # Extract input image from request content (takes precedence over input_image parameter)
         input_image = self._retrieve_image(request) or input_image
-
         # Resolve generation options. Shared (modality-agnostic) fields are
         # read from whichever modality block the request carries; image-only
         # fields (e.g., secondary_prompt, num_images) come from the image
@@ -772,21 +783,10 @@ class PixelGenerationTokenizer(
                 "falling back to standard generation."
             )
 
-        if self._pipeline_class_name in (
-            PipelineClassName.WAN,
-            PipelineClassName.WAN_I2V,
-        ):
-            # Wan uses classical CFG: diffusers enables it whenever
-            # guidance_scale > 1.0, with an empty-string negative prompt as
-            # the standard "unconditional" conditioning.
-            do_true_cfg = guidance_scale > 1.0
-            if do_true_cfg and negative_prompt_resolved is None:
-                negative_prompt_resolved = ""
-        else:
-            do_true_cfg = (
-                pixel_options.true_cfg_scale > 1.0
-                and negative_prompt_resolved is not None
-            )
+        do_true_cfg = (
+            pixel_options.true_cfg_scale > 1.0
+            and negative_prompt_resolved is not None
+        )
 
         # 1. Tokenize prompts
         # Convert input_image to list format for _generate_tokens_ids

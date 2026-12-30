@@ -161,10 +161,13 @@ def test_rowwise_reductions_fuzz(
     # Shapes that once exposed `rowwise.launch` bugs: an empty axis returned
     # before writing any output, and 33 dropped a row to the scalar path. On
     # a non-inner axis, 3 and 4096 columns reach the GPU block and tiled tiers.
+    # Over the middle axis, 2 slices of 8193 columns split into column blocks
+    # on the CPU.
     @example(axis_extent=0, other_extents=[16, 16], dist="normal", seed=0)
     @example(axis_extent=0, other_extents=[3, 3], dist="normal", seed=0)
     @example(axis_extent=0, other_extents=[4096, 1], dist="normal", seed=0)
     @example(axis_extent=33, other_extents=[8, 8], dist="normal", seed=0)
+    @example(axis_extent=8, other_extents=[2, 8193], dist="normal", seed=0)
     def check(
         axis_extent: int, other_extents: list[int], dist: str, seed: int
     ) -> None:

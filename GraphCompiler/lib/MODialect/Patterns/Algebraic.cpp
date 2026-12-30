@@ -164,10 +164,6 @@ struct ConvertBatchMatmulToMatmulPattern
     auto weightTy = cast<MO::TensorType>(weight.getType());
     auto broadcastTy = cast<MO::TensorType>(broadcast->getResult(0).getType());
     auto bmmTy = cast<MO::TensorType>(op->getResult(0).getType());
-    if (!bmmTy.hasRank()) {
-      return rewriter.notifyMatchFailure(
-          op, "ops aren't parameterized, can't rewrite");
-    }
     ArrayRef<TypedAttr> outDims =
         broadcastTy.getDims().drop_front(broadcastTy.getRank() - 2);
     ArrayRef<TypedAttr> inDims = bcastedTensorTy.getDims();
@@ -249,10 +245,6 @@ struct ConvertBatchMatmulBatchSizeOneToMatmulPattern
     TensorType bType = op.getTensorB().getType();
     TensorType cType = op.getResult().getType();
 
-    if (!aType.hasRank())
-      return rewriter.notifyMatchFailure(
-          op, "rank must be known in order to match");
-
     auto rank = aType.getRank();
     // Verifier ensures rank >= 3, so requiredOneDims >= 1
     auto requiredOneDims = rank - 2;
@@ -317,7 +309,7 @@ struct ConvToMatmulPattern
 
     TensorType inputTy = input.getType();
     TensorType filterTy = filter.getType();
-    if (!inputTy.hasRank() || inputTy.getRank() != 4)
+    if (inputTy.getRank() != 4)
       return rewriter.notifyMatchFailure(op, "input rank must be 4");
 
     // Detect filter layout: FCRS has spatial dims at [2,3], RSCF at [0,1].
@@ -469,9 +461,6 @@ struct BroadcastReshapePattern
 
     TensorType inType = llvm::cast<TensorType>(input.getType());
 
-    if (!inType.hasRank())
-      return rewriter.notifyMatchFailure(op, "failed to match pattern");
-
     for (size_t i = 0, e = inType.getRank(); i < e; ++i)
       if (inType.getIntDim(i) != 1)
         return rewriter.notifyMatchFailure(op, "failed to match pattern");
@@ -488,6 +477,41 @@ struct BroadcastReshapePattern
 
     rewriter.replaceOpWithNewOp<Static::BroadcastToOp>(op, op.getType(),
                                                        squash);
+    return mlir::success();
+  }
+};
+
+/// Computes an si64 arg_max or arg_min over a static axis that fits in 32 bits
+/// in si32, then casts it back. The narrower index halves its share of the
+/// reduction's state, so the generated kernel runs at a wider SIMD width.
+///
+///   %i = arg_max(%x : [M, N]) [axis = 1] : si64
+/// ===>
+///   %n = arg_max(%x : [M, N]) [axis = 1] : si32
+///   %i = cast(%n) : si64
+template <typename ArgOp>
+struct NarrowArgExtremumIndexPattern
+    : public DeviceAwareRewritePattern<OpRewritePattern, ArgOp> {
+  NarrowArgExtremumIndexPattern(MLIRContext *ctx)
+      : DeviceAwareRewritePattern<OpRewritePattern, ArgOp>(ctx, 1) {}
+
+  LogicalResult
+  deviceAwareMatchAndRewrite(ArgOp op,
+                             DeviceAwareRewriter &rewriter) const override {
+    TensorType resultType = op.getResult().getType();
+    std::optional<int64_t> axis = op.getReductionAxis();
+    if (resultType.getDtype() != M::DType::si64 || !axis ||
+        !op.getOutputParamDecls().empty())
+      return rewriter.notifyMatchFailure(op, "not an si64 index on an axis");
+    int64_t length = op.getInput().getType().getIntDim(*axis);
+    if (ShapedType::isDynamic(length) || !llvm::isInt<32>(length))
+      return rewriter.notifyMatchFailure(op, "axis length not a static int32");
+    if (!rewriter.addOps())
+      return rewriter.notifyMatchFailure(op, "inconsistent devices");
+
+    auto narrow = rewriter.create<ArgOp>(op.getLoc(), op.getInput(), *axis,
+                                         resultType.cloneWith(M::DType::si32));
+    rewriter.replaceOpWithNewOp<CastOp>(op, narrow, M::DType::si64);
     return mlir::success();
   }
 };
@@ -626,6 +650,9 @@ struct MoveConcatBeforeTransposePattern
 /// A concat that reads a run of these results back folds to one slice in the
 /// split stage (`ConcatOfSplitResultsPattern`), so the merge leaves consumers
 /// alone.
+///
+/// Declines on a device that compiles its fusions tile-based, where each
+/// matmul's consumers fuse into its own tile epilogue.
 // clang-format on
 template <typename MatmulOpType>
 struct MergeParallelMatmulPattern
@@ -636,6 +663,14 @@ struct MergeParallelMatmulPattern
   LogicalResult
   deviceAwareMatchAndRewrite(MatmulOpType op,
                              DeviceAwareRewriter &rewriter) const override {
+    // Under tile-based fusion a matmul's consumers can fuse into its own
+    // tile epilogue. After a merge, each consumer reads its half of the
+    // merged result through a slice, which output fusion cannot fold, so the
+    // epilogue is lost.
+    if (MO::usesTileBasedFusion(op))
+      return rewriter.notifyMatchFailure(
+          op, "parallel matmuls stay separate under tile-based fusion");
+
     Value activations = op.getInputA();
     SmallVector<MatmulOpType> matmulUsers;
     for (Operation *user : activations.getUsers()) {
@@ -675,9 +710,6 @@ struct MergeParallelMatmulPattern
         oldMatmulType.getDim(oldMatmulType.getRank() - 2);
     if (!llvm::all_of(matmulUsers, [&](MatmulOpType matmulOp) {
           auto resultType = matmulOp.getType();
-
-          if (!resultType.hasRank())
-            return false;
 
           // One merged matmul has one weight and one result dtype.
           if (resultType.getDtype() != oldMatmulType.getDtype() ||
@@ -794,8 +826,7 @@ struct ArithmeticFoldingAddWithZero
     Value x;
     if (!m_BinaryCommutativeOp<MO::AddOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 0))
+             m_ZeroThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(addOp)) {
       return failure();
     }
@@ -816,8 +847,7 @@ struct ArithmeticFoldingSubWithZero
     Value x;
     if (!m_Op<MO::SubOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 0))
+             m_ZeroThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(subOp)) {
       return failure();
     }
@@ -854,8 +884,7 @@ struct ArithmeticFoldingMulWithOne
     Value x;
     if (!m_BinaryCommutativeOp<MO::MulOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 1))
+             m_OneThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(mulOp)) {
       return failure();
     }
@@ -912,8 +941,7 @@ struct ArithmeticFoldingDivByOne
     Value x;
     if (!m_Op<MO::DivOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 1))
+             m_OneThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(divOp)) {
       return failure();
     }
@@ -1870,9 +1898,6 @@ struct MathematicalSimplificationDivOfDivToDivByMul
 
 static std::optional<int64_t> getMinBroadcastFactor(TensorType inputType,
                                                     TensorType bcastType) {
-  if (!inputType.hasRank() || !bcastType.hasRank())
-    return std::nullopt;
-
   ArrayRef<TypedAttr> inDims = inputType.getDims();
   ArrayRef<TypedAttr> outDims = bcastType.getDims();
   if (inDims.size() > outDims.size())
@@ -2130,9 +2155,6 @@ struct GathersToSplitPattern
 
     TensorValue input = op.getInput();
     TensorType inputTy = input.getType();
-    if (!inputTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "unranked input");
-
     int64_t inputAxis0Dim = inputTy.getIntDim(0);
     if (inputAxis0Dim <= 0) {
       return rewriter.notifyMatchFailure(
@@ -2255,9 +2277,6 @@ struct SplitAndSqueezesPattern
 
     TensorType inTy = reshapeOp.getInput().getType();
     TensorType outTy = reshapeOp.getResult().getType();
-    if (!inTy.hasRank() || !outTy.hasRank())
-      return false;
-
     // TODO(#13348) simplify all these once we have shape inference for SplitOp
     size_t inRank = inTy.getRank();
     if (inRank != outTy.getRank() + 1 || inRank <= squeezeAxis)
@@ -2283,8 +2302,6 @@ struct SplitAndSqueezesPattern
                              DeviceAwareRewriter &rewriter) const override {
     TensorValue input = op.getInput();
     TensorType inputTy = input.getType();
-    if (!inputTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "unranked input");
     int64_t inputRank = inputTy.getRank();
 
     int64_t splitAxis = op.getAxisAttr().getInt();
@@ -2387,6 +2404,9 @@ void populateAlgebraicPatterns(mlir::RewritePatternSet &patterns,
            MathematicalSimplificationSubWithNegative>(context);
 
   patterns.add<BroadcastReshapePattern>(context);
+
+  patterns.add<NarrowArgExtremumIndexPattern<ArgMaxOp>,
+               NarrowArgExtremumIndexPattern<ArgMinOp>>(context);
 
   patterns.add<ConvertBatchMatmulToMatmulPattern,
                ConvertBatchMatmulBatchSizeOneToMatmulPattern,

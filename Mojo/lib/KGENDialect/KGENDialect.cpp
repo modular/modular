@@ -229,8 +229,14 @@ void KGENDialect::registerPrettyType(StringRef keyword, TypeParseFn parse,
   if (!typePrintFns.try_emplace(id, print).second)
     llvm::report_fatal_error("duplicate printer for: " + keyword);
   if (paramPrint)
-    paramTypePrintFns.try_emplace(id, paramPrint);
+    registerParamTypePrinter(id, paramPrint);
   typeNames.try_emplace(id, keyword);
+}
+
+void KGENDialect::registerParamTypePrinter(mlir::TypeID id,
+                                           ParamTypePrintFn print) {
+  if (!paramTypePrintFns.try_emplace(id, print).second)
+    llvm::report_fatal_error("duplicate parameter-aware type printer");
 }
 
 std::optional<StringRef> KGENDialect::getTypeName(mlir::TypeID id) {

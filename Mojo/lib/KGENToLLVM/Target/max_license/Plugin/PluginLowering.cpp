@@ -31,31 +31,11 @@
 namespace M::KGEN {
 namespace {
 
-/// Signature of a plugin's `M_KGEN_getTargetLowering` entry point.
-using GetTargetLoweringFn = const TargetLowering *(*)();
-
-/// Loaded plugins and the `TargetLowering` each contributes. The PluginManager
-/// owns the plugins the lowerings point into, so it is kept alongside them in a
-/// function-local static that lives for the process.
-struct LoadedPlugins {
-  PluginManager manager;
-  std::vector<const TargetLowering *> lowerings;
-
-  LoadedPlugins() {
-    for (const std::unique_ptr<Plugin> &plugin : manager.getPlugins()) {
-      ErrorOr<GetTargetLoweringFn> fnOr = getFunction<GetTargetLoweringFn>(
-          plugin->getHandle(), "M_KGEN_getTargetLowering");
-      if (fnOr.isError())
-        continue;
-      if (const TargetLowering *lowering = (*fnOr)())
-        lowerings.push_back(lowering);
-    }
-  }
-};
-
-const LoadedPlugins &loadedPlugins() {
-  static LoadedPlugins plugins;
-  return plugins;
+/// The `TargetLowering` each loaded plugin hands back.
+const std::vector<const TargetLowering *> &pluginLowerings() {
+  static const std::vector<const TargetLowering *> lowerings =
+      PluginManager::get().collect<TargetLowering>("M_KGEN_getTargetLowering");
+  return lowerings;
 }
 
 /// Dispatcher for plugin-contributed lowerings: never handles a target itself
@@ -68,7 +48,7 @@ public:
   bool matches(const llvm::Triple &) const override { return false; }
 
   const TargetLowering *resolve(const llvm::Triple &triple) const override {
-    for (const TargetLowering *lowering : loadedPlugins().lowerings) {
+    for (const TargetLowering *lowering : pluginLowerings()) {
       if (lowering->matches(triple))
         return lowering;
     }

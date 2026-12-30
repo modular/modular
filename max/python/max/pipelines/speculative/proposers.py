@@ -26,7 +26,7 @@ from typing import Any
 from max.nn import Module as ModuleV3
 from max.nn.kv_cache import MHAKVCacheParams, MLAKVCacheParams
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 
 from .block_driver import BlockProposer
 from .config import SpeculativeConfig, SpeculativeMethod
@@ -41,6 +41,8 @@ from .dflash2 import DFlash2Draft, DFlash2Proposer
 from .driver import SequentialProposer
 from .dspark import (
     DSparkDraft,
+    DSparkModuleV3Draft,
+    DSparkModuleV3Proposer,
     DSparkProposer,
     DSparkTargetHeadDraft,
     DSparkTargetHeadProposer,
@@ -50,9 +52,11 @@ from .dspark import (
 from .eagle import EagleProposer
 from .mla import Eagle3MHAProposer, Eagle3MLAProposer, MLADraft, MTPProposer
 from .shared_head import SharedHeadMTPDraft, SharedHeadMTPProposer
+from .spec_target import NORMALIZED_FINAL_TAP
 
 __all__ = [
     "BLOCK_METHODS",
+    "REGISTERED_DRAFT_METHODS",
     "SEQUENTIAL_METHODS",
     "block_proposer",
     "capture_layers",
@@ -64,23 +68,30 @@ SEQUENTIAL_METHODS: frozenset[SpeculativeMethod] = frozenset({"eagle", "mtp"})
 """The one-token-per-step methods :func:`sequential_proposer` runs."""
 
 BLOCK_METHODS: frozenset[SpeculativeMethod] = frozenset(
-    {"dflash", "dflash2", "dspark", "dfly"}
+    {"dflash", "dflash2", "dspark", "dfly", "dspine"}
 )
 """The block-drafting methods. :func:`block_proposer` runs all but
-``dfly``, whose target adapter supplies its proposer."""
+``dfly`` and ``dspine``: ``dfly``'s target adapter supplies its
+proposer, and ``dspine``'s comes from a registered draft."""
+
+REGISTERED_DRAFT_METHODS: frozenset[SpeculativeMethod] = frozenset({"dspine"})
+"""Methods whose proposer comes only from a registered draft. The resolver
+still tries the target adapter's block proposer first, which serves none of
+these methods today."""
 
 
 def target_hidden_states(
     speculative: SpeculativeConfig, draft_config: Any
-) -> ReturnHiddenStates:
-    """Returns the target hidden states the configured draft reads.
+) -> TapSpec:
+    """Returns the tap of the target hidden states the configured draft reads.
 
-    A draft that names target layers reads their outputs. Any other
+    A draft that names target layers reads those layers' outputs. Any other
     one-token-per-step draft reads the target's last normalized layer.
     """
-    if capture_layers(speculative, draft_config):
-        return ReturnHiddenStates.SELECTED_LAYERS
-    return ReturnHiddenStates.ALL_NORMALIZED
+    layers = capture_layers(speculative, draft_config)
+    if layers:
+        return TapSpec(layers, rows=LogitRows.ALL, per_device=True)
+    return NORMALIZED_FINAL_TAP
 
 
 def capture_layers(
@@ -172,28 +183,32 @@ def block_proposer(
             hidden_size=draft_config.hidden_size,
         )
     if speculative.speculative_method == "dflash":
+        if isinstance(draft, ModuleV3):
+            raise ValueError(
+                "ModuleV3 DFlash requires a target adapter that supplies"
+                " its embedding and vocabulary projection."
+            )
+        # A draft trained at a fixed width drafts at it; any other drafts
+        # the anchor slot plus the drafted tokens.
+        block_size = (
+            getattr(draft_config, "block_size", None)
+            or speculative.draft_width + 1
+        )
+        embedding_multiplier = getattr(text_config, "embedding_multiplier", 1.0)
+        logits_scaling = getattr(text_config, "logits_scaling", 1.0)
+        softcap = getattr(text_config, "final_logit_softcapping", None)
+        sampleable = getattr(draft_config, "sampleable_vocab_size", None)
         assert isinstance(draft, DFlashDraft)
         return DFlashProposer(
             draft,
-            # A draft trained at a fixed width drafts at it; any other drafts
-            # the anchor slot plus the drafted tokens.
-            block_size=(
-                getattr(draft_config, "block_size", None)
-                or speculative.draft_width + 1
-            ),
+            block_size=block_size,
             num_drafts=speculative.draft_width,
             mask_token_id=draft_config.mask_token_id,
             hidden_size=draft_config.hidden_size,
-            embedding_multiplier=getattr(
-                text_config, "embedding_multiplier", 1.0
-            ),
-            logits_scaling=getattr(text_config, "logits_scaling", 1.0),
-            final_logit_softcapping=getattr(
-                text_config, "final_logit_softcapping", None
-            ),
-            sampleable_vocab_size=getattr(
-                draft_config, "sampleable_vocab_size", None
-            ),
+            embedding_multiplier=embedding_multiplier,
+            logits_scaling=logits_scaling,
+            final_logit_softcapping=softcap,
+            sampleable_vocab_size=sampleable,
         )
     if speculative.is_dspark():
         # A DSpark draft sharded like its distributed target drafts at every
@@ -211,6 +226,14 @@ def block_proposer(
         # A DSpark draft with its own head drops the anchor slot; one that
         # holds its target's drafts at every slot.
         if getattr(draft, "has_own_lm_head", False):
+            if isinstance(draft, ModuleV3):
+                assert isinstance(draft, DSparkModuleV3Draft)
+                return DSparkModuleV3Proposer(
+                    draft,
+                    block_size=speculative.draft_width + 1,
+                    mask_token_id=draft_config.mask_token_id,
+                    hidden_size=draft_config.hidden_size,
+                )
             assert isinstance(draft, DSparkDraft)
             return DSparkProposer(
                 draft,

@@ -13,7 +13,7 @@
 """Grid-dependency wait that keeps the loads after it behind it (SM90+)."""
 
 from max.gpu.primitives.grid_controls import (
-    _SUPPORT_PDL_LAUNCH,
+    _device_supports_pdl,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier
@@ -36,5 +36,5 @@ def wait_on_producers():
     before any early return.
     """
     wait_on_dependent_grids()
-    comptime if _SUPPORT_PDL_LAUNCH:
+    comptime if _device_supports_pdl():
         barrier()

@@ -31,19 +31,6 @@ using namespace M::KGEN;
 
 namespace {
 
-// Symbol path arrays for recognising known struct types. Components live in
-// MojoIdentifiers.h (`kPackage*`, `kLeaf*`).
-static constexpr std::array<llvm::StringRef, 3> kMaxManagedTensorSlice = {
-    kPackageExtensibility, kPackageManagedTensorSlice, kLeafManagedTensorSlice};
-static constexpr std::array<llvm::StringRef, 3> kMaxVariadicTensors = {
-    kPackageExtensibility, kPackageManagedTensorSlice, kLeafVariadicTensors};
-static constexpr std::array<llvm::StringRef, 3> kMaxFusedInputVariadicTensors =
-    {kPackageExtensibility, kPackageManagedTensorSlice,
-     kLeafFusedInputVariadicTensors};
-static constexpr std::array<llvm::StringRef, 3> kMaxFusedOutputVariadicTensors =
-    {kPackageExtensibility, kPackageManagedTensorSlice,
-     kLeafFusedOutputVariadicTensors};
-
 // Dict keys shared by `tensorArgContractToDict` (writer) and
 // `dictToTensorArgContract` (reader).
 static constexpr llvm::StringLiteral kRoleKey = "role";
@@ -53,11 +40,10 @@ static constexpr llvm::StringLiteral kCapabilitiesKey = "capabilities";
 static constexpr llvm::StringLiteral kBoundKey = "bound";
 static constexpr llvm::StringLiteral kStableKey = "stable";
 
-/// Build a "root.intermediate...leaf" opaque type string from a symbol ref,
-/// '.'-joined like a Mojo qualified name, so consumers (e.g.
-/// mlirOpaqueTypeToMojoType) use it directly.
-static mlir::StringAttr buildOpaqueSymbol(mlir::MLIRContext *ctx,
-                                          mlir::SymbolRefAttr sym) {
+/// Build a "root.intermediate...leaf" type name from a struct's symbol ref,
+/// '.'-joined like a Mojo qualified name.
+static mlir::StringAttr buildStructTypeName(mlir::MLIRContext *ctx,
+                                            mlir::SymbolRefAttr sym) {
   std::string result = sym.getRootReference().strref().str();
   for (auto ref : sym.getNestedReferences()) {
     // A package's `__init__` is addressed by the package's own name, and the
@@ -68,20 +54,6 @@ static mlir::StringAttr buildOpaqueSymbol(mlir::MLIRContext *ctx,
     result += "." + ref.getValue().str();
   }
   return mlir::StringAttr::get(ctx, result);
-}
-
-/// Check whether a symbol matches a dotted-path array (root + nested refs).
-static bool symbolMatches(mlir::SymbolRefAttr symbol,
-                          llvm::ArrayRef<llvm::StringRef> path) {
-  if (symbol.getNestedReferences().size() != path.size() - 1)
-    return false;
-  if (!symbol.getRootReference().strref().contains(path.front()))
-    return false;
-  for (auto [i, ref] : llvm::enumerate(symbol.getNestedReferences())) {
-    if (!ref.getValue().contains(path[i + 1]))
-      return false;
-  }
-  return true;
 }
 
 /// Strip LIT::RefType sugar and return the underlying StructType, or null.
@@ -136,8 +108,7 @@ traitContractToTensorAdaptor(const TensorArgContract &contract) {
     break;
   }
   adaptor.stable = contract.stable;
-  // Lets lowering route this arg to `mogg.tensor_arg.__init__`, unlike a
-  // `ManagedTensorSlice` arg with the same `ioSpec`.
+  // Lets lowering route this arg to `mogg.tensor_arg.__init__`.
   adaptor.traitContract = contract;
   return adaptor;
 }
@@ -244,8 +215,9 @@ static KernelDeclOperandVariant classifyArgType(mlir::MLIRContext *ctx,
   if (symbolMatchesBackendLeaf(sym, kPackageMax, kLeafDeviceGraphBuilder))
     return KernelDeclGraphBuilderAdaptor{};
 
-  // --- Opaque: unrecognised struct ---
-  return KernelDeclOpaqueAdaptor{buildOpaqueSymbol(ctx, sym)};
+  // A graph value can't bind to any other struct. Keep its name for the
+  // diagnostic raised when an op uses the kernel.
+  return KernelDeclUnsupportedAdaptor{buildStructTypeName(ctx, sym)};
 }
 
 /// Count the number of leading DPS output arguments: trait-bound tensors with
@@ -305,6 +277,10 @@ enum class TraitCategory {
   accessCapability,
   /// Reserved for the deferred tile-transform fusion traits; always rejected.
   deferred,
+  /// A private parent (`_Typed`) that declares an associated comptime shared
+  /// by several public traits. Carries no contract meaning, and can't stand in
+  /// for a metadata, data, or access capability trait on a signature.
+  privateParent,
 };
 
 // One row of the tensor-argument trait vocabulary: the trait's leaf name, its
@@ -371,6 +347,7 @@ constexpr VocabEntry kTensorArgVocab[] = {
     {"Output", TraitCategory::role, TensorArgRole::output},
     {"MutableInput", TraitCategory::role, TensorArgRole::mutableInput},
     {"Fused", TraitCategory::fused},
+    {"_Typed", TraitCategory::privateParent},
     {"Tensor", TraitCategory::metadata},
     {"LoadAccess", TraitCategory::accessMarker, TensorArgAccess::load},
     {"Loadable", TraitCategory::accessCapability, TensorArgAccess::load},
@@ -608,15 +585,6 @@ KernelDeclFunctionAdaptor::synthesizeExecuteFromElementwise(
 
   for (size_t i = 0; i < endOfInputArgs; ++i) {
     mlir::Type argType = sig.getArgument(i);
-
-    // Skip a trailing `Coord` index argument (it is an elementwise-only
-    // concept).
-    if (i + 1 == endOfInputArgs) {
-      KGEN::LIT::StructType structType = getAsStructType(argType);
-      if (structType && symbolMatchesRootAndLeaf(structType.getSymbol(),
-                                                 kPackageStd, kLeafCoord))
-        continue;
-    }
 
     KernelDeclOperandAdaptor op;
     op.sourceDescriptor = KernelDeclOperandAdaptor::SourceDescriptor{
@@ -895,6 +863,14 @@ mlir::FailureOr<TensorArgContract> distillTensorArgContract(
           "argument. Conform to Tensor or TileTensorable instead");
       return mlir::failure();
     }
+    if (anyPresent(TraitCategory::privateParent) &&
+        !anyPresent(TraitCategory::metadata) &&
+        !anyPresent(TraitCategory::dataCapability)) {
+      emitError("_Typed is a private parent trait and can't bound a "
+                "shape-function tensor argument on its own. Conform to Tensor "
+                "or TileTensorable instead");
+      return mlir::failure();
+    }
     TensorArgContract contract;
     contract.role = TensorArgRole::none;
     contract.fused = false;
@@ -945,6 +921,18 @@ mlir::FailureOr<TensorArgContract> distillTensorArgContract(
                 "MutableInput)");
       return mlir::failure();
     }
+  }
+
+  // A private parent arrives only as an ancestor of a public trait; on its own
+  // it names no capability the kernel can use.
+  if (anyPresent(TraitCategory::privateParent) &&
+      !anyPresent(TraitCategory::metadata) &&
+      !anyPresent(TraitCategory::dataCapability) &&
+      !anyPresent(TraitCategory::accessCapability)) {
+    emitError("_Typed is a private parent trait and can't bound a kernel "
+              "tensor argument on its own. Conform to Tensor, TileTensorable, "
+              "or an access capability (Loadable, Storable) instead");
+    return mlir::failure();
   }
 
   // Tile-transform fusion is deferred.
@@ -1019,19 +1007,6 @@ mlir::FailureOr<TensorArgContract> distillTensorArgContract(
     return mlir::failure();
 
   return contract;
-}
-
-KGEN::LIT::StructType getLegacyTensorArgType(mlir::Type argType) {
-  KGEN::LIT::StructType structType = getAsStructType(argType);
-  if (!structType)
-    return {};
-  auto sym = structType.getSymbol();
-  if (symbolMatches(sym, kMaxManagedTensorSlice) ||
-      symbolMatches(sym, kMaxVariadicTensors) ||
-      symbolMatches(sym, kMaxFusedInputVariadicTensors) ||
-      symbolMatches(sym, kMaxFusedOutputVariadicTensors))
-    return structType;
-  return {};
 }
 
 KGEN::LIT::TraitType getTensorArgTraitType(mlir::Type argType) {

@@ -13,10 +13,11 @@
 
 from std.random import random_float64, seed
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 comptime DeviceCOOMatrix = COOMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 
@@ -56,7 +57,7 @@ struct COOMatrix[
 
 
 comptime DeviceCSRMatrix = CSRMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 
@@ -95,7 +96,9 @@ struct CSRMatrix[
         self.value = v
 
 
-comptime DeviceELLMatrix = ELLMatrix[ImmUntrackedOrigin, ImmUntrackedOrigin]
+comptime DeviceELLMatrix = ELLMatrix[
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
+]
 
 
 struct ELLMatrix[col_idx_origin: ImmOrigin, value_origin: ImmOrigin](
@@ -129,7 +132,7 @@ struct ELLMatrix[col_idx_origin: ImmOrigin, value_origin: ImmOrigin](
 
 
 comptime DeviceCSCMatrix = CSCMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 
@@ -209,7 +212,7 @@ def verify(
 ) -> Bool:
     var correct = True
     for i in range(rows):
-        var val_gpu = d_y[i]
+        var val_gpu = d_y.unsafe_offset(i)[]
         var diff = abs(val_gpu - y_ref[i])
         if diff > 1e-3:
             print("Mismatch at row", i, ": ref", y_ref[i], "!= gpu", val_gpu)

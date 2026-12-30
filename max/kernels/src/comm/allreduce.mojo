@@ -138,13 +138,13 @@ from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 
 from std.utils import StaticTuple
@@ -256,8 +256,7 @@ def _lamport_max_bytes[ngpus: Int]() -> Int:
 # Tuning table to get num_blocks for allreduce.
 
 
-@fieldwise_init
-struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
+enum AllReduceAlgorithm(Equatable, TrivialRegisterPassable, Writable):
     """Selects which P2P allreduce kernel `_allreduce_p2p` launches.
 
     Replaces the former pair of `use_2stage` / `use_lamport` booleans with a
@@ -265,44 +264,12 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
     combinations such as "2-stage and Lamport").
     """
 
-    var _value: Int
-
-    comptime ONE_STAGE = Self(0)
+    case ONE_STAGE
     """Latency-bound: every block reads all peers and reduces directly."""
-    comptime TWO_STAGE = Self(1)
+    case TWO_STAGE
     """Bandwidth-bound: reduce-scatter into peer payloads, then all-gather."""
-    comptime LAMPORT = Self(2)
+    case LAMPORT
     """Barrier-free negative-zero sentinel path (small messages only)."""
-
-    comptime _enum_case_names = ParameterList.of[
-        "ONE_STAGE".value,
-        "TWO_STAGE".value,
-        "LAMPORT".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "AllReduceAlgorithm has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes the human-readable algorithm name.
@@ -315,7 +282,7 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
                 writer.write("1_stage")
             case .TWO_STAGE:
                 writer.write("2_stage")
-            case _:
+            case .LAMPORT:
                 writer.write("lamport")
 
 
@@ -516,10 +483,8 @@ comptime allreduce_tuning_table = Table(
             num_blocks=512,
             algorithm=AllReduceAlgorithm.ONE_STAGE,
         ),
-        # 8xB200 bf16 2-stage: the plain allreduce at 384 blocks beats 512 by
-        # 10-20% from 16MB to 1GB (426 vs 511 us at 128MB) and ties it at
-        # 4-8MB. The fused allreduce + RMSNorm keeps 512: at 384 its bf16
-        # output runs 2-11% slower from 64MB to 256MB.
+        # The plain allreduce reads `plain_allreduce_tuning_table` for 8xB200;
+        # multimem falls back here and keeps the 384-block override.
         AllReduceTuningConfig(
             ngpus=8,
             num_bytes=(2 * GB),
@@ -572,6 +537,27 @@ comptime allreduce_tuning_table = Table(
             num_blocks=64,
             algorithm=AllReduceAlgorithm.ONE_STAGE,
         ),
+        # 4xMI355 2-stage: fewer blocks win between 4 MB and 64 MB (32 blocks
+        # 2-4% faster than 64; 128 and 256 blocks 5-15% slower). Outside that
+        # range 64 blocks stay. `allreduce` applies the override only to the
+        # P2P 2-stage kernel.
+        AllReduceTuningConfig(
+            ngpus=4,
+            # An entry covers sizes up to its `num_bytes`, so this ends just
+            # below 4 MB, the first measured size.
+            num_bytes=(4 * MB - 1),
+            sm_version="CDNA4",
+            num_blocks=64,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=4,
+            num_bytes=(64 * MB),
+            sm_version="CDNA4",
+            num_blocks=64,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+            allreduce_num_blocks=32,
+        ),
         AllReduceTuningConfig(
             ngpus=4,
             num_bytes=(2 * GB),
@@ -612,13 +598,104 @@ comptime allreduce_tuning_table = Table(
     "allreduce_table",
 )
 
+# Plain allreduce only: the fused collectives keep reading
+# `allreduce_tuning_table` (8xB200 Lamport up to 1 MiB). A (sm_version, ngpus)
+# pair listed here replaces that table for the plain allreduce; every other
+# pair keeps reading `allreduce_tuning_table`.
+#
+# 8xB200, bf16, device graph over a producer kernel
+# (bench_allreduce_graph.yaml), us per call, 1-stage / 2-stage / Lamport:
+#   16 KiB     7.0 / 11.7 /  8.9
+#   0.25 MiB   9.3 / 15.1 / 12.4
+#   0.75 MiB  14.8 / 16.0 / 23.0
+#   0.875 MiB 16.5 / 16.4 / 24.6
+#   1 MiB     17.9 / 17.1 / 26.0
+#   1.5 MiB   23.4 / 18.0 / n/a
+#   2 MiB     29.6 / 19.0 / n/a
+# 1-stage is fastest up to the 0.875 MiB crossover and 2-stage above it.
+# Lamport is within 0.3 us of 1-stage only at 1-2 KiB.
+#
+# At 384 blocks the 2-stage kernel beats 512 by 10-20% from 16MB to 1GB (426
+# vs 511 us at 128MB) and ties it at 4-8MB. The fused allreduce + RMSNorm keeps
+# 512: at 384 its bf16 output runs 2-11% slower from 64MB to 256MB.
+comptime plain_allreduce_tuning_table = Table(
+    [
+        AllReduceTuningConfig(
+            ngpus=-1,
+            num_bytes=-1,
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.ONE_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(896 * KB),
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.ONE_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(2 * MB),
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(2 * GB),
+            sm_version="sm_100a",
+            num_blocks=384,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+    ],
+    "plain_allreduce_table",
+)
+
+
+@always_inline
+def _plain_allreduce_config[
+    ngpus: Int, sm_version: StaticString, use_multimem: Bool
+](num_bytes: Int) -> AllReduceTuningConfig:
+    """Selects the plain allreduce's tuning config.
+
+    Parameters:
+        ngpus: Number of ranks in the collective.
+        sm_version: Target SM version string.
+        use_multimem: Whether the input is multimem. Multimem keeps
+            `allreduce_tuning_table`, which the plain table was not measured
+            with.
+
+    Args:
+        num_bytes: Per-rank message size in bytes.
+
+    Returns:
+        The config for `num_bytes` from `plain_allreduce_tuning_table` if it
+        lists this `(sm_version, ngpus)`, else from `allreduce_tuning_table`.
+    """
+
+    def _lists_pair(x: AllReduceTuningConfig) {} -> Bool:
+        return x.get_sm_version() == sm_version and x.get_ngpus() == ngpus
+
+    comptime plain_entries = plain_allreduce_tuning_table.query_index(
+        rule=_lists_pair
+    )
+    comptime if use_multimem or len(plain_entries) == 0:
+        return dispatch_select_comm_config[
+            ngpus, sm_version, allreduce_tuning_table
+        ](num_bytes)
+    else:
+        return dispatch_select_comm_config[
+            ngpus, sm_version, plain_allreduce_tuning_table
+        ](num_bytes)
+
 
 @__name(t"naive_reduce_{dtype}")
 def _naive_reduce_kernel[
     dtype: DType
 ](
     dst_buf: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_buf: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_buf: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     """
@@ -640,7 +717,7 @@ def _naive_reduce_kernel[
 
     # Each thread handles multiple elements with striding
     for i in range(tid, _num_elements, stride):
-        dst_buf[i] += src_buf[i]
+        dst_buf.unsafe_offset(i)[] += src_buf.unsafe_offset(i)[]
 
 
 @__name(t"naive_reduce_with_lambda_{dtype}")
@@ -651,7 +728,7 @@ def _naive_reduce_kernel_with_lambda[
     OutputLambdaType: CollectiveEpilogueFn,
 ](
     output_layout: out_layout,
-    src_buf: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_buf: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
     output_lambda: OutputLambdaType,
 ):
@@ -661,7 +738,7 @@ def _naive_reduce_kernel_with_lambda[
     pre-ragged vector epilogue), then grid-strided scalar loads for any tail when
     ``num_elements`` is not a multiple of SIMD width.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime simd_align = align_of[SIMD[dtype, simd_width]]()
     comptime scalar_align = align_of[SIMD[dtype, 1]]()
     var global_tid = global_idx.x
@@ -909,7 +986,7 @@ def _allreduce_2stage_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -968,8 +1045,8 @@ def _allreduce_2stage_kernel[
         # Round-robin access pattern to balance NVLink traffic across GPUs.
         # Skip Signal header.
         comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var tmps = Array[_, ngpus](
-            fill_with_unrolled=lambda [i: Int]() -> PtrType: (
+        var tmps = Array[PtrType, ngpus](
+            fill_with_unrolled=lambda [i](): (
                 rank_sigs[circular_add[ngpus](_my_rank, i)].unsafe_offset(1)
             ).unsafe_bitcast[Scalar[dtype]]()
         )
@@ -1011,8 +1088,8 @@ def _allreduce_2stage_kernel[
             src_tensors[0][elem_start : (elem_start + n_elements)]
         )
         # Round-robin access pattern to balance NVLink traffic across GPUs.
-        var sliced_tiles = Array[_, num_tensors](
-            fill_with_unrolled=lambda [i: Int]() -> SlicedTile: src_tensors[
+        var sliced_tiles = Array[SlicedTile, num_tensors](
+            fill_with_unrolled=lambda [i](): src_tensors[
                 0 if num_tensors
                 == 1 else circular_add[num_tensors](_my_rank, i)
             ][elem_start : (elem_start + n_elements)]
@@ -1157,7 +1234,7 @@ def _allreduce_1stage_reduce_store_one[
 ](
     elem_idx: Int,
     ptrs: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         num_tensors,
     ],
     output_layout: out_layout,
@@ -1205,7 +1282,7 @@ def _allreduce_1stage_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -1251,7 +1328,7 @@ def _allreduce_1stage_kernel[
     ``simd_width`` vectors (input size must remain SIMD-aligned).
     """
     comptime accum_type = get_accum_type[dtype]()
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var global_tid = global_idx.x
@@ -1261,7 +1338,7 @@ def _allreduce_1stage_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     comptime TileType = TileTensor[
-        dtype, in_layout, ImmutAnyOrigin, Engine=in_engine
+        dtype, in_layout, ImmAnyOrigin, Engine=in_engine
     ]
     # Input pointers in GLOBAL rank order (0, 1, ..., ngpus - 1) on every
     # rank, so every rank rounds the float sum identically and replicas agree
@@ -1272,8 +1349,8 @@ def _allreduce_1stage_kernel[
         # Two terms sum to the same bits in either order, so keep the
         # round-robin order, which also balances the reads.
         ptrs = rebind[type_of(ptrs)](
-            Array[_, ngpus](
-                fill_with_unrolled=lambda [i: Int]() -> TileType: src_tensors[
+            Array[TileType, ngpus](
+                fill_with_unrolled=lambda [i](): src_tensors[
                     circular_add[ngpus](_my_rank, i)
                 ]
             )
@@ -1315,7 +1392,7 @@ def _allreduce_1stage_kernel[
                     # loads of every iteration.
                     comptime PeerPtr = type_of(ptrs_ngpus[0].unsafe_ptr())
                     var peer_ptrs = Array[PeerPtr, ngpus](
-                        fill_with_unrolled=lambda [i: Int]() -> PeerPtr: (
+                        fill_with_unrolled=lambda [i](): (
                             ptrs_ngpus[i].unsafe_ptr()
                         )
                     )
@@ -1411,7 +1488,7 @@ def _allreduce_lamport_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
@@ -1448,7 +1525,7 @@ def _allreduce_lamport_kernel[
        for the next call's clear.
 
     The 4-GPU Moka component of this kernel is
-    `Kernels/test/gpu/Moka/test/allreduce/lamport_allreduce_plan.mojo`.
+    `Kernels/moka/test/allreduce/lamport_allreduce_plan.mojo`.
 
     The generation counter (`flag`) and clear extent (`prev_num_packs`) are
     read from and advanced in this rank's device-resident `Signal.lamport_state`
@@ -1504,8 +1581,8 @@ def _allreduce_lamport_kernel[
     # Peer comm-region bases in round-robin order (balances NVLink/XGMI traffic
     # the same way the existing kernels do).
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var peer_regions = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+    var peer_regions = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rank_sigs[
             circular_add[ngpus](_my_rank, i)
         ][].lamport_region_ptr[dtype]()
     )
@@ -1690,7 +1767,7 @@ def _allreduce_lamport_2shot_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
@@ -1760,8 +1837,8 @@ def _allreduce_lamport_2shot_kernel[
 
         var my_region = rank_sigs[_my_rank][].lamport_region_ptr[dtype]()
         comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var peer_regions = Array[_, ngpus](
-            fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+        var peer_regions = Array[PtrType, ngpus](
+            fill_with_unrolled=lambda [i](): rank_sigs[
                 circular_add[ngpus](_my_rank, i)
             ][].lamport_region_ptr[dtype]()
         )
@@ -1977,8 +2054,8 @@ def _allreduce_lamport_p2p[
         .as_unsafe_any_origin()
     )
     comptime FlatLayout = FlatIn.LayoutType
-    var flat_inputs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> FlatIn: list_of_in_tensors[i]
+    var flat_inputs = Array[FlatIn, ngpus](
+        fill_with=lambda i: list_of_in_tensors[i]
         .reshape(row_major(num_elements))
         .as_imm()
         .as_unsafe_any_origin()
@@ -2061,13 +2138,15 @@ def _allreduce_lamport_p2p[
             Int32(num_elements),
             Int32(my_rank),
             host_args=(output_lambda,),
-            grid_dim=clamp(
-                ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
-                1,
-                dispatch_config.num_blocks,
+            execution_config=pdl_launch_config(
+                grid_dim=clamp(
+                    ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
+                    1,
+                    dispatch_config.num_blocks,
+                ),
+                block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
+                pdl_level=pdl_level,
             ),
-            block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
         return
 
@@ -2153,7 +2232,7 @@ def _enqueue_lamport[
 ](
     output_layout: out_layout,
     flat_inputs: Array[
-        TileTensor[dtype, flat_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, flat_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int,
@@ -2209,10 +2288,12 @@ def _enqueue_lamport[
         rank_sigs,
         Int32(num_elements),
         Int32(my_rank),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
         host_args=(output_lambda,),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
 
@@ -2323,8 +2404,8 @@ def _allreduce_p2p[
         .as_unsafe_any_origin()
     )
     comptime FlatLayout = FlatIn.LayoutType
-    var flat_inputs = Array[_, num_tensors](
-        fill_with=lambda (i: Int) -> FlatIn: list_of_in_tensors[
+    var flat_inputs = Array[FlatIn, num_tensors](
+        fill_with=lambda i: list_of_in_tensors[
             0 if use_multimem else group_start + i
         ]
         .reshape(row_major(num_elements))
@@ -2334,10 +2415,8 @@ def _allreduce_p2p[
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     var max_num_blocks = dispatch_config.num_blocks
@@ -2440,10 +2519,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=BLOCK_SIZE,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
     else:
         # Each 2-stage thread handles SIMD vectors of this rank's 1/group_size
@@ -2479,10 +2560,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=block_size,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 
@@ -2707,14 +2790,19 @@ def allreduce[
     # TODO: check all devices have the same GPU sm_version
     comptime sm_version = ctx.default_device_info.version
     var num_bytes = num_elements * size_of[dtype]()
-    var dispatch_config = dispatch_select_comm_config[
-        group_size, sm_version, allreduce_tuning_table
+    var dispatch_config = _plain_allreduce_config[
+        group_size, sm_version, use_multimem
     ](num_bytes)
-    if case .Some(allreduce_num_blocks) = dispatch_config.allreduce_num_blocks:
-        dispatch_config.num_blocks = allreduce_num_blocks
+    comptime if sm_version != "CDNA4":
+        if case .some(
+            allreduce_num_blocks
+        ) = dispatch_config.allreduce_num_blocks:
+            dispatch_config.num_blocks = allreduce_num_blocks
 
-    if case .Some(max_num_blocks) = _max_num_blocks:
+    var block_cap_given = False
+    if case .some(max_num_blocks) = _max_num_blocks:
         dispatch_config.num_blocks = max_num_blocks
+        block_cap_given = True
 
     if dispatch_config.num_blocks > MAX_NUM_BLOCKS_UPPER_BOUND:
         raise Error(
@@ -2744,6 +2832,26 @@ def allreduce[
             dispatch_config.num_blocks,
             ctx,
         )
+
+    # CDNA4's block count was measured on the P2P 2-stage kernel alone: a
+    # naive fallback, the 1-stage fallback for a scalar tail, and a benchmark
+    # pin to 1-stage or Lamport (`ALLREDUCE_FORCE_ALGORITHM`) keep the table's
+    # `num_blocks`. A pin to 2-stage takes the override.
+    comptime if sm_version == "CDNA4":
+        comptime force_algorithm = get_defined_int[
+            "ALLREDUCE_FORCE_ALGORITHM", 0
+        ]()
+        comptime simd_width = simd_width_of[dtype, target=ctx.target]()
+        if (
+            not block_cap_given
+            and force_algorithm in (0, 2)
+            and dispatch_config.algorithm == AllReduceAlgorithm.TWO_STAGE
+            and num_elements % simd_width == 0
+        ):
+            if case .some(
+                allreduce_num_blocks
+            ) = dispatch_config.allreduce_num_blocks:
+                dispatch_config.num_blocks = allreduce_num_blocks
 
     # P2P path: hand the collective the whole world plus the group width, and
     # let it derive the group-local slice, rank, and barrier domain itself.

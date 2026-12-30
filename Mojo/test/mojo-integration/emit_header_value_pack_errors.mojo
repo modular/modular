@@ -24,7 +24,7 @@ from std.utils.coord import Coord
 # expected-note @+3 {{see current operation}}
 # expected-error @+2 {{during header emission for this function}}
 @export
-def sum_coord(c: Coord[Int, Int, Int]) abi("C") -> Int:
+def sum_coord(c: Coord[Int, Int, Int]) abi(.c) -> Int:
     return c[0].value() + c[1].value() + c[2].value()
 
 

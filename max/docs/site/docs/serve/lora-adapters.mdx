@@ -1,0 +1,231 @@
+---
+title: Using LoRA adapters
+sidebar_label: LoRA adapters
+description: Use LoRA adapters with MAX to serve task-specific, fine-tuned variants of LLMs
+---
+
+import InstallMAX from '../_includes/install-modular.mdx';
+
+[LoRA (Low-Rank Adaptation)](https://arxiv.org/pdf/2106.09685) is a
+parameter-efficient fine-tuning (PEFT) technique that allows you to adapt a
+large model to new tasks or domains without modifying the original model
+weights.
+
+Instead of updating the full model, LoRA adds trainable pairs of rank
+decomposition matrices in parallel to existing weight matrices that capture
+task-specific behavior. These adapters are small, fast to train, and can be
+loaded at runtime, making them especially useful in production environments
+where model reuse, modularity, and memory efficiency are critical.
+
+MAX supports loading and switching between multiple LoRA adapters when serving a
+base model.
+
+:::note
+
+MAX supports model inference only. To serve a model with a LoRA adapter, you
+must provide a pre-trained adapter that is compatible with a specific base
+model. The adapter must use the `safetensors` weight format and be trained with
+[PEFT](https://github.com/huggingface/peft/tree/main).
+
+:::
+
+## When to use LoRA adapters
+
+LoRA adapters are ideal when you need to customize a foundation model for
+specific tasks or modalities without the overhead of full fine-tuning or
+maintaining multiple model variants.
+
+While prompt engineering can steer tone, format, or structure, LoRA adapters are
+better suited for cases where consistent, domain-specific behavior is required:
+
+- Text: Apply domain-specific fine-tuning. For example, using a `fingpt` LoRA
+  adapter trained for financial jargon and reasoning.
+- Speech: Swap adapters to switch between different voice profiles in
+  text-to-speech systems.
+- Vision: Use separate adapters for image style transfer or other workflows that
+  involve changing visual characteristics.
+
+By encoding task-specific behavior into the model, LoRA adapters can reduce
+prompt length, eliminate the need for repeated context, and improve inference
+efficiency.
+
+LoRA adapters also enable you to serve a single base model with multiple
+specializations, minimizing memory usage and simplifying deployment.
+
+Adapters are especially effective at capturing specialized vocabulary, tone, or
+structure, and can help address model drift through targeted fine-tuning in
+production.
+
+## How LoRA adapters work in MAX
+
+MAX loads LoRA adapters at model startup or through an API request, and applies
+an adapter to each inference request that names it. Each adapter has a unique
+name and loads from a local directory or a Hugging Face repository.
+
+:::note
+
+Currently MAX only supports LoRA adapters for Llama 3 models for query, key,
+value, and output (QKVO) layers. Stay tuned for additional updates on
+multi-modal model LoRA adapter support and additional layer implementations by
+following our [release notes](/releases/).
+
+:::
+
+### MAX CLI argument
+
+You can statically or dynamically load LoRA adapters when serving a model with
+the [`max` CLI](/cli). To use LoRA adapters, configure the following
+[`max serve`](/cli/serve) arguments:
+
+- `--enable-lora`: Turns on LoRA, which is off by default. This flag is
+  required. Without it, MAX ignores the other LoRA arguments. It also enables
+  the API for [dynamic loading and unloading](#dynamic-serving).
+- `--no-enable-prefix-caching`: Turns off
+  [prefix caching](/serve/prefix-caching), which is on by default. LoRA
+  adapters aren't compatible with prefix caching, so the server doesn't start
+  with `--enable-lora` unless you also pass this flag.
+- `--lora-paths {name}={path}`: (Optional) Loads an adapter when the server
+  starts. Each `{name}` is an identifier that you choose for the adapter. Each
+  `{path}` is a local directory or a Hugging Face repository ID that holds the
+  adapter weights. To load more than one adapter, repeat the argument, such as
+  `--lora-paths finance=FinGPT/fingpt-mt_llama3-8b_lora --lora-paths legal=/path/to/adapter`.
+- `--max-lora-rank`: (Optional, `int`) The highest rank that a loaded adapter
+  can have. The default is `16`. MAX rejects an adapter with a higher rank. Use
+  this to limit resource usage or enforce consistency across adapters.
+- `--max-num-loras`: (Optional, `int`) The maximum number of adapters that can
+  be active in one batch. The default is `1`. Set it based on your available
+  GPU memory. You can load more adapters than this number, and MAX activates
+  them as requests need them.
+
+### Dynamic serving
+
+To dynamically load and unload LoRA adapters, you must first serve your model
+with the `--enable-lora` argument:
+
+```bash
+max serve \
+  --model meta-llama/Llama-3.1-8B-Instruct \
+  --enable-lora \
+  --no-enable-prefix-caching
+```
+
+To dynamically load a LoRA adapter, send a POST request to the
+`/v1/load_lora_adapter` endpoint with a name for the adapter and its path. The
+path can be a local directory on the server or a Hugging Face repository ID:
+
+```bash
+curl -X POST http://localhost:8000/v1/load_lora_adapter \
+  -H "Content-Type: application/json" \
+  -d '{
+      "lora_name": "finance",
+      "lora_path": "FinGPT/fingpt-mt_llama3-8b_lora"
+  }'
+```
+
+You should see the following response:
+
+```output
+{"status":"success","message":"LoRA adapter 'finance' loaded successfully"}
+```
+
+If a loaded adapter already has the same name but a different path, the
+endpoint returns a 409 error.
+
+To unload a LoRA adapter, send a POST request to the `/v1/unload_lora_adapter`
+endpoint with the name of the adapter to unload:
+
+```bash
+curl -X POST http://localhost:8000/v1/unload_lora_adapter \
+  -H "Content-Type: application/json" \
+  -d '{"lora_name": "finance"}'
+```
+
+You should see the following response if the adapter was unloaded successfully:
+
+```output
+{"status":"success","message":"LoRA adapter 'finance' unloaded successfully"}
+```
+
+If no loaded adapter has that name, the endpoint returns a 404 error. If the
+server runs without `--enable-lora`, both endpoints return a 501 error.
+
+### Compatibility
+
+- LoRA adapters must be saved in the `safetensors` format and trained using
+  [PEFT](https://github.com/huggingface/peft/tree/main).
+- At this time, LoRA supports only Llama 3 base models (`LlamaForCausalLM`).
+- LoRA runs on a single GPU. MAX doesn't support LoRA with more than one device.
+- MAX supports only query, key, value, and output (QKVO) layer adapters.
+  The adapter can only use the following layer projections:
+
+  - `q_proj`
+  - `k_proj`
+  - `v_proj`
+  - `o_proj`
+
+  MAX fuses the query, key, and value projections into a single `qkv_proj`
+  layer internally and applies each adapter to its corresponding projection.
+- The adapter's `bias` setting must be `none`.
+- LoRA adapters aren't compatible with the overlap scheduler. MAX
+  automatically keeps the overlap scheduler off when you enable LoRA, and
+  explicitly passing `--enable-overlap-scheduler` together with `--enable-lora`
+  raises an error.
+
+## Quickstart
+
+This quickstart serves Llama 3.1 8B Instruct with a LoRA adapter that's
+fine-tuned for finance.
+
+Llama 3.1 is a gated model. Before you start, accept the license on the
+[model page](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct) and set
+the `HF_TOKEN` environment variable to a
+[Hugging Face access token](https://huggingface.co/docs/hub/en/security-tokens).
+
+1. Create a virtual environment and install the `max` CLI:
+
+   <InstallMAX folder="lora-adapter" />
+
+2. Serve the base model with a LoRA adapter. This example loads the
+   `FinGPT/fingpt-mt_llama3-8b_lora` adapter from Hugging Face and names it
+   `finance`. You can explore other
+   [adapters for Llama 3.1 8B Instruct](https://huggingface.co/models?other=base_model:adapter:meta-llama/Llama-3.1-8B-Instruct)
+   on Hugging Face.
+
+   ```bash
+   max serve \
+     --model meta-llama/Llama-3.1-8B-Instruct \
+     --enable-lora \
+     --no-enable-prefix-caching \
+     --lora-paths finance=FinGPT/fingpt-mt_llama3-8b_lora
+   ```
+
+   To load an adapter from a local directory instead, pass the directory as
+   the path, such as `--lora-paths finance=/path/to/adapter`. You can also
+   [load and unload adapters while the server runs](#dynamic-serving).
+
+3. Send a request that sets the `model` field to the adapter name:
+
+   ```bash
+   curl http://localhost:8000/v1/completions \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model": "finance",
+       "prompt": "What is an iron condor?",
+       "max_tokens": 150
+     }'
+   ```
+
+   MAX applies the `finance` adapter to this request. To use the base model
+   without an adapter, set `model` to `meta-llama/Llama-3.1-8B-Instruct`. The
+   `GET /v1/models` endpoint lists the base model and every loaded adapter.
+
+## Next steps
+
+If you're using PEFT weights that have already been merged with the base model,
+check out our guide on [bringing your own model into
+MAX](/develop/max-pipeline-bring-your-own-model).
+
+If you're eager for LoRA support for a different base model, you can
+[check out the community](https://www.modular.com/community) to start
+contributing, or start a discussion in the [forum](https://forum.modular.com/).
+We'd love to hear from you!

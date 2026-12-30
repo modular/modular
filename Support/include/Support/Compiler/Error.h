@@ -31,7 +31,7 @@ emitLimitedError(function_ref<InFlightDiagnostic()> emitError,
 
 /// Helper function to check if a location is from the mojo startup module or
 /// not.
-bool isLocationInPrelude(const Location &loc);
+MODULAR_CXX_EXPORT bool isLocationInPrelude(const Location &loc);
 
 } // namespace M
 

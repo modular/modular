@@ -198,6 +198,7 @@ def test_ep_moe_fp8(
         )
         for i in range(n_devices)
     ]
+    torch.manual_seed(42)
     input_lengths = torch.randint(1, max_tokens_per_rank, (n_devices,))
     per_device_inputs_torch = [
         torch.randn(

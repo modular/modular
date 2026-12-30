@@ -16,30 +16,28 @@ initialized.
 
 from std.memory import unsafe_memset_zero
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 
 struct MaybeUninit[T: AnyType](
+    Copyable where is_trivially_copyable[T] and is_trivially_movable[T] else (
+        "T must be trivially copyable and movable, since MaybeUninit never"
+        " runs T's copy initializer"
+    ),
     Defaultable,
-    Deinitable where IsTriviallyDeinitable[T] else (
+    Deinitable where is_trivially_deinitable[T] else (
         "T must be trivially deinitable, since MaybeUninit never runs T's"
         " __deinit__"
     ),
-    ImplicitlyCopyable where (
-        IsTriviallyCopyable[T] and IsTriviallyMovable[T]
-    ) else (
-        "T must be trivially copyable and movable, since copying"
-        " MaybeUninit only copies the underlying bits"
-    ),
-    Movable where IsTriviallyMovable[T] else (
-        "T must be trivially movable, since moving MaybeUninit only moves"
-        " the underlying bits"
+    Movable where is_trivially_movable[T] else (
+        "T must be trivially movable, since MaybeUninit never runs T's move"
+        " initializer"
     ),
     RegisterPassable where (
-        conforms_to(T, RegisterPassable) and IsTriviallyMovable[T]
+        conforms_to(T, RegisterPassable) and is_trivially_movable[T]
     ),
 ):
     """Holds memory that may or may not contain an initialized `T`.
@@ -151,7 +149,8 @@ struct MaybeUninit[T: AnyType](
     those operations can be performed trivially:
 
     - `MaybeUninit[T]` is `Movable` when `T` is trivially movable.
-    - `MaybeUninit[T]` is `ImplicitlyCopyable` when `T` is trivially copyable.
+    - `MaybeUninit[T]` is `Copyable` when `T` is trivially copyable and
+      trivially movable.
     - `MaybeUninit[T]` is `Deinitable` when `T` is trivially deinitializable.
 
     This matters most for types with non-trivial implicit deinitializers. To
@@ -196,20 +195,21 @@ struct MaybeUninit[T: AnyType](
     ```
 
     However, `String` is not trivially copyable so `MaybeUninit[String]` is not
-    `ImplicitlyCopyable`. Copying it implicitly is a compile-time error.
+    `Copyable`. Copying it is a compile-time error.
 
     ```mojo
     var uninit = MaybeUninit[String]()
-    var copy = uninit # error: `MaybeUninit[String]` is not `ImplicitlyCopyable`
+    var copy = uninit.copy() # error: `MaybeUninit[String]` is not `Copyable`
     ```
 
     For types such as `Int` that are trivially movable, copyable, and
-    deinitializable, all of these conditions are satisfied and
-    `MaybeUninit[Int]` behaves like an ordinary trivial value.
+    deinitializable, all of these conditions are satisfied, so a
+    `MaybeUninit[Int]` can be copied with `copy()`, moved, and destroyed
+    automatically.
 
     ```mojo
     var uninit = MaybeUninit[Int]()
-    var copy = uninit # OK: Int is trivially copyable
+    var copy = uninit.copy() # OK: Int is trivially copyable
     var moved = uninit^ # OK: Int is trivially movable
     # OK: No need to explicitly consume `MaybeUninit[Int]` since `Int` is
     # trivially deinitializable.
@@ -222,24 +222,24 @@ struct MaybeUninit[T: AnyType](
     - `align_of[MaybeUninit[T]]() == align_of[T]()`
     """
 
-    comptime __del__is_trivial = True
-    comptime __move_ctor_is_trivial = IsTriviallyMovable[Self.T]
-    comptime __copy_ctor_is_trivial = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
 
-    comptime _mlir_type = __mlir_type[`!pop.array<1, `, Self.T, `>`]
+    comptime _mlir_type = __mlir_type[`!kgen.untagged_union<`, Self.T, `>`]
 
-    var _array: Self._mlir_type
+    var _storage: Self._mlir_type
 
     @inline(.always)
     def __init__(out self):
-        """Construct a `MaybeUninit` in an uninitialized state."""
+        """Constructs a `MaybeUninit` in an uninitialized state."""
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
     @inline(.always)
     def __init__(
         out self, var value: Self.T, /
     ) where conforms_to(Self.T, Movable):
-        """Construct a `MaybeUninit` in an initialized state.
+        """Constructs a `MaybeUninit` in an initialized state.
 
         Args:
             value: The value to initialize the memory with.
@@ -250,7 +250,7 @@ struct MaybeUninit[T: AnyType](
     @staticmethod
     @inline(.always)
     def zeroed(out result: Self):
-        """Construct a `MaybeUninit` in an uninitialized state, with the memory
+        """Constructs a `MaybeUninit` in an uninitialized state, with the memory
         set to all 0 bytes.
 
         It depends on `T` whether zeroed memory makes for proper initialization.
@@ -268,8 +268,8 @@ struct MaybeUninit[T: AnyType](
         mut self,
         var value: Self.T,
         /,
-    ) where conforms_to(Self.T, Movable) and IsTriviallyDeinitable[Self.T]:
-        """Initialize this memory with the given `value`.
+    ) where conforms_to(Self.T, Movable) and is_trivially_deinitable[Self.T]:
+        """Initializes this memory with the given `value`.
 
         This overwrites any previous value in the memory. Unlike
         `unsafe_write()`, this is safe to call even when the memory is
@@ -286,7 +286,7 @@ struct MaybeUninit[T: AnyType](
     def unsafe_write(
         mut self, var value: Self.T, /
     ) where conforms_to(Self.T, Movable):
-        """Initialize this memory with the given `value`.
+        """Initializes this memory with the given `value`.
 
         This overwrites any previous value without destroying it.
         This means, if a previous `T` existed in the memory, that old instance
@@ -309,7 +309,7 @@ struct MaybeUninit[T: AnyType](
 
     @inline(.always)
     def unsafe_write(mut self, *, var init_with: Some[def() -> Self.T]):
-        """Initialize this memory with the value returned by `init_with`.
+        """Initializes this memory with the value returned by `init_with`.
 
         The value returned by `init_with` is constructed directly into this
         memory rather than being constructed elsewhere and then moved, so `T`
@@ -414,7 +414,7 @@ struct MaybeUninit[T: AnyType](
     def unsafe_ptr(
         ref self,
     ) -> Pointer[Self.T, origin_of(self)]:
-        """Get a pointer to the underlying element.
+        """Gets a pointer to the underlying element.
 
         Note that this method does not assumes that the memory is initialized
         or not. It can always be called.
@@ -428,7 +428,7 @@ struct MaybeUninit[T: AnyType](
           through it before the memory is initialized is undefined behavior.
         """
         return (
-            Pointer(to=self._array)
+            Pointer(to=self._storage)
             .unsafe_origin_cast[origin_of(self)]()
             .unsafe_bitcast[Self.T]()
         )

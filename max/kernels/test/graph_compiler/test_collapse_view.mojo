@@ -37,7 +37,7 @@ def test_full_collapse_of_row_major() raises:
     var strides = _mogg_collapse_view_strides[
         1,
         Coord(Idx[2]),
-        TypeList.of[Trait=CoordLike, ComptimeInt[6], ComptimeInt[1]](),
+        TypeList.Of[Trait=CoordLike, ComptimeInt[6], ComptimeInt[1]](),
     ]()
     assert_equal(strides[0], 1)
 
@@ -47,7 +47,7 @@ def test_partial_collapse_keeps_the_innermost_stride() raises:
     var strides = _mogg_collapse_view_strides[
         2,
         Coord(Idx[2], Idx[1]),
-        TypeList.of[
+        TypeList.Of[
             Trait=CoordLike, ComptimeInt[0], ComptimeInt[0], ComptimeInt[1]
         ](),
     ]()
@@ -59,7 +59,7 @@ def test_unknown_strides_stay_unknown() raises:
     var strides = _mogg_collapse_view_strides[
         2,
         Coord(Idx[1], Idx[2]),
-        TypeList.of[Trait=CoordLike, Int, Int, ComptimeInt[1]](),
+        TypeList.Of[Trait=CoordLike, Int, Int, ComptimeInt[1]](),
     ]()
     assert_equal(strides[0], -1)
     assert_equal(strides[1], 1)

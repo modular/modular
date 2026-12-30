@@ -6,8 +6,13 @@ description: >
   ownership transfer, and destruction.
 ---
 
-<!-- Compiler verified: 2026-10-16, Mojo 1.2.0.dev2026101520 (d2872eb2) -->
-<!-- Last updated: 2026-11-03 -->
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-16 (DOCS-3177: 1.3 check; fixes the non-trivial
+     stages paragraph)
+     VERIFIED: Mojo/stdlib/std/traits/ (is_trivially_* predicates),
+     Mojo/stdlib/std/builtin/value.mojo (RegisterPassable,
+     TrivialRegisterPassable), and compiler probes of each claim;
+     Mojo/docs/site/code/manual/lifecycle/trivial/tests.mojo. */}
 
 Mojo values follow a common lifecycle, but different types participate in
 its stages differently. An initializer [creates a
@@ -219,9 +224,7 @@ copies stay visible in code: `var backup = pixel.copy()`.
 
 Two things make a stage non-trivial. A field that isn't trivial, such as a
 `String`, makes copying and destruction non-trivial. A hand-written
-`__deinit__()` method you create does the same, making destruction
-non-trivial but copying stays trivial. Only a non-trivial field, like
-`String`, breaks both the copy and destruction stages.
+`__deinit__()` makes only destruction non-trivial; copying stays trivial.
 
 ## Check a lifecycle in generic code
 
@@ -230,18 +233,18 @@ Generic code sometimes depends on a value being just its bits. Use the
 
 ```mojo
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 ```
 
-- `IsTriviallyCopyable[T]` is true when `T` is `Copyable` and copying a
+- `is_trivially_copyable[T]` is true when `T` is `Copyable` and copying a
   value's bits has no side effects.
-- `IsTriviallyMovable[T]` is true when `T` is `Movable` and moving a
+- `is_trivially_movable[T]` is true when `T` is `Movable` and moving a
   value's bits has no side effects. This holds for most types, including
   `String`, so copying and destruction are where types usually differ.
-- `IsTriviallyDeinitable[T]` is true when `T` is `Deinitable` and
+- `is_trivially_deinitable[T]` is true when `T` is `Deinitable` and
   deinitialization is a no-op.
 
 For example, this function appends a value's raw bytes to a buffer, the
@@ -250,7 +253,7 @@ when copying it is trivial, so the function asserts it:
 
 ```mojo
 from std.sys import size_of
-from std.traits import IsTriviallyCopyable
+from std.traits import is_trivially_copyable
 
 @fieldwise_init
 struct Header(Copyable):
@@ -258,7 +261,7 @@ struct Header(Copyable):
     var count: UInt32
 
 def append_bytes[T: Copyable](mut buffer: List[Byte], value: T):
-    comptime assert IsTriviallyCopyable[T], "'T' must be trivially copyable"
+    comptime assert is_trivially_copyable[T], "'T' must be trivially copyable"
     var bytes = Pointer(to=value).unsafe_bitcast[Byte]()
     for i in range(size_of[T]()):
         buffer.append(bytes.unsafe_offset(i)[])

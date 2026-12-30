@@ -26,12 +26,17 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import numpy as np
+from max import functional as F
 from max.driver import Accelerator, Buffer
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
 from max.nn.kv_cache import BatchCharacteristics, MHAAttnKey
 from max.pipelines.lib.graph_capture import ServeGraphCaptureRunner
+from max.pipelines.lib.interfaces.batch_processor import ragged_batch_inputs
+from max.pipelines.lib.interfaces.pipeline_model import ModelInputs
+from max.pipelines.speculative.draft_prefix import place_on_mesh
 from max.tensor import Tensor, compilation
-from max.tensor.sharding import TensorLayout
+from max.tensor.sharding import DeviceMesh, TensorLayout
 
 
 def _kv_params() -> MagicMock:
@@ -94,3 +99,65 @@ def test_runner_captures_and_replays_a_compiled_callable() -> None:
     )
     device.synchronize()
     np.testing.assert_allclose(outputs.logits.to_numpy(), [2.0, 4.0, 6.0, 8.0])
+
+
+class _StepInputs(ModelInputs):
+    """The two buffers one step feeds the compiled callable."""
+
+    def __init__(self, *buffers: Buffer) -> None:
+        self._buffers = buffers
+
+    @property
+    def buffers(self) -> tuple[Buffer, ...]:
+        return self._buffers
+
+
+def test_replay_follows_the_rows_uploaded_for_each_step() -> None:
+    """The graph takes ``logit_rows`` on the device, so a replay reads the
+    rows its step uploads and a captured step copies nothing from the host."""
+    device = Accelerator()
+    rows_type = ragged_batch_inputs(
+        DeviceRef.from_device(device), ("logit_rows",)
+    )["logit_rows"]
+    assert isinstance(rows_type, TensorType)
+    mesh = DeviceMesh((device,), (1,), ("tp",))
+
+    def pick(x: Tensor, rows: Tensor) -> Tensor:
+        return F.gather(x, place_on_mesh(rows, mesh), axis=0)
+
+    compiled = compilation.compile(pick)(
+        TensorLayout(DType.float32, [4], device),
+        TensorLayout(rows_type.dtype, [2], rows_type.device),
+    )
+
+    def _step(rows: list[int]) -> _StepInputs:
+        x = Buffer.from_numpy(np.array([10, 20, 30, 40], dtype=np.float32))
+        r = Buffer.from_numpy(np.array(rows, dtype=np.int32))
+        return _StepInputs(x.to(device), r.to(device))
+
+    @contextmanager
+    def _warmup(
+        batch_size: int, batch_characteristics: BatchCharacteristics
+    ) -> Iterator[ModelInputs]:
+        yield _step([0, 0])
+
+    runner = ServeGraphCaptureRunner(
+        model=compiled,
+        kv_params=_kv_params(),
+        warmup_model_inputs=_warmup,
+        max_cache_length_upper_bound=8,
+        max_batch_size=1,
+    )
+    runner.warmup_pre_ready()
+    characteristics = runner.align(
+        BatchCharacteristics(
+            batch_size=1, max_prompt_length=1, max_cache_valid_length=5
+        )
+    )
+    for rows, expected in (([3, 1], [40.0, 20.0]), ([2, 0], [30.0, 10.0])):
+        outputs = runner.replay(
+            model_inputs=_step(rows),
+            batch_characteristics=characteristics,
+        )
+        device.synchronize()
+        np.testing.assert_allclose(outputs.logits.to_numpy(), expected)

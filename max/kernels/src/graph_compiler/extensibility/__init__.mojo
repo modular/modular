@@ -24,26 +24,24 @@ decorator instead.
 from .decorators import *
 from .platforms import *
 from .platform_predicates import *
-from .managed_tensor_slice import *
+from .foreach import *
 from .operation_traits import *
 from .stable_addr_engine import *
+from .static_tensor_spec import *
 from .tensor_arg_traits import *
 from .tensor_tuple import *
+from .tile_fusion_traits import *
+from .tile_load_store import *
 from .tile_tensor_adapters import *
 from .workspace import *
 
 # Underscore-prefixed names are skipped by `import *`, but the kernels and
 # kv_cache packages reference them by name. Re-export them explicitly.
-from .managed_tensor_slice import (
-    _FusedComputeOutputTensor,
-    _FusedInputTensor,
-    _FusedInputVariadicTensors,
-    _FusedOutputTensor,
-    _FusedOutputVariadicTensors,
-    _MutableInputTensor,
-    _MutableInputVariadicTensors,
-    _dot_prod,
-    _shape_types_compatible,
+from .foreach import _shape_types_compatible
+from .static_tensor_spec import (
+    _CoordShapeIndexListStridesToTileLayout,
+    _index_list_to_static_coord,
+    _RowMajorCoordTileLayout,
 )
 from .tensor_arg_traits import (
     _LegacyComputable,

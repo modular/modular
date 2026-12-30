@@ -90,6 +90,64 @@ def inspect(list: List[_]):
     pass
 
 
+struct TupleBag[A: Copyable, B: Copyable](Movable where False):
+    def __init__(out self, var *elements: Tuple[Int, String]):
+        pass
+
+    def __init__(
+        out self,
+        var *elements: Self.B,
+        __list_literal__: NoneType,
+        capacity: Int = 0,
+    ):
+        pass
+
+
+comptime TupleBagAlias[T: Copyable] = TupleBag[Int, T]
+
+
+struct OverloadedTupleBag(Movable where False):
+    def __init__(
+        out self, var *elements: Tuple[Int, String], __list_literal__: NoneType
+    ):
+        pass
+
+    def __init__(
+        out self,
+        var *elements: Tuple[Int, StaticString],
+        __list_literal__: NoneType,
+    ):
+        pass
+
+
+struct GenericBag(Movable where False):
+    def __init__[T: Copyable](
+        out self, var *elements: T, __list_literal__: NoneType
+    ):
+        pass
+
+
+# MOCO-5404: Nested tuples need the list element type to infer StaticString.
+# CHECK-LABEL: lit.fn @"test_contextual_list_of_tuples
+def test_contextual_list_of_tuples():
+    var values: List[Tuple[Int, StaticString]] = [(1, "Jan"), (2, "Feb")]
+    var nested: List[List[Tuple[Int, StaticString]]] = [[(3, "Mar")]]
+    var inferred: List[_] = [1, 2]
+    var array: Array[Tuple[Int, StaticString], 2] = [(1, "Jan"), (2, "Feb")]
+    var inferred_size: Array[Tuple[Int, StaticString], _] = [(1, "Jan")]
+    var inferred_element: Array[_, 2] = [1, 2]
+    var custom: TupleBag[Int, Tuple[Int, StaticString]] = [(1, "Jan")]
+    var aliased: TupleBagAlias[Tuple[Int, StaticString]] = [(1, "Jan")]
+    # CHECK: lit.call @{{.*}}OverloadedTupleBag::@"__init__{{.*}}::String,
+    var overloaded: OverloadedTupleBag = [(1, "Jan")]
+    var generic: GenericBag = [1, 2]
+
+
+# CHECK-LABEL: lit.fn @"test_contextual_list_generic
+def test_contextual_list_generic[T: Copyable](value: T):
+    var values: List[Tuple[T, StaticString]] = [(value.copy(), "Jan")]
+
+
 # CHECK-LABEL: lit.fn @"test_list_literal
 def test_list_literal():
     # CHECK: lit.var.decl "__passed_varargs__"

@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-allocate-accumulating-buffers --map-to-mogg --mogg-pipeline | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-to-mogg --mogg-pipeline | FileCheck %s
 
 // Outlined stubs are module-level siblings of the graphs, so `mogg-pipeline`
 // canonicalizes and CSEs the whole module, not just the graphs. The input and

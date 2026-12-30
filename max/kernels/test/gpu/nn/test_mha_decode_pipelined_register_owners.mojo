@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Checks the shared-KV pipelined decoding kernel against host attention."""
-
-from std.collections import OptionalReg
 from std.math import exp
 from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal
@@ -30,7 +28,7 @@ from nn.attention.mha_operand import TileTensorMHAOperand, MHAOperand
 def _decode_pipelined_kernel[
     dtype: DType, keys: Int, k_t: MHAOperand, v_t: MHAOperand
 ](
-    q: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
@@ -60,7 +58,7 @@ def _decode_pipelined_kernel[
         Float32(0.125),
         keys,
         1,
-        OptionalReg[ImmutTileTensor1D[dtype]](),
+        Optional[ImmutTileTensor1D[dtype]](),
         NullMask(),
         0,
     )

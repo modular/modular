@@ -14,6 +14,8 @@
 #ifndef KGEN_SUPPORT_INTERNAL_PLUGINUTILS_H
 #define KGEN_SUPPORT_INTERNAL_PLUGINUTILS_H
 
+#include "Support/SymbolExport.h"
+
 #include "Support/ErrorOr.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -42,7 +44,7 @@ ErrorOr<FnType> getFunction(void *hdl, llvm::StringRef symbolName) {
 class Plugin {
 public:
   Plugin(const std::string &path);
-  ~Plugin();
+  MODULAR_CXX_EXPORT ~Plugin();
 
   void *getHandle() const { return handle; }
 
@@ -62,7 +64,10 @@ private:
 /// `MODULAR_COMPILER_PLUGINS` and owns them for callers to enumerate.
 class PluginManager {
 public:
-  PluginManager();
+  /// Returns the plugins, loaded on the first call and kept until exit.
+  /// Pointers a plugin hands back therefore stay valid for every caller.
+  MODULAR_CXX_EXPORT static const PluginManager &get();
+
   ~PluginManager() = default;
 
   /// The loaded plugins.
@@ -70,7 +75,27 @@ public:
     return plugins;
   }
 
+  /// Calls the `const T *()` entry point `symbolName` of each loaded plugin and
+  /// returns the non-null results in plugin order. Skips a plugin that does not
+  /// export `symbolName`.
+  template <typename T>
+  std::vector<const T *> collect(llvm::StringRef symbolName) const {
+    using EntryPointFn = const T *(*)();
+    std::vector<const T *> results;
+    for (const std::unique_ptr<Plugin> &plugin : plugins) {
+      ErrorOr<EntryPointFn> fnOr =
+          getFunction<EntryPointFn>(plugin->getHandle(), symbolName);
+      if (fnOr.isError())
+        continue;
+      if (const T *result = (*fnOr)())
+        results.push_back(result);
+    }
+    return results;
+  }
+
 private:
+  PluginManager();
+
   std::vector<std::unique_ptr<Plugin>> plugins;
 };
 

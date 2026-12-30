@@ -23,7 +23,6 @@ from std.math import ceildiv, sqrt
 from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 from dcs_utils import GridDim, init_atoms, verify_grid
 
@@ -32,8 +31,8 @@ comptime COARSEN_FACTOR = 4
 
 
 def cenergy_coarsening_kernel(
-    energygrid: MutPointer[Float32, MutUntrackedOrigin],
-    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
+    energygrid: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,
@@ -75,16 +74,16 @@ def cenergy_coarsening_kernel(
         var energy3: Float32 = 0.0
 
         for n in range(0, atomarrdim, 4):
-            var dx0 = x - atoms[n]
+            var dx0 = x - atoms.unsafe_offset(n)[]
             # Sequential points handled by this thread
             var dx1 = dx0 + gridspacing
             var dx2 = dx0 + 2 * gridspacing
             var dx3 = dx0 + 3 * gridspacing
 
-            var dy = y - atoms[n + 1]
-            var dz = z - atoms[n + 2]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
+            var dz = z - atoms.unsafe_offset(n + 2)[]
             var dysqdzsq = dy * dy + dz * dz
-            var charge = atoms[n + 3]
+            var charge = atoms.unsafe_offset(n + 3)[]
 
             energy0 += charge / sqrt(dx0 * dx0 + dysqdzsq)
             energy1 += charge / sqrt(dx1 * dx1 + dysqdzsq)
@@ -95,13 +94,13 @@ def cenergy_coarsening_kernel(
 
         # Boundary checks for coarsened points
         if i < grid_x:
-            energygrid[base_idx] += energy0
+            energygrid.unsafe_offset(base_idx)[] += energy0
         if i + 1 < grid_x:
-            energygrid[base_idx + 1] += energy1
+            energygrid.unsafe_offset(base_idx + 1)[] += energy1
         if i + 2 < grid_x:
-            energygrid[base_idx + 2] += energy2
+            energygrid.unsafe_offset(base_idx + 2)[] += energy2
         if i + 3 < grid_x:
-            energygrid[base_idx + 3] += energy3
+            energygrid.unsafe_offset(base_idx + 3)[] += energy3
 
 
 def cenergy_cpu_reference(
@@ -121,12 +120,16 @@ def cenergy_cpu_reference(
         var energy: Float32 = 0.0
 
         for n in range(0, numatoms * 4, 4):
-            var dx = x - atoms[n]
-            var dy = y - atoms[n + 1]
-            var dz = z - atoms[n + 2]
-            energy += atoms[n + 3] / sqrt(dx * dx + dy * dy + dz * dz)
+            var dx = x - atoms.unsafe_offset(n)[]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
+            var dz = z - atoms.unsafe_offset(n + 2)[]
+            energy += atoms.unsafe_offset(n + 3)[] / sqrt(
+                dx * dx + dy * dy + dz * dz
+            )
 
-        energygrid[grid.x * grid.y * k + grid.x * j + i] = energy
+        energygrid.unsafe_offset(
+            grid.x * grid.y * k + grid.x * j + i
+        )[] = energy
 
 
 def main() raises:
@@ -143,14 +146,18 @@ def main() raises:
     var grid_size = vol_dim.x * vol_dim.y * vol_dim.z
 
     # Allocate host memory
-    var h_atoms = unsafe_alloc[Float32](atoms_size)
-    var h_energygrid_cpu = unsafe_alloc[Float32](grid_size)
-    var h_energygrid_gpu = unsafe_alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid_cpu = List(length=grid_size, fill=Float32(0))
+    var h_energygrid_gpu = List(length=grid_size, fill=Float32(0))
 
-    init_atoms(h_atoms, numatoms, gridspacing, vol_dim.x, vol_dim.y, vol_dim.z)
-    for i in range(grid_size):
-        h_energygrid_cpu[i] = 0.0
-        h_energygrid_gpu[i] = 0.0
+    init_atoms(
+        h_atoms.unsafe_ptr(),
+        numatoms,
+        gridspacing,
+        vol_dim.x,
+        vol_dim.y,
+        vol_dim.z,
+    )
 
     # Allocate device memory
     var d_atoms = ctx.enqueue_create_buffer[.float32](atoms_size)
@@ -159,11 +166,8 @@ def main() raises:
     ctx.enqueue_copy(d_atoms, h_atoms)
 
     # Initialize device grid to zero
-    var h_zeros = unsafe_alloc[Float32](grid_size)
-    for i in range(grid_size):
-        h_zeros[i] = 0.0
+    var h_zeros = List(length=grid_size, fill=Float32(0))
     ctx.enqueue_copy(d_energygrid, h_zeros)
-    h_zeros.unsafe_free()
 
     # Grid X dimension is reduced by COARSEN_FACTOR
     comptime BLOCK_DIM_X = 16
@@ -183,20 +187,27 @@ def main() raises:
         block_dim=(BLOCK_DIM_X, BLOCK_DIM_Y, 1),
     )
     ctx.synchronize()
+    # Keep `h_zeros` alive until its async copy completes.
+    _ = h_zeros^
 
     ctx.enqueue_copy(h_energygrid_gpu, d_energygrid)
     ctx.synchronize()
 
     # CPU verification
     cenergy_cpu_reference(
-        h_energygrid_cpu, vol_dim, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid_cpu.unsafe_ptr(),
+        vol_dim,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
-    if verify_grid(h_energygrid_cpu, h_energygrid_gpu, vol_dim.x * vol_dim.y):
+    if verify_grid(
+        h_energygrid_cpu.unsafe_ptr(),
+        h_energygrid_gpu.unsafe_ptr(),
+        vol_dim.x * vol_dim.y,
+    ):
         print("Figure 21.8 (Coarsening) Passed!")
     else:
         print("Figure 21.8 (Coarsening) Failed!")
-
-    h_atoms.unsafe_free()
-    h_energygrid_cpu.unsafe_free()
-    h_energygrid_gpu.unsafe_free()

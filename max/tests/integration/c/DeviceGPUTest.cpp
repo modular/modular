@@ -521,26 +521,21 @@ TEST_F(GPUTest, CaptureAndReplayModel) {
   ASSERT_THAT(capturedOutputs, ::testing::NotNull());
   ASSERT_EQ(numOutputs, 1u);
 
-  // Verify captured output: vector1 + vector2 = {9, 9, 9, 9, 9, 9, 9, 9}
-  M_AsyncTensor *outputHost =
-      M_copyTensorToDevice(capturedOutputs[0], host, status);
-  ASSERT_SUCCESS(status, "Failed to copy output to host");
-  const float *outputData =
-      static_cast<const float *>(M_getTensorData(outputHost));
-  for (int i = 0; i < 8; i++)
-    EXPECT_FLOAT_EQ(outputData[i], 9.0f);
-  M_freeTensor(outputHost);
+  // Capture records the model without running it, so the outputs hold no
+  // result until a replay. Expect vector1 + vector2 after each replay.
+  for (int replay = 0; replay < 2; ++replay) {
+    M_replayModelSync(context, model, &graphKey, 1, inputArray, 2, status);
+    ASSERT_SUCCESS(status, "Replay failed");
 
-  // Replay with same inputs and verify outputs are still correct.
-  M_replayModelSync(context, model, &graphKey, 1, inputArray, 2, status);
-  ASSERT_SUCCESS(status, "Replay failed");
-
-  outputHost = M_copyTensorToDevice(capturedOutputs[0], host, status);
-  ASSERT_SUCCESS(status, "Failed to copy output to host after replay");
-  outputData = static_cast<const float *>(M_getTensorData(outputHost));
-  for (int i = 0; i < 8; i++)
-    EXPECT_FLOAT_EQ(outputData[i], 9.0f);
-  M_freeTensor(outputHost);
+    M_AsyncTensor *outputHost =
+        M_copyTensorToDevice(capturedOutputs[0], host, status);
+    ASSERT_SUCCESS(status, "Failed to copy output to host after replay");
+    const float *outputData =
+        static_cast<const float *>(M_getTensorData(outputHost));
+    for (int i = 0; i < 8; i++)
+      EXPECT_FLOAT_EQ(outputData[i], 9.0f) << "replay " << replay;
+    M_freeTensor(outputHost);
+  }
 
   // Clean up.
   M_freeTensor(capturedOutputs[0]);

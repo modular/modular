@@ -16,7 +16,7 @@
 # dependencies = [
 #   "click>=8,<9",
 #   # Keep in sync with HF_HUB_VERSION in serveSmokeTestBase.yaml.
-#   "huggingface_hub==1.8.0",
+#   "huggingface_hub==1.18.0",
 #   "pydantic>=2.0,<3",
 #   "pyyaml",
 #   "requests",
@@ -41,14 +41,10 @@ from __future__ import annotations
 import logging
 import os
 
-# Must be set before `huggingface_hub` is imported: it reads this into a
-# module-level constant at import time. The Xet backend's Rust downloader
-# writes straight to the same `.incomplete` path that `_chmod_and_move`
-# renames from, and the two race on large shards (reproduced as a
-# `FileNotFoundError` on `shutil.move`, same two blobs every time regardless
-# of our own thread count). Disabling Xet falls back to the plain HTTP
-# downloader, which doesn't have this race.
-os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+# Concurrent jobs can share a cache filesystem whose file locks are
+# ineffective. huggingface_hub 1.18.0 avoids shared `.incomplete` files in its
+# plain HTTP downloader. Disable Xet before import to select that code path.
+os.environ["HF_HUB_DISABLE_XET"] = "1"
 
 import csv
 import json

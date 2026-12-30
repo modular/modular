@@ -75,9 +75,8 @@ kgen.generator @test_elaborate_deferred_op_concat<pred: struct<(pointer<none>, i
 }
 
 kgen.generator @to_str<mut: i1, *"value`2x": string>(%arg0: !kgen.struct<()>) -> !kgen.struct<(pointer<none>, index)> always_inline {
-  %string = kgen.param.constant: string = <*"value`2x">
   %index = kgen.param.constant = <#pop.string_size<*"value`2x">>
-  %0 = pop.string.address %string
+  %0 = kgen.param.constant: !kgen.pointer<scalar<si8>> = <string_address(*"value`2x")>
   %1 = pop.pointer.bitcast %0 : !kgen.pointer<scalar<si8>> to !kgen.pointer<none>
   %2 = kgen.struct.create(%1, %index) : !kgen.struct<(pointer<none>, index)>
   hlcf.return %2 : !kgen.struct<(pointer<none>, index)>

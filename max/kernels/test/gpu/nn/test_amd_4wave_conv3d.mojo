@@ -68,7 +68,9 @@ def _permute_qrscf_to_fcqrs_host[
                     for f in range(F):
                         var src_idx = (((q * R + r) * S + s) * C + c) * F + f
                         var dst_idx = (((f * C + c) * Q + q) * R + r) * S + s
-                        dst_ptr[dst_idx] = src_ptr[src_idx]
+                        dst_ptr.unsafe_offset(
+                            dst_idx
+                        )[] = src_ptr.unsafe_offset(src_idx)[]
 
 
 def test_4wave_conv3d_vs_miopen[

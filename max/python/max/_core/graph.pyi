@@ -105,9 +105,6 @@ def last_operation(arg: max._mlir.ir.Block, /) -> max._mlir.ir.Operation:
 def dtype_to_type(arg: max._core.dtype.DType, /) -> max._core.Type:
     """Converts a MAX :class:`DType` to the corresponding MLIR type."""
 
-def type_to_dtype(arg: max._core.Type, /) -> max._core.dtype.DType:
-    """Converts an MLIR type to the corresponding MAX :class:`DType`."""
-
 def frame_loc(
     arg0: max._mlir.ir.Context, arg1: object, /
 ) -> max._mlir.ir.Location:
@@ -190,7 +187,7 @@ class Analysis:
 
     def seed_kernel_decls(self, arg: max._mlir.ir.Operation, /) -> None:
         """
-        Copies kernel decl ops and the opaque-type mapping attribute into the given target module. Called by the compile path to seed a model module so the GC pipeline can skip ``mogg-import-packages``.
+        Copies kernel decl ops and the ``mogg.kernel_decls_seeded`` attribute into the given target module. Called by the compile path to seed a model module so the GC pipeline can skip ``mogg-import-packages``.
         """
 
     def kernel_torch_info(self, name: str) -> KernelTorchInfo:

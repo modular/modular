@@ -18,7 +18,7 @@
 ##===----------------------------------------------------------------------===##
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(4) {{function declared here}}
 def test_unpack(d: Int):
     # expected-error @+1 {{kwargs unpack can only satisfy another kwargs argument, it can't fulfill 'd'}}
     test_unpack(**d)
@@ -54,7 +54,7 @@ def test_two_kwargs_unpacks(var **kwargs: Int):
     test_two_kwargs_unpacks(**kwargs^, **kwargs^)
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def test_sum_intable[*Ts: Intable](*pack: *Ts):
     pass
 
@@ -122,7 +122,7 @@ def test_resolved_pack_matched_arity(
 
 # Unpacking into a *args (pos-vararg) function instead of a typed pack.
 # Users may confuse *args-style variadics with typed packs.
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_varargs(*args: Int):
     pass
 
@@ -178,7 +178,7 @@ def test_concat_into_owned[*Ts: Movable](*pack: *Ts):
     takes_owned_pack(1, *pack)
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_borrowed_pack[*Ts: AnyType](*pack: *Ts):
     pass
 
@@ -247,7 +247,7 @@ struct MyStruct(Movable where False):
         self.x = x
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_variadic_pack2[*Ts: AnyType](*pack: *Ts):
     pass
 

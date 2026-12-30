@@ -95,7 +95,7 @@ comptime LocalTensor[
         shape_types=layout.shape_types,
         stride_types=layout.stride_types,
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=Engine,
     address_space=.local,
 ]
@@ -391,32 +391,6 @@ def pack_row[
             chunk[k] = o_vals[start + per_u32 * c + k]
         packed[c] = bitcast[.uint32, 1](chunk.cast[output_type]())
     return packed
-
-
-@inline(.always)
-def blasst_vote_unanimous(
-    blasst_vote: SharedMemPointer[UInt8], wg: UInt32, phase: UInt32
-) -> Bool:
-    """Reads the BLASST per-warp skip votes for `(wg, phase)` and ANDs them.
-
-    Shared by the softmax-side vote publisher (`blasst_observe`, which reads
-    back its own WG's vote right after publishing it) and the MMA-side
-    consumer (`blasst_should_skip`, which reads a vote published earlier by
-    the S-consumer pipeline's own synchronization). Only the read-back
-    itself is shared here -- each caller's surrounding synchronization
-    differs and stays local to that caller.
-    """
-    # One aligned 32-bit read replaces 4 byte reads + a short-circuit AND
-    # chain (which serializes the loads behind 3 branches). Legal because a
-    # `(wg, phase)` group's 4 slots are consecutive bytes at a 4-byte-aligned
-    # address (`blasst_vote_byte_offset` follows the UInt32 `tmem_addr`, and
-    # `base` is a multiple of 4) and every slot only ever holds 0 or 1
-    # (`kernel.mojo` zero-inits the region; `blasst_observe` writes 0/1), so
-    # "all four nonzero" == "the word is 0x01010101".
-    var base = (wg * UInt32(2) + phase) * UInt32(4)
-    return blasst_vote.unsafe_offset(base).unsafe_bitcast[UInt32]()[
-        0
-    ] == UInt32(0x01010101)
 
 
 @inline(.always)
@@ -3330,7 +3304,9 @@ comptime VPipeline = StagedPipeline[_, 1]
 comptime KVPipeline = StagedPipeline
 
 
-struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
+struct TMADestination[dtype: DType, smem_elems: Int](
+    ImplicitlyCopyable, RegisterPassable
+):
     """Pairs a shared memory TileTensor with a barrier for TMA operations.
 
     The stored TileTensor uses a flat `row_major[smem_elems]()` layout.
@@ -3904,10 +3880,12 @@ struct MBarPipeline[number_of_stages: Int](TrivialRegisterPassable):
     @inline(.always)
     def init[*, num_producer: UInt32 = 1, num_consumer: UInt32 = 1](self):
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i].init(Int32(Int(num_producer)))
+            self.mbar.unsafe_offset(i)[].init(Int32(Int(num_producer)))
 
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i + Self.number_of_stages].init(Int32(Int(num_consumer)))
+            self.mbar.unsafe_offset(i + Self.number_of_stages)[].init(
+                Int32(Int(num_consumer))
+            )
 
     @staticmethod
     @inline(.always)
@@ -4163,42 +4141,6 @@ def apply_mask[
 
 
 @inline(.always)
-def clusters_per_wave[cluster_size: Int, sm_count: Int]() -> Int:
-    """Number of size-`cluster_size` thread-block clusters that fit on the target
-    Blackwell datacenter GPU in ONE wave, honoring GPC co-residency.
-
-    A cluster's CTAs must all live inside a single GPC, so a size-`C` cluster
-    occupies `C` SMs within one GPC and only `floor(gpc_sm / C)` such clusters
-    fit per GPC. The usable count is therefore *below* the flat `sm_count / C`;
-    it is the per-GPC histogram `sum_g floor(gpc_sm[g] / C)`. GPC layout is not
-    queryable (neither `DeviceAttribute` nor `GPUInfo` exposes it), so it is
-    hardcoded per chip; the whole expression folds at comptime since both
-    parameters are comptime.
-
-    B200 (148 SMs) has 11 GPCs with an irregular layout -- three 20s, four 18s,
-    one 10, three 2s (`2x` the pair counts `10,10,10,9,9,9,9,5,1,1,1`). B300 /
-    Blackwell Ultra (160 SMs) is the full die with 8 GPCs of a UNIFORM 20 SMs
-    each, so the histogram collapses to `8 * (20 // C)`.
-
-    Non-increasing in `cluster_size`, so scanning candidate sizes largest-first
-    yields the largest that fits. Only B200 (148) and B300 (160) are modeled;
-    the `else` branch is a comptime error on any other chip.
-    """
-    comptime C = cluster_size
-    comptime match sm_count:
-        case 148:
-            # B200: irregular 11-GPC layout -- three 20s, four 18s, one 10, three 2s.
-            return 3 * (20 // C) + 4 * (18 // C) + (10 // C) + 3 * (2 // C)
-        case 160:
-            # B300 / Blackwell Ultra: uniform 8 GPCs x 20 SMs.
-            return 8 * (20 // C)
-        case _:
-            comptime assert (
-                False
-            ), "clusters_per_wave: only B200 (148) / B300 (160) modeled"
-
-
-@inline(.always)
 def splitk_p_ladder[sm_count: Int]() -> List[Int]:
     """The rung ladder of split-K partition counts `P`, shared by the producer
     and the consumer of a workspace split-K launch.
@@ -4429,10 +4371,9 @@ struct FA4MiscMBars[
             When False (default), the non-WS full-depth-tile count applies and
             the layout is byte-identical.
         crossp: Whether cross-stage P applies to the config this type was
-            built from, i.e. `FA4Config.crossp_on()`. Threaded in rather
-            than read off the config's `cross_p` parameter, because this
-            type cannot see the config fields that scope it to the MHA 2Q
-            shape. False (default) keeps the mbar layout
+            built from, i.e. `FA4Config.crossp_on()`. Threaded in because
+            this type cannot see the config fields that scope it to the MHA
+            2Q shape. False (default) keeps the mbar layout
             byte-identical to cross-P-off.
 
     Memory layout (count=128 first, then count=1):
@@ -4495,9 +4436,7 @@ struct FA4MiscMBars[
     # 2Q + non-WS only -- mutually exclusive with Publish (num_q==1 only), so
     # appending after it never collides.
     # `crossp` is `FA4Config.crossp_on()`, threaded in by whoever built this
-    # type, so this count and `FA4Config.smem_used` always agree. Do NOT
-    # read the config's `cross_p` parameter here: it defaults ON, and this
-    # struct cannot see the config fields that scope it to the MHA 2Q shape.
+    # type, so this count and `FA4Config.smem_used` always agree.
     comptime CrossP_enabled: Bool = (
         Self.crossp and Self.num_q == 2 and not Self.use_ws
     )
@@ -4563,9 +4502,13 @@ struct FA4MiscMBars[
     def init(self, *, lane_idx: Int32):
         comptime if Self.size < WARP_SIZE:
             if lane_idx < Int32(Self.size):
-                self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+                self.mbar_base.unsafe_offset(lane_idx)[].init(
+                    Self._init_count(lane_idx)
+                )
         elif Self.size == WARP_SIZE:
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
         else:
             comptime assert Self.size <= 2 * WARP_SIZE, String(
                 "Total barrier count = ",
@@ -4574,14 +4517,16 @@ struct FA4MiscMBars[
                 2 * WARP_SIZE,
             )
             # Wave 1: first 32 barriers (all lanes participate).
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
             # Wave 2: remaining barriers past index 32. Use `_init_count` (not a
             # hardcoded 1) so a count != 1 barrier that lands past index 32 — the
             # split-K publish barrier (count=P) — is initialized correctly.
             if lane_idx < Int32(Self.size - WARP_SIZE):
-                self.mbar_base[Int32(WARP_SIZE) + lane_idx].init(
-                    Self._init_count(Int32(WARP_SIZE) + lane_idx)
-                )
+                self.mbar_base.unsafe_offset(
+                    Int32(WARP_SIZE) + lane_idx
+                )[].init(Self._init_count(Int32(WARP_SIZE) + lane_idx))
 
     # S pipeline type: 1 producer sub-stage, num_pv_stages consumer sub-stages
     comptime SPipelineProducer = RolePipeline[1, True, 1, Self.num_pv_stages]

@@ -57,8 +57,8 @@ comptime ROUNDS = get_defined_int["ROUNDS", 5]()
 
 
 def copy_bf16(
-    src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     var i = (block_idx.x * block_dim.x + thread_idx.x) * 8

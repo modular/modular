@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """The two modules DFlash2 adds to the DFlash block drafter, on ModuleV3.
 
-The math is the graph-API Qwen3.5 drafter's
-(:mod:`~max.pipelines.architectures.dflash2_qwen3_5.layers`), which
+The math is the Qwen3.5 drafter's
+(:mod:`~max.pipelines.architectures.dflash2_qwen3_5_modulev3.layers`), which
 transcribes the authors' vLLM fork. The convolution accumulates in float32
 and rounds once, as vLLM's Beam kernels do.
 """

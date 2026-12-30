@@ -25,11 +25,17 @@ from typing import cast
 
 import numpy as np
 import pytest
-from max.experimental.cascade.interfaces.gen_ai import RawTextChunk
+from max.experimental.cascade.interfaces.gen_ai import (
+    GenAIStreamMetadata,
+    RawTextChunk,
+)
 from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
+from max.experimental.cascade.workers.model_worker import TokenStreamItem
 from max.experimental.cascade.workers.tokenizer_worker import (
     _REPLACEMENT_CHAR,
+    stream_incremental_text,
 )
+from pydantic import TypeAdapter
 from transformers import PreTrainedTokenizerBase
 
 # Byte fragments per token id. The 4-byte emoji U+1F600 (b"\xf0\x9f\x98\x80")
@@ -77,7 +83,7 @@ async def _decode_stream(
     # on the instance (the proxy path returns a ResultIter handle instead).
     stream = cast(
         "AsyncIterator[RawTextChunk]",
-        tok.decode_stream(token_iter(), True),
+        tok.decode_stream(token_iter(), None),
     )
     return [piece async for piece in stream]
 
@@ -144,3 +150,41 @@ async def test_decode_stream_counts_trailing_token_after_deferred_tail() -> (
 
     assert "".join(delta.text for delta in pieces) == "abc" + _REPLACEMENT_CHAR
     assert sum(delta.num_tokens for delta in pieces) == 4
+
+
+@pytest.mark.asyncio
+async def test_decode_stream_passes_the_metadata_packet_through() -> None:
+    """The model worker's metadata packet reaches the parser as it is."""
+    metadata = GenAIStreamMetadata(cached_prompt_tokens=7)
+
+    async def token_iter() -> AsyncIterator[TokenStreamItem]:
+        yield np.array([1], dtype=np.int32)
+        yield metadata
+
+    pieces = [
+        piece
+        async for piece in stream_incremental_text(
+            token_iter(), _FakeTokenizer().decode
+        )
+    ]
+
+    assert pieces[-1] is metadata
+    assert (
+        "".join(p.text for p in pieces if isinstance(p, RawTextChunk)) == "ab"
+    )
+
+
+def test_token_stream_item_builds_a_type_adapter() -> None:
+    """``ResultIter`` builds a ``TypeAdapter`` for the stream item type.
+
+    pydantic_core 2.50 raised a ``SchemaError`` for an isinstance check against
+    a parameterized ``NDArray``, which made every Cascade request fail.
+    """
+    adapter = TypeAdapter(TokenStreamItem)
+    batch = np.array([1, 2], dtype=np.int32)
+
+    assert adapter.validate_python(batch) is batch
+    assert isinstance(
+        adapter.validate_python({"cached_prompt_tokens": 3}),
+        GenAIStreamMetadata,
+    )

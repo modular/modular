@@ -47,7 +47,7 @@ import cProfile
 import logging
 import os
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import _GeneratorContextManager, contextmanager
 from typing import TextIO
 
@@ -195,7 +195,7 @@ def profiled_region(
     top_n: int = 15,
     backend: ProfileBackend | None = None,
     out: TextIO | None = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Bracket a region of code with the in-process profiling layers.
 
     Always wraps the region with a ``cProfile.Profile()`` so a Python/CPU
@@ -234,7 +234,7 @@ def profiled_region(
 
 
 @contextmanager
-def _null_context() -> Iterator[None]:
+def _null_context() -> Generator[None]:
     yield
 
 

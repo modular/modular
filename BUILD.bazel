@@ -2,7 +2,7 @@ load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@mojo//:mojo.bzl", "ALL_MOJOPKGS")
 load("@mojo_gpu_toolchains//:gpus.bzl", "SUPPORTED_GPUS")
-load("//bazel:api.bzl", "modular_cc_library", "mojo_binary", "requirement")
+load("//bazel:api.bzl", "mojo_binary", "requirement")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG", "ASYNCRT_PROFILING_OPTIONS", "DEFAULT_GPU_MEMORY", "MODULAR_CONFIGS", "TOP_LEVEL_TAG")
 
 # gazelle:default_visibility :see_docs_and_update_this_for_your_package
@@ -82,6 +82,29 @@ alias(
     for gpu in SUPPORTED_GPUS.keys()
 ]
 
+# Matches the sm_10x GPUs that the tests selecting on it are validated on.
+# `gpu_name` holds one value per platform, so the family is a group of config
+# settings and not a constraint value: it works as a `select` key, but not in a
+# list of constraints.
+# TODO(HWABS-543): Add b100 and b300 after the tests compile and pass on them.
+_SM10X_GPUS = [
+    "b200",
+    "rubin",
+]
+
+[
+    config_setting(
+        name = "{}_gpu_setting".format(gpu),
+        constraint_values = [":{}_gpu".format(gpu)],
+    )
+    for gpu in _SM10X_GPUS
+]
+
+selects.config_setting_group(
+    name = "sm10x_gpu",
+    match_any = [":{}_gpu_setting".format(gpu) for gpu in _SM10X_GPUS],
+)
+
 string_flag(
     name = "release_type",
     build_setting_default = "dev",
@@ -102,13 +125,13 @@ config_setting(
 
 string_flag(
     name = "max_base_version",
-    build_setting_default = "26.8.0",
+    build_setting_default = "27.1.0",
     make_variable = "MAX_BASE_VERSION",
 )
 
 string_flag(
     name = "mojo_base_version",
-    build_setting_default = "1.3.0",
+    build_setting_default = "1.4.0",
     make_variable = "MOJO_BASE_VERSION",
 )
 
@@ -453,9 +476,15 @@ filegroup(
     tags = [TOP_LEVEL_TAG],
 )
 
-# The gated accelerator backend lives outside this tree; nothing to link here.
-modular_cc_library(
-    name = "accel_registration",
+# Opt-in accelerator backend support.
+# The value names which backend, so at most one is selected.
+# Selects its compiler plugin and its third-party dependency edges,
+# so a default build neither fetches nor builds them.
+# Each backend matches the value from its own plugin,
+# so no shared build file spells out the set.
+string_flag(
+    name = "accel_backend",
+    build_setting_default = "",
     tags = [ALLOW_UNUSED_TAG],
 )
 

@@ -31,6 +31,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -71,7 +72,8 @@ TEST_F(MemoryManagerVMMDeviceCreateTest, DeviceCreatePathMatchesVmmConfig) {
   ASSERT_TRUE(device->vmmSupported());
   const bool expected =
       DeviceContext::configAsBool("memory_manager_vmm", false);
-  EXPECT_EQ(device->memoryManager().isVmmEnabled(), expected)
+  EXPECT_EQ(DeviceContextInternal::memoryManager(*device).isVmmEnabled(),
+            expected)
       << "device's MemoryManager VMM state did not match the "
          "memory_manager_vmm "
          "config on the Device::create() path (GEX-3860 regression)";

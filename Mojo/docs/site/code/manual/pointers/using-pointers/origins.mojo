@@ -17,7 +17,7 @@ from std.memory import Pointer
 # start-print-bytes
 def print_bytes(bytes: Pointer[mut=False, Byte, _], count: Int):
     for i in range(count):
-        print(hex(bytes[unsafe_offset=i]), end=" ")
+        print(hex(bytes.unsafe_offset(i)[]), end=" ")
     print()
     # end-print-bytes
 

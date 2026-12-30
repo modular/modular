@@ -78,7 +78,7 @@ def SM80_16x8x8_F16F16F16F16_TN(
     c01: Float16,
     c10: Float16,
     c11: Float16,
-) abi("Mojo") -> StaticTuple[Float16, 4]:
+) abi(.mojo) -> StaticTuple[Float16, 4]:
     var r00 = Float16(0)
     var r01 = Float16(0)
     var r02 = Float16(0)

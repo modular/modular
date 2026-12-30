@@ -88,10 +88,10 @@ near-zero launch overhead on subsequent runs.
 
 The example shows the three key operations:
 
-1. **Capture** (`M_captureModelSync`): Run the model once and record the
-   execution as a device graph. Returns output tensors that are updated
-   in-place on each replay.
-2. **Replay** (`M_replayModelSync`): Re-execute the captured graph using the
+1. **Capture** (`M_captureModelSync`): Record the model's device work as a
+   device graph without running it. Returns output tensors that hold no
+   results until the first replay.
+2. **Replay** (`M_replayModelSync`): Execute the captured graph using the
    same input buffers. Results appear in the output tensors from capture.
 3. **Debug verify** (`M_debugVerifyReplayModelSync`): Run eagerly and compare
    the kernel launch trace against the captured graph to verify correctness.

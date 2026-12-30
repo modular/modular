@@ -48,9 +48,9 @@ def test_type_dict_get() raises:
         String,
         Float64,
     ]
-    comptime assert td.get[1] == Int
-    comptime assert td.get[2] == String
-    comptime assert td.get[3] == Float64
+    comptime assert td.Get[1] == Int
+    comptime assert td.Get[2] == String
+    comptime assert td.Get[3] == Float64
 
 
 def test_type_dict_string_keys() raises:
@@ -62,9 +62,9 @@ def test_type_dict_string_keys() raises:
         String,
         Float64,
     ]
-    comptime assert td.get["a"] == Int
-    comptime assert td.get["b"] == String
-    comptime assert td.get["c"] == Float64
+    comptime assert td.Get["a"] == Int
+    comptime assert td.Get["b"] == String
+    comptime assert td.Get["c"] == Float64
 
 
 def test_type_dict_single_entry() raises:
@@ -74,7 +74,7 @@ def test_type_dict_single_entry() raises:
         [42],
         Float64,
     ]
-    comptime assert td.get[42] == Float64
+    comptime assert td.Get[42] == Float64
     comptime assert td.length == 1
 
 
@@ -94,8 +94,8 @@ def test_type_dict_with_constrained_trait() raises:
         Int,
         String,
     ]
-    comptime assert td.get[1] == Int
-    comptime assert td.get[2] == String
+    comptime assert td.Get[1] == Int
+    comptime assert td.Get[2] == String
 
 
 comptime MyTypeDict = TypeDict[
@@ -110,9 +110,9 @@ comptime MyTypeDict = TypeDict[
 
 def test_type_dict_alias() raises:
     comptime assert MyTypeDict.length == 3
-    comptime assert MyTypeDict.get[10] == Int
-    comptime assert MyTypeDict.get[20] == String
-    comptime assert MyTypeDict.get[30] == Float64
+    comptime assert MyTypeDict.Get[10] == Int
+    comptime assert MyTypeDict.Get[20] == String
+    comptime assert MyTypeDict.Get[30] == Float64
 
 
 def _dispatch[key: Int]() -> Int:
@@ -124,7 +124,7 @@ def _dispatch[key: Int]() -> Int:
         String,
     ]
     # Use comptime to return a different value based on the type
-    comptime if td.get[key] == Int:
+    comptime if td.Get[key] == Int:
         return 42
     else:
         return 0
@@ -143,8 +143,8 @@ def test_type_dict_boolean_keys() raises:
         Int,
         String,
     ]
-    comptime assert td.get[True] == Int
-    comptime assert td.get[False] == String
+    comptime assert td.Get[True] == Int
+    comptime assert td.Get[False] == String
 
 
 def main() raises:

@@ -11,14 +11,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""A KV cache that holds only the null page.
+"""A KV cache that holds only the null pages.
 
 A pipeline runs its warmups against :class:`NullKVCache` before it knows how
-much memory its real cache may take: every page of every request is the
-null page, so any batch at any length fits in one huge page per device. The
-graph inputs come from :class:`~.kv_graph_inputs.KVGraphInputs`, the code
-the real cache builds its own with, so the forwards a warmup runs are the
-forwards serving runs, reading garbage.
+much memory its real cache may take: every page of every request is its
+leaf's null page, so any batch at any length fits in one huge page per leaf
+per device. The graph inputs come from
+:class:`~.kv_graph_inputs.KVGraphInputs`, the code the real cache builds its
+own with, so the forwards a warmup runs are the forwards serving runs,
+reading garbage.
 """
 
 from __future__ import annotations
@@ -56,21 +57,19 @@ from .cache_manager_interface import PagedKVCacheManagerInterface
 from .jenga_cache_manager import JengaKVCacheManager
 from .kv_graph_inputs import KVGraphInputs
 
-_NULL_BID = 0
-"""Every leaf's null page: huge block 0's first little block."""
-
 _GEOMETRY_BUDGET = 1 << 40
 """Any budget large enough to plan a geometry; only its huge page is used."""
 
 
 class NullKVCache(PagedKVCacheManagerInterface):
-    """A KV cache of one huge page per device, the null page every row reads.
+    """A KV cache of each leaf's pinned huge page, the null pages rows read.
 
     Holds no blocks, no prefix cache, and no connector. Every request it
-    admits maps each of its pages to the null page; a recurrent or scratch
-    leaf's one block is the null page too. A forward against it reads and
-    writes only that page, so its results are garbage, but it allocates the
-    workspaces a forward of that shape allocates against the real cache.
+    admits maps each of its pages to its leaf's null page, at the id the real
+    cache gives it; a recurrent or scratch leaf's one block is the null page
+    too. A forward against it reads and writes only those pages, so its
+    results are garbage, but it allocates the workspaces a forward of that
+    shape allocates against the real cache.
     """
 
     def __init__(
@@ -85,16 +84,22 @@ class NullKVCache(PagedKVCacheManagerInterface):
         self._max_seq_len = max_seq_len
         self._max_num_input_tokens = max_num_input_tokens
         geometry = JengaKVCacheManager._plan_geometry(params, _GEOMETRY_BUDGET)
+        # Leaf ``i`` pins huge block ``i`` in the real pool, as here.
+        self._null_bids = {
+            leaf_id: i * geometry.ratios[leaf_id]
+            for i, leaf_id in enumerate(params.leaves())
+        }
+        num_huge_blocks = len(self._null_bids)
         devices = [d.to_device() for d in params.devices]
         self._slabs = [
             Buffer.zeros(
-                shape=(1, geometry.huge_page_bytes),
+                shape=(num_huge_blocks, geometry.huge_page_bytes),
                 dtype=DType.uint8,
                 device=d,
             )
             for d in devices
         ]
-        self.slab_bytes = geometry.huge_page_bytes
+        self.slab_bytes = num_huge_blocks * geometry.huge_page_bytes
         """Bytes of the slab on each device."""
         kv_buffers = [
             params.slab_to_buffer_views(bs, geometry.padded_sizes)
@@ -108,6 +113,7 @@ class NullKVCache(PagedKVCacheManagerInterface):
             kv_buffers=kv_buffers,
             max_batch_size=max_batch_size,
             max_seq_len=max_seq_len,
+            null_bids=self._null_bids,
         )
         self._single_block = {
             leaf_id: leaf.group_id.is_recurrent() or leaf.group_id.is_scratch()
@@ -141,7 +147,8 @@ class NullKVCache(PagedKVCacheManagerInterface):
             num_blocks = [self._num_blocks(ctx) for ctx in batch]
             plans = {
                 leaf_id: [
-                    [_NULL_BID] * (1 if single else n) for n in num_blocks
+                    [self._null_bids[leaf_id]] * (1 if single else n)
+                    for n in num_blocks
                 ]
                 for leaf_id, single in self._single_block.items()
             }
@@ -207,7 +214,7 @@ class NullKVCache(PagedKVCacheManagerInterface):
         """Returns the null page for every page of every leaf."""
         n = self._num_blocks(ctx)
         return {
-            leaf_id: [_NULL_BID] * (1 if single else n)
+            leaf_id: [self._null_bids[leaf_id]] * (1 if single else n)
             for leaf_id, single in self._single_block.items()
         }
 

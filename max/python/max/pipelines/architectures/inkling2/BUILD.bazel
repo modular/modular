@@ -5,6 +5,7 @@ package(default_visibility = ["//max:consumers"])
 modular_py_library(
     name = "inkling2",
     srcs = glob(["**/*.py"]),
+    data = ["//max/python/max/pipelines/architectures/inkling:formatspec.json"],
     deps = [
         requirement("huggingface-hub"),
         requirement("numpy"),

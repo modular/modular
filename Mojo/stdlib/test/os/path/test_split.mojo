@@ -13,7 +13,7 @@
 
 import std.os
 from std.os.path import expanduser, split
-from std.pathlib import Path
+from std.path import Path
 
 from std.reflection import source_location
 from std.testing import TestSuite, assert_equal

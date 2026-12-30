@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import Allocation, Layout, dealloc
+from std.memory import alloc, Allocation, Layout, dealloc
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 
@@ -88,7 +88,7 @@ struct HostDeviceTileTensor[dtype: DType, LayoutType: TensorLayout](Movable):
         Raises:
             If the tensor was created without a `DeviceContext`.
         """
-        guard case .Some(device) = self._device else:
+        guard case .some(device) = self._device else:
             raise Error("HostDeviceTileTensor has no device buffer")
         return TileTensor[Self.dtype, Self.LayoutType, origin_of(self)](
             ptr=device.unsafe_ptr()
@@ -102,7 +102,7 @@ struct HostDeviceTileTensor[dtype: DType, LayoutType: TensorLayout](Movable):
 
         Does nothing if there is no device buffer.
         """
-        if case .Some(ctx) = self._ctx:
+        if case .some(ctx) = self._ctx:
             ctx.enqueue_copy(
                 self._device.value(), self._host.unsafe_ptr().as_imm()
             )
@@ -113,7 +113,7 @@ struct HostDeviceTileTensor[dtype: DType, LayoutType: TensorLayout](Movable):
 
         Does nothing if there is no device buffer.
         """
-        if case .Some(ctx) = self._ctx:
+        if case .some(ctx) = self._ctx:
             ctx.enqueue_copy(self._host.unsafe_ptr(), self._device.value())
             ctx.synchronize()
 

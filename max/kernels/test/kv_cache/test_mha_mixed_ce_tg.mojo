@@ -37,10 +37,10 @@ def execute_ragged_flash_attention() raises:
         type,
         kv_params,
         page_size,
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ].blocks_tt_layout
     var num_layers = 1
     var layer_idx = 0
@@ -233,7 +233,7 @@ def execute_ragged_flash_attention() raises:
             paged_lut[bs, block_idx] = UInt32(randval)
 
     var true_ce_kv_collection = PagedKVCacheCollection[
-        type, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        type, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         kv_block_paged,
         true_ce_cache_lengths.as_imm(),
@@ -243,7 +243,7 @@ def execute_ragged_flash_attention() raises:
     )
 
     var mixed_ce_kv_collection = PagedKVCacheCollection[
-        type, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        type, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         kv_block_paged,
         mixed_ce_cache_lengths.as_imm(),

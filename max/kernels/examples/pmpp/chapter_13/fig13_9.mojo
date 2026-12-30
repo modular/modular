@@ -16,7 +16,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv, min, max
-from std.memory.alloc import unsafe_alloc
 
 
 def co_rank(
@@ -46,12 +45,14 @@ def co_rank(
     var active = True
 
     while active:
-        if i > 0 and j < n and A[i - 1] > B[j]:
+        if i > 0 and j < n and A.unsafe_offset(i - 1)[] > B.unsafe_offset(j)[]:
             delta = ceildiv(i - i_low, 2)
             j_low = j
             j = j + delta
             i = i - delta
-        elif j > 0 and i < m and B[j - 1] >= A[i]:
+        elif (
+            j > 0 and i < m and B.unsafe_offset(j - 1)[] >= A.unsafe_offset(i)[]
+        ):
             delta = ceildiv(j - j_low, 2)
             i_low = i
             i = i + delta
@@ -84,22 +85,24 @@ def local_subset_merge(
     var total = m_local + n_local
 
     for _ in range(total):
-        if i < m_local and (j >= n_local or A[i] <= B[j]):
-            C[k] = A[i]
+        if i < m_local and (
+            j >= n_local or A.unsafe_offset(i)[] <= B.unsafe_offset(j)[]
+        ):
+            C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
             k += 1
             j += 1
 
 
 def merge_basic_kernel(
-    A: ImmPointer[Int32, ImmUntrackedOrigin],
+    A: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmUntrackedOrigin],
+    B: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutUntrackedOrigin],
+    C: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     block_dim_x_dev: Int32,
     grid_dim_x_dev: Int32,
 ):
@@ -164,22 +167,22 @@ def cpu_merge(
     var k = 0
 
     while i < m and j < n:
-        if A[i] <= B[j]:
-            C[k] = A[i]
+        if A.unsafe_offset(i)[] <= B.unsafe_offset(j)[]:
+            C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
             k += 1
             j += 1
 
     while i < m:
-        C[k] = A[i]
+        C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
         k += 1
         i += 1
 
     while j < n:
-        C[k] = B[j]
+        C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
         k += 1
         j += 1
 
@@ -190,17 +193,14 @@ def main() raises:
     var total = m + n
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Int32](m)
-    var h_B = unsafe_alloc[Int32](n)
-    var h_C = unsafe_alloc[Int32](total)
-    var h_ref = unsafe_alloc[Int32](total)
+    var h_C = List(length=total, fill=Int32(0))
+    var h_ref = List(length=total, fill=Int32(0))
 
     # Initialize sorted arrays
-    for i in range(m):
-        h_A[i] = Int32(i * 2)  # Even numbers: 0, 2, 4, 6, ...
-
-    for i in range(n):
-        h_B[i] = Int32(i * 2 + 1)  # Odd numbers: 1, 3, 5, 7, ...
+    # Even numbers: 0, 2, 4, 6, ...
+    var h_A = List[Int32](length=m, fill_with=lambda i: Int32(i * 2))
+    # Odd numbers: 1, 3, 5, 7, ...
+    var h_B = List[Int32](length=n, fill_with=lambda i: Int32(i * 2 + 1))
 
     # Create device context
     var ctx = DeviceContext()
@@ -250,7 +250,7 @@ def main() raises:
     ctx.synchronize()
 
     # Run CPU reference
-    cpu_merge(h_A, m, h_B, n, h_ref)
+    cpu_merge(h_A.unsafe_ptr(), m, h_B.unsafe_ptr(), n, h_ref.unsafe_ptr())
 
     # Print sample to verify
     print("\nFirst 20 merged: ", end="")
@@ -267,12 +267,6 @@ def main() raises:
                     "Error at index ", i, ": CPU=", h_ref[i], ", GPU=", h_C[i]
                 )
             errors += 1
-
-    # Free memory
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

@@ -30,7 +30,7 @@ def random_uniform[
     shape: Coord,
     lower_bound: Scalar[dtype],
     upper_bound: Scalar[dtype],
-    seed_ptr: ImmPointer[UInt64, ImmutAnyOrigin],
+    seed_ptr: ImmPointer[UInt64, ImmAnyOrigin],
     ctx: DeviceContext,
     output_fn: OutputFn,
 ) raises:
@@ -67,7 +67,7 @@ def random_uniform[
 
         var offset = Int(layout(idx))
 
-        var seed_value = seed_ptr[0]
+        var seed_value = seed_ptr[]
 
         var generator = Random(seed=seed_value, offset=UInt64(offset))
 

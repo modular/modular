@@ -48,8 +48,8 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_scratch_rows,
     kda_chunk_workspace_bytes,
 )
+from max.nn.kv_cache import MIXED_STEP_SPLIT_SIZE
 from max.pipelines.architectures.glm5_next.layers import kda
-from max.pipelines.modeling.config_enums import PipelineRole
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 
@@ -58,7 +58,6 @@ HEADS = 32
 HEAD_DIM = 128
 KERNEL = 4
 RING_LEN = 4
-QKV_DIM = HEADS * HEAD_DIM
 SLOTS = 4
 
 
@@ -89,14 +88,19 @@ def _core_mlir(
     pool_dtype: DType = DType.float32,
     verify: bool = False,
     qkv_dtype: DType = DType.float32,
+    heads: int = HEADS,
+    split_record: bool = False,
 ) -> str:
-    act = TensorType(DType.float32, ["total_tokens", QKV_DIM], device=GPU)
-    qkv_part = TensorType(qkv_dtype, ["total_tokens", QKV_DIM], device=GPU)
-    conv = TensorType(DType.float32, [QKV_DIM, KERNEL], device=GPU)
+    """Returns the routing graph's MLIR; ``split_record`` adds the step's
+    host split record as the last graph input."""
+    qkv_dim = heads * HEAD_DIM
+    act = TensorType(DType.float32, ["total_tokens", qkv_dim], device=GPU)
+    qkv_part = TensorType(qkv_dtype, ["total_tokens", qkv_dim], device=GPU)
+    conv = TensorType(DType.float32, [qkv_dim, KERNEL], device=GPU)
     rows = TensorType(DType.int32, [1, "batch"], device=GPU)
     ring = BufferType(
         DType.float32,
-        [SLOTS, HEADS, RING_LEN, kda_ring_record_elements(HEAD_DIM, HEAD_DIM)],
+        [SLOTS, heads, RING_LEN, kda_ring_record_elements(HEAD_DIM, HEAD_DIM)],
         GPU,
     )
     with (
@@ -110,19 +114,30 @@ def _core_mlir(
                 conv,
                 conv,
                 BufferType(
-                    DType.float32, [SLOTS, 3 * QKV_DIM, KERNEL - 1], device=GPU
+                    DType.float32, [SLOTS, 3 * qkv_dim, KERNEL - 1], device=GPU
                 ),
                 rows,
                 act,
-                TensorType(DType.float32, ["total_tokens", HEADS], device=GPU),
+                TensorType(DType.float32, ["total_tokens", heads], device=GPU),
                 act,
-                TensorType(DType.float32, [HEADS], device=GPU),
-                TensorType(DType.float32, [QKV_DIM], device=GPU),
+                TensorType(DType.float32, [heads], device=GPU),
+                TensorType(DType.float32, [qkv_dim], device=GPU),
                 TensorType(DType.float32, [HEAD_DIM], device=GPU),
-                BufferType(pool_dtype, [SLOTS, HEADS, HEAD_DIM, HEAD_DIM], GPU),
+                BufferType(pool_dtype, [SLOTS, heads, HEAD_DIM, HEAD_DIM], GPU),
                 rows,
                 TensorType(DType.uint32, ["batch_plus_one"], device=GPU),
                 ring,
+                *(
+                    [
+                        TensorType(
+                            DType.uint32,
+                            [MIXED_STEP_SPLIT_SIZE],
+                            device=DeviceRef.CPU(),
+                        )
+                    ]
+                    if split_record
+                    else []
+                ),
             ],
         ) as graph,
         ensure_context(),
@@ -136,6 +151,7 @@ def _core_mlir(
             )
             for value in graph.inputs
         ]
+        verify_width = kda.verify_width_operand(RING_LEN - 1)
         out = kda.kda_core(
             q=i[0],
             k=i[1],
@@ -147,7 +163,7 @@ def _core_mlir(
             conv_rows=i[7],
             raw_gate=i[8],
             beta_logits=i[9],
-            output_gate=i[10],
+            norm_gate=F.sigmoid(i[10]),
             a_log=i[11],
             dt_bias=i[12],
             norm_weight=i[13],
@@ -160,10 +176,16 @@ def _core_mlir(
             gate_mode=gate_mode,
             ring_pool=i[17] if verify else None,
             ring_rows=i[15] if verify else None,
-            verify_width=(
-                kda.verify_width_operand(RING_LEN - 1) if verify else None
-            ),
+            verify_width=verify_width if verify else None,
             capture=kda.CaptureSink([]) if verify else None,
+            mixed_step_split=i[18] if split_record else None,
+            carries_prompt_row=(
+                kda.carries_prompt_row(
+                    verify_width.shape[0], i[0].shape[0], i[16].shape[0] - 1
+                )
+                if verify
+                else None
+            ),
         )
         graph.output(TensorValue(out))
     return str(graph)
@@ -227,7 +249,7 @@ def test_gfx950_prefill_takes_bf16_chunk(
     _assert_routed(_core_mlir(), "bf16")
 
 
-@pytest.mark.parametrize("architecture", ["sm_100a", "sm_103"])
+@pytest.mark.parametrize("architecture", ["sm_100a", "sm_103", "sm_107a"])
 def test_sm100_prefill_takes_bf16_chunk(
     monkeypatch: pytest.MonkeyPatch, architecture: str
 ) -> None:
@@ -407,6 +429,46 @@ def test_nvidia_verify_without_the_conv_op_keeps_the_conv_launch(
     assert "kgroup = true" in mlir
 
 
+@pytest.mark.parametrize(
+    ("architecture", "heads", "mixed"),
+    [
+        ("sm_100a", 8, True),
+        ("sm_100a", 16, True),
+        ("sm_100a", HEADS, True),
+        ("sm_100a", 64, True),
+        ("sm_90a", 8, False),
+    ],
+)
+def test_a_mixed_verify_takes_the_sm100_prefill(
+    monkeypatch: pytest.MonkeyPatch, architecture: str, heads: int, mixed: bool
+) -> None:
+    """A verify that carries a prompt row leaves the K-group ring, which takes
+    none, for the mixed conv and the mixed ring: the decode rows run the ring
+    on float32 operands and the prompt rows the SM100 prefill on bf16 ones.
+    The prefill takes every head count on tcgen05, the split kernel at 8 and
+    16 heads a device and the fused kernel at any other count; without
+    tcgen05 the layer builds no such branch."""
+    _patch_accelerator(monkeypatch, "cuda", architecture)
+    mlir = _core_mlir(verify=True, heads=heads)
+    assert _ops(mlir, "kda_verify_ring_kgroup_conv") == 1
+    assert _ops(mlir, "kda_mixed_conv") == int(mixed)
+    assert _ops(mlir, "kda_verify_ring_mixed") == int(mixed)
+    assert _ops(mlir, "kda_verify_ring") == 0
+    assert _ops(mlir, "gated_delta_conv1d_verify_fwd") == 0
+
+
+def test_the_mixed_ring_reads_the_split_record_from_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names the prefill view whose rows the SM100 prefill runs,
+    so the mixed ring takes the step's own record, not a zeros stand-in."""
+    _patch_accelerator(monkeypatch, "cuda", "sm_100a")
+    mlir = _core_mlir(verify=True, heads=8, split_record=True)
+    (line,) = _op_lines(mlir, "kda_verify_ring_mixed")
+    operands = line.split(") : (", 1)[0]
+    assert re.search(r"%arg18\b", operands), line
+
+
 def _legacy_predicate(tokens: TensorValue, seqs: TensorValue) -> TensorValue:
     return kda_chunk_predicate(tokens, seqs)
 
@@ -464,7 +526,6 @@ def test_decode_batch_skips_chunk(
 def _reserved(
     lower_bound: float | None = -5.0,
     state_dtype: DType = DType.float32,
-    pipeline_role: PipelineRole = "prefill_and_decode",
     enable_chunked_prefill: bool = True,
 ) -> int:
     return amd_kda_chunk_workspace_bytes(
@@ -472,7 +533,6 @@ def _reserved(
         head_dim=HEAD_DIM,
         lower_bound=lower_bound,
         state_dtype=state_dtype,
-        decode_only=pipeline_role == "decode_only",
         max_batch_input_tokens=8192,
         enable_chunked_prefill=enable_chunked_prefill,
         max_batch_size=8,
@@ -488,7 +548,6 @@ def test_gfx950_planner_reserves_the_chunk_workspaces(
     assert _reserved() == kda_chunk_workspace_bytes(
         2 * HEADS, HEAD_DIM, 8192, 8
     )
-    assert _reserved(pipeline_role="prefill_only") == _reserved()
 
 
 def test_planner_without_chunked_prefill_reserves_a_whole_prompt(
@@ -582,11 +641,10 @@ def test_planner_reserves_nothing_off_gfx950(
 def test_gfx950_planner_reserves_nothing_where_prefill_stays_sequential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mirrors the layer's fallbacks; a decode-only pipeline never prefills."""
+    """Mirrors the layer's fallbacks."""
     _patch_accelerator(monkeypatch, "hip", "gfx950")
     assert _reserved(lower_bound=None) == 0
     assert _reserved(state_dtype=DType.bfloat16) == 0
-    assert _reserved(pipeline_role="decode_only") == 0
 
 
 @pytest.mark.parametrize("tensor_parallel", [1, 2, 4])
@@ -606,3 +664,66 @@ def test_chunk_workspace_bound_is_tight_for_one_long_sequence(
     )
     bound = kda_chunk_workspace_bytes(total_heads, HEAD_DIM, tokens, 1)
     assert allocated <= bound <= 1.2 * allocated
+
+
+def test_gfx950_verify_commits_a_prompt_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gfx950 chunk pipeline commits a prompt row riding a verify."""
+    _patch_accelerator(monkeypatch, "hip", "gfx950")
+    assert kimi_delta.kda_verify_commits_prompt_rows(
+        HEAD_DIM, "safe", DType.float32
+    )
+
+
+@pytest.mark.parametrize(
+    ("api", "architecture", "gate_mode", "pool_dtype"),
+    [
+        # The chunk pipeline runs on gfx950 alone, and serves the bounded gate
+        # over a float32 pool alone.
+        ("hip", "gfx942", "safe", DType.float32),
+        ("hip", "gfx950", "original", DType.float32),
+        ("hip", "gfx950", "safe", DType.bfloat16),
+        ("cuda", "sm_90a", "safe", DType.float32),
+    ],
+)
+def test_no_prompt_row_off_the_gfx950_chunk_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    architecture: str,
+    gate_mode: KdaGateMode,
+    pool_dtype: DType,
+) -> None:
+    """A mixed verify elsewhere has no route that commits a prompt row."""
+    _patch_accelerator(monkeypatch, api, architecture)
+    assert not kimi_delta.kda_verify_commits_prompt_rows(
+        HEAD_DIM, gate_mode, pool_dtype
+    )
+
+
+@pytest.mark.parametrize(
+    ("api", "architecture", "gate_mode", "pool_dtype", "flag"),
+    [
+        ("hip", "gfx950", "safe", DType.float32, True),
+        # gfx950 alone compiles the long-rows route, for the bounded gate over
+        # a float32 pool alone.
+        ("hip", "gfx942", "safe", DType.float32, False),
+        ("hip", "gfx950", "original", DType.float32, False),
+        ("hip", "gfx950", "safe", DType.bfloat16, False),
+    ],
+)
+def test_the_verify_ring_asks_for_long_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    architecture: str,
+    gate_mode: KdaGateMode,
+    pool_dtype: DType,
+    flag: bool,
+) -> None:
+    """The layer routes a mixed verify's prompt rows to the chunk pipeline."""
+    _patch_accelerator(monkeypatch, api, architecture)
+    (line,) = _op_lines(
+        _core_mlir(gate_mode=gate_mode, pool_dtype=pool_dtype, verify=True),
+        "kda_verify_ring",
+    )
+    assert ("chunk_long_rows = true" in line) is flag, line

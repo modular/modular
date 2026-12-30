@@ -98,9 +98,6 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
             if (d.actual.isThrows() != d.expected.isThrows())
               rules.push_back(d.expected.isThrows() ? "must be 'raises'"
                                                     : "must not be 'raises'");
-            if (d.actual.isAsync() != d.expected.isAsync())
-              rules.push_back(d.expected.isAsync() ? "must be 'async'"
-                                                   : "must not be 'async'");
             if (d.actual.isCABI() != d.expected.isCABI())
               rules.push_back(d.expected.isCABI() ? "must be 'abi(\"C\")'"
                                                   : "must not be 'abi(\"C\")'");
@@ -110,8 +107,10 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
                                   : "must not return a reference");
             diag << "function " << llvm::join(rules, " and ");
           },
-          [&](const FnMismatch::NestedOriginsReadOnlyRequired &) {
-            diag << "function may mutate nested origins";
+          [&](const FnMismatch::NestedOriginAccessRequired &d) {
+            diag << (d.expected == NestedOriginAccess::ReadOnly
+                         ? "function may mutate nested origins"
+                         : "function may access nested origins");
           },
           [&](const FnMismatch::AccessesNotSubtype &d) {
             diag << "function may exceed the permitted accesses for argument ";
@@ -142,6 +141,24 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
           [&](const FnMismatch::KwOnlyArgNamesDiffer &d) {
             diag << "expected keyword-only argument '" << d.expectedName
                  << "', found '" << d.actualName << "'";
+          },
+          [&](const FnMismatch::VariadicKindDiffer &d) {
+            diag << (d.isParam ? "compile-time parameter " : "argument ");
+            addArgName(diag, d.idx, d.name);
+            switch (d.expected) {
+            case VariadicKind::None:
+              diag << " must not be variadic";
+              break;
+            case VariadicKind::PosVarArg:
+              diag << " must be variadic";
+              break;
+            case VariadicKind::PackVarArg:
+              diag << " must be a variadic pack";
+              break;
+            case VariadicKind::KwVarArg:
+              diag << " must be a '**' variadic";
+              break;
+            }
           },
           [&](const FnMismatch::VariadicElementTypeMismatch &d) {
             diag << "argument ";
@@ -234,7 +251,7 @@ ParamMatcher::ParamMatcher(const ExprNode *expr, InferenceState &state,
     : expr(expr), state(state), shared(state.shared),
       allowImplicitConversions(allowImplicitConversions) {}
 
-ParamMatcher::FailableScope::FailableScope(ParamMatcher &matcher)
+ParamMatcher::InvertibleScope::InvertibleScope(ParamMatcher &matcher)
     : matcher(matcher),
       inferredIdx(matcher.state.evaluator.getNumIndexBindings()),
       numImplicitConversions(matcher.state.numImplicitConversions) {
@@ -271,9 +288,7 @@ ParamMatcher::FailableScope::FailableScope(ParamMatcher &matcher)
 // although matcher returns failure, `origin` has been inferred, and the
 // implicit convertibility is then tested against parameter inferred from a
 // failed match.
-void ParamMatcher::FailableScope::revert() {
-  assert(matcher.failureReason && "not in error state");
-
+void ParamMatcher::InvertibleScope::revert() {
   // Reset any inferred bindings that were not inferred when the scope was
   // created.
   for (unsigned i = 0, e = inferredIdx.size(); i != e; ++i)
@@ -319,6 +334,14 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
          llvm::zip_equal(userDeclaredActual, userDeclaredExpected)) {
       auto actualType = actual.getInputParamTypes()[a.index()];
       auto expectedType = expected.getInputParamTypes()[e.index()];
+
+      // Reject `[T]` against `[*T]` (and the reverse) here.
+      VariadicKind expectedKind = e.value().getVariadic();
+      if (a.value().getVariadic() != expectedKind) {
+        return error(FnMismatch{FnMismatch::VariadicKindDiffer{
+            a.index(), nameOrEmpty(actual.getParamName(a.index())),
+            /*isParam=*/true, expectedKind}});
+      }
 
       // This and below (when handling non-partially typed sig) should both be
       // tightened up: we should probably ensure name are matched between kwOnly
@@ -389,6 +412,23 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       return error(MatchFailure::Unclassified{});
   }
 
+  auto matchPartialType = [&](Type actualTy, Type expectedTy) -> LogicalResult {
+    if (isPartiallyTypedActual && isa<UnresolvedType>(actualTy))
+      return success();
+    return matchTypes(actualTy, expectedTy);
+  };
+  auto matchPartialConv = [&](size_t actualArgIdx, ArgConvention actualConv,
+                              ArgConvention expectedConv) -> LogicalResult {
+    bool matches = actualConv == ArgConvention::Unresolved ||
+                   checkConventionsConvertible(expectedConv, actualConv);
+
+    if (matches)
+      return success();
+    return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
+        actualArgIdx, nameOrEmpty(actualFnTp.getArgName(actualArgIdx)),
+        actualConv, expectedConv}});
+  };
+
   auto actualEffects = actualFnTp.getFnEffects();
   auto expectedEffects = expectedFnTp.getFnEffects();
 
@@ -435,13 +475,14 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   // If the actual function is not throwing, and the expected function is,
   // then we can infer the Error type to be Never.
   if (!actualMightThrows && expectedEffects.isThrows()) {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
 
     // Match the expected error type to Never, but allow this to fail: it may
     // already be some concrete type like Error and that is ok.
-    if (failed(matchTypes(NeverType::get(expectedFnTp.getContext()),
-                          expectedFnTp.getUserThrownType()))) {
-      failableScope.revert();
+    ASTType neverType = shared.lookupBuiltinType(
+        "Never", state.getDeclScope(), expr ? expr->getLoc() : llvm::SMLoc());
+    if (failed(matchPartialType(neverType, expectedFnTp.getUserThrownType()))) {
+      invertibleScope.revert();
     }
     actualEffects.setThrows(true);
   }
@@ -454,6 +495,14 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     if (!isa<UnresolvedType>(actualFnTp.getUserThrownType())) {
       PROP(matchTypes(actualFnTp.getUserThrownType(),
                       expectedFnTp.getUserThrownType()));
+    } else if (state.hasReferences(expectedFnTp.getUserThrownType())) {
+      // However, if the raising type it self is not concrete, we infer it from
+      // `Error` when the lambda raise, or `Never` if the lambda does not.
+      ASTType errType =
+          shared.lookupBuiltinType(actualEffects.isThrows() ? "Error" : "Never",
+                                   state.getDeclScope(), expr->getLoc());
+      assert(errType);
+      PROP(matchTypes(errType, expectedFnTp.getUserThrownType()));
     }
   }
 
@@ -488,10 +537,17 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(
         FnMismatch{FnMismatch::EffectsDiffer{actualEffects, expectedEffects}});
 
-  // Verify the effective nested-origin read-only promise.
-  if (expectedFnTp.getIsNestedOriginsReadOnly() &&
-      !actualFnTp.getIsNestedOriginsReadOnly())
-    return error(FnMismatch{FnMismatch::NestedOriginsReadOnlyRequired{}});
+  // A narrower nested-origin promise can substitute for a broader one.
+  NestedOriginAccess expectedNestedAccess =
+      cast<FnOriginMetadataAttr>(expectedFnTp.getMetadata())
+          .getNestedOriginAccess();
+  NestedOriginAccess actualNestedAccess =
+      cast<FnOriginMetadataAttr>(actualFnTp.getMetadata())
+          .getNestedOriginAccess();
+  if (static_cast<unsigned>(actualNestedAccess) <
+      static_cast<unsigned>(expectedNestedAccess))
+    return error(FnMismatch{
+        FnMismatch::NestedOriginAccessRequired{expectedNestedAccess}});
 
   // TODO: how does this affect partial type match?
   PROP(matchParams(actualFnTp.getCaptureOrigins(),
@@ -505,11 +561,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     size_t expectedIndex = *expectedKwVarArgIndex;
     ArgConvention actualConv = actualFnTp.getArgConvention(actualIndex);
     ArgConvention expectedConv = expectedFnTp.getArgConvention(expectedIndex);
-    if (actualConv != ArgConvention::Unresolved &&
-        !checkConventionsConvertible(expectedConv, actualConv))
-      return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-          actualIndex, nameOrEmpty(actualFnTp.getArgName(actualIndex)),
-          actualConv, expectedConv}});
+    PROP(matchPartialConv(actualIndex, actualConv, expectedConv));
 
     if (!isa<UnresolvedType>(actualArgTypes[actualIndex])) {
       PROP(matchTypes(
@@ -547,9 +599,36 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(FnMismatch{FnMismatch::ArgCountsDiffer{
         actualPositionalArgCount, expectedPositionalArgCount,
         /*expectedIsMinimum=*/false}});
-  } else if (actualPackIndex != expectedPackIndex) {
+  } else if (!isPartiallyTypedActual && actualPackIndex != expectedPackIndex) {
+    // A partially typed actual has no pack convention on an untyped `*x`;
+    // `matchArg` checks its variadic kind instead.
     return error(MatchFailure::Unclassified{});
   }
+
+  auto matchPartialVAConv = [&](size_t aArgIdx,
+                                size_t eArgIdx) -> LogicalResult {
+    ASTType aType = actualArgTypes[aArgIdx];
+    VariadicKind aVA = actualFnTp.getArgListAttrs().getVariadicKind(aArgIdx);
+    VariadicKind eVA = expectedFnTp.getArgListAttrs().getVariadicKind(eArgIdx);
+    // An untyped `*x` matches both `*x : *T` and `*x: Int`.
+    bool isUntypedVA =
+        aVA == VariadicKind::PosVarArg && isa<UnresolvedType>(aType);
+    if (aVA != eVA && !(isUntypedVA && eVA == VariadicKind::PackVarArg))
+      return error(FnMismatch{FnMismatch::VariadicKindDiffer{
+          aArgIdx, nameOrEmpty(actualFnTp.getArgName(aArgIdx)),
+          /*isParam=*/false, eVA}});
+
+    ArgConvention actualConv = actualFnTp.getArgConvention(aArgIdx);
+    ArgConvention expectedConv = expectedFnTp.getArgConvention(eArgIdx);
+    if (aVA == VariadicKind::PosVarArg || aVA == VariadicKind::PackVarArg) {
+      // If this is a variadic passing kind, the variadic kind has been checked
+      // above, know check the element convention matches.
+      actualConv = actualFnTp.getVariadicConvention(aArgIdx);
+      expectedConv = expectedFnTp.getVariadicConvention(eArgIdx);
+    }
+
+    return matchPartialConv(aArgIdx, actualConv, expectedConv);
+  };
 
   // Check an actual argument that the pack does not receive.
   auto matchArg = [&](size_t actualArgIndex,
@@ -560,11 +639,12 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     ASTType actualAstType = actualArgTypes[actualArgIndex];
     ASTType expectedAstType = expectedArgTypes[expectedArgIndex];
 
-    if (actualConv != ArgConvention::Unresolved &&
-        !checkConventionsConvertible(expectedConv, actualConv))
-      return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-          actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
-          actualConv, expectedConv}});
+    // An unresolved argument type cannot reject a variadic mismatch, so check
+    // the variadic kind explicitly.
+    if (isPartiallyTypedActual)
+      PROP(matchPartialVAConv(actualArgIndex, expectedArgIndex));
+    else
+      PROP(matchPartialConv(actualArgIndex, actualConv, expectedConv));
 
     if (!isa<UnresolvedType>(actualAstType)) {
       Type expectedValueAstType =
@@ -625,17 +705,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       auto actualConv = actualFnTp.getArgConvention(actualArgIndex);
       ASTType actualAstType = actualArgTypes[actualArgIndex];
 
-      if (!checkConventionsConvertible(expectedConv, actualConv))
-        return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-            actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
-            actualConv, expectedConv}});
-
-      // TODO(MOCO-5418): The elements of a `mut` pack have the same origin, so
-      // the conversion thunk cannot pass two of them to `mut` arguments
-      // without an exclusivity error. Reject `mut` arguments until the thunk
-      // can do this.
-      if (actualConv == ArgConvention::Mut)
-        return error(MatchFailure::Unclassified{});
+      PROP(matchPartialConv(actualArgIndex, actualConv, expectedConv));
 
       // The pack passes its elements by position.
       if (actualFnTp.getArgListAttrs().getPassingKind(actualArgIndex) ==
@@ -648,10 +718,10 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       // TODO: this seems quite similar to how we match variadic in general,
       // refactoring this out.
       IREmitter emitter(state.getDeclScope(), EC_TypeParamValue);
-      FailableScope failableScope(*this);
+      InvertibleScope invertibleScope(*this);
       if (failed(matchTypes(ASTType(actualValueAstType).extractMetaType(),
                             variadicElType))) {
-        failableScope.revert();
+        invertibleScope.revert();
         return error(FnMismatch{FnMismatch::VariadicElementTypeMismatch{
             actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
             actualValueAstType, variadicElType}});
@@ -684,9 +754,9 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
 
   // Match the result. When implicit conversions are allowed we allow them here.
   if (!isa<UnresolvedType>(actualResultType)) {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
     if (failed(matchTypes(actualResultType, expectedResultType))) {
-      if (!allowImplicitConversions)
+      if (!allowImplicitConversions || isPartiallyTypedActual)
         return failure();
 
       // TODO: Do this the right ParamMatcher way.
@@ -700,7 +770,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
               {UnknownAttr::get(actualResultType), expr}, expectedResultType,
               state.declScope, shared.noAssumptions))
         return failure();
-      failableScope.revert();
+      invertibleScope.revert();
     }
   }
 
@@ -1003,7 +1073,7 @@ LogicalResult ParamMatcher::matchParams(TypedAttr actualAttr,
   if (isEqualCanon(actualAttr.getType(), expectedAttr.getType())) {
     // If the types of both attributes are the same, no adjustment is needed.
   } else {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
     auto result = matchTypes(actualAttr.getType(), expectedAttr.getType());
     if (succeeded(result)) {
       // If they are different types but compatible then upcast actualAttr to
@@ -1031,7 +1101,7 @@ LogicalResult ParamMatcher::matchParams(TypedAttr actualAttr,
       }
     } else {
       // Ok something failed, swallow the error and try the next option.
-      failableScope.revert();
+      invertibleScope.revert();
 
       // If this is a type expression, try align the type (if possible) before
       // concluding type inconvertibility. This turns things like:

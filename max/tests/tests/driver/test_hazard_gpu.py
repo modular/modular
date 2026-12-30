@@ -175,11 +175,13 @@ def test_a_borrowed_handle_inherits_its_parents_history(
     """A borrowed handle carries a copy of the parent's record, so a copy
     issued through it is stamped and the read stays scoped to that copy.
     """
-    staging = Buffer(
+    # A borrowed handle owns no memory, so `owner` keeps it allocated for the
+    # whole test, as the graph's arena does in production.
+    owner = Buffer(
         dtype=DType.int32, shape=[4], device=gpu, usage=Usage.STAGING
     )
     src = Buffer.from_numpy(_SENTINEL).to(gpu)
-    (staging,) = _release_buffers_to_borrowed([staging])
+    (staging,) = _release_buffers_to_borrowed([owner])
     assert staging._host_hazard_tracked
 
     completed_while_gated, value = _read_ahead_of_a_gate(

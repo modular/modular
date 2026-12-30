@@ -20,12 +20,20 @@ from .device import Device
 from .driver import Driver
 from std.memory import ArcPointer
 from .status import HALError, STATUS_INVALID_ARG
-from .driver import _first_accelerator, get_device_spec
+from max.gpu.host.info import default_accelerator
 from .plugin_spec import parse_driver_plugins
 
 
 struct Host(not Copyable, Movable):
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var drivers: List[ArcPointer[Driver]]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     def __init__(out self) raises HALError:
         var plugins_spec = getenv("MODULAR_DRIVER_PLUGINS")
@@ -46,6 +54,10 @@ struct Host(not Copyable, Movable):
             message="No accelerator plugin in MODULAR_DRIVER_PLUGINS",
         )
 
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
+
     def driver_count(self) -> Int64:
         return Int64(len(self.drivers))
 
@@ -59,9 +71,7 @@ struct Host(not Copyable, Movable):
 
     def accelerator(
         self, id: Int64
-    ) raises HALError -> ArcPointer[
-        Device[get_device_spec[_first_accelerator().value()]()]
-    ]:
+    ) raises HALError -> Device[default_accelerator()]:
         if id < 0 or id >= self.accelerator_count():
             raise HALError(STATUS_INVALID_ARG, message="Invalid accelerator ID")
-        return self.driver(0)[].get_device_dynamic(id)
+        return self.driver(0)[].get_accelerator(id)

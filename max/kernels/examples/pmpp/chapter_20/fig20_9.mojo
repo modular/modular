@@ -17,7 +17,7 @@ from std.collections import Array
 from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.warp import (
     shuffle_idx,
     lane_group_max,
@@ -46,28 +46,34 @@ comptime d_size = D_MODEL // WARP_SIZE  # 4
 
 
 def flashattention_forward_kernel(
-    Q: ImmPointer[Float32, ImmUntrackedOrigin],
-    K: ImmPointer[Float32, ImmUntrackedOrigin],
-    V: ImmPointer[Float32, ImmUntrackedOrigin],
+    Q: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    K: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    V: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     N_dev: Int32,
     scaling: Float32,
-    out_D: MutPointer[Float32, MutUntrackedOrigin],
-    out_O: MutPointer[Float32, MutUntrackedOrigin],
+    out_D: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    out_O: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     # Int is not device-passable; widen the fixed-width arg.
     var N = Int(N_dev)
     var T_r = N // B_r
     var T_c = N // B_c
 
-    @__address_space(.shared)
-    var KT_j_storage = Array[Float32, B_c * D_MODEL](uninitialized=True)
-    var KT_j = KT_j_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var S_i_storage = Array[Float32, B_r * B_c](uninitialized=True)
-    var S_i = S_i_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var V_j_storage = Array[Float32, B_c * D_MODEL](uninitialized=True)
-    var V_j = V_j_storage.unsafe_ptr()
+    var KT_j = unsafe_stack_allocation[
+        B_c * D_MODEL,
+        Float32,
+        address_space=.shared,
+    ]()
+    var S_i = unsafe_stack_allocation[
+        B_r * B_c,
+        Float32,
+        address_space=.shared,
+    ]()
+    var V_j = unsafe_stack_allocation[
+        B_c * D_MODEL,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Per-thread register storage (like CUDA)
     var O_i = Array[Float32, B_r_warp * d_size](fill=0.0)  # 2 * 4 = 8
@@ -97,7 +103,7 @@ def flashattention_forward_kernel(
                 var row_idx = (
                     B_r * i + B_r_warp * warp_id() + ii
                 ) * D_MODEL + dd
-                Q_i[ii * d_size + ddd] = Q[row_idx]
+                Q_i[ii * d_size + ddd] = Q.unsafe_offset(row_idx)[]
                 dd += WARP_SIZE
                 ddd += 1
 
@@ -107,8 +113,12 @@ def flashattention_forward_kernel(
                 var dd = thread_idx.x
                 while dd < D_MODEL:
                     var g_row = B_c * j + jj
-                    KT_j[dd * B_c + jj] = K[g_row * D_MODEL + dd]
-                    V_j[jj * D_MODEL + dd] = V[g_row * D_MODEL + dd]
+                    KT_j.unsafe_offset(dd * B_c + jj)[] = K.unsafe_offset(
+                        g_row * D_MODEL + dd
+                    )[]
+                    V_j.unsafe_offset(jj * D_MODEL + dd)[] = V.unsafe_offset(
+                        g_row * D_MODEL + dd
+                    )[]
                     dd += block_dim.x
 
             barrier()
@@ -133,7 +143,7 @@ def flashattention_forward_kernel(
                             Q_i[ii * d_size + (dd // WARP_SIZE)],
                             UInt32(dd % WARP_SIZE),
                         )
-                        var kt_val = KT_j[dd * B_c + jj]
+                        var kt_val = KT_j.unsafe_offset(dd * B_c + jj)[]
                         S_ij += q_val * kt_val
 
                     var col_global = B_c * j + jj
@@ -144,7 +154,7 @@ def flashattention_forward_kernel(
                     else:
                         S_ij = scaling * S_ij
 
-                    S_i[row_in_block * B_c + jj] = S_ij
+                    S_i.unsafe_offset(row_in_block * B_c + jj)[] = S_ij
 
                     if S_ij > curr_max:
                         curr_max = S_ij
@@ -167,13 +177,13 @@ def flashattention_forward_kernel(
                 jj = lane_id()
                 while jj < B_c:
                     var col_global = B_c * j + jj
-                    var s_val = S_i[row_in_block * B_c + jj]
+                    var s_val = S_i.unsafe_offset(row_in_block * B_c + jj)[]
 
                     var P_ij = Float32(0.0)
                     if row_global >= col_global:
                         P_ij = exp(s_val - m_i[ii])
 
-                    S_i[row_in_block * B_c + jj] = P_ij
+                    S_i.unsafe_offset(row_in_block * B_c + jj)[] = P_ij
                     curr_sum += P_ij
 
                     jj += WARP_SIZE
@@ -193,8 +203,8 @@ def flashattention_forward_kernel(
 
                     var O_ij = Float32(0.0)
                     for kk in range(B_c):
-                        var p_val = S_i[row_in_block * B_c + kk]
-                        var v_val = V_j[kk * D_MODEL + dd]
+                        var p_val = S_i.unsafe_offset(row_in_block * B_c + kk)[]
+                        var v_val = V_j.unsafe_offset(kk * D_MODEL + dd)[]
                         O_ij += p_val * v_val
 
                     O_i[ii * d_size + ddd] += O_ij
@@ -211,11 +221,13 @@ def flashattention_forward_kernel(
             for k in range(d_size):
                 var col = k * WARP_SIZE + lane_id()
                 if row < N and col < D_MODEL:
-                    out_O[row * D_MODEL + col] = O_i[ii * d_size + k] / D_i[ii]
+                    out_O.unsafe_offset(row * D_MODEL + col)[] = (
+                        O_i[ii * d_size + k] / D_i[ii]
+                    )
 
             if lane_id() == 0:
                 if row < N:
-                    out_D[row] = D_i[ii]
+                    out_D.unsafe_offset(row)[] = D_i[ii]
 
         i += grid_dim.x
 
@@ -232,13 +244,16 @@ def cpu_attention(
     var neg_inf = Float32(-3.40282e38)
 
     for i in range(N):
-        var scores = unsafe_alloc[Float32](N)
+        var scores = List(length=N, fill=Float32(0))
         var max_val = neg_inf
 
         for j in range(N):
             var dot = Float32(0.0)
             for k in range(D):
-                dot += h_Q[i * D + k] * h_K[j * D + k]
+                dot += (
+                    h_Q.unsafe_offset(i * D + k)[]
+                    * h_K.unsafe_offset(j * D + k)[]
+                )
 
             if j > i:
                 scores[j] = neg_inf
@@ -259,10 +274,10 @@ def cpu_attention(
         for k in range(D):
             var out_val = Float32(0.0)
             for j in range(N):
-                out_val += (scores[j] / sum_exp) * h_V[j * D + k]
-            h_O[i * D + k] = out_val
-
-        scores.unsafe_free()
+                out_val += (scores[j] / sum_exp) * h_V.unsafe_offset(
+                    j * D + k
+                )[]
+            h_O.unsafe_offset(i * D + k)[] = out_val
 
 
 def main() raises:
@@ -273,16 +288,15 @@ def main() raises:
     print("Initializing data N=", N, "d=", D_MODEL, "...")
 
     var size_mat = N * D_MODEL
-    var h_Q = unsafe_alloc[Float32](size_mat)
-    var h_K = unsafe_alloc[Float32](size_mat)
-    var h_V = unsafe_alloc[Float32](size_mat)
-    var h_O = unsafe_alloc[Float32](size_mat)
-    var h_O_ref = unsafe_alloc[Float32](size_mat)
-    var h_D = unsafe_alloc[Float32](N)
+    var h_Q = List(length=size_mat, fill=Float32(0))
+    var h_K = List(length=size_mat, fill=Float32(0))
+    var h_V = List(length=size_mat, fill=Float32(0))
+    var h_O = List(length=size_mat, fill=Float32(0))
+    var h_O_ref = List(length=size_mat, fill=Float32(0))
 
-    rand(h_Q, size_mat)
-    rand(h_K, size_mat)
-    rand(h_V, size_mat)
+    rand(h_Q)
+    rand(h_K)
+    rand(h_V)
 
     for k in range(size_mat):
         h_Q[k] -= 0.5
@@ -320,7 +334,14 @@ def main() raises:
     device.synchronize()
 
     print("Running CPU verification...")
-    cpu_attention(h_Q, h_K, h_V, h_O_ref, N, D_MODEL)
+    cpu_attention(
+        h_Q.unsafe_ptr(),
+        h_K.unsafe_ptr(),
+        h_V.unsafe_ptr(),
+        h_O_ref.unsafe_ptr(),
+        N,
+        D_MODEL,
+    )
 
     var max_diff = Float32(0.0)
     var err_count = 0
@@ -338,10 +359,3 @@ def main() raises:
         print("TEST PASSED")
     else:
         print("TEST FAILED with", err_count, "errors")
-
-    h_Q.unsafe_free()
-    h_K.unsafe_free()
-    h_V.unsafe_free()
-    h_O.unsafe_free()
-    h_O_ref.unsafe_free()
-    h_D.unsafe_free()

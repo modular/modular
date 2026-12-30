@@ -41,10 +41,12 @@
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S20 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S21 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S22 < %t.mlir
+# RUN: FileCheck %s --enable-var-scope --check-prefixes=S23 < %t.mlir
+# RUN: FileCheck %s --enable-var-scope --check-prefixes=S24 < %t.mlir
 # COM: Verify generated storage-struct structure. The closure's signature lives
 # COM: in the bindings of the one parametric closure trait, not in a
 # COM: per-signature trait, and no bridging wrapper is emitted.
-# S0: lit.struct.decl @"closure$s0_make_closure{{.*}}::my_closure::__storage"(trait<@"##__mojo_closure__##"<
+# S0: lit.struct.decl @"closure$s0_make_closure{{.*}}::my_closure::__storage"(trait<@"##__mojo_closure_mut__##"<
 # S0-SAME: :param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
 # S0-SAME: #kgen.fn_metadata<[imm_mem, imm], "none"
 # S0-SAME: >, @{{.*}}::@AnyType, @{{.*}}::@Copyable, @{{.*}}::@Deinitable, @{{.*}}::@ImplicitlyCopyable, @{{.*}}::@Movable>){{$}}
@@ -68,8 +70,8 @@ def s0_make_closure(x: Int, mem: String):
 # COM: Verify Nested closures are supported. Each closure gets its own storage
 # COM: struct, named by its nesting path and bound to the closure trait with its
 # COM: own signature -- the inner one takes `z`, the outer `y`.
-# S1-DAG: lit.struct.decl @"closure$s1_make_closure{{.*}}::my_closure::__storage"(trait<@"##__mojo_closure__##"<{{.*}}<"y", pos_or_kw, not_vararg>
-# S1-DAG: lit.struct.decl @"closure$s1_make_closure{{.*}}::my_closure{{.*}}::my_nested_closure::__storage"(trait<@"##__mojo_closure__##"<{{.*}}<"z", pos_or_kw, not_vararg>
+# S1-DAG: lit.struct.decl @"closure$s1_make_closure{{.*}}::my_closure::__storage"(trait<@"##__mojo_closure_mut__##"<{{.*}}<"y", pos_or_kw, not_vararg>
+# S1-DAG: lit.struct.decl @"closure$s1_make_closure{{.*}}::my_closure{{.*}}::my_nested_closure::__storage"(trait<@"##__mojo_closure_mut__##"<{{.*}}<"z", pos_or_kw, not_vararg>
 
 
 def s1_make_closure(x: Int, mem: String):
@@ -82,8 +84,8 @@ def s1_make_closure(x: Int, mem: String):
 
 # COM: One closure trait serves the whole module -- two closures with the same
 # COM: signature share it -- and no bridging wrapper struct is emitted.
-# S2-COUNT-1: lit.trait.decl @"##__mojo_closure__##"
-# S2-NOT: lit.trait.decl @"##__mojo_closure__##"
+# S2-COUNT-1: lit.trait.decl @"##__mojo_closure_mut__##"
+# S2-NOT: lit.trait.decl @"##__mojo_closure_mut__##"
 # S2-NOT: lit.struct.decl @"extension$
 
 
@@ -101,7 +103,7 @@ def make_identical_closure(x: Int):
 # COM: closure's own parameters `[T, b, c]` become the closure trait's parameter
 # COM: list, with `b` and `c` referring back to `T` positionally, and the
 # COM: argument `a: T` lands in the argument list.
-# S3: lit.struct.decl @"closure$s3_make_closure{{.*}}::parametric::__storage"(trait<@"##__mojo_closure__##"<
+# S3: lit.struct.decl @"closure$s3_make_closure{{.*}}::parametric::__storage"(trait<@"##__mojo_closure_mut__##"<
 # S3-SAME: :param_list<type> [#kgen.quote<!AnyType_Movable_MyInterface>, #kgen.quote<!kgen.param<:!AnyType_Movable_MyInterface *(0,1)>>, #kgen.quote<!lit.struct<#Foo <:!AnyType_Movable upcast(:!AnyType_Movable_MyInterface *(0,1)), :!kgen.param<:!AnyType_Movable_MyInterface *(0,1)> *(0,2)>>>]
 # S3-SAME: :param_list<type> [#kgen.quote<!lit.ref<:!AnyType_Movable_MyInterface *(0,1), imm *[0,1]>>], :type #kgen.quote<none>
 # S3-SAME: #kgen.pog_list<[<"_Self", inferred, not_vararg>, <"T", pos_or_kw, not_vararg>, <"b", pos_or_kw, not_vararg>, <"c", pos_or_kw, not_vararg>]>
@@ -126,11 +128,11 @@ def s3_make_closure(x: Int, mem: String) -> Int:
 # COM: Explicit origins are handled on the storage struct (no parametric
 # COM: wrapper). The declared origin `lt` and its `Origin` value bind into the
 # COM: closure trait's parameter list, and `a` keeps the mutable origin.
-# S4: lit.struct.decl @"closure$s4_make_closure{{.*}}::mutate::__storage"(trait<@"##__mojo_closure__##"<
+# S4: lit.struct.decl @"closure$s4_make_closure{{.*}}::mutate::__storage"(trait<@"##__mojo_closure_mut__##"<
 # S4-SAME: :param_list<type> [#kgen.quote<origin<true>>, #kgen.quote<!lit.struct<#Origin <:!Bool {:scalar<bool> true}, :origin<true> *(0,1)>>>]
 # S4-SAME: :param_list<type> [#kgen.quote<!lit.ref<!String, mut *(0,1)>>, #kgen.quote<!lit.ref<!String, imm *[0,1]>>], :type #kgen.quote<none>
 # S4-SAME: >)
-# S4: kgen.conformance @"##__mojo_closure__##"<:param_list<type> [#kgen.quote<origin<true>>
+# S4: kgen.conformance @"##__mojo_closure_mut__##"<:param_list<type> [#kgen.quote<origin<true>>
 # S4-DAG: kgen.witness "__call__" : {{.*}} = @{{.*}}::@"{{.*}}::mutate::__storage"::@"__call__{{.*}}"
 # S4: } <synthetic
 # S4-NOT: lit.struct.decl @"extension$
@@ -139,14 +141,14 @@ def s3_make_closure(x: Int, mem: String) -> Int:
 def s4_make_closure(x: Int, mem: String) -> Int:
     def mutate[
         lt: Origin[mut=True]
-    ](a: Pointer[String, lt]._mlir_lit_ref, b: String) {var}:
+    ](a: Pointer[String, lt]._mlir_type, b: String) {var}:
         _ = mem
 
     return x
 
 
 # COM: Verify storage constructor takes the captured value (no wrapper impl arg).
-# S5: lit.struct.decl @"closure$s5_make_closure{{.*}}::parametric::__storage"(trait<@"##__mojo_closure__##"<
+# S5: lit.struct.decl @"closure$s5_make_closure{{.*}}::parametric::__storage"(trait<@"##__mojo_closure_mut__##"<
 # S5-SAME: :param_list<type> [#kgen.quote<!AnyType_MyInterface>], :param_list<type> [#kgen.quote<!lit.ref<:!AnyType_MyInterface *(0,1), imm *[0,1]>>], :type #kgen.quote<none>
 # S5-SAME: >, @{{.*}}::@AnyType, @{{.*}}::@Copyable, @{{.*}}::@Deinitable, @{{.*}}::@ImplicitlyCopyable, @{{.*}}::@Movable>)
 # S5: lit.fn @"__init__(::String)"no_nested_origin_exclusivity[imm *"mem`", mut *"self`"]
@@ -182,10 +184,10 @@ def s6_make_closure(x: Int, mem: String):
 # COM: Check that the argument is augmented at the definition site: the closure
 # COM: parameter `f` is bound to the closure trait carrying the signature, and
 # COM: the call goes through that trait's `__call__` witness.
-# S7: lit.fn @"s7_take_closure{{.*}}"<f: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
+# S7: lit.fn @"s7_take_closure{{.*}}"<f: trait<@"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
 # S7-SAME: @{{.*}}::@AnyType, @{{.*}}::@Deinitable, @{{.*}}::@Movable>>[imm *"myFunc`"](%myFunc:
-# S7-NEXT: lit.call tail[!lit.generator<[1](!lit.ref<:trait<@"##__mojo_closure__##"
-# S7-SAME: -> !Int{{[0-9]*}}>: #kgen.get_witness<:trait<@"##__mojo_closure__##"
+# S7-NEXT: lit.call tail[!lit.generator<[1](!lit.ref<:trait<@"##__mojo_closure_mut__##"
+# S7-SAME: -> !Int{{[0-9]*}}>: #kgen.get_witness<:trait<@"##__mojo_closure_mut__##"
 # S7-NEXT: lit.ownership.use %0
 # S7-NEXT: %none = kgen.param.constant: none = <#kgen.none>
 
@@ -197,8 +199,8 @@ def s7_take_closure[f: def(y: Int) -> Int](myFunc: f, x: Int):
 # COM: Ensure the transformed parameters are propagated into the underlying
 # COM: closure trait: the nested closure's own closure parameter `closure2` is
 # COM: mangled into its symbol and declared with the bound trait.
-# S8: lit.fn @"nested[##__mojo_closure__##[
-# S8-SAME: <closure2: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
+# S8: lit.fn @"nested[##__mojo_closure_mut__##[
+# S8-SAME: <closure2: trait<@"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
 # S8-SAME: @{{.*}}::@AnyType, @{{.*}}::@Deinitable, @{{.*}}::@Movable> closure2, imm *"impl`{{.*}}"> imm_mem, %y: !Int{{[0-9]*}}) -> {{.*}}sourceName = "nested"
 
 
@@ -213,10 +215,10 @@ def s8_take_closure[closure1: def(y: Int) -> Int](x: Int):
 # COM: its own trait binding -- `closure1` takes one argument, `closure2` two --
 # COM: and they interleave with the plain parameters `T` and `U`.
 # S9: lit.fn @"take_closures{{.*}})"
-# S9-SAME: <closure1: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
-# S9-SAME: @{{.*}}::@Movable>, T: !Int{{[0-9]*}}, closure2: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>, #kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
-# S9-SAME: @{{.*}}::@Movable>, U: !Int{{[0-9]*}}>[imm *"[[S9_L0:.*]]`", imm *"[[S9_L1:.*]]`1"](%impl1: !lit.ref<:trait<@"##__mojo_closure__##"
-# S9-SAME: > closure1, imm *"[[S9_L0]]`"> imm_mem, %impl2: !lit.ref<:trait<@"##__mojo_closure__##"
+# S9-SAME: <closure1: trait<@"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
+# S9-SAME: @{{.*}}::@Movable>, T: !Int{{[0-9]*}}, closure2: trait<@"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!Int{{[0-9]*}}>, #kgen.quote<!Int{{[0-9]*}}>], :type #kgen.quote<!Int{{[0-9]*}}>
+# S9-SAME: @{{.*}}::@Movable>, U: !Int{{[0-9]*}}>[imm *"[[S9_L0:.*]]`", imm *"[[S9_L1:.*]]`1"](%impl1: !lit.ref<:trait<@"##__mojo_closure_mut__##"
+# S9-SAME: > closure1, imm *"[[S9_L0]]`"> imm_mem, %impl2: !lit.ref<:trait<@"##__mojo_closure_mut__##"
 # S9-SAME: > closure2, imm *"[[S9_L1]]`1"> imm_mem, %x: !Int{{[0-9]*}}) -> !kgen.none
 
 
@@ -232,7 +234,7 @@ def take_closures[
 # COM: Unified Closure Parameters compose: a closure whose own parameter `y` is
 # COM: itself a closure nests one closure trait inside the other's parameter
 # COM: list, both in the mangled symbol and in the declared bound.
-# S10: lit.fn @"nested[##__mojo_closure__##[#kgen.quote<trait<_\22##__mojo_closure__##\22<
+# S10: lit.fn @"nested[##__mojo_closure_mut__##[#kgen.quote<trait<_\22##__mojo_closure_mut__##\22<
 # S10-SAME: <"impl", pos_or_kw, not_vararg>, <"u", pos_or_kw, not_vararg>]>>>, @{{.*}}::@AnyType, @{{.*}}::@Deinitable, @{{.*}}::@Movable> x, imm *"impl`"> imm_mem, %do_not_dce_int: !Int{{[0-9]*}}) -> !kgen.none attributes {{{.*}}sourceName = "nested"
 
 
@@ -250,7 +252,7 @@ def nested[
 # S11-DAG: kgen.witness "__deinit__{{.*}}" : {{.*}} = @{{.*}}::@"closure$s11_bindIt{{.*}}::myclosure::__storage"::@"__deinit__
 # S11-DAG: kgen.conformance @{{.*}}::@Movable {
 # S11-DAG: kgen.witness "__init__(move:$0$)" : {{.*}} = @{{.*}}::@"closure$s11_bindIt{{.*}}::myclosure::__storage"::@"__init__(move:
-# S11-DAG: kgen.conformance @"##__mojo_closure__##"<{{.*}}<"", pos, not_vararg>, <"z", pos_or_kw, not_vararg>]>>> {
+# S11-DAG: kgen.conformance @"##__mojo_closure_mut__##"<{{.*}}<"", pos, not_vararg>, <"z", pos_or_kw, not_vararg>]>>> {
 # S11-DAG: kgen.witness "__call__" : {{.*}} = @{{.*}}::@"closure$s11_bindIt{{.*}}::myclosure::__storage"::@"__call__
 
 
@@ -291,9 +293,9 @@ def nonemptyOriginSet(mut byRefMut: String):
 # COM: same signature positionally -- the two bindings differ, and conformance
 # COM: still holds.
 # S14-DAG: lit.struct.decl @"closure$s14_bindIt{{.*}}::myclosure::__storage"
-# S14-DAG: kgen.conformance @"##__mojo_closure__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>> {
+# S14-DAG: kgen.conformance @"##__mojo_closure_mut__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>> {
 # S14-DAG: kgen.witness "__call__" : {{.*}} = @{{.*}}::@"closure$s14_bindIt{{.*}}::myclosure::__storage"::@"__call__$trait
-# S14-DAG: lit.fn @"s14_takeIt{{.*}}"<C: trait<@"##__mojo_closure__##"{{.*}}<"", pos, not_vararg>, <"", pos, not_vararg>]>>
+# S14-DAG: lit.fn @"s14_takeIt{{.*}}"<C: trait<@"##__mojo_closure_mut__##"{{.*}}<"", pos, not_vararg>, <"", pos, not_vararg>]>>
 
 
 def s14_takeIt[C: def(Int) -> Int](closure: C):
@@ -312,9 +314,9 @@ def s14_bindIt(z: Int, mem: String):
 # COM: closure conforms under its own `x` while `s15_takeIt` asks for `y` as
 # COM: part of a `Copyable & ...` composition.
 # S15-DAG: lit.struct.decl @"closure$s15_bindIt{{.*}}::myclosure::__storage"
-# S15-DAG: kgen.conformance @"##__mojo_closure__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>> {
+# S15-DAG: kgen.conformance @"##__mojo_closure_mut__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>> {
 # S15-DAG: kgen.witness "__call__" : {{.*}} = @{{.*}}::@"closure$s15_bindIt{{.*}}::myclosure::__storage"::@"__call__$trait
-# S15-DAG: lit.fn @"s15_takeIt{{.*}}"<C: trait<@"##__mojo_closure__##"{{.*}}<"", pos, not_vararg>, <"y", pos_or_kw, not_vararg>]>>
+# S15-DAG: lit.fn @"s15_takeIt{{.*}}"<C: trait<@"##__mojo_closure_mut__##"{{.*}}<"", pos, not_vararg>, <"y", pos_or_kw, not_vararg>]>>
 
 
 def s15_takeIt[C: Copyable & def(y: Int) -> Int](closure: C):
@@ -333,9 +335,9 @@ def s15_bindIt(z: Int, mem: String):
 # COM: closure declares `[a](b: Int)` and `s17_takeIt` asks for `[x](y: Int)`.
 # COM: The witness keeps the closure's own names; the caller's binding renames.
 # S17-DAG: lit.struct.decl @"closure$s17_bindIt{{.*}}::myclosure::__storage"
-# S17-DAG: kgen.conformance @"##__mojo_closure__##"<{{.*}}<"", pos, not_vararg>, <"b", pos_or_kw, not_vararg>]>>> {
+# S17-DAG: kgen.conformance @"##__mojo_closure_mut__##"<{{.*}}<"", pos, not_vararg>, <"b", pos_or_kw, not_vararg>]>>> {
 # S17-DAG: kgen.witness "__call__" : !lit.generator<<"a": !Int{{[0-9]*}}>{{.*}}, "b": !Int{{[0-9]*}}) -> {{.*}} = @{{.*}}::@"closure$s17_bindIt{{.*}}::myclosure::__storage"::@"__call__$trait
-# S17-DAG: lit.fn @"s17_takeIt{{.*}}"<C: trait<@"##__mojo_closure__##"{{.*}}<"", pos, not_vararg>, <"y", pos_or_kw, not_vararg>]>>
+# S17-DAG: lit.fn @"s17_takeIt{{.*}}"<C: trait<@"##__mojo_closure_mut__##"{{.*}}<"", pos, not_vararg>, <"y", pos_or_kw, not_vararg>]>>
 
 
 def s17_takeIt[C: def[x: Int](y: Int) -> Int](closure: C):
@@ -354,7 +356,7 @@ def s17_bindIt(z: Int, mem: String):
 # COM: Ensure that structs can conform to the closure trait: a hand-written
 # COM: struct names the closure trait in its conformance list and picks up the
 # COM: same binding a synthesized storage struct would.
-# S18-DAG: lit.struct.decl @custom(trait<@"##__mojo_closure__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>>, @{{.*}}::@AnyType, @{{.*}}::@Deinitable, @{{.*}}::@Movable>)
+# S18-DAG: lit.struct.decl @custom(trait<@"##__mojo_closure_mut__##"<{{.*}}<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>>>, @{{.*}}::@AnyType, @{{.*}}::@Deinitable, @{{.*}}::@Movable>)
 
 
 struct custom(def(x: Int) -> Int):
@@ -365,7 +367,7 @@ struct custom(def(x: Int) -> Int):
 # COM: Storage conforms to Copyable and ImplicitlyCopyable in its own right, so
 # COM: it is passed directly to `takeItImplicit` and `s19_takeIt` with no
 # COM: bridging wrapper in between.
-# S19-DAG: lit.struct.decl @"closure$giveIt{{.*}}::aThing::__storage"(trait<@"##__mojo_closure__##"<{{.*}}>, @{{.*}}::@AnyType, @{{.*}}::@Copyable, @{{.*}}::@Deinitable, @{{.*}}::@ImplicitlyCopyable, @{{.*}}::@Movable>)
+# S19-DAG: lit.struct.decl @"closure$giveIt{{.*}}::aThing::__storage"(trait<@"##__mojo_closure_mut__##"<{{.*}}>, @{{.*}}::@AnyType, @{{.*}}::@Copyable, @{{.*}}::@Deinitable, @{{.*}}::@ImplicitlyCopyable, @{{.*}}::@Movable>)
 # S19-DAG: lit.call @{{.*}}::@"takeItImplicit{{.*}}"{{.*}}<:!AnyType_Copyable_ImplicitlyCopyable_Movable !storage{{[0-9]*}}>
 # S19-DAG: lit.call @{{.*}}::@"s19_takeIt{{.*}}"{{.*}}<:!AnyType_Copyable_Movable !storage{{[0-9]*}}>
 # S19-NOT: lit.struct.decl @"extension$
@@ -572,7 +574,7 @@ def star_args_kwargs_fn_ptr_useFnWrapper() -> Int:
 # COM: Ensure index replacement is asserted on name not attribute identity since
 # COM: replacement operates over uncanonical form: the closure trait bound in
 # COM: `s20_apply`'s symbol refers to `X` by index through the sugared bound.
-# S20: lit.fn @"s20_apply[::AnyType & ::Copyable & ::Deinitable & ::Movable,##__mojo_closure__##[, #kgen.quote<!lit.ref<:trait<_std::_builtin::_stubs::_AnyType, _std::_builtin::_stubs::_Copyable, _std::_builtin::_stubs::_Deinitable, _std::_builtin::_stubs::_Movable> *(1,0), imm *[0,1]>>
+# S20: lit.fn @"s20_apply[::AnyType & ::Copyable & ::Deinitable & ::Movable,##__mojo_closure_mut__##[, #kgen.quote<!lit.ref<:trait<_std::_builtin::_stubs::_AnyType, _std::_builtin::_stubs::_Copyable, _std::_builtin::_stubs::_Deinitable, _std::_builtin::_stubs::_Movable> *(1,0), imm *[0,1]>>
 
 
 # COM: S20_Bound has sugared type
@@ -599,7 +601,7 @@ def s20_bindIt[X: S20_Bound]():
 # COM: closure. The closure trait's pog list prepends `_Self`, so the default
 # COM: of `b` must be shifted to index `a` at (0,1) rather than (0,0), and
 # COM: `f[1]()` binds both `a` and `b` to 1.
-# S21: lit.struct.decl @"closure$s21_dependent_default{{.*}}::f::__storage"(trait<@"##__mojo_closure__##"<{{.*}}#kgen.pog_list<[<"_Self", inferred, not_vararg>, <"a", pos_or_kw, not_vararg>, <"b", pos_or_kw, not_vararg, default :!Int *(0,1)>]>>
+# S21: lit.struct.decl @"closure$s21_dependent_default{{.*}}::f::__storage"(trait<@"##__mojo_closure_mut__##"<{{.*}}#kgen.pog_list<[<"_Self", inferred, not_vararg>, <"a", pos_or_kw, not_vararg>, <"b", pos_or_kw, not_vararg, default :!Int *(0,1)>]>>
 # S21: kgen.witness "__call__" : !lit.generator<<"a": !Int, "b": !Int = *(0,0)>
 # S21: lit.fn @"s21_dependent_default
 # S21: lit.call @{{.*}}::@"__call__$trait{{.*}}<:!Int {:scalar<index> 1}, :!Int {:scalar<index> 1}>
@@ -626,3 +628,30 @@ def s22_ref_result():
         # S22: %[[REF:.+]] = lit.call tail @{{.*}}::@"get()`"
         # S22-NEXT: lit.return %[[REF]] : !lit.ref<!lit.struct<#List
         return x
+
+
+# COM: A capture that is `Copyable` but not `ImplicitlyCopyable` makes the
+# COM: storage `Copyable` only, so it still satisfies a `Copyable` bound.
+# S23: lit.struct.decl @"closure$s23_copyable_only{{.*}}::count::__storage"(trait<@"##__mojo_closure_mut__##"<{{.*}}>, @{{[^,]*}}::@AnyType, @{{[^,]*}}::@Copyable, @{{[^,]*}}::@Deinitable, @{{[^,]*}}::@Movable>)
+@fieldwise_init
+struct S23CopyOnly(Copyable):
+    var x: Int
+
+
+def s23_copyable_only(var c: S23CopyOnly):
+    def count() {var^} -> Int:
+        return c.x
+
+    s19_takeIt(count)
+
+
+# COM: The storage's `Copyable` conformance has a `copy()` witness that forwards
+# COM: to the trait's default body, as a struct's does.
+# S24: lit.struct.decl @"closure$s24_copy_witness{{.*}}::addX::__storage"
+# S24: kgen.conformance @{{.*}}::@Copyable {
+# S24: kgen.witness "copy($0)" : {{.*}} = @{{.*}}::@"copy$closure({{.*}}::addX::__storage)Copyable"
+def s24_copy_witness(x: Int):
+    def addX(y: Int) {var x} -> Int:
+        return x + y
+
+    s19_takeIt(addX)

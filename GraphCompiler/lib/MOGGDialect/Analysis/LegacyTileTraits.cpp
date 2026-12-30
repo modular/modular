@@ -41,8 +41,7 @@ struct LegacyTileRegistration {
 constexpr LegacyTileRegistration kLegacyTileRegistrations[] = {
     {"mo.matmul", R"(type("gpu") & api("neuron"))"},
     {"mo.composite.reduce.rms_norm", R"(type("gpu") & api("neuron"))"},
-    {"mo.composite.rms_norm_fused_residual_add",
-     R"(type("gpu") & api("neuron"))"},
+    {"mo.trn_rms_norm_fused_residual_add", R"(type("gpu") & api("neuron"))"},
     // The sm_100a tile kernels: `MatmulTileSM100` and the `tile_rms_norm`
     // test kernels.
     {"mo.matmul", R"(type("gpu") & api("cuda") & arch("sm_100a"))"},

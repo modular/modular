@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Checks the shared-KV pipelined FA2 kernel against a host attention reference."""
-
-from std.collections import OptionalReg
 from std.math import ceildiv, exp
 from std.testing import assert_almost_equal, assert_equal
 
@@ -35,7 +33,7 @@ def _fa2_pipelined_kernel[
     keys: Int,
     query_rows: Int,
 ](
-    q: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
@@ -54,7 +52,7 @@ def _fa2_pipelined_kernel[
         keys,
         NullMask(),
         0,
-        OptionalReg[ImmutTileTensor1D[dtype]](),
+        Optional[ImmutTileTensor1D[dtype]](),
     )
 
 

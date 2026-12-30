@@ -7,22 +7,16 @@ description: >
   trait composition, and conformance rules.
 ---
 
-<!-- Sources:
-ParserStmts.cpp (parseTraitStmt, maybeMarkDefaultedTraitMethod,
-parseVarStmt trait rejection, parseAliasDeclStmtBody trait
-handling), DeclResolution.cpp (resolveSignature(TraitDeclOp),
-resolveBody(TraitDeclOp), resolveBody(TraitType),
-addParentDeclsToTrait, addSelfTypeToTrait,
-resolveSyntheticSignature, parseOptionalInheritanceList,
-resolveSignature(AliasDeclOp) trait branch),
-DeclResolver.cpp (resolveSignature dispatch, resolveBody
-dispatch), Traits.cpp (verifyConformanceMember,
-signatureResolveDefaultTraitFnStubs,
-checkMethodConstraintStatus), Traits.h,
-StructEmitter.cpp (synthesizeDefaultTraitMethodWrapper),
-ASTDecl.h (traitConformanceLineage, doesNominalTypeConformTo),
-TokenKinds.def, ExprNode.h, MojoDiags.h, ParserBase.h
--->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-15 (DOCS-3197: 1.3 accuracy pass)
+VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (trait parsing),
+Mojo/lib/MojoParser/DeclResolution.cpp (trait resolution, implicit AnyType
+parent), Mojo/lib/MojoParser/Traits.cpp (conformance checks, default
+methods), Mojo/stdlib/std/builtin/value.mojo and
+Mojo/stdlib/std/traits/copyable.mojo (marker-trait parents),
+Mojo/stdlib/std/builtin/_enum.mojo (typed comptime default), and compiler
+probes of each claim;
+Mojo/docs/site/code/reference/trait-declarations/tests.mojo. */}
 
 A *trait* defines requirements that a conforming type must satisfy,
 including methods, associated types, and constants. Traits are similar to
@@ -55,9 +49,9 @@ struct Outer:
 
 ### Marker traits
 
-Empty traits are called *marker traits* and signal that a type has a
-specific property or capability without refining other traits or declaring
-requirements:
+Traits whose bodies declare no requirements of their own are called
+*marker traits*. They signal that a type has a specific property or
+capability. A marker trait can still refine other traits:
 
 ```mojo
 trait AnyType:
@@ -74,13 +68,14 @@ A trait body can contain these elements:
 
 <!-- markdownlint-disable MD013 -->
 
-| Element                           | Syntax                  | Role                                     |
-|-----------------------------------|-------------------------|------------------------------------------|
-| Required method                   | `...` body              | Conforming types must implement          |
-| Provided method                   | Code body               | Inherited unless overridden              |
-| Comptime member - associated type | `comptime Name: Trait`  | Conforming types provide a concrete type |
-| Comptime member - required value  | `comptime name: Type`   | Conforming types provide a value         |
-| Comptime member - constant        | `comptime name = value` | Shared across all conforming types       |
+| Element                           | Syntax                        | Role                                     |
+|-----------------------------------|-------------------------------|------------------------------------------|
+| Required method                   | `...` body                    | Conforming types must implement          |
+| Provided method                   | Code body                     | Inherited unless overridden              |
+| Comptime member - associated type | `comptime Name: Trait`        | Conforming types provide a concrete type |
+| Comptime member - required value  | `comptime name: Type`         | Conforming types provide a value         |
+| Comptime member - default value   | `comptime name: Type = value` | Conforming types may replace the default |
+| Comptime member - constant        | `comptime name = value`       | Shared across all conforming types       |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -251,8 +246,8 @@ def main():
     _ = unboxed^               # Known to be Deinitable
 ```
 
-Associated types can be assigned from call sites. This lets a trait work
-across type families:
+An associated type can come from a struct parameter, which the call site
+supplies. This lets a trait work across type families:
 
 ```mojo
 comptime Base = Copyable & Deinitable & Writable
@@ -419,12 +414,73 @@ When the compiler resolves a trait constraint:
 - If a `where` clause is present, its constraints are checked
   after parameter-level constraints.
 
-If any check fails, the compiler reports which trait the type doesn't
-conform to.
+If a trait check fails, the compiler names the trait or composition the
+type doesn't conform to. If a `where` clause fails, it reports the violated
+constraint.
 
-A child trait can override a parent method by declaring a method with the
-same signature. The parent's version is replaced in the child's
-requirements.
+A child trait can provide a default body for a method its parent requires,
+and conforming types receive that default. Redeclaring a parent method
+doesn't remove the parent's requirement:
+
+- A redeclaration with `...` leaves the parent's default in place.
+- A second default body causes a conflicting-default error in conforming
+  structs.
+- A redeclaration with a different signature adds a second requirement.
+
+```mojo
+trait Announcer:
+    def announce(self) -> String: ...
+
+trait LoudAnnouncer(Announcer):
+    def announce(self) -> String:
+        return "child default"  # Satisfies the parent's requirement
+
+trait ParentGreeter:
+    def greet(self) -> String:
+        return "parent default"
+
+trait QuietGreeter(ParentGreeter):
+    def greet(self) -> String: ...  # Doesn't remove the parent's default
+
+@fieldwise_init
+struct Speaker(LoudAnnouncer):
+    pass
+
+@fieldwise_init
+struct QuietHost(QuietGreeter):
+    pass
+
+def main():
+    print(Speaker().announce())  # child default
+    print(QuietHost().greet())   # parent default
+```
+
+The other two cases fail in the conforming struct:
+
+```mojo
+trait Chime:
+    def ring(self):
+        print("parent chime")
+
+trait DoorChime(Chime):
+    def ring(self):
+        print("child chime")
+
+@fieldwise_init
+struct Door(DoorChime):  # Error: conflicting default implementations of ring
+    pass
+
+trait Counter:
+    def count(self) -> Int: ...
+
+trait Labeler(Counter):
+    def count(self) -> String: ...
+
+@fieldwise_init
+struct Tally(Labeler):  # Error: doesn't implement all requirements for Counter
+    def count(self) -> String:
+        return "three"
+```
 
 :::note
 Every trait implicitly refines `AnyType`.
@@ -505,7 +561,7 @@ trait Sized:
     def __len__(self) -> Int: ...
 
 @fieldwise_init
-struct SizedStruct[T: Copyable](Sized):
+struct SizedStruct[T: Copyable & Deinitable](Sized):
     var backing_store: List[Self.T]
 
 # Error about missing a trait's required function '__len__'.

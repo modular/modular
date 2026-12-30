@@ -59,6 +59,7 @@ calling kernel inserts an explicit bootstrap pair after the framework
 prologue to overwrite those quadrants with same-stage sub=0 data.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -109,7 +110,7 @@ struct FourWaveOps(EnumLike, ScheduleOps):
     # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_A".value,
         "LOAD_B".value,
         "COMPUTE".value,
@@ -123,7 +124,7 @@ struct FourWaveOps(EnumLike, ScheduleOps):
         "SCHEDULE_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

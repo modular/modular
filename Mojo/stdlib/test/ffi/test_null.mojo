@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import _null
+from std.memory import MutOpaquePointer
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 
@@ -36,7 +37,7 @@ def take_generic[T: AnyType](ptr: Optional[MutPointer[T, _]]) -> Bool:
 
 
 def write_if_present(ptr: Optional[MutPointer[Int, _]]):
-    if case .Some(data) = ptr:
+    if case .some(data) = ptr:
         data[] = 42
 
 
@@ -48,8 +49,8 @@ def test_null_into_origin_inferring_params() raises:
 
 
 def test_null_with_explicit_origin() raises:
-    assert_false(take_imm(_null[Int, ImmUntrackedOrigin]))
-    assert_false(take_unbound(_null[Int, ImmUntrackedOrigin]))
+    assert_false(take_imm(_null[Int, ImmUnsafeUntrackedOrigin]))
+    assert_false(take_unbound(_null[Int, ImmUnsafeUntrackedOrigin]))
 
 
 def test_null_with_dependent_pointee_type() raises:

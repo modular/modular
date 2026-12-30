@@ -78,6 +78,8 @@ comptime SCALE = Float32(0.125)
 # glm5_next: 512 pools of 4, so rows are 2051 wide.
 comptime GLM5_NEXT_KPOOL = 4
 comptime GLM5_NEXT_POOL_TOPK = 512
+# Hy4-flash: 2048 / 4 - 1 pools, plus the query's own group.
+comptime HY4_POOL_TOPK = 511
 # GLM-5.2: plain top-k.
 comptime GLM5_2_TOPK = 2048
 
@@ -105,15 +107,16 @@ def _coprime_at_least(m: Int, n: Int) -> Int:
 
 
 def _select_pools[
-    kpool: Int, pool_topk: Int
+    kpool: Int, pool_topk: Int, own_group: Bool = False
 ](cache_len: Int, s: Int, mut pool_ids: HostBuffer[.int32], base: Int):
     """Writes one query's pool selection the way the indexer top-k does.
 
-    Every complete pool is a candidate. The selected ones come in a
-    non-monotonic order, like a score-sorted top-k, and when fewer than
-    `pool_topk` exist the rest of the row is `-1`.
+    Every complete pool is a candidate, or with `own_group` every pool before
+    the query's own group. The selected ones come in a non-monotonic order,
+    like a score-sorted top-k, and when fewer than `pool_topk` exist the rest
+    of the row is `-1`.
     """
-    var num_pools = (cache_len + s + 1) // kpool
+    var num_pools = (cache_len + s + 1 - Int(own_group)) // kpool
     var num_selected = min(num_pools, pool_topk)
     var mult = _coprime_at_least(7, num_pools) if num_pools > 1 else 1
     for j in range(pool_topk):
@@ -123,7 +126,11 @@ def _select_pools[
 
 
 def run_case[
-    kv_type: DType, kpool: Int, pool_topk: Int, select_tail: Bool = True
+    kv_type: DType,
+    kpool: Int,
+    pool_topk: Int,
+    select_tail: Bool = True,
+    own_group: Bool = False,
 ](
     name: StringLiteral,
     batch_size: Int,
@@ -146,7 +153,10 @@ def run_case[
     computes each row for the token `lag` positions earlier and reuses it,
     as the GLM-5.2 MTP draft does.
     """
-    comptime width = pool_topk * kpool + ((kpool - 1) if select_tail else 0)
+    comptime tail_width = kpool if own_group else (
+        (kpool - 1) if select_tail else 0
+    )
+    comptime width = pool_topk * kpool + tail_width
     comptime is_fp8 = kv_type == DType.float8_e4m3fn
     var num_keys = cache_len + q_len
     var total_q_tokens = batch_size * q_len
@@ -219,7 +229,7 @@ def run_case[
     )
     for b in range(batch_size):
         for s in range(q_len):
-            _select_pools[kpool, pool_topk](
+            _select_pools[kpool, pool_topk, own_group](
                 cache_len - lag, s, pool_host, (b * q_len + s) * pool_topk
             )
     var pool_device = ctx.enqueue_create_buffer[.int32](
@@ -260,6 +270,7 @@ def run_case[
         kpool,
         pool_topk,
         select_tail,
+        own_group,
     ]
     ctx.enqueue_function[expand_kernel](
         expand_out,
@@ -309,7 +320,10 @@ def run_case[
                 if pid >= 0:
                     for c in range(kpool):
                         keys.append(pid * kpool + c)
-            comptime if select_tail:
+            comptime if own_group:
+                for t in range(((visible - 1) // kpool) * kpool, visible):
+                    keys.append(t)
+            elif select_tail:
                 for t in range(visible - visible % kpool, visible):
                     keys.append(t)
             for h in range(NUM_HEADS):
@@ -362,8 +376,8 @@ def run_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var blocks_tt = TileTensor(
@@ -422,7 +436,10 @@ def run_case[
             ragged=True,
             sparse=True,
             sparse_row=SparseRowLayout(
-                kpool=kpool, pool_topk=pool_topk, select_tail=select_tail
+                kpool=kpool,
+                pool_topk=pool_topk,
+                select_tail=select_tail,
+                own_group=own_group,
             ),
             kernels=SM100MLA,
         ](
@@ -823,6 +840,34 @@ def main() raises:
             ctx,
             failures,
             lag=2,
+        )
+        # Hy4-flash: 511 pools before the query's own group, then the group.
+        # The row is full-width once 2048 keys are visible, and `-1` pads it
+        # by `4 - own group size` slots. `visible % 4 == 0` makes the group
+        # four wide, where the GLM rule would close it as a pool.
+        run_case[
+            .float8_e4m3fn, GLM5_NEXT_KPOOL, HY4_POOL_TOPK, own_group=True
+        ](
+            "hy4_own_group_short",
+            2,
+            98,
+            4,
+            True,
+            SHORT_CONTEXT_MIN_COSINE,
+            ctx,
+            failures,
+        )
+        run_case[
+            .float8_e4m3fn, GLM5_NEXT_KPOOL, HY4_POOL_TOPK, own_group=True
+        ](
+            "hy4_own_group_past_budget",
+            2,
+            4093,
+            4,
+            True,
+            LONG_CONTEXT_MIN_COSINE,
+            ctx,
+            failures,
         )
         # Without the tail, a row holds whole pools only, so a short context
         # whose `visible % 4` is nonzero ends in `-1` inside the scan.

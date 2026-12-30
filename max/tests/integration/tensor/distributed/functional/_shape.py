@@ -42,6 +42,7 @@ from max.functional import (
     flatten,
     gather,
     gather_nd,
+    lazy,
     outer,
     pad,
     permute,
@@ -654,6 +655,45 @@ class _Stack:
         # Sharded(0) shifts to Sharded(1) because new axis inserted at 0
         assert result.placements == (Sharded(1),)
         assert list(result.shape) == [2, 4, 2]
+
+    def test_stack_places_the_new_axis_on_blocks(self) -> None:
+        values = [Tensor(np.ones((2, 3), dtype=np.float32)) for _ in range(6)]
+        with lazy():
+            result = stack(
+                values,
+                device=DeviceMapping(self.MESH_2, (Sharded(0, block=4),)),
+            )
+        assert [list(s.shape) for s in result.local_shards] == [
+            [4, 2, 3],
+            [2, 2, 3],
+        ]
+
+    def test_stack_places_a_value_axis_on_blocks(self) -> None:
+        """Six rows split evenly over two devices, but not on 4-row blocks,
+        so the placement cannot take the balanced ``shard_and_stack``."""
+        values = [Tensor(np.ones((6, 3), dtype=np.float32)) for _ in range(2)]
+        with lazy():
+            result = stack(
+                values,
+                device=DeviceMapping(self.MESH_2, (Sharded(1, block=4),)),
+            )
+        assert [list(s.shape) for s in result.local_shards] == [
+            [2, 4, 3],
+            [2, 2, 3],
+        ]
+
+    def test_stack_ignores_the_block_of_a_one_device_mesh_axis(self) -> None:
+        mesh = DeviceMesh(self.MESH_2.devices, (1, 2), ("dp", "tp"))
+        values = [Tensor(np.ones((6, 3), dtype=np.float32)) for _ in range(2)]
+        with lazy():
+            result = stack(
+                values,
+                device=DeviceMapping(mesh, (Sharded(1), Sharded(1, block=4))),
+            )
+        assert [list(s.shape) for s in result.local_shards] == [
+            [2, 4, 3],
+            [2, 2, 3],
+        ]
 
 
 # ── Argsort ─────────────────────────────────────────────────────────

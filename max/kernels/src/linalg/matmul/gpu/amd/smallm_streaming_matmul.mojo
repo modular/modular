@@ -455,14 +455,14 @@ def smallm_streaming_matmul[
 
     # The kernels only read these as device addresses. Untracked copies keep
     # a caller's AnyOrigin values out of the closure captures.
-    var c_dev = type_of(c).OriginCastType[MutUntrackedOrigin](
-        c._unsafe_storage_cast[to_origin=MutUntrackedOrigin](), c.layout
+    var c_dev = type_of(c).OriginCastType[MutUnsafeUntrackedOrigin](
+        c._unsafe_storage_cast[to_origin=MutUnsafeUntrackedOrigin](), c.layout
     )
-    var a_dev = type_of(a).OriginCastType[ImmUntrackedOrigin](
-        a._unsafe_storage_cast[to_origin=ImmUntrackedOrigin](), a.layout
+    var a_dev = type_of(a).OriginCastType[ImmUnsafeUntrackedOrigin](
+        a._unsafe_storage_cast[to_origin=ImmUnsafeUntrackedOrigin](), a.layout
     )
-    var b_dev = b_shuffled.unsafe_origin_cast[ImmUntrackedOrigin]()
-    var scratch_dev = a_scratch.unsafe_origin_cast[MutUntrackedOrigin]()
+    var b_dev = b_shuffled.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var scratch_dev = a_scratch.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     def _launch[
         m_tiles: Int, a_in_regs: Bool, col_tiles: Int = 1

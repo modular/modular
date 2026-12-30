@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Implements CPU-based multi-head attention kernels, including flash attention and KV-cache-backed attention variants."""
-
-from std.collections import OptionalReg
 from std.math import align_down, align_up, ceildiv, exp
 
 from std.os import abort
@@ -60,7 +58,7 @@ from std.memory.alloc import (
     ManagedAllocation,
     Layout as AllocLayout,
 )
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
@@ -126,12 +124,10 @@ struct _Matmul[dtype: DType, simd_width: Int]:
         def loop_body[
             lane_count: Int
         ](k: Int) {mut ak_ptr, mut bk_ptr, mut c_tile, imm}:
-            var a_tile = Array[_, tile_m](
-                fill_with=lambda (m: Int) -> SIMD[
-                    Self.dtype, lane_count
-                ]: ak_ptr.unsafe_load[width=lane_count](m * a_stride).cast[
-                    Self.dtype
-                ]()
+            var a_tile = Array[SIMD[Self.dtype, lane_count], tile_m](
+                fill_with=lambda m: ak_ptr.unsafe_load[width=lane_count](
+                    m * a_stride
+                ).cast[Self.dtype]()
             )
 
             ak_ptr = ak_ptr.unsafe_offset(lane_count)
@@ -394,10 +390,10 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             @inline(.always)
             def do_reduce_accum[
-                target_width: Int, _simd_width: SIMDLength
-            ](accum: Array[SIMD[Self.dtype, _simd_width], tile_n]) {
-                imm
-            } -> Array[SIMD[Self.dtype, target_width], tile_n]:
+                target_width: Int
+            ](accum: Array[SIMD[Self.dtype, _], tile_n]) {imm} -> Array[
+                SIMD[Self.dtype, target_width], tile_n
+            ]:
                 var accum_reduce = Array[
                     SIMD[Self.dtype, target_width], tile_n
                 ](fill=0)
@@ -452,7 +448,9 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             for k in range(K):
                 var b_data = input_b_fn[_simd_width](n, k)
-                accum = b_data.fma(a_ptr[k].cast[Self.dtype](), accum)
+                accum = b_data.fma(
+                    a_ptr.unsafe_offset(k)[].cast[Self.dtype](), accum
+                )
 
             if accumulate:
                 accum += cn_ptr.unsafe_load[width=_simd_width]()
@@ -606,7 +604,7 @@ struct _FlashAttention[
 
         var sink_logit: Scalar[Self._accum_type] = 0
         var do_sink = sink_weight is not None
-        if case .Some(weight) = sink_weight:
+        if case .some(weight) = sink_weight:
             sink_logit = weight
 
         for m in range(count_m):
@@ -614,7 +612,7 @@ struct _FlashAttention[
             # tracking cannot express that each chunk is loaded before it is
             # overwritten.
             var untracked_qk_row_ptr = qk_row_ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var qk_row = TileTensor(
                 untracked_qk_row_ptr, row_major(Int64(kv_seq_cnt))
@@ -737,7 +735,7 @@ struct _FlashAttention[
         # Max sequence length of query states.
         max_seq_len: Int,
         scale: Float32,
-        sink_weights: OptionalReg[ImmutTileTensor1D[Self.dtype]] = None,
+        sink_weights: Optional[ImmutTileTensor1D[Self.dtype]] = None,
         ctx: Optional[DeviceContext.CPU] = None,
     ):
         var kv_group_count = num_heads // num_kv_heads
@@ -931,7 +929,7 @@ struct _FlashAttention[
                         )
 
                     var sink_weight: Optional[Scalar[Self._accum_type]] = None
-                    if case .Some(sink_weights) = sink_weights:
+                    if case .some(sink_weights) = sink_weights:
                         sink_weight = sink_weights[head].cast[
                             Self._accum_type
                         ]()
@@ -1034,7 +1032,7 @@ def _flash_attention_mask_fn[
     v_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     comptime rank = q.rank
@@ -1116,7 +1114,7 @@ def _flash_attention[
     mask_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     @inline(.always)
@@ -1164,7 +1162,7 @@ def flash_attention[
     mask_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Computes scaled dot-product flash attention on CPU for the given query, key, value, and mask accessors.
@@ -1472,7 +1470,7 @@ def _flash_attention_kv_cache[
     v: cache_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     comptime kv_params = cache_t.kv_params
 
@@ -1549,7 +1547,7 @@ def _flash_attention_kv_cache[
     num_heads: Int,
     max_seq_len: Int,
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     comptime num_kv_heads = cache_t.kv_params.num_heads
     comptime depth_dim = cache_t.kv_params.head_size
@@ -1611,7 +1609,7 @@ def flash_attention_kv_cache[
     mask: TileTensor[mut=False, dtype, address_space=.generic, ...],
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an additive TileTensor mask.
 
@@ -1656,7 +1654,7 @@ def flash_attention_kv_cache[
     mask: mask_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an MHAMask-based mask.
 
@@ -1706,7 +1704,7 @@ def flash_attention_kv_cache[
     mask: mask_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU for ragged tensors using a KV cache with an `MHAMask`-based mask.
 

@@ -51,6 +51,7 @@ from typing import Any, cast
 
 from max.driver import DeviceSpec
 from max.examples.diffusion.profiler import profile_execute
+from max.nn import Module
 from max.pipelines import PIPELINE_REGISTRY, MAXModelConfig, PipelineConfig
 from max.pipelines.context import PixelContext
 from max.pipelines.diffusion.config import (
@@ -86,19 +87,9 @@ from PIL import Image
 
 _FLUX2_ARCH_NAMES = {
     "Flux2Pipeline",
+    "Flux2Pipeline_ModuleV3",
     "Flux2KleinPipeline",
 }
-QWEN_IMAGE_ARCH_NAMES = {
-    "QwenImagePipeline",
-    "QwenImageEditPipeline",
-    "QwenImageEditPlusPipeline",
-}
-QWEN_IMAGE_EDIT_ARCH_NAMES = {
-    "QwenImageEditPipeline",
-    "QwenImageEditPlusPipeline",
-}
-QWEN_DEFAULT_GUIDANCE_SCALE = 1.0
-QWEN_DEFAULT_TRUE_CFG_SCALE = 4.0
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -175,19 +166,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--guidance-scale",
         type=float,
         default=None,
-        help=(
-            "Guidance scale for classifier-free guidance. "
-            "If omitted, defaults to 1.0 for QwenImage family and 3.5 otherwise."
-        ),
+        help="Guidance scale for classifier-free guidance. If omitted, "
+        "defaults to 3.5.",
     )
     parser.add_argument(
         "--true-cfg-scale",
         type=float,
         default=None,
         help=(
-            "True classifier-free guidance scale. "
-            "If omitted, defaults to 4.0 for QwenImage family when negative prompt is provided, "
-            "and 1.0 otherwise."
+            "True classifier-free guidance scale. If omitted, defaults to 1.0."
         ),
     )
     parser.add_argument(
@@ -509,8 +496,6 @@ async def generate_image(args: argparse.Namespace) -> None:
     if max_length is None and "tokenizer" in models:
         if arch.name in _FLUX2_ARCH_NAMES or arch.name == "ZImagePipeline":
             max_length = 512
-        elif arch.name in QWEN_IMAGE_ARCH_NAMES:
-            max_length = 512
         else:
             # Load tokenizer_config.json directly — tokenizer subfolders
             # don't carry a HuggingFace model config.json.
@@ -551,19 +536,20 @@ async def generate_image(args: argparse.Namespace) -> None:
 
     # Step 3: Initialize the pipeline
     # The pipeline executes the diffusion model. PixelGenerationPipeline
-    # accepts either a DiffusionPipeline (ModuleV3) or a PipelineExecutor
-    # (ModuleV2) subclass, so the type check here mirrors that.
+    # accepts a DiffusionPipeline, a PipelineExecutor or a Module subclass,
+    # so the type check here mirrors that.
     if msg := getattr(arch.pipeline_model, "not_implemented_message", None):
         raise NotImplementedError(msg)
     if arch.pipeline_model is None or not issubclass(
-        arch.pipeline_model, (DiffusionPipeline, PipelineExecutor)
+        arch.pipeline_model, (DiffusionPipeline, PipelineExecutor, Module)
     ):
         raise TypeError(
-            "Selected architecture does not implement DiffusionPipeline or "
-            f"PipelineExecutor: {arch.pipeline_model}"
+            "Selected architecture does not implement DiffusionPipeline, "
+            f"PipelineExecutor or Module: {arch.pipeline_model}"
         )
     pipeline_model = cast(
-        "type[DiffusionPipeline | PipelineExecutor[Any, Any, Any]]",
+        "type[DiffusionPipeline | PipelineExecutor[Any, Any, Any]"
+        " | Module[Any, Any]]",
         arch.pipeline_model,
     )
     pipeline = PixelGenerationPipeline[PixelContext](
@@ -582,19 +568,13 @@ async def generate_image(args: argparse.Namespace) -> None:
             if uri is not None:
                 input_image_data_uris.append(uri)
 
-    is_qwen_image_edit_family = arch.name in QWEN_IMAGE_EDIT_ARCH_NAMES
     guidance_scale = args.guidance_scale
     if guidance_scale is None:
-        guidance_scale = (
-            QWEN_DEFAULT_GUIDANCE_SCALE if is_qwen_image_edit_family else 3.5
-        )
+        guidance_scale = 3.5
 
     true_cfg_scale = args.true_cfg_scale
     if true_cfg_scale is None:
-        if is_qwen_image_edit_family and args.negative_prompt is not None:
-            true_cfg_scale = QWEN_DEFAULT_TRUE_CFG_SCALE
-        else:
-            true_cfg_scale = 1.0
+        true_cfg_scale = 1.0
 
     # Create request with structured message if images are provided
     if input_image_data_uris:

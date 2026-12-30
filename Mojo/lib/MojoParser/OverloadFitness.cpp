@@ -53,7 +53,9 @@ static void addTypeConversionDetail(MojoInflightDiag &diag,
   auto loc = operand.expr->getLoc();
   ASTType operandType = operand.ir.getRValueTypeIfResolvable();
   if (!operandType) {
-    diag.attachNote(loc) << "try resolving the overloaded function first";
+    // Additional information for unresolvable overload set.
+    if (operand.ir.getIfOverloadSet())
+      diag.attachNote(loc) << "try resolving the overloaded function first";
     return;
   }
   // Try to detect mismatched memory result type.
@@ -285,24 +287,11 @@ OverloadFitness OverloadFitness::evaluateDirectCall(
   SMLoc callLoc = callable.getExpr()->getLoc();
   SharedState &shared = callable.getShared();
 
-  // An implicit conversion can only be performed by a constructor marked
-  // @implicit, so reject other candidates before running parameter inference.
-  // Types with large __init__ overload sets (e.g. SIMD) make the inference
-  // cost significant when converting many values, as in collection literals.
-  if (callable.syntax == CallSyntax::kImplicitConvert &&
-      candidate->getDeclImplicitConversionKind() ==
-          ImplicitConversionKind::None) {
-    // Name the target with the concrete Self type rather than the signature's
-    // result type, which is still unsubstituted this early.
-    assert(callable.selfResultType &&
-           "implicit conversion without a self result type?");
-    MojoInflightDiag diag = shared.emitError(callLoc);
-    diag << "cannot implicitly convert";
-    if (ASTType fromType = operands[0].ir.getRValueTypeIfResolvable())
-      diag << " " << fromType;
-    diag << " to " << callable.selfResultType << ": add an explicit cast";
-    return std::move(diag);
-  }
+  assert((callable.syntax != CallSyntax::kImplicitConvert ||
+          candidate->getDeclImplicitConversionKind() !=
+              ImplicitConversionKind::None) &&
+         "OverloadSet::lookup keeps only @implicit initializers for an "
+         "implicit conversion");
 
   FnTypeGeneratorType signature =
       candidate->getDeclFullSignature(callable.getContextualType(candidate));
@@ -393,7 +382,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
     FnTypeGeneratorType signature, ASTDecl *funcIfDirect,
     const ParamBindings &paramBindings, TypedAttr additionalAssumptions,
     const CallOperands &operands, bool allowImplicitConversions) {
-  SMLoc callLoc = paramBindings.getExprLoc();
   SharedState &shared = paramBindings.shared;
 
   // If a variadic keyword arg is expected, we collect the unknown kw operands.
@@ -423,13 +411,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
     return std::move(*inference.diag.takeMojoDiag());
   }
 
-  // If anything was bound, apply it to the signature so the expected argument
-  // types are updated. The bindings produced by inference have already been
-  // rebound by `setInferredValue` against `signature.getInputParamTypes()`, so
-  // there is no need for an additional rebinding loop here.
-  signature =
-      cast<GeneratorType>(verifiedBindings.specializeGeneratorType(signature));
-
   // This is the result we will return if we succeed.
   OverloadFitness result(std::move(verifiedBindings),
                          std::move(operandsNeedingReEmission));
@@ -439,15 +420,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
   result.payload.numImplicitConversions = inference.numImplicitConversions;
   result.payload.numMismatchedConventions = inference.numMismatchedConventions;
   result.payload.passesVarArgArgument = inference.passesVarArgArgument;
-
-  // Check that the result didn't bind to a type that would require changing to
-  // a different result convention.
-  for (Type outputType : signature.getResults())
-    if (!ASTType(outputType).isRegisterPassable(callLoc, shared)) {
-      return shared.emitError(callLoc)
-             << "result cannot bind __TypeOfAllTypes type to memory-only type "
-             << ASTType(outputType);
-    }
 
   // Otherwise we succeeded!
   return result;

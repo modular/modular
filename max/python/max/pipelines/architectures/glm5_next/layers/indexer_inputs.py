@@ -52,8 +52,6 @@ class KpoolTailReplayInputs(NamedTuple):
     with ``k_norm_weight`` set."""
     gate: Tensor
     """``[total_tokens, index_head_dim]`` compression-gate scores."""
-    tail: Tensor
-    """The tail ring, every sparse layer's rows."""
     slot_idx: Tensor
     """``[batch]`` ring rows of this layer."""
     cache_lengths: Tensor

@@ -19,7 +19,7 @@ from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 
 comptime INF_DIST = Float32.max
 
@@ -27,7 +27,7 @@ comptime INF_DIST = Float32.max
 
 
 def floyd_warshall_kernel(
-    A: MutPointer[Float32, MutUntrackedOrigin],
+    A: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     num_vertices_dev: Int32,
     curr_k_dev: Int32,
 ):
@@ -44,9 +44,11 @@ def floyd_warshall_kernel(
     var num_vertices = Int(num_vertices_dev)
     var curr_k = Int(curr_k_dev)
     # Allocate shared memory for row value - all threads in block share same i
-    @__address_space(.shared)
-    var k_row_shared_storage = Array[Float32, 1](uninitialized=True)
-    var k_row_shared = k_row_shared_storage.unsafe_ptr()
+    var k_row_shared = unsafe_stack_allocation[
+        1,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # blockIdx.y gives row i, blockIdx.x and threadIdx.x give column j
     var i = block_idx.y
@@ -57,29 +59,29 @@ def floyd_warshall_kernel(
 
     # Thread 0 loads A[i][k] into shared memory once for the whole block
     if thread_idx.x == 0:
-        k_row_shared[0] = A[i * num_vertices + curr_k]
+        k_row_shared[] = A.unsafe_offset(i * num_vertices + curr_k)[]
 
     barrier()
 
     # Get k_row from shared memory
-    var k_row = k_row_shared[0]
+    var k_row = k_row_shared[]
 
     # Early exit if no path through curr_k from row i
     if k_row == INF_DIST:
         return
 
     # Each thread loads its own A[k][j]
-    var k_col = A[curr_k * num_vertices + j]
+    var k_col = A.unsafe_offset(curr_k * num_vertices + j)[]
 
     # Early exit if no path through curr_k to column j
     if k_col == INF_DIST:
         return
 
-    var curr_cost = A[i * num_vertices + j]
+    var curr_cost = A.unsafe_offset(i * num_vertices + j)[]
     var intermediate_cost = k_row + k_col
 
     if intermediate_cost < curr_cost:
-        A[i * num_vertices + j] = intermediate_cost
+        A.unsafe_offset(i * num_vertices + j)[] = intermediate_cost
 
 
 # ========================== CPU REFERENCE ==========================
@@ -98,11 +100,13 @@ def cpu_floyd_warshall(dist: MutPointer[Float32, _], V: Int):
             var idx_ik = i * V + k
             var idx_kj = k * V + j
 
-            var current_dist = dist[idx_ij]
-            var new_dist = dist[idx_ik] + dist[idx_kj]
+            var current_dist = dist.unsafe_offset(idx_ij)[]
+            var new_dist = (
+                dist.unsafe_offset(idx_ik)[] + dist.unsafe_offset(idx_kj)[]
+            )
 
             if current_dist > new_dist:
-                dist[idx_ij] = new_dist
+                dist.unsafe_offset(idx_ij)[] = new_dist
 
 
 def initialize_dist(dist: MutPointer[Float32, _], V: Int):
@@ -114,9 +118,9 @@ def initialize_dist(dist: MutPointer[Float32, _], V: Int):
     """
     for i, j in product(range(V), range(V)):
         if i == j:
-            dist[i * V + j] = 0.0
+            dist.unsafe_offset(i * V + j)[] = 0.0
         else:
-            dist[i * V + j] = INF_DIST
+            dist.unsafe_offset(i * V + j)[] = INF_DIST
 
 
 def print_dist(dist: Pointer[Float32, _], V: Int, title: String):
@@ -132,7 +136,7 @@ def print_dist(dist: Pointer[Float32, _], V: Int, title: String):
     for i in range(max_print):
         var row_str = String("")
         for j in range(max_print):
-            var d = dist[i * V + j]
+            var d = dist.unsafe_offset(i * V + j)[]
             if d == INF_DIST:
                 row_str += "  INF "
             else:
@@ -168,12 +172,12 @@ def main() raises:
     var matrix_size = num_vertices * num_vertices
 
     # Allocate host memory
-    var h_dist = unsafe_alloc[Float32](matrix_size)
-    var h_ref = unsafe_alloc[Float32](matrix_size)
+    var h_dist = List(length=matrix_size, fill=Float32(0))
+    var h_ref = List(length=matrix_size, fill=Float32(0))
 
     # Initialize distance matrix
     print("Initializing", num_vertices, "x", num_vertices, "distance matrix")
-    initialize_dist(h_dist, num_vertices)
+    initialize_dist(h_dist.unsafe_ptr(), num_vertices)
 
     # Add some random edges for testing
     var rng = SimpleRandom(42)  # Fixed seed for reproducibility
@@ -193,7 +197,7 @@ def main() raises:
 
     # Print initial state (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "Initial distance matrix")
+        print_dist(h_dist.unsafe_ptr(), num_vertices, "Initial distance matrix")
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -246,16 +250,20 @@ def main() raises:
 
     # Print GPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "GPU Floyd-Warshall result")
+        print_dist(
+            h_dist.unsafe_ptr(), num_vertices, "GPU Floyd-Warshall result"
+        )
 
     # Run CPU reference for comparison
     print("Running CPU Floyd-Warshall reference...")
-    cpu_floyd_warshall(h_ref, num_vertices)
+    cpu_floyd_warshall(h_ref.unsafe_ptr(), num_vertices)
     print("CPU Floyd-Warshall completed")
 
     # Print CPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_ref, num_vertices, "CPU Floyd-Warshall result")
+        print_dist(
+            h_ref.unsafe_ptr(), num_vertices, "CPU Floyd-Warshall result"
+        )
 
     # Verify GPU result matches CPU result
     var errors = 0
@@ -283,7 +291,3 @@ def main() raises:
         print("\n✓ SUCCESS: GPU and CPU results match!")
     else:
         print("\n✗ ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_dist.unsafe_free()
-    h_ref.unsafe_free()

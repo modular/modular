@@ -99,9 +99,11 @@ class Dependency:
 
         gpu_constraints = set()
         for platform in ALL_PLATFORMS:
-            if not platform.supports_gpu or _matches(platform):
+            if _matches(platform):
                 continue
             for gpu_extra_suffix, constraint_suffix in _GPU_TYPES.items():
+                if constraint_suffix not in platform.gpu_vendors:
+                    continue
                 gpu_extra = _EXTRA_PREFIX + gpu_extra_suffix
                 if marker.evaluate(_system_environment(platform, gpu_extra)):
                     gpu_constraints.add(

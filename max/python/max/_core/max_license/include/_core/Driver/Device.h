@@ -115,6 +115,10 @@ struct Device : public std::enable_shared_from_this<Device> {
   /// Returns whether device and host memory are one physical pool.
   bool isHostUnified() const;
 
+  /// Returns whether the runtime should budget long-lived memory, such as a
+  /// KV cache, from what is free once a model has loaded.
+  bool budgetsFromFreeMemory() const;
+
   // Returns utilization statistics for device.
   std::string getStats() const;
 

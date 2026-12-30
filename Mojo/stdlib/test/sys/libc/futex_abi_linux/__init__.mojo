@@ -69,10 +69,10 @@ comptime CABI_INCLUDES: List[StaticString] = [
 ]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType]()
+comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike]()
+comptime CABI_TYPEDEFS = TypeList.Of[Trait=AbiTypedefLike]()
 """The type aliases to check."""
 
 comptime CABI_CONSTANTS = [

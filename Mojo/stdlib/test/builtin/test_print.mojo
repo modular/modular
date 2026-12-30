@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import c_int
-from std.io.io import _fdopen
+from std.io.io import _FDOpen
 from std.sys import stdout
 from std.sys._libc import close, dup
 from std.tempfile import NamedTemporaryFile
@@ -172,7 +172,7 @@ def _lowest_free_fd() -> c_int:
 
 def test_fdopen_releases_descriptor() raises:
     var before = _lowest_free_fd()
-    var stream = _fdopen["w"](stdout)
+    var stream = _FDOpen["w"](stdout)
     assert_true(stream.handle)
     # The duplicate is live while the stream is.
     assert_true(_lowest_free_fd() > before)
@@ -181,7 +181,7 @@ def test_fdopen_releases_descriptor() raises:
 
     # Dropping a temporary releases it too, so repeated use cannot leak.
     for _ in range(4096):
-        _ = _fdopen["w"](stdout)
+        _ = _FDOpen["w"](stdout)
     assert_equal(_lowest_free_fd(), before)
 
 

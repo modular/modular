@@ -605,15 +605,15 @@ def test_iter() raises:
     assert_equal(it.__next__(), 1)
     assert_equal(it.__next__(), 2)
     assert_equal(it.__next__(), 3)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var riter = l.__reversed__()
     assert_equal(riter.__next__(), 3)
     assert_equal(riter.__next__(), 2)
     assert_equal(riter.__next__(), 1)
-    with assert_raises():
-        _ = riter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = riter.__next__()
 
     var i = 0
     for el in l:
@@ -626,9 +626,9 @@ def test_iter() raises:
         i -= 1
 
     var ll = LinkedList[Int]()
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = iter(ll)
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
 
 def test_repr_wrap() raises:

@@ -21,7 +21,6 @@ def modular_generate_stubfiles(
         srcs = [],
         tags = [],
         deps = [],
-        is_external = False,
         **kwargs):
     """A wrapper for nanobind's stubgen.py
 
@@ -46,7 +45,6 @@ def modular_generate_stubfiles(
             specific stubs (e.g. nixl.pyi, which is only non-empty on linux-x86_64).
         srcs: See py_library, forwarded to the final library target
         deps: See py_library, forwarded to both the intermediate and final library targets
-        is_external: True if running from the open source repository
         tags: Forwarded to both the intermediate and final library targets
         **kwargs: Forwarded to both the intermediate and final library targets
     """
@@ -56,18 +54,13 @@ def modular_generate_stubfiles(
 
     # Intermediate targets
 
-    # Some finicky bits related to how we pull the binaries internally vs externally
-    # Typing extensions needed for stubgen on 3.10
-    stub_library_kwargs = {
-        "deps": deps + [extension, "@modular_pip_lock_file_repo//deps:typing-extensions"],
-    } if is_external else {
-        "data": [extension],
-        "deps": deps + ["@modular_pip_lock_file_repo//deps:typing-extensions"],
-    }
     modular_py_library(
         name = name + ".stubfile_generator_library",
         tags = ["no-mypy", "no-pydeps"] + tags,
-        **(stub_library_kwargs | kwargs)
+        data = [extension],
+        # Typing extensions needed for stubgen on 3.10
+        deps = deps + ["@modular_pip_lock_file_repo//deps:typing-extensions"],
+        **kwargs,
     )
 
     modular_py_binary(
@@ -84,7 +77,7 @@ def modular_generate_stubfiles(
     # generate into. It cannot be derived from the generator's location: when
     # host and target differ, `tools` takes a real exec transition, so the
     # generator lands in a different output tree than these outputs.
-    output_dir = "$(location {})".format(outs[0])
+    output_dir = "$(execpath {})".format(outs[0])
     for _ in range(outs[0].count("/") + 1):
         output_dir = "$(dirname {})".format(output_dir)
 
@@ -126,7 +119,7 @@ def modular_generate_stubfiles(
             full_name = full_name,
             header = header,
             output_dir = output_dir,
-            pattern_args = "-p $(location {})".format(pattern_file) if pattern_file else "",
+            pattern_args = "-p $(execpath {})".format(pattern_file) if pattern_file else "",
             include_private = "--include-private" if include_private else "",
             ruff = "//bazel/lint:ruff_wrapper",
             stubgen = ":{}.stubfile_generator".format(name),
@@ -171,10 +164,8 @@ def modular_generate_stubfiles(
         name = name,
         data = [extension],
         pyi_srcs = pyi_srcs + generated_pyi_srcs,
-        # Externally we use the max/_mlir/_mlir_libs/__init__.py
-        # from the wheel since it contains a relative import
-        srcs = [] if is_external else srcs,
+        srcs = srcs,
         tags = tags,
         deps = deps,
-        **kwargs
+        **kwargs,
     )

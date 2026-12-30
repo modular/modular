@@ -33,11 +33,11 @@ mogg.func @raise_multi private(%chain: !mef.chain, %ctx: !mgp.context) -> (index
 }
 
 mgp.model @top subgraph devices [#M.device_ref<"cpu", 0>]
-init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>) {
+init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>) {
     %0 = grt.chain.create ()
     %1 = mgp.context.create 1
-    mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>, %idx: index) -> (!mef.chain) {
+    mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>, %idx: index) -> (!mef.chain) {
     %s = mogg.compiled.call @raise_single(%arg0, %arg1) fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mogg.routine.async">> constantResources = [#M.aligned_bytes<"0x2A00000000000000", align 8>], usedParams = [] {device = #M.device_ref<"cpu", 0>}
         : (!mef.chain, !mgp.context) -> (index)
     %m0 = mogg.compiled.call @raise_multi(%arg0, %arg1) fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mogg.routine.async">> constantResources = [#M.aligned_bytes<"0x2A00000000000000", align 8>], usedParams = [] {device = #M.device_ref<"cpu", 0>}

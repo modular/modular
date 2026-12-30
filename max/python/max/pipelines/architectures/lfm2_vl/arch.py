@@ -56,8 +56,9 @@ lfm2_vl_arch = SupportedArchitecture(
     use_weight_rules=True,
     task=PipelineTask.TEXT_GENERATION,
     input_modalities={InputModality.TEXT, InputModality.IMAGE},
-    # Prefix caching would have to evict cached image rows with the
-    # prefix; it stays off until that interaction is measured. Chunked
+    # The Python engine keeps prefix caching off: it would have to evict
+    # cached image rows with the prefix, and that path is unmeasured there.
+    # Mach always caches prefixes and keys image rows by content. Chunked
     # prefill stays at the engine default (on): the paged MHA kernel's
     # prefill scores workspace grows with heads x prompt^2, and this
     # family's 32-head text stack at 32k context would need 128 GiB in

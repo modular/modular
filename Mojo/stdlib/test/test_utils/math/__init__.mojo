@@ -13,9 +13,9 @@
 """Provides ULP comparisons, libm references and inputs for testing math
 functions on the host and on GPUs."""
 
-from .compare import compare
 from .lgamma import lgamma_bit_refs, lgamma_zeros_f32, lgamma_zeros_f64
 from .libm import libm_call, libm_call_binary, libm_call_f64, libm_scalb
+from .magnitude_inputs import inputs_across_magnitudes
 from .log10 import (
     f32_max_subnormal_bits,
     f32_min_subnormal_bits,

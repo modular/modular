@@ -51,13 +51,13 @@ def _shape_kernel[
     var lane = thread_idx.x
     var v: Float32 = 0
     if tid < n:
-        v = input[unsafe_offset=tid]
-    smem[unsafe_offset=lane] = v * Float32(variant + 1) + Float32(salt)
+        v = input.unsafe_offset(tid)[]
+    smem.unsafe_offset(lane)[] = v * Float32(variant + 1) + Float32(salt)
     barrier()
     if tid < n:
-        output[unsafe_offset=tid] = smem[
-            unsafe_offset=(lane + 1) % BLOCK_THREADS
-        ]
+        output.unsafe_offset(tid)[] = smem.unsafe_offset(
+            (lane + 1) % BLOCK_THREADS
+        )[]
 
 
 def _launch[
@@ -69,8 +69,10 @@ def _launch[
 ) raises:
     var n = Int(input.dim[0]()) * Int(input.dim[1]())
     ctx.enqueue_function[_shape_kernel[variant, salt]](
-        output.ptr.unsafe_origin_cast[MutAnyOrigin](),
-        input.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        input.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
         Int32(n),
         grid_dim=ceildiv(n, BLOCK_THREADS),
         block_dim=BLOCK_THREADS,

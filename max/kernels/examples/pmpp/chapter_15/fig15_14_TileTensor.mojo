@@ -18,7 +18,6 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 from layout import row_major, stack_allocation
 from std.testing import assert_equal
 
@@ -31,9 +30,9 @@ comptime NUM_THREADS = 128
 
 
 def mm_tiled_kernel_double_buffer(
-    A: ImmPointer[Float32, ImmUntrackedOrigin],
-    B: ImmPointer[Float32, ImmUntrackedOrigin],
-    C: MutPointer[Float32, MutUntrackedOrigin],
+    A: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    B: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    C: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M: UInt32,
     N: UInt32,
     K: UInt32,
@@ -98,7 +97,9 @@ def mm_tiled_kernel_double_buffer(
         var global_col = curr_offset + col
 
         if global_row < Int(M) and global_col < Int(K):
-            a_smem_0[row, col] = A[global_row * Int(K) + global_col]
+            a_smem_0[row, col] = A.unsafe_offset(
+                global_row * Int(K) + global_col
+            )[]
         else:
             a_smem_0[row, col] = 0.0
 
@@ -112,7 +113,9 @@ def mm_tiled_kernel_double_buffer(
         var global_col = bCol + col
 
         if global_row < Int(K) and global_col < Int(N):
-            b_smem_0[row, col] = B[global_row * Int(N) + global_col]
+            b_smem_0[row, col] = B.unsafe_offset(
+                global_row * Int(N) + global_col
+            )[]
         else:
             b_smem_0[row, col] = 0.0
 
@@ -133,7 +136,9 @@ def mm_tiled_kernel_double_buffer(
                 var global_col = curr_offset + col
 
                 if global_row < Int(M) and global_col < Int(K):
-                    a_smem_1[row, col] = A[global_row * Int(K) + global_col]
+                    a_smem_1[row, col] = A.unsafe_offset(
+                        global_row * Int(K) + global_col
+                    )[]
                 else:
                     a_smem_1[row, col] = 0.0
 
@@ -144,7 +149,9 @@ def mm_tiled_kernel_double_buffer(
                 var global_col = bCol + col
 
                 if global_row < Int(K) and global_col < Int(N):
-                    b_smem_1[row, col] = B[global_row * Int(N) + global_col]
+                    b_smem_1[row, col] = B.unsafe_offset(
+                        global_row * Int(N) + global_col
+                    )[]
                 else:
                     b_smem_1[row, col] = 0.0
 
@@ -164,7 +171,9 @@ def mm_tiled_kernel_double_buffer(
                 var global_col = curr_offset + col
 
                 if global_row < Int(M) and global_col < Int(K):
-                    a_smem_0[row, col] = A[global_row * Int(K) + global_col]
+                    a_smem_0[row, col] = A.unsafe_offset(
+                        global_row * Int(K) + global_col
+                    )[]
                 else:
                     a_smem_0[row, col] = 0.0
 
@@ -175,7 +184,9 @@ def mm_tiled_kernel_double_buffer(
                 var global_col = bCol + col
 
                 if global_row < Int(K) and global_col < Int(N):
-                    b_smem_0[row, col] = B[global_row * Int(N) + global_col]
+                    b_smem_0[row, col] = B.unsafe_offset(
+                        global_row * Int(N) + global_col
+                    )[]
                 else:
                     b_smem_0[row, col] = 0.0
 
@@ -214,7 +225,7 @@ def mm_tiled_kernel_double_buffer(
 
             if out_row < Int(M) and out_col < Int(N):
                 var val = dst_reg[row, col]
-                C[out_row * Int(N) + out_col] = val[0]
+                C.unsafe_offset(out_row * Int(N) + out_col)[] = val[0]
 
 
 def cpu_mm(
@@ -238,8 +249,8 @@ def cpu_mm(
     for i, j in product(range(M), range(N)):
         var sum = Float32(0.0)
         for k in range(K):
-            sum += A[i * K + k] * B[k * N + j]
-        C[i * N + j] = sum
+            sum += A.unsafe_offset(i * K + k)[] * B.unsafe_offset(k * N + j)[]
+        C.unsafe_offset(i * N + j)[] = sum
 
 
 def main() raises:
@@ -265,19 +276,13 @@ def main() raises:
     print("Using TileTensor for shared/local memory management")
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Float32](M * K)
-    var h_B = unsafe_alloc[Float32](K * N)
-    var h_C_gpu = unsafe_alloc[Float32](M * N)
-    var h_C_cpu = unsafe_alloc[Float32](M * N)
+    var h_C_gpu = List(length=M * N, fill=Float32(0))
+    var h_C_cpu = List(length=M * N, fill=Float32(0))
 
     # Initialize matrices
     print("Initializing matrices...")
-    for i in range(M * K):
-        h_A[i] = Float32(i + 1)
-    for i in range(K * N):
-        h_B[i] = Float32(i + 1)
-    for i in range(M * N):
-        h_C_gpu[i] = 0.0
+    var h_A = List[Float32](length=M * K, fill_with=lambda i: Float32(i + 1))
+    var h_B = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -324,7 +329,7 @@ def main() raises:
 
     # CPU verification
     print("Running CPU verification...")
-    cpu_mm(h_A, h_B, h_C_cpu, M, N, K)
+    cpu_mm(h_A.unsafe_ptr(), h_B.unsafe_ptr(), h_C_cpu.unsafe_ptr(), M, N, K)
     print("CPU computation complete")
 
     # Verify results
@@ -376,9 +381,3 @@ def main() raises:
         print("✗ FAILED: Results do not match!")
 
     assert_equal(num_errors, 0, "Double-buffered matmul disagrees with CPU")
-
-    # Cleanup
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C_gpu.unsafe_free()
-    h_C_cpu.unsafe_free()

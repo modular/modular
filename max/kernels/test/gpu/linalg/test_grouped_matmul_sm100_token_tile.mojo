@@ -20,7 +20,11 @@ from std.math import ceildiv
 from max.gpu import block_dim, global_idx, grid_dim
 from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import Coord, Idx, TileTensor, row_major
-from linalg.grouped_matmul import grouped_matmul, naive_grouped_matmul
+from linalg.grouped_matmul import (
+    _sm100_warp_scan,
+    grouped_matmul,
+    naive_grouped_matmul,
+)
 from linalg.grouped_matmul_sm100 import grouped_matmul_sm100_persistent
 from linalg.utils_gpu import MatmulConfig
 from std.testing import assert_equal, assert_true
@@ -36,7 +40,9 @@ comptime STORE = 2
 
 
 def fill_kernel(
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    n: Int64,
+    stream: UInt32,
 ):
     var i = Int(global_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
@@ -46,7 +52,9 @@ def fill_kernel(
         x ^= x >> 16
         x *= 0x7FEB352D
         x ^= x >> 15
-        ptr[i] = Scalar[dtype](Float32(Int32(x >> 24) - 128) / 128.0)
+        ptr.unsafe_offset(i)[] = Scalar[dtype](
+            Float32(Int32(x >> 24) - 128) / 128.0
+        )
         i += stride
 
 
@@ -95,10 +103,11 @@ def run[
         ](shift(Int(idx[0]), Int(idx[1]), val).cast[dtype]())
 
     comptime if tile_32:
+        comptime cta_group = 2 if N % 256 == 0 else 1
         comptime config = MatmulConfig[dtype, dtype, dtype, True](
-            block_tile_shape=(128, 16, 64),
-            mma_shape=(256, 32, 16),
-            cluster_shape=(2, 1, 1),
+            block_tile_shape=(128, 32 // cta_group, 64),
+            mma_shape=(128 * cta_group, 32, 16),
+            cluster_shape=(cta_group, 1, 1),
         )
         grouped_matmul_sm100_persistent[
             c_type=dtype,
@@ -106,7 +115,7 @@ def run[
             b_type=dtype,
             transpose_b=True,
             config=config,
-            cta_group=2,
+            cta_group=cta_group,
             has_epilogue_fn=mode == STORE,
             has_compute_fn=mode == COMPUTE,
         ](
@@ -139,7 +148,6 @@ def run[
 def check[
     N: Int, K: Int, E: Int, mode: Int = PLAIN
 ](ctx: DeviceContext, counts: List[Int], expert_ids: List[Int]) raises:
-    comptime assert N % 256 == 0, "the token tile varies only at two CTAs"
     var num_active = len(counts)
     var M = 0
     var max_count = 0
@@ -345,3 +353,26 @@ def main() raises:
         var counts = parse_counts(PREFILL_COUNTS)
         check[8192, 4096, 256](ctx, counts, iota(256))
         check[4096, 4096, 256](ctx, counts, iota(256))
+        # Sparse routing that crosses warp windows of empty experts.
+        # `grouped_matmul` takes the warp scan here and the 32-token arm the
+        # scalar walk, so the scan must match the walk bit for bit.
+        comptime assert _sm100_warp_scan[ctx.default_device_info.warp_size](
+            5 + 9 + 40 + 3, 256
+        )
+        var sparse = List(length=256, fill=0)
+        sparse[3] = 5
+        sparse[32] = 9
+        sparse[63] = 40
+        sparse[200] = 3
+        check[512, 1024, 256](ctx, sparse, iota(256))
+        # The same at one CTA: N = 1408 (Gemma-4 gate/up) is not a multiple
+        # of 256.
+        comptime assert _sm100_warp_scan[ctx.default_device_info.warp_size](
+            5 + 9 + 40 + 3, 128
+        )
+        var sparse_1cta = List(length=128, fill=0)
+        sparse_1cta[3] = 5
+        sparse_1cta[32] = 9
+        sparse_1cta[63] = 40
+        sparse_1cta[100] = 3
+        check[1408, 1024, 128](ctx, sparse_1cta, iota(128))

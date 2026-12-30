@@ -392,3 +392,27 @@ params:
   NUM_PIPELINE_STAGES: 0
   IS_SMALL_BN: false
   BATCH_SIZE: 1
+# Decode o_proj (MiniMax-M4-96E, N=7168, K=24576): the wave heuristic's swap-AB
+# 256x64 tile runs 56 CTAs, so the SMs' own ingest rate, not DRAM, bounds it.
+# Two K splits fill 112 SMs; the weight prefetch of a row applies under PDL.
+- M: 17
+  M_END: 65
+  N: 7168
+  K: 24576
+  MMA_M: 256
+  MMA_N: 64
+  MMA_K: 32
+  CTA_GROUP: 2
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  CLUSTER_Z: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 2
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_SPLIT_K: 2
+  NUM_PIPELINE_STAGES: 0
+  IS_SMALL_BN: false
+  BATCH_SIZE: 1

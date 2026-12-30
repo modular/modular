@@ -101,3 +101,47 @@ mo.graph @sliceReverseWholeAxis(%input: !mo.tensor<[10], f32>) -> !mo.tensor<[10
   ) -> !mo.tensor<[10], f32>
   mo.output %res : !mo.tensor<[10], f32>
 }
+
+// mo.static.slice holds its starts and steps as attributes, so the loop reads
+// the sliced tensor alone, through a map.index.static.slice. A start is
+// normalized against a static dim, and the spec holds the stop the shapes
+// give.
+
+// CHECK-LABEL: mo.graph @staticSlice
+// CHECK-NOT:     map.iter.opaque
+// CHECK:         [[OUT:%.*]] = map.iter.elementwise<[3, 32]>
+// CHECK:         inputs  ([[INPUT:%.*]]: !mo.tensor<[10, 64], f32>)
+// CHECK:         outputs ([[OUTARG:%.*]]: !mo.tensor<[3, 32], f32>)
+// CHECK:         index   ([[IDX:%.*]]: !map.index<2>) -> !mo.tensor<[3, 32], f32> {
+// CHECK:         [[IDX_:%.*]] = map.index.static.slice<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [4, 64], steps = [1, 1]>> ([[IDX]])
+// CHECK:         [[VAL:%.*]] = map.load [[INPUT]]{{\[}}[[IDX_]]] : !mo.tensor<[10, 64], f32>
+// CHECK:         map.store [[OUTARG]]{{\[}}[[IDX]]] = [[VAL]] : !mo.tensor<[3, 32], f32>
+mo.graph @staticSlice(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %res = mo.static.slice[starts = [1, -32], steps = [1, 1]](%input)
+    : !mo.tensor<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+  mo.output %res : !mo.tensor<[3, 32], f32>
+}
+
+// A reverse step walks down from its start, and stops one below 0 when it
+// reads the whole dim.
+
+// CHECK-LABEL: mo.graph @staticSliceReverse
+// CHECK:         map.index.static.slice<#map.index.slice.spec<[10] -> [10], starts = [9], stops = [-1], steps = [-1]>>
+mo.graph @staticSliceReverse(%input: !mo.tensor<[10], f32>) -> !mo.tensor<[10], f32> {
+  %res = mo.static.slice[starts = [-1], steps = [-1]](%input)
+    : !mo.tensor<[10], f32> -> !mo.tensor<[10], f32>
+  mo.output %res : !mo.tensor<[10], f32>
+}
+
+// A start on a dynamic dim can't be resolved against its extent here, so the
+// spec keeps a negative one as written and holds no stop.
+
+// CHECK-LABEL: mo.graph @staticSliceDynamicDim
+// CHECK:         map.iter.elementwise<[B, 1]>
+// CHECK:         inputs  ({{%.*}}: !mo.tensor<[B, T], si64>)
+// CHECK:         map.index.static.slice<#map.index.slice.spec<[B, T] -> [B, 1], starts = [0, -1], stops = [?, ?], steps = [1, 1]>>
+mo.graph @staticSliceDynamicDim<B, T>(%input: !mo.tensor<[B, T], si64>) -> !mo.tensor<[B, 1], si64> {
+  %res = mo.static.slice[starts = [0, -1], steps = [1, 1]](%input)
+    : !mo.tensor<[B, T], si64> -> !mo.tensor<[B, 1], si64>
+  mo.output %res : !mo.tensor<[B, 1], si64>
+}

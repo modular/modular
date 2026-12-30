@@ -23,7 +23,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
 from max.pipelines.modeling.types import PipelineTask
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.mocks.mock_api_requests import simple_openai_request
 from max.serve.pipelines.echo_gen import (
     EchoPipelineTokenizer,
@@ -89,7 +89,7 @@ def decode_and_strip(text: bytes, prefix: str | None):  # noqa: ANN201
 
 @pytest.fixture(scope="function")
 def stream_app(mock_pipeline_config: PipelineConfig) -> FastAPI:
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
     serving_settings = ServingTokenGeneratorSettings(
         model_factory=EchoTokenGenerator,
         pipeline_config=mock_pipeline_config,

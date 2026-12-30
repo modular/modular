@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _VISION_RENAMES: tuple[WeightRule, ...] = (
     WeightRenaming(r"^vision_tower\.", "vision_encoder."),
@@ -60,7 +60,7 @@ _VISION_RENAMES: tuple[WeightRule, ...] = (
 
 
 def kimik2_5_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Kimi K2.5 checkpoint onto its modules.
 

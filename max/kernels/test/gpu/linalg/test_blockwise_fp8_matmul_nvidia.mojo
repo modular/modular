@@ -463,15 +463,15 @@ def test_gate_excludes_amd() raises:
             device_info=info,
         ]()
 
-    assert_false(gate[MI455X.gpu_info](), "MI455X must not take this kernel")
+    assert_false(gate[MI455X.gpu_info()](), "MI455X must not take this kernel")
     assert_false(
-        gate[Radeon9070.gpu_info](), "Radeon 9070 must not take this kernel"
+        gate[Radeon9070.gpu_info()](), "Radeon 9070 must not take this kernel"
     )
     assert_false(
-        gate[Radeon9060.gpu_info](), "Radeon 9060 must not take this kernel"
+        gate[Radeon9060.gpu_info()](), "Radeon 9060 must not take this kernel"
     )
-    assert_true(gate[DGXSpark.gpu_info](), "GB10 must take this kernel")
-    assert_true(gate[RTX5090.gpu_info](), "RTX 5090 must take this kernel")
+    assert_true(gate[DGXSpark.gpu_info()](), "GB10 must take this kernel")
+    assert_true(gate[RTX5090.gpu_info()](), "RTX 5090 must take this kernel")
 
 
 def main() raises:

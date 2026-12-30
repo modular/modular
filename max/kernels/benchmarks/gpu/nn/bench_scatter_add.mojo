@@ -118,7 +118,7 @@ def _check_bounds[
 
 def _fill_indices[
     mode: String, rows: Int, cols: Int, num_idx: Int
-](host: HostBuffer[itype]):
+](mut host: HostBuffer[itype]):
     """Fills `[num_idx, cols]` 2-D indices for `mode`."""
     for i in range(num_idx):
         for j in range(cols):
@@ -300,7 +300,9 @@ def run_memcpy[
         @inline(.always)
         def kernel_launch(ctx: DeviceContext[]) raises {imm}:
             # Exactly the call `scatter_elements` makes internally.
-            ctx.enqueue_copy(out_tt.ptr, in_tt.ptr, out_tt.num_elements())
+            ctx.enqueue_copy(
+                out_tt.unsafe_ptr(), in_tt.unsafe_ptr(), out_tt.num_elements()
+            )
 
         bencher_iter_custom(b, kernel_launch, ctx)
 

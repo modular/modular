@@ -20,7 +20,7 @@ process creation, output capture, and resource cleanup automatically.
 import std.sys._libc as libc
 from std.ffi import external_call
 from std.memory.pointer import unsafe_cast
-from std.sys._libc import FILE_ptr, pclose, popen
+from std.sys._libc import FilePtr, pclose, popen
 from std.ffi import c_char
 
 from std.collections import Span
@@ -29,10 +29,10 @@ from std.collections import Span
 struct _POpenHandle:
     """Handle to an open file descriptor opened via popen."""
 
-    var _handle: FILE_ptr
+    var _handle: FilePtr
 
     def __init__(out self, var cmd: String, var mode: String = "r") raises:
-        """Construct the _POpenHandle using the command and mode provided.
+        """Constructs the _POpenHandle using the command and mode provided.
 
         Args:
           cmd: The command to open.
@@ -65,7 +65,7 @@ struct _POpenHandle:
             * The data written by the subprocess is not valid UTF-8.
         """
         var len: Int = 0
-        var line = Optional[Pointer[c_char, MutUntrackedOrigin]]()
+        var line = Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]()
         var res = String()
 
         while True:

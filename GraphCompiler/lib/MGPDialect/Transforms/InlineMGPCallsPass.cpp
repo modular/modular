@@ -41,20 +41,8 @@ namespace {
 
 /// Offsets the slot index attributes of MGP ops nested in `op`.
 void offsetRuntimeSlot(Operation *op, uint64_t slotOffset) {
-  op->walk([&](Operation *op) {
-    if (auto bufferCacheOp = dyn_cast<BufferCacheOp>(op)) {
-      uint64_t oldSlot = bufferCacheOp.getBBufferSlot();
-      bufferCacheOp.setBBufferSlot(oldSlot + slotOffset);
-    } else if (auto runtimeCreateOp = dyn_cast<RuntimeCreateOp>(op)) {
-      uint64_t oldSlot = runtimeCreateOp.getARuntimeSlot();
-      runtimeCreateOp.setARuntimeSlot(oldSlot + slotOffset);
-    } else if (auto moduleLoadOp = dyn_cast<ModuleLoadOp>(op)) {
-      uint64_t oldSlot = moduleLoadOp.getARuntimeSlot();
-      moduleLoadOp.setARuntimeSlot(oldSlot + slotOffset);
-    } else if (auto executeGenericOp = dyn_cast<ExecuteGenericOp>(op)) {
-      uint64_t oldSlot = executeGenericOp.getARuntimeSlot();
-      executeGenericOp.setARuntimeSlot(oldSlot + slotOffset);
-    }
+  op->walk([&](MGPHasStateSlotOpInterface slotOp) {
+    slotOp.setSlot(slotOp.getSlot() + slotOffset);
   });
 }
 
@@ -67,6 +55,10 @@ void offsetRuntimeSlot(Operation *op, uint64_t slotOffset) {
 struct MGPCallGraphNode
     : public KGEN::SCCNode<MGPCallGraphNode, ModelOp, CallOp> {
   using SCCNode::SCCNode;
+  MGPCallGraphNode(MGPCallGraphNode &&other)
+      : SCCNode(std::move(other)), visited(other.visited),
+        contextCreateOp(other.contextCreateOp),
+        numTimesInlined(other.numTimesInlined.load()) {}
 
   LogicalResult inlineSubgraph(SCCNode::EdgeT call,
                                uint64_t &modelSlotUsage) const;
@@ -74,10 +66,9 @@ struct MGPCallGraphNode
   bool visited = false;
 
   ContextCreateOp contextCreateOp;
-  uint64_t slotsUsed = 0;
 
   /// Nonzero if the node was inlined and may be deleted afterwards.
-  uint64_t numTimesInlined = 0;
+  std::atomic<uint64_t> numTimesInlined = 0;
 };
 
 LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
@@ -96,8 +87,6 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
   ContextCreateOp parentContextCreateOp = parentModelOp.getInitContext();
 
   ContextCreateOp subgraphContextCreateOp = subgraph.getInitContext();
-
-  uint64_t subgraphSlotsUsed = edge.node->slotsUsed;
 
   uint64_t slotOffset = modelSlotUsage;
 
@@ -129,8 +118,7 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
 
   // DCE strips this if nothing is a placeholder.
   StringRef prefix = callOp.getPrefix();
-  auto mojoStringType = OpaqueType::get(
-      initBuilder.getContext(), initBuilder.getStringAttr("mojo_string"), {});
+  auto mojoStringType = StringType::get(initBuilder.getContext());
   Value prefixStringValue = StringCreateOp::create(initBuilder, callOp.getLoc(),
                                                    mojoStringType, prefix);
 
@@ -199,7 +187,7 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
 
   callOp.replaceAllUsesWith(newResults);
 
-  modelSlotUsage += subgraphSlotsUsed;
+  modelSlotUsage += subgraphContextCreateOp.getNumSlots();
   callOp.erase();
   return success();
 }
@@ -240,8 +228,6 @@ bool MGPCallGraph::doAnalysis(MGPCallGraphNode *node) {
     if (!node->contextCreateOp) {
       node->func.emitError("unable to find context");
       ++numErrors;
-    } else {
-      node->slotsUsed = node->contextCreateOp.getNumSlots();
     }
   }
 
@@ -253,7 +239,8 @@ void MGPCallGraph::doRewrite(const MGPCallGraphNode *node) {
   if (numErrors > 0)
     return;
 
-  uint64_t modelSlotsUsage = node->slotsUsed;
+  ContextCreateOp op = node->contextCreateOp;
+  uint64_t modelSlotsUsage = op.getNumSlots();
   for (EdgeT edge : node->callsites) {
     if (failed(node->inlineSubgraph(edge, modelSlotsUsage))) {
       edge.call->emitError("unable to inline model call operation");
@@ -264,7 +251,6 @@ void MGPCallGraph::doRewrite(const MGPCallGraphNode *node) {
     edge.node->numTimesInlined++;
   }
 
-  ContextCreateOp op = node->contextCreateOp;
   op.setNumSlots(modelSlotsUsage);
 }
 

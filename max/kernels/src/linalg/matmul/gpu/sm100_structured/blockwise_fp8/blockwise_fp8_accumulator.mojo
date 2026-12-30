@@ -162,7 +162,7 @@ struct BlockwiseFP8Accumulator[
     comptime RegTileType = TileTensor[
         Self.accum_type,
         Self.AccumLayout,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         # Register-backed stack tile, never DeviceBuffer-backed, so pin
         # DefaultEngine.
         Engine=DefaultEngine[element_width=1],
@@ -222,7 +222,7 @@ struct BlockwiseFP8Accumulator[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         a_scales_tiles: SMemTileArray2DRowMajor[
@@ -488,7 +488,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         bn: Int,
@@ -523,7 +523,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         k_base: Int,
@@ -544,7 +544,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         k_iter: Int,
@@ -593,7 +593,7 @@ struct BlockwiseFP8SwapAccumulator[
     Parameters:
         accum_type: Accumulator data type (float32).
         MMA_M: Weight rows per tile (UMMA M), 64 or 128.
-        MMA_N: Activation rows per tile (UMMA N), 8 or 16.
+        MMA_N: Activation rows per tile (UMMA N), a multiple of 8 up to 64.
         cluster_size: CTAs per cluster (arrivals on the input stage).
     """
 
@@ -712,7 +712,7 @@ struct BlockwiseFP8SwapAccumulator[
         c_type: DType
     ](
         self,
-        c_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
+        c_ptr: MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin],
         problem_shape: StaticTuple[Int32, 3],
         n0: Int,
         m0: Int,
@@ -740,7 +740,7 @@ struct BlockwiseFP8SwapAccumulator[
                         var n = n_base + h * 16 + j * 8
                         var m = m_base + r * 8 + i
                         if m < M and n < N:
-                            c_ptr[m * N + n] = self.acc[
+                            c_ptr.unsafe_offset(m * N + n)[] = self.acc[
                                 h * Self.half_size
                                 + r * Self.per_rep
                                 + j * 2

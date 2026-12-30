@@ -21,8 +21,7 @@ the residual before the norm fails. A row wider than one block is refused even
 where the plain fused norm would spread it over a cluster.
 """
 
-from std.math import rsqrt
-from std.memory.alloc import unsafe_alloc
+from std.math import isclose, rsqrt
 from std.random import random_float64
 from std.sys import size_of
 
@@ -48,6 +47,26 @@ def _bf16(x: Float32) -> Float32:
     return x.cast[dtype]().cast[.float32]()
 
 
+def _assert_close(
+    host: Span[Scalar[dtype], _],
+    want: Span[Float32, _],
+    got: Span[mut=True, Float32, _],
+) raises:
+    """Checks an output against its reference, with `got` as scratch."""
+    comptime atol = 2e-2
+    comptime rtol = 1e-2
+    var all_close = True
+    for i in range(len(want)):
+        got[i] = host[i].cast[.float32]()
+        all_close = all_close and Bool(
+            isclose(got[i], want[i], atol=atol, rtol=rtol)
+        )
+    # `assert_almost_equal` formats a message for every element, which is slow
+    # at 8 ranks. Run it only on a failed output, for its report.
+    if not all_close:
+        assert_almost_equal(got, want, atol=atol, rtol=rtol)
+
+
 def post_norm_residual_test[
     ngpus: Int
 ](
@@ -69,26 +88,24 @@ def post_norm_residual_test[
     var joined = List[DeviceBuffer[dtype]](capacity=ngpus)
     var normed = List[DeviceBuffer[dtype]](capacity=ngpus)
 
-    var gamma_host = unsafe_alloc[Scalar[dtype]](K)
-    var gamma2_host = unsafe_alloc[Scalar[dtype]](K)
+    var gamma_host = List(length=K, fill=Scalar[dtype](0))
+    var gamma2_host = List(length=K, fill=Scalar[dtype](0))
     for i in range(K):
         gamma_host[i] = random_float64(min=0.5, max=1.5).cast[dtype]()
         gamma2_host[i] = random_float64(min=0.5, max=1.5).cast[dtype]()
-    var residual_host = unsafe_alloc[Scalar[dtype]](size)
+    var residual_host = List(length=size, fill=Scalar[dtype](0))
     for i in range(size):
         residual_host[i] = random_float64(min=-2.0, max=2.0).cast[dtype]()
-    var mix_host = unsafe_alloc[Float32](2)
-    mix_host[0] = mix_normed
-    mix_host[1] = mix_residual
-    var act_host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var mix_host: List[Float32] = [mix_normed, mix_residual]
+    var act_host = List[List[Scalar[dtype]]](
+        length=ngpus,
+        fill_with=lambda _i: List(length=size, fill=Scalar[dtype](0)),
     )
 
     for g in range(ngpus):
-        var a = unsafe_alloc[Scalar[dtype]](size)
+        ref a = act_host[g]
         for i in range(size):
             a[i] = random_float64(min=-0.5, max=0.5).cast[dtype]()
-        act_host.append(a)
         var ctx = list_of_ctx[g]
         act.append(ctx.enqueue_create_buffer[dtype](size))
         residual.append(ctx.enqueue_create_buffer[dtype](size))
@@ -107,9 +124,9 @@ def post_norm_residual_test[
         list_of_ctx[g].synchronize()
 
     # Host reference.
-    var want_joined = unsafe_alloc[Float32](size)
-    var want_normed = unsafe_alloc[Float32](size)
-    var sum_row = unsafe_alloc[Float32](K)
+    var want_joined = List(length=size, fill=Float32(0))
+    var want_normed = List(length=size, fill=Float32(0))
+    var sum_row = List(length=K, fill=Float32(0))
     for r in range(M):
         var sumsq = Float32(0)
         for k in range(K):
@@ -138,22 +155,20 @@ def post_norm_residual_test[
                 want_joined[r * K + k] * n2 * gamma2_host[k].cast[.float32]()
             )
 
-    var host = unsafe_alloc[Scalar[dtype]](size)
-    var got = unsafe_alloc[Float32](size)
+    var host = List(length=size, fill=Scalar[dtype](0))
+    var got = List(length=size, fill=Float32(0))
     for it in range(NUM_ITERS):
         group_start()
         comptime for g in range(ngpus):
             lamport_allreduce_post_norm_residual_rmsnorm(
                 g,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                    act[g].unsafe_ptr()
-                ),
+                TileTensor(act[g], row_major(M, K)),
                 TileTensor(residual[g], row_major(M, K)),
                 TileTensor(joined[g], row_major(M, K)),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     normed[g].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 TileTensor(gamma2[g], row_major(K)),
@@ -170,31 +185,14 @@ def post_norm_residual_test[
         for g in range(ngpus):
             list_of_ctx[g].enqueue_copy(host, joined[g])
             list_of_ctx[g].synchronize()
-            for i in range(size):
-                got[i] = host[i].cast[.float32]()
-            assert_almost_equal(
-                got, want_joined, num_elements=size, atol=2e-2, rtol=1e-2
-            )
+            _assert_close(host, want_joined, got)
             list_of_ctx[g].enqueue_copy(host, normed[g])
             list_of_ctx[g].synchronize()
-            for i in range(size):
-                got[i] = host[i].cast[.float32]()
-            assert_almost_equal(
-                got, want_normed, num_elements=size, atol=2e-2, rtol=1e-2
-            )
+            _assert_close(host, want_normed, got)
         print("  [ok] iter", it)
 
-    for g in range(ngpus):
-        act_host[g].unsafe_free()
-    gamma_host.unsafe_free()
-    gamma2_host.unsafe_free()
-    residual_host.unsafe_free()
-    mix_host.unsafe_free()
-    want_joined.unsafe_free()
-    want_normed.unsafe_free()
-    sum_row.unsafe_free()
-    host.unsafe_free()
-    got.unsafe_free()
+    # Keep `mix_host` alive until its async copy completes.
+    _ = mix_host^
     print("PASSED\n")
 
 
@@ -218,15 +216,13 @@ def wide_row_test(
     with assert_raises(contains="cols too large"):
         lamport_allreduce_post_norm_residual_rmsnorm(
             0,
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](act.unsafe_ptr()),
+            TileTensor(act, row_major(1, K)),
             TileTensor(residual, row_major(1, K)),
             TileTensor(joined, row_major(1, K)),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 normed.unsafe_ptr()
             ),
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                gamma.unsafe_ptr()
-            ),
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](gamma.unsafe_ptr()),
             TileTensor(gamma, row_major(K)),
             TileTensor(mix, row_major[2]()),
             Array[MutPointer[Signal, MutAnyOrigin], 8](fill=sig),
@@ -248,10 +244,8 @@ def run_all[ngpus: Int]() raises:
     for g in range(ngpus):
         sigs.append(ctx[g].create_buffer_sync[.uint8](size_of[Signal]()))
         init_signal_buffer(sigs[g], ctx[g])
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs[i])
     )
     for g in range(ngpus):
         ctx[g].synchronize()
@@ -270,6 +264,10 @@ def main() raises:
         DeviceContext.number_of_devices() > 1, "must have multiple GPUs"
     )
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")
+    print(
+        t"====lamport-post-norm-residual device_count= "
+        t"{DeviceContext.number_of_devices()}"
+    )
 
     run_all[2]()
     var ctx = DeviceContext(device_id=0)
@@ -277,4 +275,6 @@ def main() raises:
     wide_row_test(ctx, Signal.unsafe_ptr_from(sig))
     if DeviceContext.number_of_devices() >= 4:
         run_all[4]()
+    if DeviceContext.number_of_devices() >= 8:
+        run_all[8]()
     print("All Lamport post-norm residual checks passed.")

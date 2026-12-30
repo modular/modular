@@ -18,7 +18,10 @@ valid: a field past the caller's `struct_size` reads as unset.
 `AttnDispatch.cpp` pins the offsets used here with static assertions.
 """
 
+from std.memory import OpaquePointer
+
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import default_accelerator_or_unknown
 from nn.attention.gpu.attn_dispatch import (
     ATTN_DISPATCH_MAX_SCALARS,
     ATTN_DISPATCH_UNSET,
@@ -26,7 +29,7 @@ from nn.attention.gpu.attn_dispatch import (
     attn_dispatch_resolve,
 )
 
-comptime _BytePtr = Pointer[UInt8, MutUntrackedOrigin]
+comptime _BytePtr = Pointer[UInt8, MutUnsafeUntrackedOrigin]
 
 # Offsets into `MAttnDispatchDesc`.
 comptime _DESC_STRUCT_SIZE = 0
@@ -80,7 +83,7 @@ def _read_desc(base: _BytePtr) raises -> AttnDispatchDesc:
     if kind_address == 0:
         raise Error("MAttnDispatchDesc.kind is null")
     var kind = String(
-        unsafe_from_utf8_ptr=Pointer[UInt8, ImmUntrackedOrigin](
+        unsafe_from_utf8_ptr=Pointer[UInt8, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=kind_address
         )
     )
@@ -128,7 +131,7 @@ def _store_error(message: String, buffer: _BytePtr, capacity: Int):
 
 @export
 def attn_dispatch_resolve_c(
-    device_ctx: OpaquePointer[MutUntrackedOrigin],
+    device_ctx: OpaquePointer[MutUnsafeUntrackedOrigin],
     desc: _BytePtr,
     batch_size: Int64,
     q_max_seq_len: Int64,
@@ -136,7 +139,7 @@ def attn_dispatch_resolve_c(
     result: _BytePtr,
     error_buffer: _BytePtr,
     error_capacity: Int64,
-) abi("C") -> Int32:
+) abi(.c) -> Int32:
     """Resolves one decode dispatch for `M_attnDispatchResolve`.
 
     The caller passes non-null pointers. On failure the message is written to
@@ -147,7 +150,7 @@ def attn_dispatch_resolve_c(
     """
     try:
         var resolved = attn_dispatch_resolve(
-            DeviceContext(device_ctx),
+            DeviceContext[default_accelerator_or_unknown()](device_ctx),
             _read_desc(desc),
             Int(batch_size),
             Int(q_max_seq_len),

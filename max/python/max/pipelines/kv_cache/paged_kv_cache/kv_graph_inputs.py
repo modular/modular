@@ -74,8 +74,10 @@ class KVGraphInputs:
         kv_buffers: Sequence[KVCacheBufferInterface],
         max_batch_size: int,
         max_seq_len: int,
+        null_bids: Mapping[str, int],
     ) -> None:
         self.params = params
+        self.null_bids = null_bids
         self.kv_buffers = kv_buffers
         self.max_batch_size = max_batch_size
         dp = params.data_parallel_degree
@@ -233,7 +235,9 @@ class KVGraphInputs:
                 # Narrowed to the shape the group writes, whatever it is.
                 host, staged[key] = staging.get(f"{replica_idx}/{key}", shape)
                 into[key] = host.to_numpy()
-            leaf.write_staged_inputs(plans[leaf_id], into)
+            leaf.write_staged_inputs(
+                plans[leaf_id], into, self.null_bids[leaf_id]
+            )
 
         # Update cache_lengths and max prompt / cache lengths.
         max_prompt_len = 0

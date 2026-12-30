@@ -14,6 +14,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import huggingface_hub
 import pytest
 from max.pipelines.lib import WeightPathParser
 
@@ -282,3 +283,29 @@ class TestWeightPathParser:
 
             assert result_path == path  # Should return original path
             assert repo_id is None
+
+    def test_parse_cross_repo_weight_path_from_cache_offline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cached file in a second repo parses without calling file_exists."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        repo_dir = tmp_path / "models--org2--model2"
+        (repo_dir / "refs").mkdir(parents=True)
+        (repo_dir / "refs" / "main").write_text(sha)
+        snapshot = repo_dir / "snapshots" / sha
+        snapshot.mkdir(parents=True)
+        (snapshot / "weights.safetensors").write_bytes(b"")
+        monkeypatch.setattr(
+            huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path)
+        )
+
+        with patch(
+            "huggingface_hub.file_exists",
+            side_effect=huggingface_hub.errors.OfflineModeIsEnabled("offline"),
+        ):
+            result_paths, repo_id = WeightPathParser.parse(
+                "org1/model1", "org2/model2/weights.safetensors"
+            )
+
+        assert result_paths == [Path("weights.safetensors")]
+        assert repo_id == "org2/model2"

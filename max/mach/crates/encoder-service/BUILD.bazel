@@ -1,0 +1,118 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "MINIMAX_M3_TEST_DATA", "MINIMAX_M3_TEST_ENV")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "rust_binary", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+_DATA = []
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "encoder-service",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//max/mach/crates/encoder-fetch",
+        "//max/mach/crates/encoder-request",
+        "//max/mach/crates/multimodal",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_binary(
+    name = "encoder-service_bin",
+    srcs = ["src/main.rs"],
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_name = "encoder_service",
+    crate_root = "src/main.rs",
+    edition = "2024",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+    version = "0.1.0",
+    deps = [
+        ":encoder-service",
+        "//max/mach/crates/encoder-fetch",
+        "//max/mach/crates/encoder-request",
+        "//max/mach/crates/multimodal",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "encoder-service_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":encoder-service",
+    crate_features = [],
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "encoder-service_bin_test",
+    srcs = ["src/main.rs"],
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_name = "encoder_service",
+    crate_root = "src/main.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":encoder-service",
+        "//max/mach/crates/encoder-fetch",
+        "//max/mach/crates/encoder-request",
+        "//max/mach/crates/multimodal",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)

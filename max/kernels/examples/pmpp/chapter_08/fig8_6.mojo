@@ -19,14 +19,13 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
 
 def stencil_kernel(
-    in_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
-    out_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    in_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n_dim: Int32,
     c0: Float32,
     c1: Float32,
@@ -62,18 +61,18 @@ def stencil_kernel(
 
     if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
         var idx = i * N * N + j * N + k
-        out_ptr[idx] = (
-            c0 * in_ptr[idx]  # center
-            + c1 * in_ptr[i * N * N + j * N + (k - 1)]  # k-1
-            + c2 * in_ptr[i * N * N + j * N + (k + 1)]  # k+1
-            + c3 * in_ptr[i * N * N + (j - 1) * N + k]  # j-1
-            + c4 * in_ptr[i * N * N + (j + 1) * N + k]  # j+1
-            + c5 * in_ptr[(i - 1) * N * N + j * N + k]  # i-1
-            + c6 * in_ptr[(i + 1) * N * N + j * N + k]  # i+1
+        out_ptr.unsafe_offset(idx)[] = (
+            c0 * in_ptr.unsafe_offset(idx)[]  # center
+            + c1 * in_ptr.unsafe_offset(i * N * N + j * N + (k - 1))[]  # k-1
+            + c2 * in_ptr.unsafe_offset(i * N * N + j * N + (k + 1))[]  # k+1
+            + c3 * in_ptr.unsafe_offset(i * N * N + (j - 1) * N + k)[]  # j-1
+            + c4 * in_ptr.unsafe_offset(i * N * N + (j + 1) * N + k)[]  # j+1
+            + c5 * in_ptr.unsafe_offset((i - 1) * N * N + j * N + k)[]  # i-1
+            + c6 * in_ptr.unsafe_offset((i + 1) * N * N + j * N + k)[]  # i+1
         )
     else:
         # Boundary elements - set to zero
-        out_ptr[i * N * N + j * N + k] = 0.0
+        out_ptr.unsafe_offset(i * N * N + j * N + k)[] = 0.0
 
 
 def stencil_3d(
@@ -174,17 +173,17 @@ def cpu_3d_stencil(
     for i, j, k in product(range(N), range(N), range(N)):
         var idx = i * N * N + j * N + k
         if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
-            out_ptr[idx] = (
-                c0 * in_ptr[idx]
-                + c1 * in_ptr[i * N * N + j * N + (k - 1)]
-                + c2 * in_ptr[i * N * N + j * N + (k + 1)]
-                + c3 * in_ptr[i * N * N + (j - 1) * N + k]
-                + c4 * in_ptr[i * N * N + (j + 1) * N + k]
-                + c5 * in_ptr[(i - 1) * N * N + j * N + k]
-                + c6 * in_ptr[(i + 1) * N * N + j * N + k]
+            out_ptr.unsafe_offset(idx)[] = (
+                c0 * in_ptr.unsafe_offset(idx)[]
+                + c1 * in_ptr.unsafe_offset(i * N * N + j * N + (k - 1))[]
+                + c2 * in_ptr.unsafe_offset(i * N * N + j * N + (k + 1))[]
+                + c3 * in_ptr.unsafe_offset(i * N * N + (j - 1) * N + k)[]
+                + c4 * in_ptr.unsafe_offset(i * N * N + (j + 1) * N + k)[]
+                + c5 * in_ptr.unsafe_offset((i - 1) * N * N + j * N + k)[]
+                + c6 * in_ptr.unsafe_offset((i + 1) * N * N + j * N + k)[]
             )
         else:
-            out_ptr[idx] = 0.0
+            out_ptr.unsafe_offset(idx)[] = 0.0
 
 
 def main() raises:
@@ -202,25 +201,35 @@ def main() raises:
     var c6 = Float32(1.0)
 
     # Allocate host memory
-    var h_in = unsafe_alloc[Float32](total_elements)
-    var h_out = unsafe_alloc[Float32](total_elements)
-    var h_ref = unsafe_alloc[Float32](total_elements)
+    var h_in = List(length=total_elements, fill=Float32(0))
+    var h_out = List(length=total_elements, fill=Float32(0))
+    var h_ref = List(length=total_elements, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(total_elements):
         h_in[i] = random_float64().cast[.float32]()
 
-    # Initialize output to zero
-    for i in range(total_elements):
-        h_out[i] = 0.0
-
     # Run GPU stencil
     print("Launching 3D stencil kernel on", N, "x", N, "x", N, "volume")
     with DeviceContext() as ctx:
-        stencil_3d(h_in, h_out, N, c0, c1, c2, c3, c4, c5, c6, ctx)
+        stencil_3d(
+            h_in.unsafe_ptr(),
+            h_out.unsafe_ptr(),
+            N,
+            c0,
+            c1,
+            c2,
+            c3,
+            c4,
+            c5,
+            c6,
+            ctx,
+        )
 
     # Run CPU reference
-    cpu_3d_stencil(h_in, h_ref, N, c0, c1, c2, c3, c4, c5, c6)
+    cpu_3d_stencil(
+        h_in.unsafe_ptr(), h_ref.unsafe_ptr(), N, c0, c1, c2, c3, c4, c5, c6
+    )
 
     # Verify results
     var errors = 0
@@ -250,8 +259,3 @@ def main() raises:
         print("FAILED: Total errors:", errors)
     else:
         print("SUCCESS: All values match!")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()

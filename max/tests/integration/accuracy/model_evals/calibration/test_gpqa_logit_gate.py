@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,7 @@ from calibration.gpqa_gate import (
     subset_ids,
     subset_park_rates,
 )
-from calibration.gpqa_logit_gate import run_gate
+from calibration.gpqa_logit_gate import run_gate, run_gpqa_eval
 
 
 def test_hist_and_subsets() -> None:
@@ -317,3 +318,25 @@ def test_report_splits_acc_and_stop_verdicts(tmp_path: Path) -> None:
     report = (work / "REPORT.md").read_text()
     assert "❌ fail" in report
     assert "✅ pass" in report
+
+
+def test_eval_runs_with_the_error_budget_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    envs: list[dict[str, str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> None:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        envs.append(env)
+        (tmp_path / "results.jsonl").write_text("{}\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    run_gpqa_eval(
+        base_url="http://endpoint",
+        model="m",
+        prompt_ids=[1],
+        n_repeats=1,
+        out_dir=tmp_path,
+    )
+    assert [env["EVAL_MAX_ERROR_RATE"] for env in envs] == ["1"]

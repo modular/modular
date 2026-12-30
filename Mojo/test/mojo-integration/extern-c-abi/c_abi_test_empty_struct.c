@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C reference for an empty struct passed by value between two arguments.
-// Mojo test: test_empty_struct_arguments.mojo
-//
 // In GNU C an empty struct has size 0 and takes no register or stack slot, so
 // the argument after it is in the register that follows the argument before
 // it. Each function gives a * 1000 + b, so a shifted argument shows.

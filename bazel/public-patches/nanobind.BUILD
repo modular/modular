@@ -24,7 +24,7 @@ cc_library(
     includes = ["include"],
     linkopts = select({
         "@platforms//os:macos": [
-            "-Wl,@$(location :cmake/darwin-ld-cpython.sym)",
+            "-Wl,@$(execpath :cmake/darwin-ld-cpython.sym)",
         ],
         "//conditions:default": [],
     }),

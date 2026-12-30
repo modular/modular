@@ -11,12 +11,20 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from max._plugin.cuda import _oversized_shared_memory_per_block
+from max._plugin.cuda.targets import B200, Rubin
 from max.gpu import thread_idx
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import (
+    DeviceContext,
+    FuncAttribute,
+    LaunchAttribute,
+    LaunchAttributeID,
+    SharedMemoryMode,
+)
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
 from std.sys import size_of
-from std.testing import TestSuite, assert_equal
+from std.testing import TestSuite, assert_equal, assert_raises
 
 comptime BLOCK = 32
 comptime KB = 1024
@@ -35,9 +43,9 @@ def test_explicit_attribute_on_any_backend() raises:
             Float32, address_space=.shared, alignment=4
         ]()
         var t = thread_idx.x
-        dynamic_smem[t] = Float32(t)
+        dynamic_smem.unsafe_offset(t)[] = Float32(t)
         barrier()
-        data[t] = dynamic_smem[BLOCK - 1 - t]
+        data.unsafe_offset(t)[] = dynamic_smem.unsafe_offset(BLOCK - 1 - t)[]
 
     with DeviceContext() as ctx:
         var out = ctx.enqueue_create_buffer[.float32](BLOCK)
@@ -69,10 +77,13 @@ def test_static_counts_toward_default_cap() raises:
         var t = thread_idx.x
         # Use every static word so the compiler keeps the allocation.
         for i in range(t, STATIC_WORDS, BLOCK):
-            static_smem[i] = Float32(i)
-        dynamic_smem[t] = Float32(t)
+            static_smem.unsafe_offset(i)[] = Float32(i)
+        dynamic_smem.unsafe_offset(t)[] = Float32(t)
         barrier()
-        data[t] = static_smem[STATIC_WORDS - 1 - t] + dynamic_smem[t]
+        data.unsafe_offset(t)[] = (
+            static_smem.unsafe_offset(STATIC_WORDS - 1 - t)[]
+            + dynamic_smem.unsafe_offset(t)[]
+        )
 
     with DeviceContext() as ctx:
         if ctx.api() != "cuda":
@@ -88,6 +99,74 @@ def test_static_counts_toward_default_cap() raises:
             for t in range(BLOCK):
                 assert_equal(
                     host[t], Float32(STATIC_WORDS - 1 - t) + Float32(t)
+                )
+
+
+def test_shared_memory_mode_attribute() raises:
+    # `CUsharedMemoryMode` values from `cuda.h`, zero-padded to 64 bytes.
+    var modes: List[SharedMemoryMode] = [
+        .default,
+        .allow_oversized,
+        .prefer_oversized,
+    ]
+    var cu_shared_memory_modes: List[UInt8] = [0, 3, 4]
+    for i in range(len(modes)):
+        var attr = LaunchAttribute.from_shared_memory_mode(modes[i])
+        assert_equal(attr.id, LaunchAttributeID(18))
+        assert_equal(attr.value._storage[0], cu_shared_memory_modes[i])
+        for b in range(1, 64):
+            assert_equal(attr.value._storage[b], 0)
+
+
+def test_oversized_limit() raises:
+    assert_equal(_oversized_shared_memory_per_block[Rubin](), 327 * KB)
+    assert_equal(_oversized_shared_memory_per_block[B200](), 0)
+
+
+def test_oversized_mode() raises:
+    def fill_and_check_kernel[
+        words: Int, bad_origin: MutOrigin
+    ](bad_words: MutPointer[UInt32, bad_origin]):
+        var smem = external_memory[UInt32, address_space=.shared, alignment=4]()
+        var t = thread_idx.x
+        for i in range(t, words, BLOCK):
+            smem.unsafe_offset(i)[] = UInt32(i) ^ 0xA5A5A5A5
+        barrier()
+        # Each thread reads words that another thread wrote.
+        var bad = UInt32(0)
+        for i in range(BLOCK - 1 - t, words, BLOCK):
+            if smem.unsafe_offset(i)[] != UInt32(i) ^ 0xA5A5A5A5:
+                bad += 1
+        bad_words.unsafe_offset(t)[] = bad
+
+    with DeviceContext() as ctx:
+        comptime smem_bytes = _oversized_shared_memory_per_block[ctx.target]()
+        comptime if smem_bytes > 0:
+            comptime words = smem_bytes // size_of[UInt32]()
+            var out = ctx.enqueue_create_buffer[.uint32](BLOCK)
+            ctx.enqueue_function[fill_and_check_kernel[words, origin_of(out)]](
+                out,
+                grid_dim=1,
+                block_dim=BLOCK,
+                shared_mem_bytes=smem_bytes,
+                attributes=[
+                    LaunchAttribute.from_shared_memory_mode(
+                        SharedMemoryMode.allow_oversized
+                    )
+                ],
+            )
+            with out.map_to_host() as host:
+                for t in range(BLOCK):
+                    assert_equal(host[t], 0)
+
+            with assert_raises(contains="CUDA_ERROR_INVALID_VALUE"):
+                ctx.enqueue_function[
+                    fill_and_check_kernel[words, origin_of(out)]
+                ](
+                    out,
+                    grid_dim=1,
+                    block_dim=BLOCK,
+                    shared_mem_bytes=smem_bytes,
                 )
 
 

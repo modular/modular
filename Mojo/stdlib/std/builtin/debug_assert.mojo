@@ -16,12 +16,11 @@ These are Mojo built-ins, so you don't need to import them.
 """
 
 from std._plugin import CurrentPlugin
+from std.collections._optional_argument import _OptionalArgument
 from std.format._utils import _FixedWriteBuffer
 from std.io.io import _printf
 from std.os import abort
-from std.sys import is_gpu
 from std.sys._build import is_debug_build
-from std.sys.intrinsics import assume
 from std.sys.defines import get_defined_string
 from std.collections.string.string_span import _get_kgen_string
 from std.reflection import call_location, SourceLocation
@@ -29,7 +28,7 @@ from std.reflection import call_location, SourceLocation
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The compile-time assertion mode from the ASSERT environment variable."""
 
-comptime _NO_MESSAGE = "assertion failed"
+comptime _no_message = "assertion failed"
 """Must remain a string literal: the no-message path passes `byte_length() + 1`
 and relies on the trailing nul in static memory."""
 
@@ -52,7 +51,7 @@ def _string_free_comptime_assert[
 
 
 @inline(.never)
-def _assert_enabled[assert_mode: StaticString, cpu_only: Bool]() -> Bool:
+def _assert_enabled[assert_mode: StaticString]() -> Bool:
     _string_free_comptime_assert[
         ASSERT_MODE == "none"
         or ASSERT_MODE == "warn"
@@ -69,9 +68,9 @@ def _assert_enabled[assert_mode: StaticString, cpu_only: Bool]() -> Bool:
         " but must be one of: none, safe",
     ]()
 
-    comptime if ASSERT_MODE == "none" or (
-        is_gpu() and cpu_only
-    ) or not CurrentPlugin.supports_assertions:
+    comptime if (
+        ASSERT_MODE == "none" or not CurrentPlugin.supports_assertions
+    ):
         return False
     elif ASSERT_MODE == "all" or ASSERT_MODE == "warn" or is_debug_build():
         return True
@@ -101,10 +100,17 @@ def _debug_assert_fail[*Ts: Writable](*messages: *Ts, location: SourceLocation):
 
     comptime if messages.__len__() == 0:
         _debug_assert_msg(
-            _NO_MESSAGE.ptr(), _NO_MESSAGE.byte_length() + 1, location
+            _no_message.ptr(), _no_message.byte_length() + 1, location
         )
     else:
         _debug_assert_fail_format(location, *messages)
+
+
+comptime _OptionalSourceLocation[present: Bool] = _OptionalArgument[
+    SourceLocation, present
+]
+"""Type for an optional source location argument, queryable for presence at
+compile time."""
 
 
 @inline(.always)
@@ -112,8 +118,7 @@ def debug_assert[
     Cond: def() -> Bool,
     assert_mode: StaticString = "none",
     *Ts: Writable,
-    cpu_only: Bool = False,
-](cond: Cond, *messages: *Ts, location: Optional[SourceLocation] = None):
+](cond: Cond, *messages: *Ts, var location: _OptionalSourceLocation[_] = None,):
     """Asserts that the condition is true at run time.
 
     If the condition is false, the assertion displays the given message and
@@ -175,20 +180,6 @@ def debug_assert[
             return String("name: ", name) in person
 
         debug_assert(check_name, "unexpected name")
-    ```
-
-    If you need to allocate, and so don't want the assert to ever run on GPU,
-    you can set it to CPU only:
-
-    ```mojo
-    def main():
-        var person = "name: john, age: 50"
-        var name = "john"
-
-        def check_name() {name, person} -> Bool:
-            return String("name: ", name) in person
-
-        debug_assert[cpu_only=True](check_name, "unexpected name")
     ```
 
     For compile-time assertions, see [`comptime
@@ -200,16 +191,16 @@ def debug_assert[
             - default ("none"): Turned on when compiled with `-D ASSERT=all`.
             - "safe": Turned on by default.
         Ts: The element types for the message arguments.
-        cpu_only: If true, only run the assert on CPU.
 
     Args:
         cond: The closure to invoke to check if the assertion holds.
         messages: A set of [`Writable`](/docs/std/format/Writable/)
             arguments to convert to a `String` message.
-        location: Source location to report on assertion failure.
+        location: The source location to report on failure. Defaults to the
+            caller's location.
     """
 
-    comptime if _assert_enabled[assert_mode, cpu_only]():
+    comptime if _assert_enabled[assert_mode]():
         if cond():
             return
 
@@ -220,7 +211,7 @@ def debug_assert[
         # `call_location()` must be resolved here rather than in the callee, so
         # that the reported location stays at this assert's own caller.
         _debug_assert_fail(
-            *messages, location=location.or_else(call_location())
+            *messages, location=location^.or_else(call_location())
         )
 
 
@@ -228,9 +219,7 @@ def debug_assert[
 def debug_assert[
     assert_mode: StaticString = "none",
     *Ts: Writable,
-    cpu_only: Bool = False,
-    _use_compiler_assume: Bool = False,
-](cond: Bool, *messages: *Ts, location: Optional[SourceLocation] = None):
+](cond: Bool, *messages: *Ts, var location: _OptionalSourceLocation[_] = None,):
     """Asserts that the condition is true at run time.
 
     If the condition is false, the assertion displays the given message and
@@ -294,20 +283,6 @@ def debug_assert[
         debug_assert(check_name, "unexpected name")
     ```
 
-    If you need to allocate, and so don't want the assert to ever run on GPU,
-    you can set it to CPU only:
-
-    ```mojo
-    def main():
-        var person = "name: john, age: 50"
-        var name = "john"
-
-        def check_name() {name, person} -> Bool:
-            return String("name: ", name) in person
-
-        debug_assert[cpu_only=True](check_name, "unexpected name")
-    ```
-
     For compile-time assertions, see [`comptime
     assert`](/docs/manual/metaprogramming/constraints/#compile-time-assertions)
 
@@ -316,46 +291,44 @@ def debug_assert[
             - default ("none"): Turned on when compiled with `-D ASSERT=all`.
             - "safe": Turned on by default.
         Ts: The element types for the message arguments.
-        cpu_only: If true, only run the assert on CPU.
-        _use_compiler_assume: If true, assume the condition is true for repeated checks,
-            to help the compiler optimize (default False).
-
 
     Args:
         cond: The bool value to assert.
         messages: A set of [`Writable`](/docs/std/format/Writable/)
             arguments to convert to a `String` message.
-        location: Source location to report on assertion failure.
+        location: The source location to report on failure. Defaults to the
+            caller's location.
     """
 
-    comptime if _assert_enabled[assert_mode, cpu_only]():
+    comptime if _assert_enabled[assert_mode]():
         if cond:
             return
 
         # See the sibling overload: avoid stdlib functions carrying error/abort
         # code, and resolve `call_location()` here rather than in the callee.
         _debug_assert_fail(
-            *messages, location=location.or_else(call_location())
+            *messages, location=location^.or_else(call_location())
         )
 
-    elif _use_compiler_assume:
-        assume(cond)
 
-
-# The two no-message overloads below omit `location` on purpose: they are
-# optimized for fast compile time, because they are used frequently. An
-# `Optional[SourceLocation]` and an `or_else` call generate extra IR and thus
-# slow compilation down.
+# The two overloads below take at most a string literal message, the most
+# common calls. They don't format the message, which keeps the generated code
+# small.
 @inline(.always)
 def debug_assert[
     Cond: def() -> Bool,
     assert_mode: StaticString = "none",
-    cpu_only: Bool = False,
-](cond: Cond):
-    """Asserts that the condition is true at run time, with no message.
+](
+    cond: Cond,
+    message: StringLiteral = _no_message,
+    var location: _OptionalSourceLocation[_] = None,
+):
+    """Asserts that the condition is true at run time, with an optional
+    string literal message.
 
-    On failure this reports `assertion failed` at the call site. Use the
-    overload taking `messages` to report a formatted message instead.
+    On failure this reports `message`, or `assertion failed` if there is none,
+    at the call site. Use the overload taking `messages` to report a formatted
+    message instead.
 
     ```mojo
     def main():
@@ -370,71 +343,45 @@ def debug_assert[
     Parameters:
         Cond: The type of the closure to invoke to check if the assertion holds.
         assert_mode: Determines when the assert is turned on.
-        cpu_only: If true, only run the assert on CPU.
 
     Args:
         cond: The closure to invoke to check if the assertion holds.
+        message: The message, a string literal. Defaults to
+            `assertion failed`.
+        location: The source location to report on failure. Defaults to the
+            caller's location.
     """
 
-    comptime if _assert_enabled[assert_mode, cpu_only]():
+    comptime if _assert_enabled[assert_mode]():
         if cond():
             return
 
-        _debug_assert_fail(location=call_location())
+        _debug_assert_msg(
+            message.ptr(),
+            # include StringLiteral null terminator for printf statements
+            message.byte_length() + 1,
+            location^.or_else(call_location()),
+        )
 
 
 @inline(.always)
 def debug_assert[
     assert_mode: StaticString = "none",
-    cpu_only: Bool = False,
-    _use_compiler_assume: Bool = False,
-](cond: Bool):
-    """Asserts that the condition is true at run time, with no message.
+](
+    cond: Bool,
+    message: StringLiteral = _no_message,
+    var location: _OptionalSourceLocation[_] = None,
+):
+    """Asserts that the condition is true at run time.
 
-    On failure this reports `assertion failed` at the call site. Use the
-    overload taking `messages` to report a formatted message instead.
+    This overload takes the condition as a `Bool` and an optional string literal
+    message. Use the overload taking `messages` to report a formatted message
+    instead.
 
     ```mojo
     var x = 1
     debug_assert(x > 0)
-    ```
-
-    Parameters:
-        assert_mode: Determines when the assert is turned on.
-        cpu_only: If true, only run the assert on CPU.
-        _use_compiler_assume: If true, assume the condition is true for repeated
-            checks, to help the compiler optimize (default False).
-
-    Args:
-        cond: The bool value to assert.
-    """
-
-    comptime if _assert_enabled[assert_mode, cpu_only]():
-        if cond:
-            return
-
-        _debug_assert_fail(location=call_location())
-    elif _use_compiler_assume:
-        assume(cond)
-
-
-@inline(.always)
-def debug_assert[
-    assert_mode: StaticString = "none",
-    cpu_only: Bool = False,
-    _use_compiler_assume: Bool = False,
-](cond: Bool, message: StringLiteral):
-    """Asserts that the condition is true at run time.
-
-    If the condition is false, the assertion displays the given message and
-    causes the program to exit.
-
-    You can pass in multiple arguments to generate a formatted
-    message. No string allocation occurs unless the assertion is triggered.
-
-    ```mojo
-    var x = 0
-    debug_assert(x > 0, "expected x to be more than 0 but got: ", x)
+    debug_assert(x > 0, "expected x > 0")
     ```
 
     Normal assertions are off by default—they only run when the program is
@@ -487,20 +434,6 @@ def debug_assert[
         debug_assert(check_name, "unexpected name")
     ```
 
-    If you need to allocate, and so don't want the assert to ever run on GPU,
-    you can set it to CPU only:
-
-    ```mojo
-    def main():
-        var person = "name: john, age: 50"
-        var name = "john"
-
-        def check_name() {name, person} -> Bool:
-            return String("name: ", name) in person
-
-        debug_assert[cpu_only=True](check_name, "unexpected name")
-    ```
-
     For compile-time assertions, see [`comptime
     assert`](/docs/manual/metaprogramming/constraints/#compile-time-assertions)
 
@@ -508,16 +441,16 @@ def debug_assert[
         assert_mode: Determines when the assert is turned on.
             - default ("none"): Turned on when compiled with `-D ASSERT=all`.
             - "safe": Turned on by default.
-        cpu_only: If true, only run the assert on CPU.
-        _use_compiler_assume: If true, assume the condition is true for repeated checks,
-            to help the compiler optimize (default False).
 
     Args:
         cond: The bool value to assert.
-        message: A static string message.
+        message: The message, a string literal. Defaults to
+            `assertion failed`.
+        location: The source location to report on failure. Defaults to the
+            caller's location.
     """
 
-    comptime if _assert_enabled[assert_mode, cpu_only]():
+    comptime if _assert_enabled[assert_mode]():
         if cond:
             return
 
@@ -525,10 +458,8 @@ def debug_assert[
             message.ptr(),
             # include StringLiteral null terminator for printf statements
             message.byte_length() + 1,
-            call_location(),
+            location^.or_else(call_location()),
         )
-    elif _use_compiler_assume:
-        assume(cond)
 
 
 @inline(.never)

@@ -89,6 +89,6 @@ def permute(x: TensorValueLike, dims: list[int]) -> TensorValue:
         mo.TransposeOp,
         TensorType(dtype=x.dtype, shape=new_shape, device=x.device),
         x,
-        constant(np.array(dims), DType.int64, DeviceRef.CPU()),
+        constant(np.array(dims, dtype=np.int64), DType.int64, DeviceRef.CPU()),
         kgen.ParamDeclArrayAttr([]),
     )[0].tensor

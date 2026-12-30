@@ -568,31 +568,6 @@ mo.graph @bundled_allgather_wrong_output_device(
 
 // -----
 
-// Test row-sliced allgather over a grouped (non full-world) layout.
-mo.graph @allgather_slice_rows_grouped(
-    %arg0: !mo.tensor<[4, 3], f32, gpu:0>,
-    %arg1: !mo.tensor<[4, 3], f32, gpu:1>,
-    %arg2: !mo.tensor<[4, 3], f32, gpu:2>,
-    %arg3: !mo.tensor<[4, 3], f32, gpu:3>,
-    %sig0: !mo.buffer<[537919488], ui8, gpu:0>,
-    %sig1: !mo.buffer<[537919488], ui8, gpu:1>,
-    %sig2: !mo.buffer<[537919488], ui8, gpu:2>,
-    %sig3: !mo.buffer<[537919488], ui8, gpu:3>)
-    -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:3>, !mo.tensor<[2, 3], f32, gpu:3>) {
-  %chain_in = mo.chain.create()
-  // expected-error@+1 {{slice_rows requires one full-world group, but group_size is 2 for 4 inputs}}
-  %0:9 = "mo.distributed.allgather"(%arg0, %arg1, %arg2, %arg3, %sig0, %sig1, %sig2, %sig3, %chain_in) {group_size = 2 : i64, slice_rows = true} :
-    (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>, !mo.tensor<[4, 3], f32, gpu:2>, !mo.tensor<[4, 3], f32, gpu:3>,
-     !mo.buffer<[537919488], ui8, gpu:0>, !mo.buffer<[537919488], ui8, gpu:1>, !mo.buffer<[537919488], ui8, gpu:2>, !mo.buffer<[537919488], ui8, gpu:3>, !mo.chain)
-    -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>,
-        !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:3>, !mo.tensor<[2, 3], f32, gpu:3>, !mo.chain)
-  mo.output %0#0, %0#1, %0#2, %0#3, %0#4, %0#5, %0#6, %0#7 :
-    !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>,
-    !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:2>, !mo.tensor<[2, 3], f32, gpu:3>, !mo.tensor<[2, 3], f32, gpu:3>
-}
-
-// -----
-
 // Test concatenated allgather with no inputs.
 mo.graph @allgather_concat_no_inputs() {
   %chain_in = mo.chain.create()
@@ -671,3 +646,84 @@ mo.graph @allgather_concat_wrong_other_dim(
     -> (!mo.tensor<[8, 5], f32, gpu:0>, !mo.tensor<[8, 3], f32, gpu:1>, !mo.chain)
   mo.output %0#0, %0#1 : !mo.tensor<[8, 5], f32, gpu:0>, !mo.tensor<[8, 3], f32, gpu:1>
 }
+
+// -----
+
+mo.graph @pure_allreduce_mismatched_shapes(
+    %arg0: !mo.tensor<[6, 3], f32, gpu:0>,
+    %arg1: !mo.tensor<[4, 3], f32, gpu:1>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>) {
+  // expected-error@+1 {{all inputs in each allreduce group must have the same shape}}
+  %0:2 = mo.distributed.pure.allreduce.sum(%arg0, %arg1) :
+    (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>)
+  mo.output %0#0, %0#1 : !mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>
+}
+
+// -----
+
+mo.graph @pure_allreduce_mismatched_dtypes(
+    %arg0: !mo.tensor<[6, 3], f32, gpu:0>,
+    %arg1: !mo.tensor<[6, 3], f16, gpu:1>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f16, gpu:1>) {
+  // expected-error@+1 {{all inputs must have the same element type}}
+  %0:2 = mo.distributed.pure.allreduce.sum(%arg0, %arg1) :
+    (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f16, gpu:1>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f16, gpu:1>)
+  mo.output %0#0, %0#1 : !mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f16, gpu:1>
+}
+
+// -----
+
+mo.graph @pure_allreduce_group_size_does_not_divide(
+    %arg0: !mo.tensor<[6, 3], f32, gpu:0>,
+    %arg1: !mo.tensor<[6, 3], f32, gpu:1>,
+    %arg2: !mo.tensor<[6, 3], f32, gpu:2>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>) {
+  // expected-error@+1 {{group_size must evenly divide the number of inputs (3), but got 2}}
+  %0:3 = mo.distributed.pure.allreduce.sum(%arg0, %arg1, %arg2) [group_size = 2] :
+    (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>)
+    -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>)
+  mo.output %0#0, %0#1, %0#2 : !mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>
+}
+
+// -----
+
+mo.graph @signal_buffers_none() {
+  // expected-error@+1 {{must create at least one signal buffer}}
+  "mo.signal_buffers.create"() : () -> ()
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_wrong_dtype() {
+  // expected-error@+1 {{signal buffers must be static rank-1 ui8 buffers}}
+  %0 = mo.signal_buffers.create : !mo.buffer<[16], f32, gpu:0>
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_wrong_size() {
+  // expected-error@+1 {{signal buffers must be 294387728 bytes, but got 16}}
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[16], ui8, gpu:1>
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_same_device() {
+  // expected-error@+1 {{creates more than one signal buffer on}}
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:0>
+  mo.output
+}
+
+// -----
+
+mo.graph @pure_allgather_wrong_output_count(%arg0: !mo.tensor<[2, 3], f32, gpu:0>, %arg1: !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) {
+  // expected-error@+1 {{number of outputs must be num_inputs * group_size for all-gather; expected 4 outputs, found 2 (num_inputs=2, group_size=2)}}
+  %0:2 = mo.distributed.pure.allgather(%arg0, %arg1) [group_size = 2] : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>)
+  mo.output %0#0, %0#1 : !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>
+}
+

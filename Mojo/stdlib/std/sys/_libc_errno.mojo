@@ -15,7 +15,7 @@ from std.ffi import CStringSpan, c_char, c_int, external_call
 from std.sys.info import CompilationTarget, platform_map
 
 
-def _errno_ptr(out result: Pointer[c_int, MutUntrackedOrigin]):
+def _errno_ptr(out result: Pointer[c_int, MutUnsafeUntrackedOrigin]):
     comptime if CompilationTarget.is_linux():
         result = external_call["__errno_location", type_of(result)]()
     elif CompilationTarget.is_macos():
@@ -75,8 +75,8 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             var err = get_errno()
             if err == ErrNo.ENOENT:
                 # Handle missing path, clear errno, and continue
-                set_errno(ErrNo.SUCCESS)
-            elif err != ErrNo.SUCCESS:
+                set_errno(ErrNo.success)
+            elif err != ErrNo.success:
                 # Else abort on error
                 abort("unexpected errno")
         ```
@@ -85,9 +85,10 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
     var value: c_int
     """The numeric error code value."""
 
-    # fmt: off
-    comptime SUCCESS        = Self(0)
+    comptime success = Self(0)
     """Success."""
+
+    # fmt: off
     comptime EPERM          = Self(1)
     """Operation not permitted."""
     comptime ENOENT         = Self(2)
@@ -416,9 +417,9 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
         """
 
         comptime if CompilationTarget.is_macos():
-            assert self != ErrNo.SUCCESS, "macos can't stringify ErrNo.SUCCESS"
+            assert self != ErrNo.success, "macos can't stringify ErrNo.success"
         var ptr = external_call[
-            "strerror", Pointer[c_char, ImmUntrackedOrigin]
+            "strerror", Pointer[c_char, ImmUnsafeUntrackedOrigin]
         ](self.value)
         CStringSpan(unsafe_from_ptr=ptr).write_to(writer)
 

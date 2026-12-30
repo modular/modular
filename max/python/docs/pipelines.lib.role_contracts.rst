@@ -21,6 +21,7 @@ Decoder
 
    DecoderInputs
    DecoderOutputs
+   StageOutputs
 
 Vision
 ------
@@ -31,3 +32,14 @@ Vision
    :template: autosummary/class.rst
 
    VisionInputs
+
+Block diffusion
+---------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   BlockDiffusionInputs
+   BlockDiffusionOutputs

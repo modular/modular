@@ -86,27 +86,6 @@ def _qk_rms_norm_rope_split_store(
 qk_rms_norm_rope_split_store = F.functional(_qk_rms_norm_rope_split_store)
 
 
-def _head_rms_norm_sigmoid_gate(
-    x: TensorValue, qkvg: TensorValue, n_heads: int, eps: float
-) -> TensorValue:
-    return ops.custom(
-        "norm.head_rms_norm_sigmoid_gate",
-        device=x.device,
-        values=[
-            x,
-            qkvg,
-            ops.constant(eps, DType.float32, device=DeviceRef.CPU()),
-        ],
-        out_types=[x.type],
-        parameters={"n_heads": n_heads},
-    )[0].tensor
-
-
-#: Per-head weightless RMSNorm of ``x`` times the sigmoid of ``qkvg``'s
-#: trailing gate columns.
-head_rms_norm_sigmoid_gate = F.functional(_head_rms_norm_sigmoid_gate)
-
-
 class MuseSparkAttention(Module[..., Tensor]):
     """GQA with weightless qk-norm, a q pre-scale, an output norm and a sigmoid gate."""
 
@@ -225,17 +204,17 @@ class MuseSparkAttention(Module[..., Tensor]):
             q_out_dtype=self.kv_params.dtype,
         ).rebind_mapping(qkv.mapping)
 
-    def output_gate(
-        self, attn_out: Tensor, qkvg: Tensor, n_devices: int
-    ) -> Tensor:
-        """Per-head norm of ``attn_out`` times the sigmoid of ``qkvg``'s gate."""
-        return head_rms_norm_sigmoid_gate(
-            attn_out, qkvg, self.n_heads // n_devices, self.norm_eps
-        ).rebind_mapping(attn_out.mapping)
+    def output_gate(self, attn_out: Tensor, gate: Tensor) -> Tensor:
+        """Per-head norm of ``attn_out`` times the sigmoid of ``gate``.
 
-    def output_gate_unfused(self, attn_out: Tensor, gate: Tensor) -> Tensor:
-        """:meth:`output_gate` as separate norm, sigmoid and multiply ops."""
-        return self._head_norm(attn_out, self.n_heads) * F.sigmoid(gate)
+        The gate multiplies each head before the heads merge back into one
+        row, so the norm and the gate compile to one kernel.
+        """
+        heads = (-1, self.n_heads, self.head_dim)
+        gated = weightless_rms_norm(
+            attn_out.reshape(heads), self.norm_eps
+        ) * F.sigmoid(gate.reshape(heads))
+        return gated.reshape((-1, self.n_heads * self.head_dim))
 
     def forward(
         self,
@@ -259,13 +238,13 @@ class MuseSparkAttention(Module[..., Tensor]):
             and self.kv_params.dtype == DType.bfloat16
             and all(isinstance(d, Accelerator) for d in x.mesh.devices)
         )
+        qkv, gate = qkvg.split([q_dim + 2 * kv_dim, q_dim], axis=-1)
         if fused:
-            # Both ops read their columns of the projection in place.
+            # The op reads its columns of the projection in place.
             xq = self.rope_store(
                 qkvg, kv_collection, layer_idx, input_row_offsets
             )
         else:
-            qkv, gate = qkvg.split([q_dim + 2 * kv_dim, q_dim], axis=-1)
             xq = self.rope_store_unfused(
                 qkv, kv_collection, layer_idx, input_row_offsets
             )
@@ -285,8 +264,4 @@ class MuseSparkAttention(Module[..., Tensor]):
             output_dtype=x.dtype,
         ).rebind_mapping(xq.mapping)
         attn_out = attn_out.reshape((-1, q_dim))
-        if fused:
-            return self.o_proj(
-                self.output_gate(attn_out, qkvg, kv_collection.n_devices)
-            )
-        return self.o_proj(self.output_gate_unfused(attn_out, gate))
+        return self.o_proj(self.output_gate(attn_out, gate))

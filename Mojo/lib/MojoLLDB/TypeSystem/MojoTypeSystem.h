@@ -191,15 +191,17 @@ public:
     if (!isTypeValid)
       return llvm::createStringError("not a pointer, reference or array type");
 
-    uint32_t childBitfieldBitSize = 0;
-    uint32_t childBitfieldBitOffset = 0;
-    bool childIsBaseClass = false;
-    bool childIsDerefOfParent = false;
-
-    return GetChildCompilerTypeAtIndex(
-        type, exe_ctx, 0, false, true, false, deref_name, deref_byte_size,
-        deref_byte_offset, childBitfieldBitSize, childBitfieldBitOffset,
-        childIsBaseClass, childIsDerefOfParent, valobj, language_flags);
+    llvm::Expected<lldb_private::ChildTypeInfo> child =
+        GetChildAtIndex(type, exe_ctx, 0, /*transparentPointers=*/false,
+                        /*omitEmptyBaseClasses=*/true,
+                        /*ignoreArrayBounds=*/false, valobj);
+    if (!child)
+      return child.takeError();
+    deref_name = child->name;
+    deref_byte_size = child->byte_size;
+    deref_byte_offset = child->byte_offset;
+    language_flags = child->language_flags;
+    return child->type;
   }
 
   const llvm::fltSemantics &
@@ -245,11 +247,10 @@ public:
     return false;
   }
 
-  lldb_private::ConstString GetTypeName(lldb::opaque_compiler_type_t type,
-                                        bool baseOnly) override;
+  std::string GetTypeName(lldb::opaque_compiler_type_t type,
+                          bool baseOnly) override;
 
-  lldb_private::ConstString
-  GetDisplayTypeName(lldb::opaque_compiler_type_t type) override;
+  std::string GetDisplayTypeName(lldb::opaque_compiler_type_t type) override;
 
   uint32_t GetTypeInfo(
       lldb::opaque_compiler_type_t type,
@@ -318,7 +319,7 @@ public:
   // DeclContext
   //===--------------------------------------------------------------------===//
 
-  lldb_private::ConstString DeclGetName(void *opaqueDecl) override {
+  std::string DeclGetName(void *opaqueDecl) override {
     // This will be used when we create decls from DWARF.
     // https://github.com/modularml/modular/issues/20114
     return {};
@@ -332,12 +333,11 @@ public:
 
   /// Return the name of the given decl context (i.e. a decl that is also a
   /// scope).
-  lldb_private::ConstString DeclContextGetName(void *opaqueDeclCtx) override;
+  std::string DeclContextGetName(void *opaqueDeclCtx) override;
 
   /// Return the type name of the given decl context (i.e. a decl that is also a
   /// scope).
-  lldb_private::ConstString
-  DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) override;
+  std::string DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) override;
 
   bool DeclContextIsClassMethod(void *opaqueDeclCtx) override {
     // This will be used when we create decls from DWARF.
@@ -559,10 +559,10 @@ public:
   GetPointerType(lldb::opaque_compiler_type_t type) override;
 
   /// Returns the type unchanged: Mojo pointer types carry their address
-  /// space themselves, and the base implementation returns an invalid type.
-  lldb_private::CompilerType
+  /// space themselves, and the base implementation returns an error.
+  llvm::Expected<lldb_private::CompilerType>
   AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
-                          uint32_t addressSpace) override;
+                          lldb::addr_space_t addressSpace) override;
 
   //===--------------------------------------------------------------------===//
   // Type Navigation
@@ -573,7 +573,7 @@ public:
                  const lldb_private::ExecutionContext *exeCtx) override;
 
   // Note on `POP::UnionType` support: `GetNumChildren` and
-  // `GetChildCompilerTypeAtIndex` enumerate one child per union arm at
+  // `GetChildAtIndex` enumerate one child per union arm at
   // offset 0 so the Variant formatter can drill into the active payload.
   // Other TypeSystem dispatches (`IsAggregateType`, `GetFormat`,
   // `GetByteSize`, …) intentionally don't special-case unions today — if
@@ -618,14 +618,10 @@ public:
     return {};
   }
 
-  llvm::Expected<lldb_private::CompilerType> GetChildCompilerTypeAtIndex(
+  llvm::Expected<lldb_private::ChildTypeInfo> GetChildAtIndex(
       lldb::opaque_compiler_type_t type, lldb_private::ExecutionContext *exeCtx,
       size_t idx, bool transparentPointers, bool omitEmptyBaseClasses,
-      bool ignoreArrayBounds, std::string &childName, uint32_t &childByteSize,
-      int32_t &childByteOffset, uint32_t &childBitfieldBitSize,
-      uint32_t &childBitfieldBitOffset, bool &childIsBaseClass,
-      bool &childIsDerefOfParent, lldb_private::ValueObject *valobj,
-      uint64_t &languageFlags) override;
+      bool ignoreArrayBounds, lldb_private::ValueObject *valobj) override;
 
   llvm::Expected<uint32_t>
   GetIndexOfChildWithName(lldb::opaque_compiler_type_t type, StringRef name,
@@ -677,9 +673,6 @@ public:
   //===--------------------------------------------------------------------===//
   // Debug Info Parsing
   //===--------------------------------------------------------------------===//
-
-  /// Get the DWARF Parser for Mojo.
-  lldb_private::plugin::dwarf::DWARFASTParser *GetDWARFParser() override;
 
   /// Get the MLIR type for the given type name. If the type couldn't be
   /// recovered, an invalid CompilerType is returned and it's assumed that the

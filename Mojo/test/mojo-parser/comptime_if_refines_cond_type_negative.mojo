@@ -47,7 +47,7 @@ def wrong_arm[c: Bool](arg: Foo if c else Bar):
 
 # Converting a concrete arm into the conditional type needs the assumptions to
 # select that same arm.
-# expected-note @below {{function declared here}}
+# expected-note @below @times(3) {{function declared here}}
 def take[c: Bool](var arg: Foo if c else Bar):
     pass
 

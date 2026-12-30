@@ -14,7 +14,7 @@
 # Meant to be run on an AVX512 system
 
 from std.math import align_up
-from std.memory import Layout as AllocLayout, dealloc
+from std.memory import alloc, Layout as AllocLayout, dealloc
 from std.sys import align_of, prefetch, simd_width_of
 from std.sys.intrinsics import PrefetchOptions
 
@@ -93,7 +93,7 @@ def kernel(
         comptime for i in range(NR2):
             prefetch[
                 PrefetchOptions().for_read().high_locality().to_data_cache()
-            ](b_ptr + NR * pr + simd_size * (i + 16))
+            ](b_ptr.unsafe_offset(NR * pr + simd_size * (i + 16)))
 
         comptime for idx0 in range(MR):
             for idx1 in range(NR2):
@@ -139,7 +139,14 @@ def prepack_B(
 ):
     for pc in range(0, k, kc):
         for jc in range(0, n, nc):
-            pack_B(b_ptr + pc * n + jc, b2_ptr + n * pc + jc * kc, k, n, kc, nc)
+            pack_B(
+                b_ptr.unsafe_offset(pc * n + jc),
+                b2_ptr.unsafe_offset(n * pc + jc * kc),
+                k,
+                n,
+                kc,
+                nc,
+            )
 
 
 def gemm(
@@ -159,9 +166,9 @@ def gemm(
                 for ir in range(0, mc, MR):
                     for jr in range(0, nc, NR):
                         kernel(
-                            a_ptr + (ic + ir) * k + pc,
-                            b_ptr + n * pc + jc * kc + jr * kc,
-                            c_ptr + (ic + ir) * n + jc + jr,
+                            a_ptr.unsafe_offset((ic + ir) * k + pc),
+                            b_ptr.unsafe_offset(n * pc + jc * kc + jr * kc),
+                            c_ptr.unsafe_offset((ic + ir) * n + jc + jr),
                             n,
                             k,
                             kc,
@@ -229,10 +236,10 @@ def main() raises:
         c[i] = Scalar[dtype](i)
         c2[i] = Scalar[dtype](i)
 
-    prepack_B(b.ptr, b2.ptr, k, n, kc, nc)
+    prepack_B(b.unsafe_ptr(), b2.unsafe_ptr(), k, n, kc, nc)
 
     gemm_naive(am, bm, cm, m, n, k)
-    gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+    gemm(a.unsafe_ptr(), b2.unsafe_ptr(), c2.unsafe_ptr(), m, n, k, mc, nc, kc)
     var errors: Int = 0
     for i in range(m * n):
         if c[i] != c2[i]:
@@ -240,7 +247,17 @@ def main() raises:
     print(t"{errors}/{m * n} errors")
 
     def bench_gemm() {var}:
-        gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+        gemm(
+            a.unsafe_ptr(),
+            b2.unsafe_ptr(),
+            c2.unsafe_ptr(),
+            m,
+            n,
+            k,
+            mc,
+            nc,
+            kc,
+        )
 
     var num_warmup: Int = 1
     var time = std.benchmark.run(bench_gemm, num_warmup).mean()

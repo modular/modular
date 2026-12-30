@@ -128,6 +128,8 @@ const char *LIT::getContextMessage(ExprContext context) {
     return " in internal closure formation";
   case EC_Origin:
     return " in origin specifier";
+  case EC_ABI:
+    return " in 'abi()' effect";
   case EC_TypeOf:
     return " in type_of";
   case EC_ConformsTo:
@@ -398,7 +400,7 @@ MLValue ExprDest::getDefinedMLValueIfExists(ASTType resultType,
   if (LValue lValue = dyn_cast<LValue>(representation)) {
     if (MLValue refValue = lValue.getIfMLValue()) {
       if (emitter
-              .canZeroCostConvert(lValue.getRValueType(), resultType,
+              .canZeroCostConvert(resultType, lValue.getRValueType(),
                                   emitter.shared.noAssumptions)
               .isTrue())
         return refValue;
@@ -510,7 +512,7 @@ LValue ExprDest::getLValueForResult(SMLoc loc, ASTType resultType,
     // doesn't care if it matches, then we can directly return it.
     if (allowIncompatibleTypes ||
         emitter
-            .canZeroCostConvert(lValue.getRValueType(), resultType,
+            .canZeroCostConvert(resultType, lValue.getRValueType(),
                                 emitter.shared.noAssumptions)
             .isTrue()) {
       // If the client accepts any sort of LValue, then we succeed.

@@ -28,17 +28,13 @@ Uses a pull-based approach: each GPU reads its chunk from root via P2P.
 from layout import Coord, TensorEngine, TileTensor
 from layout.layout import TensorLayout, row_major
 from std.collections import Array
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     global_idx,
     grid_dim,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from std.math import ceildiv
 from std.sys import align_of, simd_width_of
@@ -66,10 +62,10 @@ def scatter_pull_kernel[
     dp_size: Int,
     OutLayout: TensorLayout,
     out_engine: TensorEngine,
-    simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
+    simd_width: Int = simd_width_of[dtype, target=default_accelerator()](),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=out_engine],
-    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], dp_size],
+    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], dp_size],
     chunk_num_elems: Array[Int32, dp_size],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
@@ -165,11 +161,11 @@ def scatter[
     if not is_p2p_enabled():
         raise Error("Scatter currently requires P2P access between GPUs")
 
-    comptime PtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-    var input_ptrs = Array[_, dp_size](
-        fill_with=lambda (i: Int) -> PtrType: rebind[
-            ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-        ](input_buffers[i].ptr)
+    comptime PtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
+    var input_ptrs = Array[PtrType, dp_size](
+        fill_with=lambda i: rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+            input_buffers[i].unsafe_ptr()
+        )
     )
     var chunk_num_elems_int = Array[Int, dp_size](fill=0)
     var chunk_num_elems = Array[Int32, dp_size](fill=Int32(0))
@@ -208,7 +204,9 @@ def scatter[
         chunk_num_elems,
         rank_sigs,
         Int32(ctx.device().id),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
     )

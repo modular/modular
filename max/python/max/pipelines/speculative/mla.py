@@ -26,8 +26,9 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 from max.dtype import DType
 from max.graph import DimLike, TensorValue, Value, ops
 from max.nn.kv_cache import PagedCacheValues
+from max.nn.legacy.outputs import DraftOutputModes, configure_draft_outputs
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 
 from .driver import (
     CarryDimNames,
@@ -64,11 +65,8 @@ class DraftConfig(Protocol):
 
 
 @runtime_checkable
-class MLADraft(Protocol):
+class MLADraft(DraftOutputModes, Protocol):
     """The draft-side surface :class:`DeepseekV3MLAProposer` drives."""
-
-    return_hidden_states: ReturnHiddenStates
-    return_logits: ReturnLogits
 
     @property
     def config(self) -> DraftConfig:
@@ -99,7 +97,7 @@ class MLAProposer(Generic[TargetHiddenT]):
     reuse: ReuseSpec | None = None
     split_prefix: str
     carry_dim_names: CarryDimNames
-    step_hidden_mode: ReturnHiddenStates
+    step_hidden_tap: TapSpec
     uses_thinking_phase: bool = True
     supports_zero_draft_rows: bool = False
     draft_takes_ep_inputs: bool = False
@@ -124,8 +122,9 @@ class MLAProposer(Generic[TargetHiddenT]):
         """Runs the first draft step over the target's hidden states."""
         # Step 0 always uses ALL hidden states (for per-batch-element gather
         # at accepted positions) + VARIABLE logits (for draft argmax).
-        self.draft.return_hidden_states = ReturnHiddenStates.ALL
-        self.draft.return_logits = ReturnLogits.VARIABLE
+        configure_draft_outputs(
+            self.draft, prefill=True, step_hidden_tap=self.step_hidden_tap
+        )
         outputs = self.draft(
             tokens,
             target_hidden,
@@ -138,8 +137,9 @@ class MLAProposer(Generic[TargetHiddenT]):
             batch.batch_context_lengths,
             *self._ep(batch),
         )
-        self.draft.return_hidden_states = self.step_hidden_mode
-        self.draft.return_logits = ReturnLogits.LAST_TOKEN
+        configure_draft_outputs(
+            self.draft, prefill=False, step_hidden_tap=self.step_hidden_tap
+        )
         return Proposed(
             logits=outputs.logits["logits"],
             hidden=list(outputs.hidden_states.tensors())[: batch.n_devs],
@@ -173,13 +173,9 @@ class MTPProposer(MLAProposer[list[TensorValue]]):
 
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step", per_device=True)
-    # Steps 1..K use LAST_PER_DEVICE. The underlying LAST path's internal
-    # allgather acts as a collective fence between successive draft
-    # invocations -- without it, the draft's EP/MoE dispatch leaves pending
-    # async work that surfaces `mgp.sync` on the 2nd decoder call during CUDA
-    # graph capture. LAST_PER_DEVICE returns the post-allgather full-batch
-    # tensors, so the driver slices each replica's rows back out under DP.
-    step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
+    # The last-row allgather fences draft calls; without it, async EP/MoE work
+    # surfaces `mgp.sync` in graph capture. The driver slices DP rows back out.
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.LAST, per_device=True)
     supports_zero_draft_rows = True
     draft_takes_ep_inputs = True
 
@@ -196,7 +192,7 @@ class Eagle3MLAProposer(MLAProposer[list[list[TensorValue]]]):
     # Steps 1..K run in decode mode (one token per batch element), where
     # ALL-hs == LAST-hs. ALL returns per-device hidden states directly,
     # avoiding the LAST path's allgather, and needs no per-replica slice.
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
 
 
 class Eagle3MHAProposer(MLAProposer[list[list[TensorValue]]]):
@@ -208,7 +204,7 @@ class Eagle3MHAProposer(MLAProposer[list[list[TensorValue]]]):
 
     split_prefix = "eagle3_mha"
     carry_dim_names = CarryDimNames(prefix="draft_mha_step", per_device=True)
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     decode_swaps: tuple[DecodeKVSwap, ...] = (
         DecodeKVSwap.MAX_PROMPT_LENGTH_ONE,
         DecodeKVSwap.DRAFT_ATTENTION_DISPATCH_METADATA,

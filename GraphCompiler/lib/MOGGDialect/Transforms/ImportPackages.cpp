@@ -27,6 +27,7 @@
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/Support/MojoPrecompiledFile.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
+#include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Support/ErrorOr.h"
 #include "Support/Filesystem/Paths.h"
 #include "Support/MDialect/MAttrs.h"
@@ -77,8 +78,8 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   static constexpr llvm::StringRef kIndexListParams[] = {kParameterSize,
                                                          kParameterElementType};
   static constexpr llvm::StringRef kTileTensorParams[] = {
-      kParameterMut,           kParameterDType,   kParameterLayoutType,
-      kParameterOrigin,        kParameterStorage, kParameterAddressSpace,
+      kParameterMut,           kParameterDType,  kParameterLayoutType,
+      kParameterOrigin,        kParameterEngine, kParameterAddressSpace,
       kParameterLinearIdxType, "origin_mut",
   };
   auto leaf = symbol.getLeafReference().strref();
@@ -89,6 +90,16 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   if (leaf == kLeafTileTensor)
     return kTileTensorParams;
   return {};
+}
+
+/// Whether the shape function `func` returns the stdlib `Coord`.
+static bool returnsCoord(KGEN::LIT::FnOp func) {
+  mlir::Type resultType = func.getUserResultType();
+  if (!resultType)
+    return false;
+  auto structType = KGEN::sugarDynCast<KGEN::LIT::StructType>(resultType);
+  return structType && symbolMatchesRootAndLeaf(structType.getSymbol(),
+                                                kPackageStd, kLeafCoord);
 }
 
 /// Build per-type {struct-slot-name -> bound-value} mappings from `types`.
@@ -103,9 +114,8 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
 /// `strict` controls parameterised structs that fit neither path:
 ///   - `true`: emit an error at `loc` and return null. For `elementwise`
 ///     result types, whose mapping is always consumed.
-///   - `false`: fall back to a UnitAttr placeholder. For argument types, where
-///     opaque-parameter inference only reads MO::OpaqueType entries, so tensor
-///     and device-context types fall through harmlessly.
+///   - `false`: fall back to a UnitAttr placeholder. For argument types, so
+///     tensor and device-context types fall through harmlessly.
 static mlir::ArrayAttr computeValueParams(mlir::MLIRContext *ctx,
                                           mlir::ModuleOp pkg,
                                           mlir::Location loc,
@@ -196,7 +206,7 @@ getFullyResolvedMojoName(KGEN::LIT::ASTDeclInterface op) {
     // contributes no component: `builtin_kernels.monoids.ReduceSum`, not
     // `builtin_kernels.monoids.__init__.ReduceSum`. Every name built from a
     // Mojo declaration drops it, so they still compare equal -- see
-    // `buildOpaqueSymbol`.
+    // `buildStructTypeName`.
     if (op.getDeclName() != "__init__")
       names.push_back(op.getDeclName().str());
   } while (
@@ -412,7 +422,8 @@ static constexpr UnfusedExecuteRegistration kUnfusedExecuteRegistrations[] = {
     {"matmul.grouped.ragged"},
     {"mo.matmul"},
     {"mo.matmul", R"(type("cpu"))"},
-    {"mo.matmul", R"(type("gpu"))"},
+    {"mo.matmul",
+     R"((type("gpu") & api("cuda")) | (type("gpu") & api("hip")) | (type("gpu") & api("metal")))"},
     // Graph compiler test kernels (`GraphCompiler/test/kernels`).
     {"trait_unfused_execute"},
     {"unfused_invalid_both_fused"},
@@ -441,7 +452,7 @@ static mlir::LogicalResult verifyUnfusedExecuteAligns(
     return error() << "must raise iff the fused overload does";
 
   // Declared parameters only: a backtick marks one the compiler inferred, such
-  // as a `Some[...]` argument's type (as `inferOpaqueParameters` reads them).
+  // as a `Some[...]` argument's type.
   auto declaredParams = [](KGEN::LIT::FnOp fn) {
     llvm::SmallVector<llvm::StringRef> names;
     for (KGEN::ParamDeclAttr param : fn.getInputParams())
@@ -797,93 +808,6 @@ static OwningOpRef<ModuleOp> loadPackageModule(MLIRContext *ctx,
   return OwningOpRef<ModuleOp>(theModule);
 }
 
-/// Populate `mapping` with simple_name -> qualified-name entries for every
-/// struct declared in `pkg`, '.'-joined as in KernelDeclAdaptor's
-/// buildOpaqueSymbol (e.g. "Pkg.Pkg.Struct" for two nested lit.file_module
-/// @Pkg ops). The first package wins on duplicate simple names.
-static void buildOpaqueTypeMapping(mlir::ModuleOp pkg,
-                                   llvm::StringMap<std::string> &mapping) {
-  // Pre-order + skip: struct decls don't nest other struct decls.
-  pkg->walk<mlir::WalkOrder::PreOrder>([&](KGEN::LIT::StructDeclOp structOp)
-                                           -> mlir::WalkResult {
-    // Skip @extensibility.register kernel structs: they are resolved by
-    // registration string and never flow as !mo.opaque values, so they would
-    // only risk simple-name collisions. Same predicate as scanForKernelDecls,
-    // which already validated them; exclude on error too.
-    ExtensibilityAPIStructInfo info;
-    ErrorOr<bool> isKernel = isExtensibilityAPIStruct(structOp, info);
-    if (isKernel.isError() || isKernel.takeValue())
-      return mlir::WalkResult::skip();
-
-    // Walk all ancestor FileModuleOp / StructDeclOp ops to collect the full
-    // path. parentNames is filled innermost-first and then reversed below.
-    llvm::SmallVector<llvm::StringRef> parentNames;
-    mlir::Operation *parentOp = structOp->getParentOp();
-    while (parentOp) {
-      if (auto fileMod = mlir::dyn_cast<KGEN::LIT::FileModuleOp>(parentOp)) {
-        // Dropped for the same reason as in `getFullyResolvedMojoName`.
-        if (fileMod.getSymName() != "__init__")
-          parentNames.push_back(fileMod.getSymName());
-        parentOp = fileMod->getParentOp();
-      } else if (auto pkg = mlir::dyn_cast<KGEN::LIT::PackageOp>(parentOp)) {
-        parentNames.push_back(pkg.getSymName());
-        parentOp = pkg->getParentOp();
-      } else if (auto parentStruct =
-                     mlir::dyn_cast<KGEN::LIT::StructDeclOp>(parentOp)) {
-        parentNames.push_back(parentStruct.getSymName());
-        parentOp = parentStruct->getParentOp();
-      } else {
-        break;
-      }
-    }
-
-    if (parentNames.empty())
-      return mlir::WalkResult::skip();
-
-    // Build "outermost.intermediate...StructName" (parentNames is reversed).
-    std::string qualifiedName = parentNames.back().str();
-    for (int i = (int)parentNames.size() - 2; i >= 0; --i) {
-      qualifiedName += ".";
-      qualifiedName += parentNames[i].str();
-    }
-    qualifiedName += ".";
-    qualifiedName += structOp.getSymName().str();
-
-    mapping.try_emplace(structOp.getSymName(), std::move(qualifiedName));
-    return mlir::WalkResult::skip();
-  });
-}
-
-/// Persist `mapping` on `module` as a `mogg.opaque_type_mapping`
-/// DictionaryAttr (simple -> fully-qualified), merged with any existing one.
-/// New entries win: this run is authoritative for the packages it loaded.
-static void persistOpaqueTypeMapping(mlir::ModuleOp module,
-                                     llvm::StringMap<std::string> &mapping) {
-  mlir::MLIRContext *ctx = module.getContext();
-
-  if (auto existing = module->getAttrOfType<mlir::DictionaryAttr>(
-          kOpaqueTypeMappingAttrName)) {
-    for (mlir::NamedAttribute entry : existing) {
-      auto valueStr = mlir::dyn_cast<mlir::StringAttr>(entry.getValue());
-      if (!valueStr)
-        continue;
-      mapping.try_emplace(entry.getName(), valueStr.str());
-    }
-  }
-
-  if (mapping.empty())
-    return;
-
-  llvm::SmallVector<mlir::NamedAttribute> entries;
-  entries.reserve(mapping.size());
-  for (auto &kv : mapping) {
-    entries.emplace_back(mlir::StringAttr::get(ctx, kv.getKey()),
-                         mlir::StringAttr::get(ctx, kv.getValue()));
-  }
-  module->setAttr(kOpaqueTypeMappingAttrName,
-                  mlir::DictionaryAttr::get(ctx, entries));
-}
-
 /// A registration already imported in one provenance group.
 struct SeenRegistration {
   PlatformPredicate platform;
@@ -921,18 +845,29 @@ struct ImportPackagesPass
     : public impl::ImportPackagesBase<ImportPackagesPass> {
   using Base::Base;
 
+  // A package carries the dialects of every backend this build links,
+  // plugins included, and the context settings those backends need (the
+  // Trainium backend's NISA ops are unregistered, for example). Load the
+  // dialects before the pipeline goes multi-threaded, and apply the settings
+  // when the pass manager loads this pass's dialects, since they cannot change
+  // later.
+  void getDependentDialects(mlir::DialectRegistry &registry) const override {
+    Base::getDependentDialects(registry);
+    M::registerAllKGENDialects(registry);
+    registry.addExtension(+[](mlir::MLIRContext *ctx, MOGG::MOGGDialect *) {
+      M::configureKGENContext(ctx);
+    });
+  }
+
   // Emit mogg.kernel.decl ops for @extensibility.register kernels and
   // mogg.primitive.decl ops for @register_internal primitives found in `pkg`.
-  // Also populates `opaqueTypeMapping` with simple → fully-qualified struct
-  // name entries discovered in `pkg`. `isUserDefined` sets the is_user_defined
+  // `isUserDefined` sets the is_user_defined
   // attribute on emitted KernelDeclOps; MojoRegistry::getResolvedKernel uses
   // this flag to apply override semantics.
   void emitDecls(OpBuilder &builder, SymbolTable &symbolTable, ModuleOp pkg,
                  SeenRegistrations &seenRegistrations,
                  llvm::StringSet<> &seenPrimitives,
-                 llvm::StringSet<> &seenShapeFunctions,
-                 llvm::StringMap<std::string> &opaqueTypeMapping,
-                 bool isUserDefined) {
+                 llvm::StringSet<> &seenShapeFunctions, bool isUserDefined) {
     Operation *module = symbolTable.getOp();
     MLIRContext *ctx = module->getContext();
 
@@ -968,8 +903,6 @@ struct ImportPackagesPass
     for (const auto &[name, index] : primitiveNames)
       sortedPrimitives.push_back(primitives[index]);
     primitives = std::move(sortedPrimitives);
-
-    buildOpaqueTypeMapping(pkg, opaqueTypeMapping);
 
     auto emptyArray = mlir::ArrayAttr::get(ctx, {});
 
@@ -1012,20 +945,6 @@ struct ImportPackagesPass
       bool contractFailed = false;
       if (distillTraitArgs) {
         for (mlir::Type argType : fn.getArgumentTypes()) {
-          if (isShapeFunc) {
-            if (auto legacyType = getLegacyTensorArgType(argType)) {
-              mlir::emitError(fn.getLoc())
-                  << "shape-function tensor arguments must use tensor traits "
-                     "instead of '"
-                  << legacyType.getSymbol().getLeafReference().getValue()
-                  << "'; use 'Some[Tensor]' for shapes, 'Some[TileTensorable]' "
-                     "for element values, or 'TensorTuple' for variadic "
-                     "operands";
-              contractFailed = true;
-              contractAttrs.push_back(mlir::UnitAttr::get(ctx));
-              continue;
-            }
-          }
           if (getTensorArgPackTraitType(argType)) {
             mlir::emitError(fn.getLoc())
                 << "variadic packs of tensor-trait arguments are not "
@@ -1176,10 +1095,9 @@ struct ImportPackagesPass
                 kernel.executeConfigurationFn);
       addFnLocs(KernelFunctionKind::WorkspaceSize, kernel.workspaceSizeFn);
 
-      // execute / build_graph may return user-defined parameterised opaque
-      // structs (e.g. `SIMDPair[P0, P1]`) that `inferOpaqueParameters` needs,
-      // so compute soft. elementwise returns stdlib `SIMD`; strict catches
-      // misuse.
+      // execute / build_graph compute soft: a kernel that returns a struct is
+      // rejected only when an op uses it, so its library must still import.
+      // elementwise returns stdlib `SIMD`; strict catches misuse.
       auto executeAttr = buildFunctionAttr(
           kernel.executeFn, /*computeResultParams=*/true,
           /*strictResultParams=*/false, /*distillTraitArgs=*/true);
@@ -1257,6 +1175,15 @@ struct ImportPackagesPass
         sawFailure = true;
         continue;
       }
+      // The graph compiler holds a shape function's result as a `Coord`.
+      // Check it here, where the error names the function.
+      if (!returnsCoord(sf.func)) {
+        sf.func.emitError()
+            << "shape function for '" << sf.registration.strref()
+            << "' must return the output shape as a `Coord`";
+        sawFailure = true;
+        continue;
+      }
       // Trait-bound shape-function tensor arguments distill with
       // `isShapeFunc=true`: no io-role, bound by `Tensor` or `TileTensorable`.
       // Nothing reads a shape function's result params, so a result type with
@@ -1284,9 +1211,8 @@ struct ImportPackagesPass
       // so each primitive's Mojo function needs a unique one.
       mlir::StringAttr symName = primitiveNames[index].first;
       // Primitives are identified by registration string, so skip the
-      // slot-name mapping (it fails for wrapper tensor structs like
-      // ManagedTensorSlice). They accept any arguments, so skip the trait
-      // contract too.
+      // slot-name mapping (it fails for wrapper tensor structs). They accept
+      // any arguments, so skip the trait contract too.
       auto primFunctionAttr = buildFunctionAttr(
           prim.func, /*computeResultParams=*/false,
           /*strictResultParams=*/false, /*distillTraitArgs=*/false);
@@ -1322,9 +1248,6 @@ struct ImportPackagesPass
     SeenRegistrations seenUserRegistrations;
     llvm::StringSet<> seenPrimitives;
     llvm::StringSet<> seenShapeFunctions;
-    // Mapping from simple struct names to fully-qualified Mojo names, built
-    // across all packages and applied to !mo.opaque types in the module.
-    llvm::StringMap<std::string> opaqueTypeMapping;
 
     // Append mode: seed the dedup sets from existing decls so re-loading them
     // is a no-op. All count as `user` here; `is_user_defined` keeps the real
@@ -1388,7 +1311,7 @@ struct ImportPackagesPass
       }
       for (OwningOpRef<ModuleOp> &pkg : pkgs)
         emitDecls(builder, symbolTable, *pkg, seenBuiltinRegistrations,
-                  seenPrimitives, seenShapeFunctions, opaqueTypeMapping,
+                  seenPrimitives, seenShapeFunctions,
                   /*isUserDefined=*/false);
     }
 
@@ -1402,7 +1325,7 @@ struct ImportPackagesPass
         return;
       }
       emitDecls(builder, symbolTable, *pkg, seenUserRegistrations,
-                seenPrimitives, seenShapeFunctions, opaqueTypeMapping,
+                seenPrimitives, seenShapeFunctions,
                 /*isUserDefined=*/true);
     }
 
@@ -1417,11 +1340,11 @@ struct ImportPackagesPass
         return;
       }
       emitDecls(builder, symbolTable, *litModule, seenUserRegistrations,
-                seenPrimitives, seenShapeFunctions, opaqueTypeMapping,
+                seenPrimitives, seenShapeFunctions,
                 /*isUserDefined=*/true);
     }
 
-    persistOpaqueTypeMapping(module, opaqueTypeMapping);
+    module->setAttr(kKernelDeclsSeededAttrName, builder.getUnitAttr());
   }
 };
 
@@ -1454,6 +1377,10 @@ struct StripKernelDeclsPass
          llvm::make_early_inc_range(module.getOps<ShapeFunctionDeclOp>()))
       if (!usedSymNames.contains(decl.getSymNameAttr()))
         symbolTable.erase(decl);
+
+    // Only the decls still referenced are left, so the module no longer
+    // counts as seeded.
+    module->removeAttr(kKernelDeclsSeededAttrName);
   }
 };
 

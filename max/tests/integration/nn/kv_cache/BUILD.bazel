@@ -53,6 +53,12 @@ modular_py_test(
     name = "test_mla_quantized_op_compiles",
     size = "medium",
     srcs = ["test_mla_quantized_op_compiles.py"],
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     tags = [
         "skip-ci-asan",
         "skip-ci-m7g",
@@ -108,5 +114,5 @@ exports_files(
     [
         "testdata/split_kv_decode_partitions.csv",
     ],
-    visibility = ["//mach:__subpackages__"],
+    visibility = ["//max/mach:__subpackages__"],
 )

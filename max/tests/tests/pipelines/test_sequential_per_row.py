@@ -22,10 +22,17 @@ from cpu_step_session import cpu_session as cpu_session
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
+    BufferType,
+    DeviceRef,
+    Dim,
+    DimLike,
     Graph,
+    TensorType,
     TensorValue,
     ops,
 )
+from max.nn._request_pools import PoolRows, RequestPool
+from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.legacy.identity import Identity
 from max.pipelines.speculative.config import (
     MAGIC_DRAFT_TOKEN_ID,
@@ -33,12 +40,15 @@ from max.pipelines.speculative.config import (
     VerifyWidthRange,
 )
 from max.pipelines.speculative.driver import (
+    CarryDimNames,
+    DraftStepInput,
     Proposed,
     SequentialBatch,
     SequentialDriver,
 )
 from max.pipelines.speculative.spec_input_types import (
     SpecDecodeInputTypeSpec,
+    draft_probs_rows_name,
 )
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.verify_budget import SCORE_LIMIT
@@ -46,6 +56,7 @@ from sequential_step_helpers import (
     CPU_DEVICE,
     HIDDEN,
     PROMPT_LENS,
+    VOCAB,
     B,
     K,
     RecordingProposer,
@@ -124,6 +135,48 @@ def test_the_host_mirror_strides_by_the_step_width(
     np.testing.assert_array_equal(outputs[-1], expected_offsets)
 
 
+def test_a_data_parallel_step_anchors_each_replica_at_its_mirror_slot(
+    session: InferenceSession,
+) -> None:
+    """Replica 0 underspends its budget. The driver still starts replica 1
+    at the host mirror's slot, and the shift writes each row's next token
+    at its live end, ahead of the filler behind it."""
+    prompt_lens = [1, 2, 1, 1]
+    rows = len(prompt_lens)
+    lengths = (1, 1, 2, 2)
+    model = session.load(
+        sequential_step_graph(
+            RecordingProposer(),
+            per_row=True,
+            host_mirrors=True,
+            data_parallel_degree=2,
+            batch_size=rows,
+        )
+    )
+    # Every slot rejects, so row r's next token is its slot-0 recovery.
+    logits = np.zeros((rows * (K + 1), VOCAB), dtype=np.float32)
+    for r in range(rows):
+        logits[r * (K + 1) : (r + 1) * (K + 1), 60 + r] = 10.0
+    scores, coeffs = per_row_inputs(lengths)
+    offsets, shifted, mirror = execute(
+        model,
+        per_row=True,
+        drafts=np.arange(rows * K, dtype=np.int64).reshape(rows, K) + 200,
+        logits=logits,
+        return_n_logits=np.array([W + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+        host_offsets=np.cumsum([0, *prompt_lens]).astype(np.uint32),
+        splits=np.array([0, 2, 4], dtype=np.int64),
+        prompt_lens=prompt_lens,
+    )
+    np.testing.assert_array_equal(mirror, [0, 3, 7, 10, 13])
+    assert offsets[2] == mirror[2]
+    assert offsets[-1] == mirror[-1]
+    live_ends = offsets[:-1] + np.array(prompt_lens) + np.array(lengths)
+    np.testing.assert_array_equal(shifted[live_ends - 1], 60 + np.arange(rows))
+
+
 def test_a_per_row_context_step_matches_the_flag_off_context_step(
     session: InferenceSession, per_row_step: Model
 ) -> None:
@@ -166,6 +219,35 @@ def test_a_per_row_context_step_matches_the_flag_off_context_step(
         np.testing.assert_array_equal(row_out, plain_out)
 
 
+def test_sequential_per_row_width_is_k_once_drafts_pack(
+    session: InferenceSession,
+) -> None:
+    """A row may merge K drafts on a narrowed step, so the width is K there,
+    and a context step that packs none reads zero."""
+    model = session.load(
+        sequential_step_graph(
+            RecordingProposer(), per_row=True, observe_batch_fields=True
+        )
+    )
+    # The per-row graph reads K + 1 slots per row on every step.
+    slot0 = position_logits()[:: K + 1]
+    drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
+    scores, coeffs = per_row_inputs([K, K])
+    for staged, width in ((1, 0), (K + 1, K), (W + 1, K)):
+        outputs = execute(
+            model,
+            per_row=True,
+            drafts=drafts,
+            logits=np.repeat(slot0, K + 1, axis=0),
+            return_n_logits=np.array([staged], dtype=np.int64),
+            scores=scores,
+            coeffs=coeffs,
+        )
+        # The driver's stored builder, read on the device.
+        assert int(outputs[-1]) == width
+        assert outputs[-1].dtype == np.int64
+
+
 def test_an_all_magic_row_discards_its_proposals(per_row_step: Model) -> None:
     """Checks that a row with no proposal yields its slots even when the target agrees."""
     drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
@@ -185,9 +267,9 @@ def test_an_all_magic_row_discards_its_proposals(per_row_step: Model) -> None:
         scores=scores,
         coeffs=coeffs,
     )
-    # The budget is B * 1: the live row takes both slots and the magic
-    # row's floored entries win none, so it verifies nothing.
-    np.testing.assert_array_equal(lengths, [0, 2])
+    # The budget is the live rows' 1 x 1: the live row takes it and the
+    # magic row's floored entries win none, so it verifies nothing.
+    np.testing.assert_array_equal(lengths, [0, 1])
     np.testing.assert_array_equal(num_accepted, [0, 0])
     # The committed token is re-picked at index 0: the magic row's own
     # slot-0 argmax (the magic id), not the sampler's first-reject pick.
@@ -227,10 +309,10 @@ def test_a_no_proposal_row_spends_no_slots_at_a_wider_budget(
     """The floor ranks a no-proposal row's entries last, on either row.
 
     Every real survival sits at the clamp floor, so only the -1 floor
-    separates the magic row; the live row takes its whole K prefix
-    whatever the row order, and the magic row keeps none. The 2 * W
-    budget exceeds K, so one slot stays unspent; the host's spendable
-    width cap keeps that shape off a real boot.
+    separates the magic row; the live row takes the whole live budget
+    whatever the row order, and the magic row keeps none. The staged
+    2 * W budget exceeds the live 1 * W, so slots stay unspent; the
+    host's spendable width rule keeps that shape off a real boot.
     """
     for magic_row in (0, 1):
         drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
@@ -246,7 +328,7 @@ def test_a_no_proposal_row_spends_no_slots_at_a_wider_budget(
             scores=scores,
             coeffs=coeffs,
         )
-        expected = [0, K] if magic_row == 0 else [K, 0]
+        expected = [0, W] if magic_row == 0 else [W, 0]
         np.testing.assert_array_equal(lengths, expected)
         np.testing.assert_array_equal(num_accepted, [0, 0])
         np.testing.assert_array_equal(next_tokens, [100, 110])
@@ -326,16 +408,27 @@ def _unused_verify(batch: SequentialBatch) -> Verified[object]:
     raise NotImplementedError
 
 
-def test_sequential_driver_rechecks_per_row_acceptance() -> None:
+@pytest.mark.parametrize(
+    ("update", "error"),
+    [
+        (
+            {"per_row_verify": True, "synthetic_acceptance_rate": 1.0},
+            r"per_row_verify.*synthetic_acceptance_rate",
+        ),
+        (
+            {"watermark": True, "draft_proposal": "sampled"},
+            "watermark needs a block draft",
+        ),
+    ],
+)
+def test_sequential_driver_rechecks_acceptance(
+    update: dict[str, object], error: str
+) -> None:
     config = SpeculativeConfig(
         speculative_method="mtp",
         num_speculative_tokens=K,
-        synthetic_acceptance_rate=1.0,
-    )
-    config = config.model_copy(update={"per_row_verify": True})
-    with pytest.raises(
-        ValueError, match=r"per_row_verify.*synthetic_acceptance_rate"
-    ):
+    ).model_copy(update=update)
+    with pytest.raises(ValueError, match=error):
         SequentialDriver(
             _unused_verify,
             RecordingProposer(),
@@ -346,6 +439,129 @@ def test_sequential_driver_rechecks_per_row_acceptance() -> None:
             ),
             speculative_config=config,
         )
+
+
+class _ReplicaProposer(RecordingProposer):
+    """Returns each data-parallel replica's own rows, on its device."""
+
+    carry_dim_names = CarryDimNames(prefix="stub_", per_device=True)
+
+    def _proposed(self, batch: SequentialBatch, slots: DimLike) -> Proposed:
+        return Proposed(
+            logits=None,
+            hidden=_replica_rows(batch, slots, HIDDEN),
+            replica_logits=_replica_rows(batch, slots, VOCAB),
+        )
+
+    def prefill(
+        self,
+        batch: SequentialBatch,
+        tokens: TensorValue,
+        target_hidden: object,
+    ) -> Proposed:
+        return self._proposed(batch, batch.num_draft_tokens + 1)
+
+    def step(
+        self, batch: SequentialBatch, draft_input: DraftStepInput, index: int
+    ) -> Proposed:
+        return self._proposed(batch, 1)
+
+
+def _replica_rows(
+    batch: SequentialBatch, slots: DimLike, width: int
+) -> list[TensorValue]:
+    """Zeros for ``slots`` positions of each replica's rows, on its device."""
+    return [
+        ops.constant(0, DType.float32, kv.cache_lengths.device).broadcast_to(
+            [Dim(draft_probs_rows_name(replica)) * Dim(slots), width]
+        )
+        for replica, kv in enumerate(batch.draft_kv_collections)
+    ]
+
+
+@pytest.mark.parametrize("replicas", [1, 2])
+def test_an_export_draws_each_pass_into_its_pool_entry(
+    monkeypatch: pytest.MonkeyPatch, replicas: int
+) -> None:
+    """An export's sampled draft leaves its distributions in the engine's
+    pool, where the verdict reads them, so the step returns none. Each
+    data-parallel replica has a pool of its own."""
+    devices = [DeviceRef.GPU(i) for i in range(replicas)]
+    proposer = RecordingProposer() if replicas == 1 else _ReplicaProposer()
+    proposer.device = devices[0]
+
+    def verify(batch: SequentialBatch) -> Verified[object]:
+        logits = batch.extra["logits"]
+        if replicas == 1:
+            return Verified(logits=logits, hidden=[logits])
+        rows = _replica_rows(batch, batch.num_draft_tokens + 1, VOCAB)
+        return Verified(logits=logits, hidden=[logits], replica_logits=rows)
+
+    driver = SequentialDriver(
+        verify,
+        proposer,
+        target_model=Identity(),
+        draft_model=Identity(),
+        input_spec=SpecDecodeInputTypeSpec(
+            devices=devices,
+            distributed=replicas > 1,
+            data_parallel_degree=replicas,
+            request_pools={},
+        ),
+        speculative_config=SpeculativeConfig(
+            speculative_method="mtp",
+            num_speculative_tokens=K,
+            draft_proposal="sampled",
+        ),
+        vocab_size=VOCAB,
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=1,
+        devices=devices,
+        n_kv_heads=8,
+        data_parallel_degree=replicas,
+    )
+    logits = TensorType(DType.float32, ["logits_rows", VOCAB], devices[0])
+    drawn_into: list[tuple[DeviceRef, int]] = []
+    entry = RequestPool.entry
+
+    def recorded(pool: RequestPool, index: int) -> PoolRows:
+        drawn_into.append((pool.buffer.device, index))
+        return entry(pool, index)
+
+    monkeypatch.setattr(RequestPool, "entry", recorded)
+    with Graph(
+        "pooled_step", input_types=[*driver.input_types(kv), logits]
+    ) as graph:
+        inputs = driver.decode_inputs(graph.inputs[:-1], kv)
+        outputs = driver._run(
+            inputs.tokens,
+            inputs.input_row_offsets,
+            inputs.draft_tokens,
+            kv_collections=inputs.kv(),
+            draft_kv_collections=inputs.kv(),
+            passthrough_kv={},
+            return_n_logits=inputs.return_n_logits,
+            seed=inputs.seed,
+            temperature=inputs.temperature,
+            top_k=inputs.top_k,
+            max_k=inputs.max_k,
+            top_p=inputs.top_p,
+            min_top_p=inputs.min_top_p,
+            signal_buffers=inputs.signal_buffers,
+            host_input_row_offsets=inputs.host_input_row_offsets,
+            data_parallel_splits=inputs.data_parallel_splits,
+            batch_context_lengths=inputs.batch_context_lengths,
+            extra={"logits": graph.inputs[-1].tensor},
+        )
+        graph.output(*outputs)
+        ir = str(graph)
+    assert len(outputs) == 3, "the counts, the tokens and the drafts"
+    assert drawn_into == [(device, i) for i in range(K) for device in devices]
+    assert ir.count("sampler.fused_token_sampling_into_pool") == K * replicas
+    assert ir.count("sampler.accept_pair_rows") == replicas
 
 
 def test_sequential_driver_rechecks_the_score_source_rule() -> None:
@@ -502,3 +718,92 @@ def test_per_row_refuses_a_proposer_that_gathers_its_own_token() -> None:
         sequential_step_graph(
             _GatheringProposer(), per_row=True, head_free=True
         )
+
+
+def test_sequential_per_row_merged_draft_counts_clamp_at_zero(
+    session: InferenceSession,
+) -> None:
+    """A per-row step with a prompt row sets the host flag; a decode
+    step, one token per row, leaves it false. A zero-draft row and a row
+    that merged fewer slots than K read 0 and k, never a wrapped value;
+    a no-proposal row on a full-width step merges all K slots, and none
+    on a narrower one."""
+    proposer = RecordingProposer()
+    model = session.load(
+        sequential_step_graph(
+            proposer,
+            per_row=True,
+            observe_prefill=True,
+            observe_batch_fields=True,
+        )
+    )
+    # The batch fields follow the prefill observations in `outputs`; a
+    # prompt row makes the host flag true.
+    outputs = run_per_row(model)
+    np.testing.assert_array_equal(outputs[7], [True])
+    num_accepted, _, _, lengths, _, _, _, _, batch_lengths, _ = outputs
+    np.testing.assert_array_equal(lengths, [1, 3])
+    np.testing.assert_array_equal(batch_lengths, [1, 3])
+    np.testing.assert_array_equal(num_accepted, [0, 0])
+
+    # A no-proposal row on a full-width step merges all K filler slots,
+    # so its prompt token commits; the batch field reads K for it.
+    drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
+    drafts[0] = MAGIC_DRAFT_TOKEN_ID
+    scores, coeffs = per_row_inputs((K, K))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([K + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+    )
+    np.testing.assert_array_equal(outputs[3], [0, K])
+    np.testing.assert_array_equal(outputs[8], [K, K])
+
+    # On a narrower step the same row merges none: the width rule in
+    # merged_draft_counts leaves its selection at zero.
+    scores, coeffs = per_row_inputs((W, W))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([W + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+    )
+    np.testing.assert_array_equal(outputs[3], [0, W])
+    np.testing.assert_array_equal(outputs[8], [0, W])
+
+    # One token per row: no row brings a prompt chunk.
+    scores, coeffs = per_row_inputs((K, K))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([K + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+        prompt_lens=[1] * B,
+    )
+    np.testing.assert_array_equal(outputs[7], [False])
+
+
+def test_sequential_flag_off_binds_no_new_inputs(
+    session: InferenceSession,
+) -> None:
+    """The flag-off graph's inputs equal the DSpine tip's: the field is
+    unbound and the graph is unchanged."""
+    graph = sequential_step_graph(RecordingProposer(), per_row=False)
+    assert [value.type for value in graph.inputs] == [
+        TensorType(DType.int64, ["total_seq_len"], CPU_DEVICE),
+        TensorType(DType.uint32, ["input_row_offsets_len"], CPU_DEVICE),
+        TensorType(DType.int64, ["batch_size", "num_steps"], CPU_DEVICE),
+        TensorType(DType.float32, ["logits_rows", VOCAB], CPU_DEVICE),
+        TensorType(DType.int64, [1], CPU_DEVICE),
+        BufferType(DType.int64, [1], CPU_DEVICE),
+    ]

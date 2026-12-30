@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mo-tmp-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-rlicm --cse --map-rcse | FileCheck %s
+// RUN: mo-opt %s --mo-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-rlicm --cse --map-rcse | FileCheck %s
 
 // rms_norm computed in f32 and cast back, then rotate-half RoPE (the split as
 // slices, as the pipeline writes it), fuse into one rowwise kernel: fold the

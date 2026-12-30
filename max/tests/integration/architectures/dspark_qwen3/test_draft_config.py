@@ -17,12 +17,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from max.dtype import DType
+from max.graph import DeviceRef
 from max.pipelines.architectures.dspark_qwen3.dspark_qwen3 import (
     parse_dspark_draft_config,
 )
 from max.pipelines.architectures.dspark_qwen3.model_config import (
+    Qwen3DSparkDraftArchConfig,
     check_draft_runs_on,
 )
+from max.pipelines.lib import KVCacheConfig
+from max.pipelines.speculative import SpeculativeConfig
 
 # nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark/config.json
 DRAFT_CONFIG: dict[str, Any] = {
@@ -87,6 +92,27 @@ def _draft(**overrides: Any) -> dict[str, Any]:
 def _on(arch: str, api: str = "cuda") -> Any:
     device = SimpleNamespace(architecture_name=arch, api=api)
     return lambda specs: [device]
+
+
+def test_an_export_keeps_only_the_drafts_window() -> None:
+    """In an artifact the draft's cache keeps the 1,024-token window its
+    checkpoint declares; MAX Serve keeps the whole cache."""
+    for export, window in [(True, 1024), (False, None)]:
+        pipeline: Any = SimpleNamespace(
+            speculative=SpeculativeConfig(
+                speculative_method="dspark", num_speculative_tokens=7
+            ),
+            model=SimpleNamespace(data_parallel_degree=1),
+            artifact_export=export,
+        )
+        leaf = Qwen3DSparkDraftArchConfig.construct_kv_params(
+            DRAFT_CONFIG,
+            pipeline,
+            [DeviceRef.CPU()],
+            KVCacheConfig(),
+            DType.bfloat16,
+        )
+        assert leaf.window_size == window, export
 
 
 def test_parses_the_released_checkpoint() -> None:

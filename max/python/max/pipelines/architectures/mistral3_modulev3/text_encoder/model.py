@@ -75,7 +75,6 @@ class Mistral3TextEncoderModel(ComponentModel):
 
         with F.lazy():
             model = Mistral3TextEncoderTransformer(self.config)
-            model.to(self.devices[0])
 
         self.model = model.compile(
             *model.input_types(),

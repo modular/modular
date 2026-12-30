@@ -19,7 +19,6 @@ Provider options
    :toctree: generated
    :template: autosummary/class.rst
 
-   MaxProviderOptions
    ProviderOptions
 
 Audio options

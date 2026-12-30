@@ -18,8 +18,8 @@ load under their own names.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import ClassVar
+from collections.abc import Callable, Sequence
+from typing import Protocol
 
 from max import functional as F
 from max import tree
@@ -37,9 +37,14 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
 )
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
 
@@ -207,25 +212,42 @@ class Lfm3TextModel(Module[..., Tensor]):
         return h
 
 
-class Lfm3Base(Module[..., ModuleV3Outputs]):
+class TailReads(Protocol):
+    """The three tail fields a language model's serve path reads.
+
+    A subclass may return more fields, as long as these three are present.
+    """
+
+    @property
+    def logits(self) -> Tensor:
+        """The rows the sampler reads."""
+        ...
+
+    @property
+    def hidden_states(self) -> Sequence[Tensor]:
+        """One tensor per declared tap."""
+        ...
+
+    @property
+    def state(self) -> Sequence[Tensor]:
+        """The per-request state for the next step."""
+        ...
+
+
+class Lfm3Base(Module[..., TailReads]):
     """The LFM3 decoder stack and tied logits, without a graph signature.
 
     :class:`Lfm3` serves text; the multimodal language models subclass this
     to take their media inputs ahead of the cache.
     """
 
-    returns_hidden_states: ClassVar[bool] = False
-    """Whether :meth:`decode` also returns each sequence's normed last hidden
-    state."""
-
     def __init__(self, config: Lfm3Config) -> None:
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
+        self.taps = config.taps
         self.model = Lfm3TextModel(config)
 
     def _logits(self, h: Tensor) -> Tensor:
-        h = self.model.embedding_norm(h)
-        return F.cast(h @ self.model.embed_tokens.weight.T, DType.float32)
+        return h @ self.model.embed_tokens.weight.T
 
     def unpack_kv(
         self, kv_inputs: tuple[Tensor, ...], mapping: DeviceMapping
@@ -258,40 +280,30 @@ class Lfm3Base(Module[..., ModuleV3Outputs]):
     def decode(
         self,
         embeds: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         kv_inputs: tuple[Tensor, ...],
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the decoder over token embeddings and returns the logits."""
         kv, conv_pool, conv_rows = self.unpack_kv(kv_inputs, embeds.mapping)
         h = self.model(embeds, kv, conv_pool, conv_rows, input_row_offsets)
-        last = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        hidden_states = (
-            self.model.embedding_norm(last)
-            if self.returns_hidden_states
-            else None
-        )
-        if self.return_logits == ReturnLogits.ALL:
-            logits = self._logits(h)
-            return ModuleV3Outputs(
-                next_token_logits=F.gather(
-                    logits, input_row_offsets[1:] - 1, axis=0
-                ),
-                logits=logits,
-                logit_offsets=input_row_offsets,
-                hidden_states=hidden_states,
-            )
-        return ModuleV3Outputs(
-            next_token_logits=self._logits(last), hidden_states=hidden_states
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            LogitsHead(norm=self.model.embedding_norm, project=self._logits),
+            input_row_offsets=input_row_offsets,
         )
 
 
 class Lfm3(Lfm3Base):
     """LFM3 for causal language modeling, as the ``DECODER`` role."""
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the decoder over the tokens and returns the logits."""
         return self.decode(
             self.model.embed_tokens(inputs.tokens),
+            inputs.logit_rows,
             inputs.input_row_offsets,
             tuple(tree.leaves(inputs.kv)),
         )

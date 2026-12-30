@@ -96,7 +96,7 @@ from std.sys import stderr
 
 
 @export
-def benchmark_entry() abi("C") -> Int32:
+def benchmark_entry() abi(.c) -> Int32:
     # Shared libraries don't get the __wrap_and_execute_main
     # startup that executables do, so the Mojo async runtime is
     # never registered.  Benchmarks that use CPU parallelism

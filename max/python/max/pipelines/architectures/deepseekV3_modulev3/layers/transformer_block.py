@@ -14,14 +14,15 @@
 
 from __future__ import annotations
 
-import enum
 import functools
+from collections.abc import Callable
 from typing import Any
 
 from max import functional as F
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mesh_axis import TP
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
@@ -40,6 +41,7 @@ from max.nn.common_layers.quant_moe import (
 )
 from max.nn.ep import EPBuffers
 from max.nn.norm import RMSNorm
+from max.nn.parallelism import ParallelismMode
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Partial
 
@@ -51,7 +53,7 @@ def _get_mlp(
     config: DeepseekV3Config,
     mode: ParallelismMode,
     layer_idx: int,
-) -> Module[[Tensor], Tensor]:
+) -> QuantizedMLP | QuantizedMoE:
     """Returns either an MoE or MLP module for the given layer index.
 
     The MoE variant is selected by the parallelism strategy: expert
@@ -110,25 +112,6 @@ def _get_mlp(
     ):
         return tensor_parallel_mlp(mlp)
     return mlp
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a DeepseekV3 decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE.  No inter-device collectives in the residual path."""
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 class DeepseekV3TransformerBlock(Module[..., Tensor]):
@@ -207,10 +190,17 @@ class DeepseekV3TransformerBlock(Module[..., Tensor]):
 
         hidden_states = self._post_attention(residual, attn_out)
         norm_h = self.post_attention_layernorm(hidden_states)
+        # Only data-parallel replicas route through moe_forward: the
+        # tensor-parallel modes complete the feed-forward in post_mlp.
+        mlp: Callable[..., Tensor] = (
+            functools.partial(moe_forward, self.mlp)
+            if self.mode is ParallelismMode.DP_EP
+            else self.mlp
+        )
         if isinstance(self.mlp, ExpertParallelMoE):
-            mlp_out = self.mlp(norm_h, ep=ep)
+            mlp_out = mlp(norm_h, ep=ep)
         else:
-            mlp_out = self.mlp(norm_h)
+            mlp_out = mlp(norm_h)
         hidden_states = self._post_mlp(hidden_states, mlp_out)
         return F.rebind(hidden_states, x.shape)
 

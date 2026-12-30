@@ -559,7 +559,7 @@ struct ComposedLayout[
         Args:
             layout_b: The swizzle.
         """
-        comptime if case .Some(offset_val) = Self.offset:
+        comptime if case .some(offset_val) = Self.offset:
             comptime assert (
                 offset_val >= 0
             ), "Requires non-negative offset if present"

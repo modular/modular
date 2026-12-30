@@ -44,10 +44,10 @@ comptime _FALLBACK_ROWS_PER_WARP = 4
 def _matmul_swiglu_fallback[
     has_bias: Bool
 ](
-    output: MutPointer[BFloat16, MutUntrackedOrigin],
-    activation: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    weight: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    bias: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    output: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    activation: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    weight: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    bias: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
     m_arg: Int64,
     h_arg: Int64,
     k_arg: Int64,
@@ -113,7 +113,7 @@ def _matmul_swiglu_fallback[
 def matmul_swiglu_dispatch_sm100[
     config: FusedSwiGLUMatmulConfig[_, _, _, True],
     pdl_level: PDLLevel = PDLLevel(0),
-    bias_origin: ImmOrigin = ImmUntrackedOrigin,
+    bias_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_out: TileTensor[mut=True, .bfloat16, ...],
     a: TileTensor[mut=False, .bfloat16, ...],
@@ -151,11 +151,11 @@ def matmul_swiglu_dispatch_sm100[
     # When config.use_bias=False, c_out.ptr is a valid dummy (bias never
     # accessed).
     var bias_ptr_c = rebind[
-        ImmPointer[Scalar[config.c_type], ImmUntrackedOrigin]
-    ](c_out.ptr)
+        ImmPointer[Scalar[config.c_type], ImmUnsafeUntrackedOrigin]
+    ](c_out.unsafe_ptr())
     comptime if config.use_bias:
         bias_ptr_c = rebind[
-            ImmPointer[Scalar[config.c_type], ImmUntrackedOrigin]
+            ImmPointer[Scalar[config.c_type], ImmUnsafeUntrackedOrigin]
         ](bias_ptr.value())
     var bias_tile = TileTensor(bias_ptr_c, row_major(Int(b.dim[0]())))
     comptime if config.AB_swapped:
@@ -166,19 +166,19 @@ def matmul_swiglu_dispatch_sm100[
             transpose_b=True,
             config=config,
             pdl_level=pdl_level,
-        ](c_out, b, a, ctx, OptionalReg(bias_tile))
+        ](c_out, b, a, ctx, Optional(bias_tile))
     else:
         _blackwell_matmul_swiglu[
             transpose_b=True,
             config=config,
             pdl_level=pdl_level,
-        ](c_out, a, b, ctx, OptionalReg(bias_tile))
+        ](c_out, a, b, ctx, Optional(bias_tile))
 
 
 def matmul_swiglu_dispatch_sm100_bf16[
     pdl_level: PDLLevel = PDLLevel.ON,
     has_bias: Bool = False,
-    bias_origin: ImmOrigin = ImmUntrackedOrigin,
+    bias_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_out: TileTensor[mut=True, ...],
     a: TileTensor[address_space=.generic, ...],
@@ -223,15 +223,19 @@ def matmul_swiglu_dispatch_sm100_bf16[
     var out_row_stride = Int(c_out.dynamic_stride(0))
     var out_col_stride = Int(c_out.dynamic_stride(1))
     # When has_bias=False, c_out.ptr is a valid dummy (bias never accessed).
-    var bias_base = rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](c_out.ptr)
+    var bias_base = rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
+        c_out.unsafe_ptr()
+    )
     comptime if has_bias:
-        bias_base = bias_ptr.value().unsafe_origin_cast[ImmUntrackedOrigin]()
+        bias_base = bias_ptr.value().unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
     # TMA needs aligned, dense tensors. The fallback avoids transient scratch
     # that could be reused while a captured device graph still references it.
     var requires_fallback = (
-        Int(a.ptr) % 16 != 0
-        or Int(b.ptr) % 16 != 0
-        or Int(c_out.ptr) % 16 != 0
+        not a.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+        or not b.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+        or not c_out.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         or static_K % 8 != 0
         or h % 8 != 0
         or a_row_stride != static_K
@@ -242,20 +246,22 @@ def matmul_swiglu_dispatch_sm100_bf16[
         or out_col_stride != 1
     )
     comptime if has_bias:
-        requires_fallback = requires_fallback or Int(bias_base) % 16 != 0
+        requires_fallback = (
+            requires_fallback or not bias_base.is_aligned_to[.of_bytes[16]()]()
+        )
     if requires_fallback:
         comptime threads = 128
         comptime warps_per_block = threads // WARP_SIZE
         var work_count = ceildiv(m, _FALLBACK_ROWS_PER_WARP) * h
         ctx.enqueue_function[_matmul_swiglu_fallback[has_bias]](
-            MutPointer[BFloat16, MutUntrackedOrigin](
-                unsafe_from_address=Int(c_out.ptr)
+            MutPointer[BFloat16, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(c_out.unsafe_ptr())
             ),
-            ImmPointer[BFloat16, ImmUntrackedOrigin](
-                unsafe_from_address=Int(a.ptr)
+            ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(a.unsafe_ptr())
             ),
-            ImmPointer[BFloat16, ImmUntrackedOrigin](
-                unsafe_from_address=Int(b.ptr)
+            ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(b.unsafe_ptr())
             ),
             bias_base,
             Int64(m),
@@ -285,8 +291,7 @@ def matmul_swiglu_dispatch_sm100_bf16[
     )
 
     comptime nk_configs = tuning_table.find(
-        rule=lambda (x: TuningConfigSwiGLU) -> Bool: x.N == static_N
-        and x.K == static_K
+        rule=lambda x: x.N == static_N and x.K == static_K
     )
 
     comptime for tc in nk_configs:
@@ -311,13 +316,13 @@ def matmul_swiglu_dispatch_sm100_bf16[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, b, a, ctx, OptionalReg(bias_tile))
+                ](c_out, b, a, ctx, Optional(bias_tile))
             else:
                 _blackwell_matmul_swiglu[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, a, b, ctx, OptionalReg(bias_tile))
+                ](c_out, a, b, ctx, Optional(bias_tile))
             return
 
     # Heuristic fallback for untuned (N, K) shapes.
@@ -340,13 +345,13 @@ def matmul_swiglu_dispatch_sm100_bf16[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, b, a, ctx, OptionalReg(bias_tile))
+                ](c_out, b, a, ctx, Optional(bias_tile))
             else:
                 _blackwell_matmul_swiglu[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, a, b, ctx, OptionalReg(bias_tile))
+                ](c_out, a, b, ctx, Optional(bias_tile))
             return
 
     # Last-resort hardcoded config if heuristic set is exhausted (e.g. M > 8192).
@@ -362,4 +367,4 @@ def matmul_swiglu_dispatch_sm100_bf16[
         transpose_b=True,
         config=default_config,
         pdl_level=pdl_level,
-    ](c_out, a, b, ctx, OptionalReg(bias_tile))
+    ](c_out, a, b, ctx, Optional(bias_tile))

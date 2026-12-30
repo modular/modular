@@ -34,7 +34,7 @@ genrule(
     name = "generate_pycross_bzl_lock",
     srcs = [":uv_lock"],
     outs = ["new_pycross_lock_file.bzl"],
-    cmd = "$(location //bazel/pip/pycross:generate) $(location :uv_lock) $(OUTS)",
+    cmd = "$(execpath //bazel/pip/pycross:generate) $(execpath :uv_lock) $(OUTS)",
     tools = ["//bazel/pip/pycross:generate"],
 )
 

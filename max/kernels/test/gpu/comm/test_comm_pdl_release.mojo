@@ -59,7 +59,12 @@ from comm.scatter import scatter
 from comm.sync import enable_p2p, init_signal_buffer
 from layout import Coord, TileTensor, row_major
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceStream, HostBuffer
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceStream,
+    HostBuffer,
+)
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     _SUPPORT_PDL_LAUNCH,
@@ -102,28 +107,28 @@ comptime LAMPORT_LENGTH = 12288
 # use one.
 comptime NUM_OUTS = 2
 
-comptime InFlat = TileTensor[dtype, type_of(row_major(LENGTH)), ImmutAnyOrigin]
+comptime InFlat = TileTensor[dtype, type_of(row_major(LENGTH)), ImmAnyOrigin]
 comptime OutFlat = TileTensor[
     mut=True, dtype, type_of(row_major(LENGTH)), MutAnyOrigin
 ]
 # An odd element count is not 16-byte aligned, which steers the allgather onto
 # the non-TMA P2P kernel.
 comptime ODD = LENGTH - 1
-comptime InOdd = TileTensor[dtype, type_of(row_major(ODD)), ImmutAnyOrigin]
+comptime InOdd = TileTensor[dtype, type_of(row_major(ODD)), ImmAnyOrigin]
 comptime OutOdd = TileTensor[
     mut=True, dtype, type_of(row_major(ODD)), MutAnyOrigin
 ]
 comptime Row2D = type_of(row_major(Coord(Index(0, COLS))))
 comptime InSmall = TileTensor[
-    dtype, type_of(row_major(LAMPORT_LENGTH)), ImmutAnyOrigin
+    dtype, type_of(row_major(LAMPORT_LENGTH)), ImmAnyOrigin
 ]
 comptime OutSmall = TileTensor[
     mut=True, dtype, type_of(row_major(LAMPORT_LENGTH)), MutAnyOrigin
 ]
-comptime In2D = TileTensor[dtype, Row2D, ImmutAnyOrigin]
+comptime In2D = TileTensor[dtype, Row2D, ImmAnyOrigin]
 comptime Shard2D = TileTensor[mut=True, dtype, Row2D, MutAnyOrigin]
 comptime Gamma1D = TileTensor[
-    dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+    dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
 ]
 
 
@@ -135,7 +140,7 @@ def _early_overwrite(dst: MutPointer[Scalar[dtype], MutAnyOrigin], n: Int32):
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = Scalar[dtype](0)
+        dst.unsafe_offset(i)[] = Scalar[dtype](0)
     wait_on_dependent_grids()
 
 
@@ -156,7 +161,7 @@ def _hog(
     for _ in range(Int(rounds)):
         for i in range(tid, Int(n), stride):
             acc += src.unsafe_load[volatile=True](i)
-    sink[tid] = acc
+    sink.unsafe_offset(tid)[] = acc
 
 
 def _flag_diff(
@@ -169,7 +174,9 @@ def _flag_diff(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        if bitcast[DType.uint16](a[i]) != bitcast[DType.uint16](b[i]):
+        if bitcast[DType.uint16](a.unsafe_offset(i)[]) != bitcast[DType.uint16](
+            b.unsafe_offset(i)[]
+        ):
             Atomic[Scalar[DType.uint32]].store[ordering=.relaxed](
                 flag, UInt32(1)
             )
@@ -187,18 +194,18 @@ def _launch_collective[
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
 ) raises:
     var in_flat = Array[InFlat, ngpus](
-        fill_with=lambda (j: Int) -> InFlat: InFlat(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        fill_with=lambda j: InFlat(
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 ins[j].unsafe_ptr()
             ),
             row_major(LENGTH),
         )
     )
-    var out_flat = Array[OutFlat, ngpus * NUM_OUTS](uninitialized=True)
-    for j in range(ngpus * NUM_OUTS):
-        out_flat[j] = OutFlat(
-            outs[j].unsafe_ptr().as_unsafe_any_origin(), row_major(LENGTH)
+    var out_flat = Array[OutFlat, ngpus * NUM_OUTS](
+        fill_with=lambda i {ref}: OutFlat(
+            outs[i].unsafe_ptr().as_unsafe_any_origin(), row_major(LENGTH)
         )
+    )
 
     comptime if kind == KIND_ALLREDUCE:
         allreduce[ngpus=ngpus, pdl_level=pdl_level](
@@ -213,8 +220,8 @@ def _launch_collective[
         # dispatch picks the kernel from the message size, so this is the same
         # call as above with a shorter length and it lands on Lamport.
         var small_in = Array[InSmall, ngpus](
-            fill_with=lambda (j: Int) -> InSmall: InSmall(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            fill_with=lambda j: InSmall(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(LAMPORT_LENGTH),
@@ -231,36 +238,34 @@ def _launch_collective[
         comptime assert ngpus <= NUM_OUTS
         # Device d's output k holds peer k's input.
         var gather_out = Array[OutFlat, ngpus * ngpus](
-            fill_with=lambda (j: Int) -> OutFlat: out_flat[
-                (j // ngpus) * NUM_OUTS + (j % ngpus)
-            ]
+            fill_with=lambda j: out_flat[(j // ngpus) * NUM_OUTS + (j % ngpus)]
         )
         allgather(in_flat, gather_out, rank_sigs, ctxs[rank], rank)
     elif kind == KIND_ALLGATHER_P2P:
         var odd_in = Array[InOdd, ngpus](
-            fill_with=lambda (j: Int) -> InOdd: InOdd(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            fill_with=lambda j: InOdd(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(ODD),
             )
         )
-        var odd_out = Array[OutOdd, ngpus * ngpus](uninitialized=True)
-        for j in range(ngpus * ngpus):
-            odd_out[j] = OutOdd(
-                outs[(j // ngpus) * NUM_OUTS + (j % ngpus)]
+        var odd_out = Array[OutOdd, ngpus * ngpus](
+            fill_with=lambda i {ref}: OutOdd(
+                outs[(i // ngpus) * NUM_OUTS + (i % ngpus)]
                 .unsafe_ptr()
                 .as_unsafe_any_origin(),
                 row_major(ODD),
             )
+        )
         allgather(odd_in, odd_out, rank_sigs, ctxs[rank], rank)
     elif kind == KIND_ALLGATHER_RMSNORM:
         # Every rank gathers the ROWS // ngpus-row shards at the head of the
         # inputs into a full ROWS-row normed and summed output.
         comptime shard_rows = ROWS // ngpus
         var shards = Array[In2D, ngpus](
-            fill_with=lambda (j: Int) -> In2D: In2D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            fill_with=lambda j: In2D(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(Coord(Index(shard_rows, COLS))),
@@ -275,7 +280,7 @@ def _launch_collective[
             row_major(Coord(Index(ROWS, COLS))),
         )
         var gamma_view = Gamma1D(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gammas[rank].unsafe_ptr()
             ),
             row_major(Coord(Index(COLS))),
@@ -302,28 +307,26 @@ def _launch_collective[
             rank=rank,
         )
     elif kind == KIND_SCATTER:
-        var root_chunk = Array[InFlat, 1](
-            fill_with=lambda (j: Int) -> InFlat: in_flat[0]
-        )
+        var root_chunk = Array[InFlat, 1](fill_with=lambda j: in_flat[0])
         scatter[ngpus=ngpus, dp_size=1, pdl_level=pdl_level](
             root_chunk, out_flat[rank * NUM_OUTS], rank_sigs, ctxs[rank]
         )
     else:
         comptime shard_rows = ROWS // ngpus
         var in_2d = Array[In2D, ngpus](
-            fill_with=lambda (j: Int) -> In2D: In2D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            fill_with=lambda j: In2D(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(Coord(Index(ROWS, COLS))),
             )
         )
-        var shard_out = Array[Shard2D, ngpus](uninitialized=True)
-        for j in range(ngpus):
-            shard_out[j] = Shard2D(
-                outs[j * NUM_OUTS].unsafe_ptr().as_unsafe_any_origin(),
+        var shard_out = Array[Shard2D, ngpus](
+            fill_with=lambda i {ref}: Shard2D(
+                outs[i * NUM_OUTS].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(Coord(Index(shard_rows, COLS))),
             )
+        )
         comptime if kind == KIND_REDUCESCATTER:
             reducescatter[
                 dtype=dtype, ngpus=ngpus, axis=0, pdl_level=pdl_level
@@ -334,7 +337,7 @@ def _launch_collective[
                 row_major(Coord(Index(shard_rows, COLS))),
             )
             var gamma_view = Gamma1D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gammas[rank].unsafe_ptr()
                 ),
                 row_major(Coord(Index(COLS))),
@@ -422,7 +425,7 @@ def _probe[
     var hosts = List[HostBuffer[dtype]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
 
     for i in range(ngpus):
         var c = ctxs[i]
@@ -455,10 +458,8 @@ def _probe[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signals[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signals[i])
     )
 
     # Reference: the same kernel, no PDL, nothing overwritten.

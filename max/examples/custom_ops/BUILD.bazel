@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_binary", "mojo_library", "requirement")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 load(":custom_op_example.bzl", "custom_op_example_py_binary")
 
 package(default_visibility = ["//visibility:private"])
@@ -100,7 +99,6 @@ custom_op_example_py_binary(
 custom_op_example_py_binary(
     name = "fused_attention",
     srcs = ["fused_attention.py"],
-    tags = ["manual"],  # TODO: Disabled in CI - fix vectorization issue
     target_compatible_with = select({
         "//:amd_gpu": ["@platforms//:incompatible"],
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -138,7 +136,6 @@ mojo_binary(
 mojo_library(
     name = "kernels",
     srcs = [":kernel_sources"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",

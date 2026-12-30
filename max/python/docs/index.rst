@@ -37,7 +37,7 @@ Modules
    nn
    pipelines
    profiler
-   serve.media
    support
    tensor
+   transforms
    tree

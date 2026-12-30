@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     ImageMetadata,
     StructuredOutputRegionDelimiters,
@@ -91,6 +92,14 @@ class _FakeMatcher:
 
     def is_stopped(self) -> bool:
         return self._s
+
+
+def _running_matcher(consumed: int) -> MagicMock:
+    """Returns a mock matcher that has not stopped and consumes ``consumed`` tokens."""
+    matcher = MagicMock()
+    matcher.try_consume_tokens = MagicMock(return_value=consumed)
+    matcher.is_stopped.return_value = False
+    return matcher
 
 
 def _fake_ctx(matcher: object, generated: list[int]) -> MagicMock:
@@ -447,39 +456,11 @@ def test_effective_max_cache_length_capped_to_pool_capacity() -> None:
     assert pipeline._effective_max_cache_length == 128
 
 
-def _make_pipeline_config_mock(
-    *, enable_overlap: bool, pipeline_role: str
-) -> MagicMock:
+def test_overlap_enabled_gets_overlap_pipeline() -> None:
+    """Text generation uses the overlap pipeline when overlap is enabled."""
     config = MagicMock()
-    config.runtime.enable_overlap_scheduler = enable_overlap
-    config.runtime.pipeline_role = pipeline_role
+    config.runtime.enable_overlap_scheduler = True
     config.speculative = None
-    return config
-
-
-def test_prefill_only_gets_overlap_pipeline() -> None:
-    """Prefill-only DI workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_only"
-    )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
-
-
-def test_decode_only_gets_overlap_pipeline() -> None:
-    """Decode-only workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="decode_only"
-    )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
-
-
-def test_prefill_and_decode_gets_overlap_pipeline() -> None:
-    """Non-DI workers continue to use the overlap pipeline as before."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_and_decode"
-    )
     result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
     assert result is OverlapTextGenerationPipeline[TextContext]
 
@@ -650,8 +631,7 @@ class TestUpdateWithFutureTokenStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
         # Set up a mock matcher
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         initial_length = len(ctx.tokens.all)
@@ -709,8 +689,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
                 tokens=TokenBuffer(np.array([42, 67, 21])),
             )
             ctx.grammar_enforced = True
-            mock_matcher = MagicMock()
-            mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+            mock_matcher = _running_matcher(consumed=1)
             ctx._matcher = mock_matcher
             # A real committed token bumps generated_length > 0 -- the only
             # state in which the FSM should advance.
@@ -786,8 +765,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21, 11, 9])),
         )
         ctx.grammar_enforced = True
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         # Simulate the previous batch having been an intermediate chunked
@@ -833,8 +811,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             max_length=1000,
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         # Previous batch inputs
@@ -898,8 +875,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
         ctx.tokens._actively_chunked = True  # Simulate chunked prefill
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         mock_inputs = MagicMock()
@@ -949,9 +925,8 @@ class TestAdvanceFsmAndComputeBitmasks:
         # Mark as a continuing (non-initial-prompt) context so Part 2 writes
         # its row; is_initial_prompt=True causes Part 2 to skip the row.
         ctx._is_initial_prompt = False
-        mock_matcher = MagicMock()
         ret = 1 if always_accept else 0
-        mock_matcher.try_consume_tokens = MagicMock(return_value=ret)
+        mock_matcher = _running_matcher(consumed=ret)
         # Part 2 speculates on a deep copy of the matcher (never the real one),
         # so the rollback-across-rule-boundary desync cannot occur. Mirror the
         # accept behavior on the copy; tests reach it via
@@ -986,7 +961,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 2), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1007,7 +982,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
                 num_accepted=np.array([2], dtype=np.int32),
-                bonus_tokens=np.array([9], dtype=np.int64),
+                bonus_tokens=np.array([9], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1031,7 +1006,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
                 num_accepted=np.array([0], dtype=np.int32),
-                bonus_tokens=np.array([9], dtype=np.int64),
+                bonus_tokens=np.array([9], dtype=np.int32),
                 next_draft_tokens=np.array([[10]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1055,7 +1030,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1088,7 +1063,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1125,7 +1100,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1159,7 +1134,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx_prod],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
                 output_context_batch=[ctx_extra, ctx_prod],
@@ -1184,7 +1159,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
                 output_context_batch=[ctx],
@@ -1243,7 +1218,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                     context_batch=[ctx_a, ctx_b],
                     accepted_draft_tokens=np.zeros((2, 0), dtype=np.int64),
                     num_accepted=np.zeros(2, dtype=np.int32),
-                    bonus_tokens=np.array([5, 6], dtype=np.int64),
+                    bonus_tokens=np.array([5, 6], dtype=np.int32),
                     next_draft_tokens=next_draft_tokens,
                     bitmask_out=bitmask_out,
                     # Consumer reorders to [b, a].
@@ -1274,7 +1249,7 @@ class TestBuildBitmaskCallback:
             max_length=100,
             tokens=TokenBuffer(np.array([1])),
         )
-        bonus_np = np.array([5], dtype=np.int64)
+        bonus_np = np.array([5], dtype=np.int32)
         num_acc_np = np.zeros(1, dtype=np.int64)
         draft_np = np.zeros((1, 2), dtype=np.int64)
         next_draft_np = np.zeros((1, 2), dtype=np.int64)
@@ -2879,6 +2854,8 @@ def _captured_dispatch_fixture(
     runner._kv_params.graph_capture_probe_cache_lengths.return_value = [128]
     runner._is_spec_decode = False
     runner._compiled = None
+    runner._logit_row_kind = LogitRows.LAST
+    runner._tap_count = 0
     runner._records = {}
     runner.graph_entries = {}
     runner._host_input_guard_mode = "abort" if host or pinned else None

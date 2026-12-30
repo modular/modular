@@ -17,6 +17,7 @@
 #include "GraphCompiler/MOGGDialect/MOGGInterfaces.h" // IWYU: needed for type declarations used via MOGG::
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGPasses.h"
+#include "GraphCompiler/MOGGDialect/Support/MojoStubCompiler.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "Support/CommonCLOptions.h"
 #include "llvm/ADT/StringSet.h"
@@ -203,6 +204,29 @@ struct EmitMojo : public impl::EmitMojoBase<EmitMojo> {
         continue;
       if (importedKernelModules.insert(moduleName).second)
         state.file->import(moduleName.str());
+    }
+
+    // The Mojo function that each device's driver plugin names as its target,
+    // which `AsyncUnpackOp` emits a call to. Resolve it once per device here,
+    // and import the function's module.
+    if (auto deviceInfos = moduleOp->getAttrOfType<mlir::DictionaryAttr>(
+            MO::DeviceInfoMapping::kAttrName)) {
+      for (auto entry : deviceInfos) {
+        auto info = llvm::dyn_cast<DeviceInfoAttr>(entry.getValue());
+        if (!info)
+          continue;
+        std::string target = MOGG::getMojoTargetForApi(info.getApi());
+        if (target.empty())
+          continue;
+        // For a Mojo target function located at:
+        //     my_plugin.target.default_foo_accelerator()
+        // add `my_plugin.target` to the imported modules list.
+        auto [moduleName, functionName] = llvm::StringRef(target).rsplit('.');
+        if (!functionName.empty() &&
+            importedKernelModules.insert(moduleName).second)
+          state.file->import(moduleName.str());
+        state.deviceMojoTargets[entry.getName().getValue()] = std::move(target);
+      }
     }
 
     state.file->newline();

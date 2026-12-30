@@ -1,0 +1,127 @@
+load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# The synthetic configs the DFly2 unit tests share.
+modular_py_library(
+    name = "dfly_fixtures",
+    testonly = True,
+    srcs = ["dfly_fixtures.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+    ],
+)
+
+# The DFly2 drafter's narrowing, module and cache-slot resolver,
+# unit-tested on synthetic fixtures.
+modular_py_test(
+    name = "test_glm5_next_dfly_drafter",
+    srcs = ["test_glm5_next_dfly_drafter.py"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":dfly_fixtures",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/lib",
+        requirement("transformers"),
+    ],
+)
+
+# The DFly2 wiring's entry and adapter, unit-tested on synthetic fixtures.
+modular_py_test(
+    name = "test_glm5_next_dfly_adapter",
+    srcs = ["test_glm5_next_dfly_adapter.py"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":dfly_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
+        requirement("numpy"),
+    ],
+)
+
+# The fused sparse-MLA context read against its float32 formula, on a GPU.
+modular_py_test(
+    name = "test_glm5_next_dfly_fused_read_gpu",
+    size = "large",
+    srcs = ["test_glm5_next_dfly_fused_read_gpu.py"],
+    exec_properties = {"test.resources:gpu-memory": "1"},
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        ":dfly_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/tests/integration/test_common:graph_utils",
+        "//max/tests/integration/test_common:simple_kv_cache",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# The GLM-5.3-Flash DFly2 contract, over the shared cases; the layout
+# cases stage the fused graph, never compiled or run.
+modular_py_test(
+    name = "test_glm5_next_dfly_contract",
+    size = "large",
+    srcs = ["test_glm5_next_dfly_contract.py"],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":dfly_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_contract_cases",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
+        requirement("numpy"),
+    ],
+)

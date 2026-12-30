@@ -1,0 +1,14 @@
+[workspace]
+name = "Mojo GPU debugging examples"
+version = "0.1.0"
+description = "Programs with deliberate bugs for practicing GPU debugging tools"
+authors = ["Modular <hello@modular.com>"]
+channels = ["conda-forge", "https://conda.modular.com/max-nightly/"]
+platforms = ["linux-64", "linux-aarch64"]
+
+[dependencies]
+max = "*"
+
+[tasks]
+out_of_bounds_write = "mojo build --debug-level=line-tables out_of_bounds_write.mojo -o out_of_bounds_write"
+kernel_assert = "mojo build -D ASSERT=all kernel_assert.mojo -o kernel_assert"

@@ -189,7 +189,7 @@ class StructuralTagToolParser(ABC):
 
     Supports two layouts:
 
-    * **Section-wrapped** (such as Kimi K2.5, DeepSeek V3, MiniMax M2):
+    * **Section-wrapped** (such as Kimi K2.5, DeepSeek V3):
       an outer ``SECTION_BEGIN``/``SECTION_END`` pair wrapping one or more
       inner ``CALL_BEGIN``/``CALL_END`` pairs.
     * **Flat** (such as Gemma 4): only ``CALL_BEGIN``/``CALL_END`` are set;

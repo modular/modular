@@ -92,12 +92,22 @@ const char *MojoHAL_DeviceContext_memmapFile(MojoHALBufferBox **out_buf,
                                              MojoHALContextBox *ctx,
                                              const char *path);
 void MojoHAL_MmapBuffer_release(MojoHALBufferBox *buf);
+// `flags` is an `M_driver_host_register_flags_t`.
+const char *
+MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf, void **out_ptr,
+                                     MojoHALContextBox *ctx, void *host_ptr,
+                                     uint64_t byte_size, uint32_t flags);
+// Frees the box even when the unregister fails.
+const char *MojoHAL_HostRegisterBuffer_release(MojoHALBufferBox *buf);
+// Leaves `*out_fd` at -1, with no error, where the device cannot export.
+const char *MojoHAL_DeviceBuffer_exportDmaBuf(int32_t *out_fd,
+                                              MojoHALBufferBox *buf);
 
 // ===-- Copies / memset -------------------------------------------------=== //
 
-const char *MojoHAL_DeviceContext_enqueueCopy(MojoHALContextBox *ctx, void *dst,
-                                              const void *src,
-                                              uint64_t byte_size);
+const char *MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
+    MojoHALContextBox *ctx, MojoHALBufferBox *dst, MojoHALBufferBox *src,
+    uint64_t src_byte_offset, uint64_t byte_size);
 const char *MojoHAL_DeviceContext_enqueueCopyToDevice(MojoHALContextBox *ctx,
                                                       void *dst,
                                                       const void *src,
@@ -118,9 +128,13 @@ const char *MojoHAL_DeviceContext_getArchName(char **out_name,
                                               MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_isHostUnified(bool *out_unified,
                                                 MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_budgetsFromFreeMemory(bool *out_budgets,
+                                                        MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_maxAllocationSize(bool *out_has_limit,
                                                     uint64_t *out_size,
                                                     MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_uuid(bool *out_has_uuid, uint8_t *out_uuid,
+                                       MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_maxContextsPerDevice(bool *out_has_limit,
                                                        int64_t *out_limit,
                                                        MojoHALContextBox *ctx);
@@ -132,6 +146,11 @@ const char *MojoHAL_DeviceContext_getApi(char **out_api,
 int64_t MojoHAL_DeviceContext_id(MojoHALContextBox *ctx);
 bool MojoHAL_DeviceContext_canAccess(MojoHALContextBox *ctx,
                                      MojoHALContextBox *peer);
+// Leaves `*out_bytes` at 0, with no error, where the device cannot answer.
+const char *MojoHAL_DeviceContext_bytesToAllocationEnd(uint64_t *out_bytes,
+                                                       MojoHALContextBox *ctx,
+                                                       MojoHALBufferBox *buf,
+                                                       uint64_t offset);
 const char *MojoHAL_DeviceContext_getMemoryInfo(uint64_t *out_free,
                                                 uint64_t *out_total,
                                                 MojoHALContextBox *ctx);
@@ -147,6 +166,9 @@ bool MojoHAL_DeviceContext_sameStream(MojoHALContextBox *a,
                                       MojoHALContextBox *b);
 const char *MojoHAL_DeviceContext_stream(MojoHALStreamBox **out_stream,
                                          MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_streamPriorityRange(int32_t *out_least,
+                                                      int32_t *out_greatest,
+                                                      MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_createStream(MojoHALStreamBox **out_stream,
                                                MojoHALContextBox *ctx,
                                                int32_t priority);

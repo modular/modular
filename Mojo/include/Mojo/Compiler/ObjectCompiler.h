@@ -44,6 +44,10 @@ namespace mlir::LLVM {
 class GlobalOp;
 } // namespace mlir::LLVM
 
+namespace M {
+class SharedFunctionOwners;
+} // namespace M
+
 namespace M::KGEN {
 struct SymbolAndMCInfo;
 class TargetBackend;
@@ -134,11 +138,14 @@ private:
                                             mlir::TimingScope &timing);
 
   /// Lower the given LLVM module to an object file (parLLC = false) or
-  /// multiple object files per function (parLLC = true).
+  /// multiple object files per function (parLLC = true). With `owners`, slice
+  /// `moduleIdx` code-generates only the shared functions that `owners`
+  /// assigns to it.
   AsyncRT::AsyncValueRef<SymbolAndMCInfo> lowerLLVMModuleToObjects(
       llvm::unique_function<LLVMModuleAndContext()> produceModule, Location loc,
       llvm::TargetMachine &targetMachine, bool parLLC,
-      std::optional<size_t> moduleIdx, unsigned numFunctionsBase);
+      std::optional<size_t> moduleIdx, unsigned numFunctionsBase,
+      std::shared_ptr<SharedFunctionOwners> owners = nullptr);
 
   /// Split llvm module and compile them in parallel towards the end of codegen
   /// but stop before AsmPrint. Return the MC compilation results.
@@ -193,13 +200,6 @@ private:
 
   /// The AsyncRT cpuDevice.
   AsyncRT::CPUDevice &cpuDevice;
-
-  /// Mutex to protect deduplicating shared
-  /// data structure among parallel splits.
-  std::mutex dedupMutex;
-
-  /// StringSet to deduplicate functions among parallel splits.
-  llvm::StringSet<> seenCodeGenFns;
 
   /// Mutex to protect deduplicating TargetMachine to save peak memory
   /// footprint.

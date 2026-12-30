@@ -20,55 +20,45 @@
 #define GENERICML_GRAPHCOMPILER_MOGGSUPPORT_SPLITSLICEPATTERNS_H
 
 #include "GraphCompiler/MODialect/MODevices.h"
+#include "GraphCompiler/MODialect/ShapeFunctions.h"
+#include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
+#include "GraphCompiler/MOSHDialect/MOSHOps.h"
 #include "GraphCompiler/Support/Dims.h"
+#include "Mojo/KGENDialect/KGENAttrs.h"
 
 #include <limits>
 
 namespace M::MO {
 
-/// Replaces slice ops that together partition one axis of a common input with
-/// a single split op.
-template <bool AllowDynamicStop = false>
+/// Replaces static slice ops that together partition one axis of a common
+/// input with a single split op.
 struct SliceToSplitPattern
-    : public DeviceAwareRewritePattern<OpRewritePattern, SliceOp> {
+    : public DeviceAwareRewritePattern<OpRewritePattern, Static::SliceOp> {
   SliceToSplitPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(SliceOp op,
+  deviceAwareMatchAndRewrite(Static::SliceOp op,
                              DeviceAwareRewriter &rewriter) const override {
-    SmallVector<SliceOp> sliceOps;
+    SmallVector<Static::SliceOp> sliceOps;
     Value input = op.getInput();
     for (auto user : input.getUsers()) {
-      auto sliceOp = dyn_cast<SliceOp>(user);
-      if (sliceOp && sliceOp->getBlock() == op->getBlock())
+      if (user->getBlock() != op->getBlock())
+        continue;
+      if (isa<SliceOp>(user))
+        return rewriter.notifyMatchFailure(
+            op, "Input has a slice that is not static");
+      if (auto sliceOp = dyn_cast<Static::SliceOp>(user))
         sliceOps.push_back(sliceOp);
     }
 
     if (sliceOps.size() == 1)
       return rewriter.notifyMatchFailure(op, "Only one slice op");
 
-    if (!llvm::all_of(sliceOps, [](SliceOp sliceOp) {
-          bool startStepConstant =
-              sliceOp.getStart().getDefiningOp<ConstantOp>() &&
-              sliceOp.getStep().getDefiningOp<ConstantOp>();
-          if constexpr (AllowDynamicStop)
-            return startStepConstant;
-          else
-            return startStepConstant &&
-                   sliceOp.getStop().getDefiningOp<ConstantOp>();
-        })) {
-      return rewriter.notifyMatchFailure(
-          op, "Start and step operands must be constants");
-    }
-
     auto inputType = llvm::cast<TensorType>(input.getType());
     int64_t sliceDimension = -1;
-    const auto sliceHasStaticRankKnownShapeAndSlicesOneDimension =
-        [&](SliceOp sliceOp) {
+    const auto sliceHasKnownShapeAndSlicesOneDimension =
+        [&](Static::SliceOp sliceOp) {
           auto type = sliceOp.getResult().getType();
-          if (!type.hasRank())
-            return false;
-
           int64_t differentDimensions = 0;
           int64_t i = 0;
           for (auto [before, after] :
@@ -83,14 +73,13 @@ struct SliceToSplitPattern
           return differentDimensions == 1;
         };
 
-    if (!llvm::all_of(sliceOps,
-                      sliceHasStaticRankKnownShapeAndSlicesOneDimension)) {
+    if (!llvm::all_of(sliceOps, sliceHasKnownShapeAndSlicesOneDimension)) {
       return rewriter.notifyMatchFailure(
-          op, "All slices must have a static rank, a known shape and slice "
-              "through only one dimension");
+          op, "All slices must have a known shape and slice through only "
+              "one dimension");
     }
 
-    if (llvm::any_of(sliceOps, [&](SliceOp sliceOp) {
+    if (llvm::any_of(sliceOps, [&](Static::SliceOp sliceOp) {
           return sliceOp.getType().getIntDim(sliceDimension) ==
                  ShapedType::kDynamic;
         })) {
@@ -99,7 +88,7 @@ struct SliceToSplitPattern
     }
 
     int64_t nElements = 0;
-    for (SliceOp sliceOp : sliceOps)
+    for (Static::SliceOp sliceOp : sliceOps)
       nElements += sliceOp.getType().getIntDim(sliceDimension);
 
     if (nElements != inputType.getIntDim(sliceDimension)) {
@@ -107,47 +96,38 @@ struct SliceToSplitPattern
           op, "Union of slices must cover all of the input");
     }
 
-    const auto getSliceValue = [&](Value value) {
-      return SmallVector<APInt>(
-                 cast<IntArrayElementsAttr>(
-                     value.getDefiningOp<ConstantOp>().getValue())
-                     .getValues())[sliceDimension]
-          .getSExtValue();
-    };
-
     // Split results are consecutive chunks, so order slices by their real
-    // start. `mo.slice` bounds are numpy-style (-8 on a 32-wide axis starts at
-    // 24); `clampAxis` matches shape inference's normalization.
+    // start. Starts are numpy-style (-8 on a 32-wide axis starts at 24);
+    // `clampAxis` matches shape inference's normalization.
     const int64_t sliceDimSize = inputType.getIntDim(sliceDimension);
-    const auto sliceStart = [&](SliceOp sliceOp) {
-      return clampAxis(getSliceValue(sliceOp.getStart()), sliceDimSize);
+    const auto sliceStart = [&](Static::SliceOp sliceOp) {
+      return clampAxis(sliceOp.getStarts()[sliceDimension], sliceDimSize);
     };
-    // Use the result type's clamped extent; a stop bound may be negative or
-    // `int64` max.
-    const auto sliceSize = [&](SliceOp sliceOp) {
+    const auto sliceSize = [&](Static::SliceOp sliceOp) {
       return sliceOp.getType().getIntDim(sliceDimension);
     };
 
     // Strided slices can cover an axis while interleaving rather than
     // partitioning it (two step-2 slices of a 32-wide axis).
-    if (llvm::any_of(sliceOps, [&](SliceOp sliceOp) {
-          return getSliceValue(sliceOp.getStep()) != 1;
+    if (llvm::any_of(sliceOps, [&](Static::SliceOp sliceOp) {
+          return sliceOp.getSteps()[sliceDimension] != 1;
         })) {
       return rewriter.notifyMatchFailure(op, "Sliced dimension step must be 1");
     }
 
-    // Under `AllowDynamicStop` the extent comes from the declared result type,
-    // not shape inference, so it can run past the axis.
-    if (llvm::any_of(sliceOps, [&](SliceOp sliceOp) {
+    // The extent comes from the declared result type, not shape inference, so
+    // it can run past the axis.
+    if (llvm::any_of(sliceOps, [&](Static::SliceOp sliceOp) {
           return sliceStart(sliceOp) + sliceSize(sliceOp) > sliceDimSize;
         })) {
       return rewriter.notifyMatchFailure(
           op, "Slice falls outside the sliced dimension");
     }
 
-    std::sort(sliceOps.begin(), sliceOps.end(), [&](SliceOp lhs, SliceOp rhs) {
-      return sliceStart(lhs) < sliceStart(rhs);
-    });
+    std::sort(sliceOps.begin(), sliceOps.end(),
+              [&](Static::SliceOp lhs, Static::SliceOp rhs) {
+                return sliceStart(lhs) < sliceStart(rhs);
+              });
 
     for (uint64_t i = 1; i < sliceOps.size(); ++i) {
       if (sliceStart(sliceOps[i]) <
@@ -157,19 +137,19 @@ struct SliceToSplitPattern
     }
 
     SmallVector<int64_t> splitSizes;
-    for (SliceOp sliceOp : sliceOps)
+    for (Static::SliceOp sliceOp : sliceOps)
       splitSizes.push_back(sliceSize(sliceOp));
 
     Location loc = op.getLoc();
     rewriter.setInsertionPoint(op);
 
     SmallVector<Type> splitTypes;
-    for (SliceOp sliceOp : sliceOps)
+    for (Static::SliceOp sliceOp : sliceOps)
       splitTypes.push_back(sliceOp.getType());
     auto splitSizesOp = rewriter.createHostConstant(loc, splitSizes);
 
     SmallVector<Value> originalSliceValues;
-    for (SliceOp sliceOp : sliceOps)
+    for (Static::SliceOp sliceOp : sliceOps)
       originalSliceValues.push_back(sliceOp.getResult());
 
     auto splitOp = rewriter.create<SplitOp>(loc, splitTypes, input,
@@ -177,16 +157,22 @@ struct SliceToSplitPattern
                                             llvm::APInt(64, sliceDimension));
 
     rewriter.replaceAllUsesWith(originalSliceValues, splitOp.getResults());
-    for (SliceOp sliceOp : sliceOps)
+    for (Static::SliceOp sliceOp : sliceOps)
       rewriter.eraseOp(sliceOp);
 
     return success();
   }
 };
 
-/// Replaces a split op with one slice op per result. `SkipAxisZero` avoids
-/// clashing with MGP optimizations on axis 0.
-template <bool SkipAxisZero = false>
+/// Replaces a split op with one slice op per result. Each result starts where
+/// the one before it ends, so the extents along the axis give the bounds, and
+/// they may be symbolic:
+///
+///   %r:2 = mo.split(%x, %sizes) [axis = 0]
+///       : ([D0, 8], [2]) -> ([D1, 8], [D2, 8])
+///   =>
+///   %r0 = mo.static.slice[starts = [0, 0], steps = [1, 1]](%x)
+///   %r1 = mo.slice(%x, [D1, 0], [D1 + D2, max], [1, 1])
 struct SplitToSlicePattern
     : public DeviceAwareRewritePattern<OpRewritePattern, SplitOp> {
   SplitToSlicePattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 2) {}
@@ -202,66 +188,72 @@ struct SplitToSlicePattern
                                          "Op needs a shape function first.");
 
     TensorType inTy = cast<TensorType>(in.getType());
-    if (!inTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "Pattern needs known input shape");
     size_t rank = inTy.getRank();
-
-    // Output users won't be fused in.
-    for (Value out : op.getResults()) {
-      for (Operation *user : out.getUsers()) {
-        if (isa<OutputOp>(user))
-          return rewriter.notifyMatchFailure(op, "Split used in output.");
-      }
-    }
 
     if (llvm::any_of(op.getResultTypes(), [&](Type type) {
           auto tensor = cast<TensorType>(type);
-          return !tensor.hasRank() || tensor.getRank() != rank;
+          return tensor.getRank() != rank;
         }))
-      return rewriter.notifyMatchFailure(op, "Output shape is unknown.");
+      return rewriter.notifyMatchFailure(op, "Output rank differs from input.");
 
-    int64_t axis = op.getAxisAttr().getInt();
+    int64_t axis = M::normalizeAxis(op.getAxisAttr().getInt(), rank);
 
-    if constexpr (SkipAxisZero) {
-      if (axis == 0)
-        return rewriter.notifyMatchFailure(
-            op, "Avoid clashing with MGP optimization when axis == 0");
-    }
+    // An output can't fuse a slice in, so a split that an output reads stays
+    // one kernel, unless its slices are contiguous and need no copy.
+    bool contiguous = llvm::all_of(llvm::seq<int64_t>(0, axis), [&](int64_t i) {
+      return inTy.getIntDim(i) == 1;
+    });
+    if (!contiguous && llvm::any_of(op->getUsers(), llvm::IsaPred<OutputOp>))
+      return rewriter.notifyMatchFailure(op, "Split used in output.");
 
-    axis = M::normalizeAxis(axis, rank);
-
-    std::optional<SmallVector<int64_t>> maybeSplits =
+    MLIRContext *ctx = op.getContext();
+    std::optional<SmallVector<int64_t>> constantSizes =
         tryGetConstantIntVector(op.getSplitSizes());
-    if (!maybeSplits.has_value())
-      return rewriter.notifyMatchFailure(op, "Splits are not constant");
-    SmallVector<int64_t> splitSizes = *maybeSplits;
-
+    SmallVector<TypedAttr> start(rank, rewriter.getDimAttr(0));
+    SmallVector<TypedAttr> stop(
+        rank, rewriter.getDimAttr(std::numeric_limits<int64_t>::max()));
     SmallVector<int64_t> step(rank, 1);
     DeviceRefAttr host = getHostDevice(op);
-    Value stepVal = rewriter.create<ConstantOp>(loc, step, host);
+    Value stepVal;
 
-    int64_t startVal = 0, splitIndex = 0;
+    auto getShape = [&](ArrayRef<TypedAttr> dims) {
+      return MOSH::ShapeAttr::get(dims, MOSH::ShapeType::get(ctx));
+    };
+    // Constant bounds stay constants; symbolic ones are read at runtime.
+    auto createBounds = [&](ArrayRef<TypedAttr> dims) -> Value {
+      MOSH::ShapeAttr shape = getShape(dims);
+      if (std::optional<SmallVector<int64_t>> values =
+              tryGetConstantIntVector(shape))
+        return rewriter.create<ConstantOp>(loc, *values, host);
+      Value bounds = rewriter.create<MOSH::ParamToValueOp>(loc, shape);
+      return rewriter.create<Shape::ToTensorOp>(
+          loc, TensorType::getVectorSI64Type(ctx, rank, host), bounds);
+    };
 
-    for (Value result : op.getResults()) {
-      SmallVector<int64_t> start, stop;
+    TypedAttr offset = rewriter.getDimAttr(0);
+    for (auto [index, result] : llvm::enumerate(op.getResults())) {
+      TypedAttr extent =
+          constantSizes ? rewriter.getDimAttr((*constantSizes)[index])
+                        : cast<TensorType>(result.getType()).getShape()[axis];
+      start[axis] = offset;
+      offset = KGEN::ParamOperatorAttr::get(KGEN::POC::Add, offset, extent);
+      stop[axis] = offset;
 
-      for (int64_t i = 0; i < static_cast<int64_t>(rank); ++i) {
-        if (axis == i) {
-          start.push_back(startVal);
-          stop.push_back(startVal + splitSizes[splitIndex]);
-          startVal += splitSizes[splitIndex];
-          ++splitIndex;
-        } else {
-          start.push_back(0);
-          stop.push_back(std::numeric_limits<int64_t>::max());
-        }
+      // A slice with a constant start is static: its result type gives the
+      // extent.
+      Value slice;
+      if (std::optional<SmallVector<int64_t>> starts =
+              tryGetConstantIntVector(getShape(start))) {
+        slice = rewriter.create<Static::SliceOp>(loc, result.getType(), in,
+                                                 *starts, step);
+      } else {
+        if (!stepVal)
+          stepVal = rewriter.create<ConstantOp>(loc, step, host);
+        slice = rewriter.create<SliceOp>(loc, result.getType(), in,
+                                         createBounds(start),
+                                         createBounds(stop), stepVal);
       }
-      Value startTensor = rewriter.create<ConstantOp>(loc, start, host);
-      Value stopTensor = rewriter.create<ConstantOp>(loc, stop, host);
-
-      Value split = rewriter.create<SliceOp>(loc, result.getType(), in,
-                                             startTensor, stopTensor, stepVal);
-      rewriter.replaceAllUsesWith(result, split);
+      rewriter.replaceAllUsesWith(result, slice);
     }
 
     rewriter.eraseOp(op);
@@ -273,7 +265,7 @@ struct SplitToSlicePattern
 /// split's input, or with one slice over the run when the run is a subset:
 ///
 ///   %r:3 = mo.split(%x, [2, 3, 1]) [axis = 1]
-///   mo.concat[1](%r#0, %r#1)         =>  mo.slice(%x, 0, 5, 1)   [.., 5, ..]
+///   mo.concat[1](%r#0, %r#1)         =>  mo.static.slice(%x)     [.., 5, ..]
 ///   mo.concat[1](%r#0, %r#1, %r#2)   =>  %x
 ///
 /// Must run where splits are still live: after `SplitToSlicePattern` the
@@ -330,26 +322,13 @@ struct ConcatOfSplitResultsPattern
       return mlir::success();
     }
 
-    int64_t start = 0;
-    for (size_t i = 0; i < *first; ++i)
-      start += (*sizes)[i];
-    int64_t stop = start;
-    for (size_t i = 0; i < op.getInputs().size(); ++i)
-      stop += (*sizes)[*first + i];
-
     SmallVector<int64_t> sliceStart(rank, 0);
-    SmallVector<int64_t> sliceStop(rank, std::numeric_limits<int64_t>::max());
     SmallVector<int64_t> step(rank, 1);
-    sliceStart[splitAxis] = start;
-    sliceStop[splitAxis] = stop;
+    for (size_t i = 0; i < *first; ++i)
+      sliceStart[splitAxis] += (*sizes)[i];
 
-    Location loc = op.getLoc();
-    DeviceRefAttr host = getHostDevice(op);
-    Value stepValue = rewriter.create<ConstantOp>(loc, step, host);
-    Value startValue = rewriter.create<ConstantOp>(loc, sliceStart, host);
-    Value stopValue = rewriter.create<ConstantOp>(loc, sliceStop, host);
-    rewriter.replaceOpWithNewOp<SliceOp>(op, op.getType(), split.getInput(),
-                                         startValue, stopValue, stepValue);
+    rewriter.replaceOpWithNewOp<Static::SliceOp>(
+        op, op.getType(), split.getInput(), sliceStart, step);
     return mlir::success();
   }
 

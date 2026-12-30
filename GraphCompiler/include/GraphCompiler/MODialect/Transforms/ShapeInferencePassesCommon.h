@@ -25,17 +25,17 @@ namespace M::MO::ShapeInferencePassCommon {
 //===----------------------------------------------------------------------===//
 
 /// Flattens a chain of rebinds into rebinds of the same input, dropping
-/// intermediate rebinds to unknown shapes and shortening the chains constant
-/// checks must look through.
+/// intermediate rebinds and shortening the chains constant checks must look
+/// through.
 ///
 /// Example:
 ///
 /// input : tensor<[D0]>
 ///
-///   reb1 = rebind(input) : tensor<[D0]> -> tensor<[?]>
-///   res  = rebind(reb1)  : tensor<[?]>  -> tensor<[D2]>
+///   reb1 = rebind<() -> D1>(input) : tensor<[D0]> -> tensor<[D1]>
+///   res  = rebind(reb1)  : tensor<[D1]> -> tensor<[D2]>
 /// ===>
-///   reb1 = rebind(input) : tensor<[D0]> -> tensor<[?]>
+///   reb1 = rebind<() -> D1>(input) : tensor<[D0]> -> tensor<[D1]>
 ///   res  = rebind(input) : tensor<[D0]> -> tensor<[D2]>
 class FoldConsecutiveRebinds
     : public DeviceAwareRewritePattern<OpRewritePattern, RebindOp> {

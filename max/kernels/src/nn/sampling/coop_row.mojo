@@ -118,15 +118,13 @@ struct CoopRow[group_size: Int](TrivialRegisterPassable):
 
     var rank: Int
     var _row: Int
-    var _round: Int
-    var _phase: Int
+    var _round: Int = 0
+    var _phase: Int = 0
 
     @inline(.always)
     def __init__(out self, row: Int, rank: Int):
         self.rank = rank
         self._row = row
-        self._round = 0
-        self._phase = 0
 
     @inline(.always)
     def _counter(

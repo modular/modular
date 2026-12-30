@@ -79,7 +79,7 @@ void M::Graph::Python::Analysis::seedKernelDecls(MlirOperation target) {
 
 namespace {
 
-/// Reformat a `KernelDeclOpaqueAdaptor` dotted path (e.g. `"std.String"`,
+/// Reformat an unsupported struct's dotted path (e.g. `"std.String"`,
 /// `"std.utils.index.IndexList"`) as the legacy `"root::leaf"` presentation
 /// that the torch error message expects.
 std::string toRootLeafTypeName(llvm::StringRef dotted) {
@@ -92,9 +92,8 @@ std::string toRootLeafTypeName(llvm::StringRef dotted) {
 
 /// Stringify a rejected argument's type for the unsupported-arg error.
 std::string describeRejectedArg(const M::MOGG::KernelDeclOperandAdaptor &arg) {
-  if (const auto *o =
-          std::get_if<M::MOGG::KernelDeclOpaqueAdaptor>(&arg.underlyingType))
-    return toRootLeafTypeName(o->typeName.strref());
+  if (mlir::StringAttr typeName = arg.getUnsupportedTypeName())
+    return toRootLeafTypeName(typeName.strref());
   if (arg.isVariadicTensorType())
     return toRootLeafTypeName(M::MOGG::kStructTensorTuple);
   return "<unknown>";

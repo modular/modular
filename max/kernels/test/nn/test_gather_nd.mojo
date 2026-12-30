@@ -142,7 +142,7 @@ def main():
         comptime batch_dims = 0
         comptime data_type = DType.int8
         var data_stack = Array[Scalar[data_type], 8](
-            fill_with=lambda (i: Int) -> Scalar[data_type]: Scalar[data_type](i)
+            fill_with=lambda i: Scalar[data_type](i)
         )
         var data = TileTensor(data_stack, row_major[2, 2, 2]())
 
@@ -184,7 +184,7 @@ def main():
         comptime batch_dims = 1
         comptime data_type = DType.int32
         var data_stack = Array[Scalar[data_type], 8](
-            fill_with=lambda (i: Int) -> Scalar[data_type]: Scalar[data_type](i)
+            fill_with=lambda i: Scalar[data_type](i)
         )
         var data = TileTensor(data_stack, row_major[2, 2, 2]())
 
@@ -221,9 +221,7 @@ def main():
         comptime batch_dims = 2
         comptime data_type = DType.int8
         var data_stack = Array[Scalar[data_type], 2 * 3 * 4](
-            fill_with=lambda (i: Int) -> Scalar[data_type]: Scalar[data_type](
-                i + 1
-            )
+            fill_with=lambda i: Scalar[data_type](i + 1)
         )
         var data = TileTensor(data_stack, row_major[2, 3, 4]())
 
@@ -268,7 +266,7 @@ def main():
         comptime batch_dims = 0
         comptime data_type = DType.int8
         var data_stack = Array[Scalar[data_type], 8](
-            fill_with=lambda (i: Int) -> Scalar[data_type]: Scalar[data_type](i)
+            fill_with=lambda i: Scalar[data_type](i)
         )
         var data = TileTensor(data_stack, row_major[2, 2, 2]())
 
@@ -311,7 +309,7 @@ def main():
         comptime batch_dims = 0
         comptime data_type = DType.int8
         var data_stack = Array[Scalar[data_type], 6](
-            fill_with=lambda (i: Int) -> Scalar[data_type]: Scalar[data_type](i)
+            fill_with=lambda i: Scalar[data_type](i)
         )
         var data = TileTensor(data_stack, row_major[2, 3]())
 

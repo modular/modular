@@ -10,24 +10,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The per-row verify-prefix gather, against a numpy reference on CPU.
+"""The per-row verify rows, against a numpy reference on CPU.
 
 Row r's slot t reads merged row ``end_r - (k_r + 1) + min(t, k_r)``;
-slots past ``k_r`` repeat the row's last real row. With ``k_r = K`` for
-every row the gather degenerates to ``gather_variable_rows``.
+slots past ``k_r`` repeat the row's last real row.
 """
 
 from __future__ import annotations
 
 import numpy as np
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.pipelines.speculative.driver import (
-    gather_prefix_rows,
-    gather_variable_rows,
-)
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.tensor import Tensor, compilation
-from max.tensor.sharding import DeviceMesh, TensorLayout
+from max.tensor.sharding import TensorLayout
 
 _K = 5
 _PROMPT_LENGTHS = (1, 4, 1)
@@ -35,47 +32,26 @@ _VERIFY_LENGTHS = (5, 0, 2)
 _HIDDEN = 8
 
 
-def _staged(
-    mesh: DeviceMesh,
-) -> compilation.CompiledCallable[
-    [Tensor, Tensor, Tensor, Tensor], tuple[Tensor, Tensor]
+def _staged_with_lengths() -> compilation.CompiledCallable[
+    [Tensor, Tensor, Tensor, Tensor], Tensor
 ]:
-    device = mesh.devices[0]
-
     def gather(
         h: Tensor,
         input_row_offsets: Tensor,
         verify_lengths: Tensor,
         return_n_logits: Tensor,
-    ) -> tuple[Tensor, Tensor]:
-        return gather_prefix_rows(
-            h, input_row_offsets, verify_lengths, return_n_logits, mesh
+    ) -> Tensor:
+        rows = verify_rows(
+            input_row_offsets, return_n_logits, lengths=verify_lengths
         )
+        return F.gather(h, rows, axis=0)
 
     return compilation.compile(gather)(
-        TensorLayout(DType.float32, ["rows", _HIDDEN], device),
-        TensorLayout(DType.uint32, [len(_PROMPT_LENGTHS) + 1], device),
-        TensorLayout(DType.int32, [len(_PROMPT_LENGTHS)], device),
+        TensorLayout(DType.float32, ["rows", _HIDDEN], CPU()),
+        TensorLayout(DType.uint32, [len(_PROMPT_LENGTHS) + 1], CPU()),
+        TensorLayout(DType.int32, [len(_PROMPT_LENGTHS)], CPU()),
         TensorLayout(DType.int64, [1], CPU()),
     )
-
-
-def _run(
-    run: compilation.CompiledCallable[
-        [Tensor, Tensor, Tensor, Tensor], tuple[Tensor, Tensor]
-    ],
-    device: CPU,
-    h: np.ndarray,
-    offsets: np.ndarray,
-    lengths: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    rows, logit_offsets = run(
-        Tensor.from_dlpack(h).to(device),
-        Tensor.from_dlpack(offsets.astype(np.uint32)).to(device),
-        Tensor.from_dlpack(lengths.astype(np.int32)).to(device),
-        Tensor.from_dlpack(np.array([_K + 1], dtype=np.int64)).to(CPU()),
-    )
-    return rows.to_numpy(), logit_offsets.to_numpy()
 
 
 def _fixture() -> tuple[np.ndarray, np.ndarray]:
@@ -92,14 +68,17 @@ def _fixture() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_prefix_rows_match_the_reference() -> None:
-    device = CPU()
-    mesh = DeviceMesh((device,), (1,), ("tp",))
-    run = _staged(mesh)
+    run = _staged_with_lengths()
 
     offsets, h = _fixture()
     lengths = np.array(_VERIFY_LENGTHS, dtype=np.int64)
 
-    rows, logit_offsets = _run(run, device, h, offsets, lengths)
+    rows = run(
+        Tensor.from_dlpack(h),
+        Tensor.from_dlpack(offsets.astype(np.uint32)),
+        Tensor.from_dlpack(lengths.astype(np.int32)),
+        Tensor.from_dlpack(np.array([_K + 1], dtype=np.int64)),
+    ).to_numpy()
 
     n = _K + 1
     ends = offsets[1:]
@@ -113,35 +92,3 @@ def test_prefix_rows_match_the_reference() -> None:
     np.testing.assert_array_equal(
         rows[:, 0].reshape(len(_PROMPT_LENGTHS), n), expected
     )
-    np.testing.assert_array_equal(
-        logit_offsets, np.arange(0, len(_PROMPT_LENGTHS) * n + 1, n)
-    )
-
-
-def test_uniform_prefix_rows_equal_variable_rows() -> None:
-    device = CPU()
-    mesh = DeviceMesh((device,), (1,), ("tp",))
-
-    def variable(
-        h: Tensor, input_row_offsets: Tensor, return_n_logits: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        return gather_variable_rows(h, input_row_offsets, return_n_logits, mesh)
-
-    run_variable = compilation.compile(variable)(
-        TensorLayout(DType.float32, ["rows", _HIDDEN], device),
-        TensorLayout(DType.uint32, [len(_PROMPT_LENGTHS) + 1], device),
-        TensorLayout(DType.int64, [1], CPU()),
-    )
-    run_prefix = _staged(mesh)
-
-    offsets, h = _fixture()
-    lengths = np.full(len(_PROMPT_LENGTHS), _K, dtype=np.int64)
-
-    prefix_rows, prefix_offsets = _run(run_prefix, device, h, offsets, lengths)
-    variable_rows, variable_offsets = run_variable(
-        Tensor.from_dlpack(h).to(device),
-        Tensor.from_dlpack(offsets.astype(np.uint32)).to(device),
-        Tensor.from_dlpack(np.array([_K + 1], dtype=np.int64)).to(CPU()),
-    )
-    np.testing.assert_array_equal(prefix_rows, variable_rows.to_numpy())
-    np.testing.assert_array_equal(prefix_offsets, variable_offsets.to_numpy())

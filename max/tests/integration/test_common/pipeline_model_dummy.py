@@ -50,7 +50,7 @@ from max.pipelines.modeling.types import (
     TextGenerationRequest,
     TokenIds,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 @dataclass
@@ -71,9 +71,12 @@ class DummyPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         """Runs the graph."""
         model_inputs = cast(DummyModelInputs, model_inputs)
         assert model_inputs.input1 is not None
-        return ModelOutputs(
-            next_token_logits=model_inputs.input1, logits=model_inputs.input1
-        )
+        return ModelOutputs(logits=model_inputs.input1)
+
+    @property
+    def logits_dtype(self) -> DType:
+        """Returns the dtype of the logits :meth:`execute` returns."""
+        return DType.float32
 
     def prepare_initial_token_inputs(
         self,
@@ -124,7 +127,7 @@ class DummyPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             )
 
     @classmethod
-    def _get_num_layers(cls, huggingface_config: AutoConfig) -> int:
+    def _get_num_layers(cls, huggingface_config: PreTrainedConfig) -> int:
         if hasattr(huggingface_config, "num_hidden_layers"):
             return huggingface_config.num_hidden_layers
         elif hasattr(huggingface_config, "num_layers"):
@@ -139,7 +142,7 @@ class DummyPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -281,7 +284,7 @@ class DummyPixelArchConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         del huggingface_config, model_config
@@ -399,7 +402,7 @@ class DummyLlamaArchConfig(ArchConfigWithAttentionKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         return upper_bounded_default(

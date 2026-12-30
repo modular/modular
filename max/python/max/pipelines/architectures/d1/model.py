@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import field
 from typing import Any, ClassVar
 
 import numpy as np
@@ -32,7 +33,13 @@ from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheInputs
 from max.pipelines.context import TextAndVisionContext
-from max.pipelines.lib import ModelInputs, ModuleV3Outputs
+from max.pipelines.lib import ModelInputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor
 
 from ..lfm3_audio.model_config import Lfm3AudioEncoderConfig
@@ -42,14 +49,20 @@ from ..lfm3_vl.model import Lfm3VlInputs
 from .model_config import D1Config
 
 
-@tree.dataclass(kw_only=True)
-class D1Outputs(ModuleV3Outputs):
-    """The decoder outputs, with the answer slots' reads."""
+@tree.dataclass(frozen=True)
+class D1Outputs:
+    """The tail's three fields, then the answer slots' reads.
 
-    slot_logits: Tensor
+    Serve maps the tail's three, and the graph exports all five by name.
+    """
+
+    logits: Tensor
+    hidden_states: Sequence[Tensor] = ()
+    state: Sequence[Tensor] = ()
+    slot_logits: Tensor = field(kw_only=True)
     """The logits at each label slot, shape ``[label_slots, V]``."""
 
-    pointer_logits: Tensor
+    pointer_logits: Tensor = field(kw_only=True)
     """Each pointer read's scores over the batch's tokens."""
 
 
@@ -63,7 +76,7 @@ class D1Language(Lfm3VlLanguage):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *inputs: Tensor,
     ) -> D1Outputs:
@@ -72,7 +85,6 @@ class D1Language(Lfm3VlLanguage):
         Takes the media inputs, each token's segment and the slot rows ahead of
         the cache inputs.
         """
-        del return_n_logits
         media, indices, segment_ids, slot_rows, pointer_rows, *kv_inputs = (
             inputs
         )
@@ -88,15 +100,27 @@ class D1Language(Lfm3VlLanguage):
         head = self.model.embed_tokens.weight.T
 
         def logits(rows: Tensor) -> Tensor:
-            return F.cast(F.gather(h, rows, axis=0) @ head, DType.float32)
+            return F.cast(rows @ head, DType.float32)
 
+        # The norm ran before the slot reads, so the head applies none.
+        tail = unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=None, project=logits),
+            input_row_offsets=input_row_offsets,
+        )
         states = F.cast(h, DType.float32)
         return D1Outputs(
-            next_token_logits=logits(input_row_offsets[1:] - 1),
-            slot_logits=logits(slot_rows),
-            pointer_logits=F.gather(states, pointer_rows, axis=0)
-            @ states.T
-            / math.sqrt(int(h.shape[-1])),
+            tail.logits,
+            tail.hidden_states,
+            tail.state,
+            slot_logits=logits(F.gather(h, slot_rows, axis=0)),
+            pointer_logits=(
+                F.gather(states, pointer_rows, axis=0)
+                @ states.T
+                / math.sqrt(int(h.shape[-1]))
+            ),
         )
 
 

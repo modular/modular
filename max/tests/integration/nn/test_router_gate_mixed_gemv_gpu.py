@@ -479,3 +479,46 @@ def test_router_gate_mixed_gemv_gates_the_precise_route_on_shape(
         f"an unbounded call on a {weight.shape} gate weight staged the"
         " attribute anyway"
     )
+
+
+@pytest.mark.skipif(
+    torch.version.hip is not None, reason="the precise route is SM100's"
+)
+def test_router_gate_mixed_gemv_precise_rows_are_the_same_at_every_row_count(
+    gpu_session: InferenceSession,
+) -> None:
+    """With `precise_max_m` a row's logits do not depend on the row count.
+
+    The fused GEMV serves every row count up to the bound, so a row computed in
+    a 64-row launch equals the same row in a 129-, 200- or 256-row one bit for
+    bit, and each row is the IEEE-fp32 product to fp32 rounding. One graph with
+    a runtime M, as in the model.
+    """
+    with Graph(
+        "router_gate_mixed_gemv_precise_rows",
+        input_types=(
+            TensorType(DType.bfloat16, ["m", K], device=DeviceRef.GPU()),
+            TensorType(DType.float32, [N, K], device=DeviceRef.GPU()),
+        ),
+    ) as graph:
+        a, b = (v.tensor for v in graph.inputs)
+        graph.output(
+            _router_gate_mixed_gemv(
+                a, b, max_m=64, precise_max_m=_PRECISE_BOUND
+            )
+        )
+    compiled = gpu_session.load(graph)
+
+    torch.manual_seed(3)
+    b_t = torch.randn(N, K, dtype=torch.float32, device="cuda")
+    a_full = torch.randn(_PRECISE_BOUND, K, dtype=torch.bfloat16, device="cuda")
+    base = from_dlpack(
+        compiled.execute(a_full[:4].contiguous(), b_t)[0]
+    ).clone()
+    for m in [4, 64, 65, 96, 128, 129, 200, _PRECISE_BOUND]:
+        got = from_dlpack(compiled.execute(a_full[:m].contiguous(), b_t)[0])
+        assert torch.equal(got[:4], base), m
+        ref = a_full[:m].to(torch.float64) @ b_t.to(torch.float64).t()
+        torch.testing.assert_close(
+            got.to(torch.float64), ref, rtol=1e-5, atol=1e-3
+        )

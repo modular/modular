@@ -52,7 +52,7 @@ def _app(
 ) -> FastAPI:
     app = FastAPI(title="MAX Serve Test")
     register_request(app)
-    app.include_router(openai_routes.router)
+    app.include_router(openai_routes.common_router)
     app.state.pipeline = _Pipeline(tokenizer_max_length)
     app.state.memory_plan = MemoryPlan(
         planned_max_batch_size=1,

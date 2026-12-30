@@ -119,8 +119,8 @@ def run_case[
         kv_params,
         slots_per_page,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var device_collection = Collection(

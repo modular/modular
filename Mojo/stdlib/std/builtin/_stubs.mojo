@@ -23,13 +23,14 @@ from std.os.os import _abort_base
 # Changing it might silently breaks compiler.
 #
 # TODO: the long-term goal is to remove this struct.
+@__transparent_wrapper
 struct __MLIRType[T: __mlir_type.`!kgen.non_struct_type`](
     TrivialRegisterPassable
 ):
     var value: Self.T
-    comptime __del__is_trivial = True
-    comptime __move_ctor_is_trivial = True
-    comptime __copy_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_movable = True
+    comptime __unsafe_is_trivially_copyable = True
 
 
 # ===-----------------------------------------------------------------------===#
@@ -40,7 +41,7 @@ struct __MLIRType[T: __mlir_type.`!kgen.non_struct_type`](
 def list_length_matches[
     T: Sized
 ](value: T, minimum_length: Int, is_exact: Bool) -> Bool:
-    var actual_length = value.__len__()
+    var actual_length = len(value)
     if is_exact:
         return actual_length == minimum_length
     return actual_length >= minimum_length

@@ -21,11 +21,10 @@ from std.math import sqrt
 from std.random import randint, randn, seed
 from std.sys import argv, size_of
 
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext, GPUExecutionConfiguration
 from layout import Coord, TileTensor, Idx
 from layout.layout import row_major
 from std.memory import Pointer
-from std.memory.alloc import unsafe_alloc
 from shmem import *
 from shmem.ep_comm import (
     EP_NO_INPUT_SCALES,
@@ -78,7 +77,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -135,9 +137,9 @@ def test_combine[
     ctx.enqueue_memset(recv_count_buf, UInt64.max_finite)
     ctx.enqueue_memset(atomic_counter, Int32(0))
 
-    var host_topk_ids = unsafe_alloc[Int32](n_tokens_per_rank * top_k)
-    var host_input_tokens = unsafe_alloc[Scalar[input_type]](
-        n_tokens_per_rank * hidden_size
+    var host_topk_ids = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_input_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
     )
 
     var device_topk_buf = ctx.enqueue_create_buffer[.int32](
@@ -274,12 +276,12 @@ def test_combine[
         ctx: DeviceContext[],
     ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
-        var recv_buf_ptrs: Array[Pointer[UInt8, MutUntrackedOrigin], 1] = [
-            recv_buf
-        ]
-        var recv_count_ptrs: Array[Pointer[UInt64, MutUntrackedOrigin], 1] = [
-            recv_count
-        ]
+        var recv_buf_ptrs: Array[
+            Pointer[UInt8, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_buf]
+        var recv_count_ptrs: Array[
+            Pointer[UInt64, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_count]
 
         func._call_with_pack_checked(
             ctx,
@@ -291,8 +293,10 @@ def test_combine[
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
             host_args=(EP_NO_INPUT_SCALES,),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+            ),
         )
         ctx.enqueue_function(
             func_dispatch_wait,
@@ -316,10 +320,10 @@ def test_combine[
     ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
         var combine_recv_buf_ptrs: Array[
-            Pointer[UInt8, MutUntrackedOrigin], 1
+            Pointer[UInt8, MutUnsafeUntrackedOrigin], 1
         ] = [send_buf]
         var combine_recv_count_ptrs: Array[
-            Pointer[UInt64, MutUntrackedOrigin], 1
+            Pointer[UInt64, MutUnsafeUntrackedOrigin], 1
         ] = [recv_count]
 
         ctx.enqueue_function(
@@ -347,8 +351,10 @@ def test_combine[
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
             host_args=(store_output_2, EP_NO_ROUTER_WEIGHTS),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+            ),
         )
 
     @inline(.always)
@@ -360,11 +366,13 @@ def test_combine[
         # Initialize the topk ids and input tokens using fixed seed,
         # so that we can reproduce the results later on other ranks.
         seed(Int(my_rank) + i * n_ranks)
-        randint(host_topk_ids, n_tokens_per_rank * top_k, 0, n_experts - 1)
-        legalize_topk_ids[n_experts, top_k](host_topk_ids, n_tokens_per_rank)
+        randint(host_topk_ids, 0, n_experts - 1)
+        legalize_topk_ids[n_experts, top_k](
+            host_topk_ids.unsafe_ptr(), n_tokens_per_rank
+        )
 
         seed(Int(my_rank) + i * n_ranks)
-        randn(host_input_tokens, n_tokens_per_rank * hidden_size)
+        randn(host_input_tokens)
 
         ctx.enqueue_copy(device_topk_buf, host_topk_ids)
         ctx.enqueue_copy(device_input_buf, host_input_tokens)
@@ -403,8 +411,9 @@ def test_combine[
         # this time we do the clean up after we verify the results
 
         if not is_benchmark():
-            var host_output_2 = unsafe_alloc[Scalar[input_type]](
-                n_tokens_per_rank * top_k * hidden_size
+            var host_output_2 = List(
+                length=n_tokens_per_rank * top_k * hidden_size,
+                fill=Scalar[input_type](0),
             )
             ctx.enqueue_copy(host_output_2, device_output_2_buf)
 
@@ -412,17 +421,19 @@ def test_combine[
 
             # Check the results
             for token_idx in range(n_tokens_per_rank):
-                var ref_token = host_input_tokens.unsafe_offset(
+                var ref_token = host_input_tokens.unsafe_ptr().unsafe_offset(
                     token_idx * hidden_size
                 )
                 for topk_idx in range(top_k):
-                    var received_token = host_output_2.unsafe_offset(
-                        token_idx * top_k * hidden_size
-                    ).unsafe_offset(topk_idx * hidden_size)
+                    var received_token = (
+                        host_output_2.unsafe_ptr()
+                        .unsafe_offset(token_idx * top_k * hidden_size)
+                        .unsafe_offset(topk_idx * hidden_size)
+                    )
                     for i in range(hidden_size):
                         assert_equal(
-                            received_token[i],
-                            ref_token[i],
+                            received_token.unsafe_offset(i)[],
+                            ref_token.unsafe_offset(i)[],
                             String(token_idx)
                             + ", "
                             + String(topk_idx)

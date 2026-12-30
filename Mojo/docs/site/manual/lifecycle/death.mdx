@@ -84,7 +84,7 @@ example) also have lifecycles. They're destroyed after their last use.
 ## Deinitializer behavior
 
 `__deinit__()` uses the `deinit`
-[argument convention](/docs/manual/values/ownership/#argument-conventions)
+[argument convention](/docs/manual/values/#argument-conventions-and-ownership)
 for `self`. The value and its fields remain valid while `__deinit__()`
 performs cleanup. When the method returns, the instance becomes logically
 deinitialized.
@@ -219,13 +219,13 @@ filling a Mojo-owned buffer, see
 ### When the origin is gone
 
 Without an origin, a dependency is invisible and the owner dies after the
-pointer construction and origin cast. Casting to `MutUntrackedOrigin`
+pointer construction and origin cast. Casting to `MutUnsafeUntrackedOrigin`
 severs the link. Here's the same code with the origin removed:
 
 ```mojo
 def main():
     var b = Buf(v=42)
-    var p = Pointer(to=b.v).unsafe_origin_cast[MutUntrackedOrigin]()
+    var p = Pointer(to=b.v).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     # Buf destroyed here, before midpoint
     print("midpoint")
     use_ptr(p)  # undefined behavior: the owner is already gone

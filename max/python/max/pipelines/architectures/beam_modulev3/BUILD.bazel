@@ -30,7 +30,6 @@ modular_py_library(
         # through this target.
         "//max/python/max/pipelines/architectures/dflash2_beam_modulev3",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
-        "//max/python/max/pipelines/architectures/gpt_oss",
         "//max/python/max/pipelines/architectures/muse_spark",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",

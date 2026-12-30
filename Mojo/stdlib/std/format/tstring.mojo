@@ -110,7 +110,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         self._encoded = encoded
 
     def _write_to_impl(self, var writer: _ErasedWriter[_]):
-        """Render the template into an already type-erased writer.
+        """Renders the template into an already type-erased writer.
 
         `write_to` specializes per writer type; this does not, so the walk
         over the encoded template can be shared. Marking it `@inline(.never)`
@@ -121,7 +121,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
         @inline(.always)
         def write_string() {mut writer, imm} -> Int:
-            var literal_length = Int(self._encoded[unsafe_offset=offset])
+            var literal_length = Int(self._encoded.unsafe_offset(offset)[])
             var literal_start = self._encoded.unsafe_offset(offset + 1)
             var string_literal = StringSpan(
                 unsafe_from_utf8=Span(
@@ -142,7 +142,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         _ = write_string()
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the formatted string to a writer.
+        """Writes the formatted string to a writer.
 
         This method implements the `Writable` trait by formatting the TString's
         template with its interpolated values and writing the result to the
@@ -156,7 +156,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write a debug representation of the TString to a writer.
+        """Writes a debug representation of the TString to a writer.
 
         The interpolated values are type-erased, so neither their types nor
         their values are recoverable here; use `write_to` to render them.
@@ -168,7 +168,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
 
 # Each literal segment's length is stored in a single byte.
-comptime _MAX_LITERAL_SEGMENT_LENGTH = Int(Byte.max)
+comptime _max_literal_segment_length = Int(Byte.max)
 
 
 @inline(.always)
@@ -200,12 +200,12 @@ def __make_tstring[
     Returns:
         The constructed TString object.
     """
-    comptime fmt_str = StaticString(format_string)
+    comptime fmt_str = StringLiteral[format_string]().as_string_slice()
     comptime counted = _count_encoded_bytes(fmt_str)
     comptime too_long_segment = counted[1]
     comptime assert too_long_segment is None, String(
         "t-string literal segment is too long; at most ",
-        _MAX_LITERAL_SEGMENT_LENGTH,
+        _max_literal_segment_length,
         (
             " bytes of literal text are supported without a replacement field"
             ' in between: "'
@@ -276,12 +276,12 @@ def _literal_segment(
     var i = start
     var length = 0
     while i < len(bytes):
-        var byte = bytes.unsafe_ptr()[unsafe_offset=i]
+        var byte = bytes.unsafe_ptr().unsafe_offset(i)[]
         if byte == LBRACE or byte == RBRACE:
             if (
                 byte == LBRACE
                 and i + 1 < len(bytes)
-                and bytes.unsafe_ptr()[unsafe_offset=i + 1] == RBRACE
+                and bytes.unsafe_ptr().unsafe_offset(i + 1)[] == RBRACE
             ):
                 break
             i += 2
@@ -301,7 +301,7 @@ def _literal_segment(
 def _encode_format_string(
     format: StaticString, f: Some[def(Byte)]
 ) -> Optional[StaticString]:
-    """Encode a format string into a flat byte sequence.
+    """Encodes a format string into a flat byte sequence.
 
     The output is a sequence of length-prefixed literal segments: one byte
     holding the segment's length, followed by that many bytes of literal
@@ -316,7 +316,7 @@ def _encode_format_string(
     empty (a single length byte of 0). Likewise if the format string ends
     with `{}`, the last literal segment is empty.
 
-    A literal segment longer than `_MAX_LITERAL_SEGMENT_LENGTH` bytes does
+    A literal segment longer than `_max_literal_segment_length` bytes does
     not fit in its length byte. Encoding stops at such a segment and
     returns it, and `__make_tstring` rejects the template at compile time.
 
@@ -343,7 +343,7 @@ def _encode_format_string(
             fixed-size buffer.
 
     Returns:
-        The first literal segment longer than `_MAX_LITERAL_SEGMENT_LENGTH`
+        The first literal segment longer than `_max_literal_segment_length`
         bytes, as written in `format`, or `None` if every segment fits.
     """
     comptime LBRACE = Byte(123)  # '{'
@@ -352,7 +352,7 @@ def _encode_format_string(
     var bytes = format.as_bytes()
     var i = 0
 
-    # Note: using `bytes.unsafe_ptr()[unsafe_offset=i]` is intentional over
+    # Note: using `bytes.unsafe_ptr().unsafe_offset(i)[]` is intentional over
     # using `bytes[i]` as it puts less stress on the comptime interpreter
     # resulting in better compile times.
 
@@ -360,16 +360,16 @@ def _encode_format_string(
     def peek_next_is(byte: Byte) {imm} -> Bool:
         return (
             i + 1 < len(bytes)
-            and bytes.unsafe_ptr()[unsafe_offset=i + 1] == byte
+            and bytes.unsafe_ptr().unsafe_offset(i + 1)[] == byte
         )
 
     var first_segment, first_length, _ = _literal_segment(format, 0)
-    if first_length > _MAX_LITERAL_SEGMENT_LENGTH:
+    if first_length > _max_literal_segment_length:
         return first_segment
     f(Byte(first_length))
 
     while i < len(bytes):
-        var byte = bytes.unsafe_ptr()[unsafe_offset=i]
+        var byte = bytes.unsafe_ptr().unsafe_offset(i)[]
         if byte == LBRACE:
             if peek_next_is(LBRACE):
                 # Escaped brace {{ -> {
@@ -379,7 +379,7 @@ def _encode_format_string(
                 var next_segment, next_length, _ = _literal_segment(
                     format, i + 2
                 )
-                if next_length > _MAX_LITERAL_SEGMENT_LENGTH:
+                if next_length > _max_literal_segment_length:
                     return next_segment
                 f(Byte(next_length))
             else:

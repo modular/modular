@@ -24,11 +24,11 @@
 # RUN: %t | FileCheck %s
 
 from std.compile import compile_info
-from max.gpu.host.info import _mi355x_target
+from max.gpu.host.info import MI355X
 
 
 @extern("my_add_one")
-def my_add_one(x: Pointer[Int32, MutAnyOrigin]) abi("Mojo"):
+def my_add_one(x: Pointer[Int32, MutAnyOrigin]) abi(.mojo):
     ...
 
 
@@ -41,8 +41,8 @@ def main():
     print(
         compile_info[
             my_add_two,
-            emission_kind="llvm",
-            target=_mi355x_target,
+            emission_kind=.llvm,
+            target=MI355X,
         ]()
     )
 

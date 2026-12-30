@@ -40,14 +40,14 @@ SDK, APIs, and tools. The SDK provides:
 
 # Run specific test suites
 ./bazelw test //max/tests/integration/graph
-./bazelw test //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Run tests with specific arguments
 ./bazelw test --test_arg=-k --test_arg=test_attention \
-  //max/tests/integration/architectures/llama3:tests_gpu
+  //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Run GPU tests remotely
-bt-b200 //max/tests/integration/architectures/llama3:tests_gpu
+bt-b200 //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 ```
 
 ## Key SDK Components
@@ -69,7 +69,7 @@ bt-b200 //max/tests/integration/architectures/llama3:tests_gpu
 ### Serving Infrastructure (`//max/python/max/serve`)
 
 - API server implementation
-- Request routing (OpenAI, KServe, SageMaker compatible)
+- Request routing (OpenAI, Open Responses, SageMaker compatible)
 - Scheduler for efficient batch processing
 - KV cache management for LLMs
 - Performance monitoring and telemetry
@@ -147,6 +147,11 @@ every field and carries a worked registration example in its docstring. Check
 `--custom-architectures` is the escape hatch for a package that is not merged
 yet: it imports the module you point at and reads its `ARCHITECTURES` list.
 
+Build new architectures and features on ModuleV3 (`max.nn.Module`), never on
+`max.nn.legacy`. Architectures still on the legacy `Module` are moving to
+`max_private/legacy_architectures/` until production leaves them. Never import
+from that directory or copy code out of it.
+
 ## Testing Guidelines
 
 Invoke the `presubmit-test-policy` skill before adding a test here. Committed
@@ -166,7 +171,7 @@ PR.
 
 ```bash
 # Test full pipeline execution
-./bazelw test //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Test serving infrastructure
 ./bazelw test //max/tests/integration/serve:tests_cpu_hf
@@ -227,10 +232,9 @@ blow-up is in CI, not locally.
   `./bazelw build --config=remote-b200 //pkg:my_test.mefs`; see
   `docs/internal/CompileOnCpuRunOnGpu.md`.
 - **Reference**: see
-  `max/tests/integration/architectures/gemma4/test_attention.py` which uses
-  `per_test_shard_count = 4` to parallelize bf16 vs fp8-local vs fp8-global
-  tests. Shared fixtures sit in `gemma4/conftest.py`; `build_max_attention` /
-  `execute_max_attention` helpers live in `_attention_helpers.py`. Also see
+  `max/tests/integration/architectures/gemma4_modulev3/test_attention.py`.
+  Shared fixtures sit in `gemma4_modulev3/conftest.py`, and attention helpers
+  live in `_attention_helpers.py`. Also see
   `max/tests/integration/nn/kv_cache/conftest.py` for the simpler session-scoped
   `InferenceSession` fixture pattern.
 
@@ -255,7 +259,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework max \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/max-logits.json
 
@@ -263,7 +267,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework torch \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/torch-logits.json
 
@@ -278,7 +282,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 
 # Run verification pipeline directly (combines all steps)
 ./bazelw run //max/tests/integration/accuracy:verify_pipelines -- \
-  --pipeline Gemma-3-1B-bfloat16 \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct-bfloat16 \
   --devices='gpu'
 
 # Trigger Pipeline Logit Verification GitHub workflow (runs logit verification on CI)
@@ -331,7 +335,7 @@ When investigating model issues or comparing configurations between models:
 1. **Model configurations are available on HuggingFace**:
    - Format: `https://huggingface.co/{org}/{model}/blob/main/config.json`
    - Example:
-     `https://huggingface.co/google/gemma-3-12b-it/blob/main/config.json`
+     `https://huggingface.co/google/gemma-4-12B-it/blob/main/config.json`
 
 2. **For gated models requiring authentication**:
 
@@ -346,9 +350,9 @@ When investigating model issues or comparing configurations between models:
    curl -s -H "Authorization: Bearer $HF_TOKEN" \
      https://huggingface.co/{org}/{model}/resolve/main/config.json | python3 -m json.tool
 
-   # Example for Gemma models:
+   # Example for a gated Llama model:
    curl -s -H "Authorization: Bearer $HF_TOKEN" \
-     https://huggingface.co/google/gemma-3-12b-it/resolve/main/config.json | python3 -m json.tool
+     https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/resolve/main/config.json | python3 -m json.tool
    ```
 
 3. **Model versions are locked in**:
@@ -363,7 +367,13 @@ When investigating model issues or comparing configurations between models:
 1. Implement operation in `//max/python/max/graph/ops/`
 2. Add C++ binding if needed in `//max/python/max/_core/`
 3. Write comprehensive tests
-4. Update documentation
+4. Update the existing documentation: the operation's docstring (the Python
+   API reference is generated from it) and any guide page that covers the
+   operation. New public docs pages need a DOCS ticket in a commit message
+   after `END_PUBLIC` (for example, `Related to DOCS-1234.`). Search Linear
+   for one that asks for the page, and ask the user when there is none.
+   The DOCS-ticket check reads the commit messages, not the branch name,
+   PR title, or description.
 
 ### Working with Weights
 

@@ -43,25 +43,17 @@ bool isConstantOne(TypedAttr attr) {
 
 /// Return whether the input tensor type has shape `[1]`.
 bool is1dTensorWithOneElem(TensorType tensorTy) {
-  return tensorTy.hasRank() && tensorTy.getRank() == 1 &&
-         isConstantOne(tensorTy.getShape()[0]);
+  return tensorTy.getRank() == 1 && isConstantOne(tensorTy.getShape()[0]);
 }
 
 /// Return whether the input tensor type has shape `[]`.
-bool isScalar(TensorType tensorTy) {
-  return tensorTy.hasRank() && tensorTy.getRank() == 0;
-}
+bool isScalar(TensorType tensorTy) { return tensorTy.getRank() == 0; }
 
 /// Staticization implementation for `mo.reshape` and `mo.static.reshape`.
 static TypedAttr tryStaticizeReshapeLikeOp(TensorType inputTy,
                                            TensorType outputTy,
                                            TypedAttr inputAttr,
                                            ParamExprBuilder &b) {
-  auto inputShape = inputTy.getShape();
-  auto outputShape = outputTy.getShape();
-  if (!inputShape || !outputShape)
-    return TypedAttr{};
-
   if (is1dTensorWithOneElem(inputTy) && isScalar(outputTy)) {
     if (auto inputElems = dyn_cast<ShapeAttr>(inputAttr))
       return inputElems[0];
@@ -78,16 +70,13 @@ static TypedAttr tryStaticizeReshapeLikeOp(TensorType inputTy,
 TypedAttr tryStaticizeBroadcastLikeOp(TensorType inputTy, TensorType resultTy,
                                       TypedAttr staticizedInput,
                                       ParamExprBuilder &b) {
-  if (!resultTy.hasRank() || resultTy.getRank() != 1)
+  if (resultTy.getRank() != 1)
     return TypedAttr{};
   auto resultDimIntAttr =
       MOSH::ShapeAttr::getStaticDim(resultTy.getShape().getValues().front());
   if (!resultDimIntAttr)
     return TypedAttr{};
   int64_t resultDimInt = resultDimIntAttr.value();
-
-  if (!inputTy.hasRank())
-    return TypedAttr{};
 
   TypedAttr inputScalarAttr;
   if (isScalar(inputTy)) {
@@ -116,9 +105,6 @@ template <typename OpTy>
 static ErrorOr<TypedAttr> tryStaticizeElemWiseOp(
     TensorType outTy, ArrayRef<TypedAttr> inputs, ParamExprBuilder &b,
     llvm::function_ref<TypedAttr(StaticizeAdaptor<OpTy> adaptor)> func) {
-  if (!outTy.hasRank())
-    return TypedAttr{};
-
   if (outTy.getRank() == 0)
     return func(inputs);
 
@@ -527,6 +513,27 @@ ErrorOr<TypedAttr> Static::ReshapeOp::tryStaticize(ArrayRef<TypedAttr> inputs,
   StaticizeAdaptor<Static::ReshapeOp> adaptor(inputs);
   return tryStaticizeReshapeLikeOp(getInput().getType(), getType(),
                                    adaptor.getInput(), b);
+}
+
+ErrorOr<TypedAttr> Static::SliceOp::tryStaticize(ArrayRef<TypedAttr> inputs,
+                                                 ParamExprBuilder &b) {
+  StaticizeAdaptor<Static::SliceOp> adaptor(inputs);
+
+  auto inputElems = dyn_cast<ShapeAttr>(adaptor.getInput());
+  if (!inputElems || getStarts().size() != 1)
+    return TypedAttr{};
+
+  // Only support step = 1 for now.
+  if (getSteps().front() != 1)
+    return TypedAttr{};
+
+  int64_t inputSize = inputElems.getSize();
+  int64_t start = clampAxis(getStarts().front(), inputSize);
+  int64_t extent = getType().getIntDim(0);
+  if (ShapedType::isDynamic(extent) || start + extent > inputSize)
+    return TypedAttr{};
+
+  return b.getShapeAttr(inputElems.getValues().slice(start, extent));
 }
 
 ErrorOr<TypedAttr> SubOp::tryStaticize(ArrayRef<TypedAttr> inputs,

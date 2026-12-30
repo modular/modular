@@ -35,8 +35,6 @@ import numpy.typing as npt
 from max.driver import float32_to_bfloat16_as_uint16
 from PIL import Image, ImageOps
 
-IMAGE_START, IMAGE, IMAGE_NEW_LINE, IMAGE_END = range(4)
-
 _PAD_COLOR = (127, 127, 127)
 
 
@@ -53,12 +51,6 @@ class ImageGrid:
     def num_tokens(self) -> int:
         """Positions of the image span, delimiters included."""
         return _num_tokens(self.n_llm_h, self.n_llm_w)
-
-
-def image_token_types(n_llm_h: int, n_llm_w: int) -> npt.NDArray[np.int64]:
-    """Returns the token type of every position of an image span."""
-    row = [IMAGE] * n_llm_w + [IMAGE_NEW_LINE]
-    return np.array([IMAGE_START, *row * n_llm_h, IMAGE_END], dtype=np.int64)
 
 
 def _llm_grid(height: int, width: int, p: int, ratio: int) -> tuple[int, int]:

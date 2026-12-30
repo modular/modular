@@ -52,6 +52,10 @@ struct TypeTraits {
       : mojoTypeName(mojoTypeName), kgenType(kgenType), moggType(moggType) {}
 };
 
+/// Returns whether every value of element type `from` converts to `to`
+/// exactly. A signless `i1` counts as unsigned.
+bool convertsExactly(Type from, Type to);
+
 } // namespace M::MOGG
 
 #endif // GENERICML_GRAPHCOMPILER_SUPPORT_TYPETRAITS_H

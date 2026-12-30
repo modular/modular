@@ -16,20 +16,32 @@
 Helper functions for Expert Parallelism (EP) Communication Kernels.
 """
 
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
-from max.gpu.host import DeviceContext, FuncAttribute, GridBlockLaunchConfig
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    pdl_launch_attributes,
+    pdl_launch_config,
+)
+from max.gpu.host import (
+    DeviceContext,
+    FuncAttribute,
+    GPUExecutionConfiguration,
+    GridBlockLaunchConfig,
+    default_accelerator,
+)
 from max.gpu.host.info import is_gpu
 from std.math import ceildiv
 from layout import DefaultEngine, TensorEngine, TensorLayout, TileTensor
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 from std.sys.info import simd_width_of, size_of
 from std.ffi import external_call, _get_global_or_null
+from std.memory import OpaquePointer
 
 from shmem import shmem_module_init, shmem_my_pe
 from shmem.ep_comm import (
     EP_P2P_SMALL_COMBINE_BYTES,
     EP_P2P_SMALL_HIDDEN_MULTIPLE,
     EP_P2P_SMALL_MAX_TOKENS,
+    EP_P2P_SMALL_NV_MAX_TOKENS,
     get_device_alignment,
     MAX_GPUS_PER_NODE,
     EP_PDL_MAX_RANKS,
@@ -46,6 +58,7 @@ from shmem.ep_comm import (
     combine_kernel,
     p2p_small_combine_kernel,
     p2p_small_dispatch_kernel,
+    p2p_small_nv_dispatch_kernel,
     p2p_prefill_combine_kernel,
     p2p_prefill_combine_prep_kernel,
     p2p_prefill_dispatch_count_kernel,
@@ -58,6 +71,7 @@ from shmem.ep_comm import (
     InputScalesFn,
 )
 from shmem.ep_local import ep_local_combine, ep_local_dispatch
+from structured_kernels.trace_buf import NullTrace, TraceBuf
 
 
 @inline(.always)
@@ -129,7 +143,7 @@ def pack_ptrs_array[
     _ptrs: TileTensor[.uint64, ptrs_layout, ...],
     my_rank: Int32,
     out result: Array[
-        MutPointer[Scalar[ptr_type], MutUntrackedOrigin], n_gpus_per_node
+        MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin], n_gpus_per_node
     ],
 ):
     """Pack the pointers into an inline array.
@@ -157,13 +171,13 @@ def pack_ptrs_array[
     @inline(.always)
     def ptr_arr_init(
         i: Int,
-    ) {imm} -> MutPointer[Scalar[ptr_type], MutUntrackedOrigin]:
+    ) {imm} -> MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin]:
         comptime if local_rank_only:
-            return MutPointer[Scalar[ptr_type], MutUntrackedOrigin](
+            return MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(_ptrs[my_rank])
             )
         else:
-            return MutPointer[Scalar[ptr_type], MutUntrackedOrigin](
+            return MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(_ptrs[i])
             )
 
@@ -250,10 +264,39 @@ def ep_p2p_small_on[
     )
 
 
+def ep_p2p_small_nv_on[
+    n_experts: Int,
+    top_k: Int,
+    max_token_per_rank: Int,
+    n_gpus_per_node: Int,
+    n_nodes: Int,
+    fused_shared_expert: Bool,
+    skip_a2a: Bool,
+    is_nvidia: Bool,
+    hidden_size: Int,
+    counter_words: Int,
+]() -> Bool:
+    """Returns whether the single-launch NVIDIA P2P small path is eligible."""
+    comptime S = EP_P2P_SMALL_NV_MAX_TOKENS
+    comptime max_row_list_bytes = 28672
+    return (
+        not fused_shared_expert
+        and not skip_a2a
+        and n_nodes == 1
+        and is_nvidia
+        and max_token_per_rank >= 2 * S
+        and n_gpus_per_node <= MAX_GPUS_PER_NODE
+        and n_experts // n_gpus_per_node <= 256
+        and top_k <= 12
+        and n_gpus_per_node * S * top_k * 4 <= max_row_list_bytes
+        and hidden_size % 512 == 0
+        and EPLocalSyncCounters[n_experts].has_p2p_small_words(counter_words)
+    )
+
+
 @always_inline
 def ep_local_on[
     skip_a2a: Bool,
-    is_nvidia: Bool,
     *,
     local_rows: Bool = True,
     has_router_weights: Bool = True,
@@ -268,7 +311,6 @@ def ep_local_on[
 
     Parameters:
         skip_a2a: Whether each device routes within itself.
-        is_nvidia: Whether the target is an NVIDIA GPU.
         local_rows: Whether the dispatch's token format writes local rows
             (`TokenFormat.local_rows`). Defaults to True, for the combine,
             which reads the rows of any format.
@@ -279,10 +321,7 @@ def ep_local_on[
     Returns:
         Whether `ep_local_dispatch` or `ep_local_combine` runs.
     """
-    # TODO(KERN-4016): AMD GPUs keep the protocol kernels until a run of
-    # `test_ep_local_allreduce` on AMD shows the local kernels match them bit
-    # for bit there.
-    return skip_a2a and is_nvidia and local_rows and has_router_weights
+    return skip_a2a and local_rows and has_router_weights
 
 
 # ===-----------------------------------------------------------------------===#
@@ -506,12 +545,12 @@ def ep_dispatch_async_kernel_api[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(send_ptrs[gpu_id])
         )
         var recv_ptrs_arr = pack_ptrs_array[.uint8](recv_ptrs, my_rank)
@@ -519,8 +558,8 @@ def ep_dispatch_async_kernel_api[
             recv_count_ptrs, my_rank
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -534,10 +573,12 @@ def ep_dispatch_async_kernel_api[
             ep_counters,
             my_rank,
             host_args=(input_scales_fn,),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(
-                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+                attributes=pdl_launch_attributes(
+                    PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+                ),
             ),
         )
 
@@ -664,15 +705,15 @@ def ep_dispatch_wait_kernel_api[
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
     ):
-        var recv_buf_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var recv_buf_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_ptrs[gpu_id])
         )
-        var recv_count_ptr = MutPointer[UInt64, MutUntrackedOrigin](
+        var recv_count_ptr = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_count_ptrs[gpu_id])
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -873,6 +914,8 @@ def ep_fused_dispatch_kernel_api[
     dispatch_warp_min_tokens: Int = -1,
     p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
     ExpertLoadT: ExpertLoadSink = NullExpertLoad,
+    TraceBufT: TraceBuf = NullTrace,
+    enable_trace: Bool = False,
 ](
     token_handler: token_fmt_type,
     row_offsets: TileTensor[.uint32, Engine=RowOffsetsEngine, ...],
@@ -889,6 +932,8 @@ def ep_fused_dispatch_kernel_api[
     context: DeviceContext,
     input_scales_fn: InputScalesFnType,
     expert_load: ExpertLoadT = NullExpertLoad(),
+    p2p_small_nv_use: Bool = False,
+    trace_buf: TraceBufT = NullTrace(),
 ) raises:
     """Execute the fused Expert Parallelism dispatch kernel.
 
@@ -940,6 +985,10 @@ def ep_fused_dispatch_kernel_api[
             protocol kernels.
         ExpertLoadT: Type of `expert_load`; the default `NullExpertLoad`
             compiles the counting away.
+        TraceBufT: Trace-buffer implementation for the NVIDIA small
+            dispatch. `NullTrace` (the default) compiles every stamp away.
+        enable_trace: When `True`, the NVIDIA small dispatch records
+            per-phase `%globaltimer` stamps into `trace_buf`.
 
     Arguments:
         token_handler: Token handler. Wrapper for the output token tensor.
@@ -957,6 +1006,8 @@ def ep_fused_dispatch_kernel_api[
             copy what it captures.
         expert_load: Receives each local expert's routed-token count, for
             EPLB load statistics.
+        trace_buf: Per-CTA `%globaltimer` slots when `enable_trace` is set;
+            `NullTrace()` otherwise.
     """
 
     # Ensure this kernel only runs on GPU targets
@@ -1001,6 +1052,76 @@ def ep_fused_dispatch_kernel_api[
     # only a fused shared expert guarantees that: the split dispatch cannot
     # carry one, so it never pairs with this combine.
     comptime counter_words = type_of(atomic_counters).static_shape[0]
+    comptime p2p_small_nv = token_fmt_type.supports_p2p_small_nv and ep_p2p_small_nv_on[
+        n_experts,
+        token_fmt_type.top_k,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        gpu_ctx.target.is_nvidia_gpu(),
+        token_fmt_type.hid_dim,
+        counter_words,
+    ]()
+    comptime if p2p_small_nv:
+        if p2p_small_nv_use:
+            # 768 threads keep 24 rows in flight a CTA (one warp a row) at the
+            # same per-thread register budget; measured fastest on B200 at
+            # decode shapes, and 1024 spills.
+            comptime small_nv_threads = 768
+            comptime small_nv_dispatch = p2p_small_nv_dispatch_kernel[
+                dispatch_dtype,
+                small_nv_threads,
+                input_tokens.LayoutType,
+                topk_ids.LayoutType,
+                row_offsets.LayoutType,
+                expert_ids.LayoutType,
+                src_info.LayoutType,
+                n_experts,
+                n_gpus_per_node,
+                max_token_per_rank,
+                token_fmt_type,
+                InputScalesFnType,
+                has_input_scales,
+                EP_P2P_SMALL_NV_MAX_TOKENS,
+                InputTokensEngine=input_tokens.Engine,
+                TopkIdsEngine=topk_ids.Engine,
+                RowOffsetsEngine=row_offsets.Engine,
+                ExpertIdsEngine=expert_ids.Engine,
+                SrcInfoEngine=src_info.Engine,
+                ExpertLoadT=ExpertLoadT,
+                TraceBufT=TraceBufT,
+                enable_trace=enable_trace,
+            ]
+            var small_nv_func = gpu_ctx.compile_function[small_nv_dispatch]()
+            var small_nv_counters = EPLocalSyncCounters[n_experts](
+                MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                    unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+                )
+            )
+            comptime hw_info = gpu_ctx.default_device_info
+            small_nv_func._call_with_pack_checked(
+                gpu_ctx,
+                input_tokens,
+                topk_ids,
+                token_handler,
+                row_offsets,
+                expert_ids,
+                src_info,
+                pack_ptrs_array[.uint8](recv_ptrs, my_rank),
+                small_nv_counters.get_p2p_small_ptr[counter_words](),
+                small_nv_counters.get_combine_async_ptr(),
+                my_rank,
+                expert_load,
+                trace_buf,
+                host_args=(input_scales_fn,),
+                config=GPUExecutionConfiguration(
+                    grid_dim=hw_info.sm_count, block_dim=small_nv_threads
+                ),
+            )
+            return
+
     comptime p2p_small = ep_p2p_small_on[
         n_experts,
         token_fmt_type.top_k,
@@ -1048,8 +1169,8 @@ def ep_fused_dispatch_kernel_api[
         ]
         var small_func = gpu_ctx.compile_function[small_dispatch]()
         var small_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
         var small_grid = 1
@@ -1071,8 +1192,9 @@ def ep_fused_dispatch_kernel_api[
             my_rank,
             expert_load,
             host_args=(input_scales_fn,),
-            grid_dim=small_grid,
-            block_dim=small_threads,
+            config=GPUExecutionConfiguration(
+                grid_dim=small_grid, block_dim=small_threads
+            ),
         )
         if n_mine < p2p_small_max_tokens:
             return
@@ -1087,8 +1209,8 @@ def ep_fused_dispatch_kernel_api[
         var n_tok = Int(input_tokens.dim(0))
         var pf_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
         var pf_words = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ).get_p2p_small_ptr[counter_words]()
         comptime send = p2p_prefill_dispatch_send_kernel[
@@ -1114,8 +1236,10 @@ def ep_fused_dispatch_kernel_api[
             pf_words,
             my_rank,
             host_args=(input_scales_fn,),
-            grid_dim=max(min(n_gpus_per_node * n_tok // 4, 2048), 1),
-            block_dim=warp_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=max(min(n_gpus_per_node * n_tok // 4, 2048), 1),
+                block_dim=warp_size,
+            ),
         )
         comptime count = p2p_prefill_dispatch_count_kernel[
             256,
@@ -1131,8 +1255,7 @@ def ep_fused_dispatch_kernel_api[
             pf_recv,
             pf_words,
             my_rank,
-            grid_dim=64,
-            block_dim=256,
+            config=GPUExecutionConfiguration(grid_dim=64, block_dim=256),
         )
         comptime place = p2p_prefill_dispatch_place_kernel[
             EP_P2P_PREFILL_PLACE_THREADS,
@@ -1160,8 +1283,10 @@ def ep_fused_dispatch_kernel_api[
             pf_words,
             my_rank,
             expert_load,
-            grid_dim=max(min(n_gpus_per_node * n_tok // 2, 2048), 1),
-            block_dim=EP_P2P_PREFILL_PLACE_THREADS,
+            config=GPUExecutionConfiguration(
+                grid_dim=max(min(n_gpus_per_node * n_tok // 2, 2048), 1),
+                block_dim=EP_P2P_PREFILL_PLACE_THREADS,
+            ),
         )
         return
 
@@ -1180,7 +1305,6 @@ def ep_fused_dispatch_kernel_api[
 
     comptime if ep_local_on[
         skip_a2a,
-        gpu_ctx.target.is_nvidia_gpu(),
         local_rows=token_fmt_type.local_rows,
     ]():
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -1357,12 +1481,12 @@ def _ep_fused_dispatch_protocol[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(send_ptrs[gpu_id])
         )
         # Create inline arrays to store all the p2p accessible pointers
@@ -1373,8 +1497,8 @@ def _ep_fused_dispatch_protocol[
             DType.uint64, local_rank_only=skip_a2a
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1405,10 +1529,12 @@ def _ep_fused_dispatch_protocol[
             my_rank,
             expert_load,
             host_args=(input_scales_fn,),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            shared_mem_bytes=Int(smem_size),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                shared_mem_bytes=Int(smem_size),
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )
 
 
@@ -1435,6 +1561,7 @@ def ep_combine_async_kernel_api[
     n_nodes: Int,
     use_shmem: Bool = (n_nodes > 1),
     mx_msg: Bool = False,
+    has_rank_flag: Bool = False,
 ](
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
     input_tokens: TileTensor[
@@ -1472,6 +1599,8 @@ def ep_combine_async_kernel_api[
         use_shmem: Whether to enable SHMEM communication.
         mx_msg: Send each token as MXFP8 (lossy, peer-to-peer only); the
             matching `ep_combine_wait_kernel_api` must take it too.
+        has_rank_flag: Whether the caller reserved a dedicated rank-completion
+            word per source rank in the receive-count buffer tail.
 
     Arguments:
         output_tokens: Output tokens for the shared experts.
@@ -1521,6 +1650,7 @@ def ep_combine_async_kernel_api[
         n_gpus_per_node,
         use_shmem=use_shmem,
         mx_msg=mx_msg,
+        has_rank_flag=has_rank_flag,
         InputTokensEngine=input_tokens.Engine,
         SrcInfoEngine=src_info.Engine,
     ]
@@ -1555,22 +1685,28 @@ def ep_combine_async_kernel_api[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=Int(send_ptrs[gpu_id])
-        )
+        # On one node `ep.init` allocates no combine send buffer and stores 0
+        # for it; the combine kernels read the buffer only with `use_shmem`.
+        var send_ptr = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
+        comptime if use_shmem:
+            send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(send_ptrs[gpu_id])
+            )
         # Create inline arrays to store all the p2p accessible pointers
         var recv_ptrs_arr = pack_ptrs_array[.uint8](recv_ptrs, my_rank)
         var recv_count_ptrs_arr = pack_ptrs_array[.uint64](
             recv_count_ptrs, my_rank
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1610,6 +1746,7 @@ def ep_combine_wait_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
+    has_rank_flag: Bool = False,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1635,6 +1772,9 @@ def ep_combine_wait_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
+        has_rank_flag: Whether the producer published at SOURCE-RANK
+            granularity, so the arrival is waited on in the receive-count
+            buffer's rank-flag tail rather than on the per-expert grid.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1664,6 +1804,7 @@ def ep_combine_wait_kernel_api[
         n_gpus_per_node,
         n_nodes,
         has_router_weights=False,
+        has_rank_flag=has_rank_flag,
     ](
         num_tokens,
         atomic_counters,
@@ -1692,6 +1833,7 @@ def ep_combine_wait_kernel_api[
     n_nodes: Int,
     has_router_weights: Bool = True,
     mx_msg: Bool = False,
+    has_rank_flag: Bool = False,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1726,6 +1868,9 @@ def ep_combine_wait_kernel_api[
             `router_weights_fn` passes `False`.
         mx_msg: The messages are MXFP8, as `ep_combine_async_kernel_api`
             sent them with `mx_msg`.
+        has_rank_flag: Whether the producer published at SOURCE-RANK
+            granularity, so the arrival is waited on in the receive-count
+            buffer's rank-flag tail rather than on the per-expert grid.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1777,6 +1922,7 @@ def ep_combine_wait_kernel_api[
         RouterWeightsFnType,
         has_router_weights,
         mx_msg=mx_msg,
+        has_rank_flag=has_rank_flag,
     ]
 
     @inline(.always)
@@ -1799,47 +1945,49 @@ def ep_combine_wait_kernel_api[
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
     ):
-        var recv_buf_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var recv_buf_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_ptrs[gpu_id])
         )
-        var recv_count_ptr = MutPointer[UInt64, MutUntrackedOrigin](
+        var recv_count_ptr = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_count_ptrs[gpu_id])
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
-        comptime dst_simd_width = simd_width_of[combine_dtype]()
+        # Size the grid with the device vector width: in host code a bare
+        # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
+        # 8 on the GPU).
+        comptime dst_simd_width = simd_width_of[
+            combine_dtype, target=default_accelerator()
+        ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
         )
         comptime n_warps_per_block = (
             hw_info.max_thread_block_size // hw_info.warp_size
         )
-        var grid_dim_x: Int
-        comptime if gpu_ctx.target.is_amd_gpu():
-            grid_dim_x = _ep_combine_wait_grid_dim(
-                num_tokens,
-                n_chunks_per_tok,
-                n_warps_per_block,
-                hw_info.sm_count,
-            )
-        else:
-            grid_dim_x = hw_info.sm_count
+        var grid_dim_x = _ep_combine_wait_grid_dim(
+            num_tokens,
+            n_chunks_per_tok,
+            n_warps_per_block,
+            hw_info.sm_count,
+        )
         gpu_ctx.enqueue_function[combine_wait](
             Int32(num_tokens),
             recv_buf_ptr,
             recv_count_ptr,
             ep_counters,
             my_rank,
-            host_args=(store_fn, router_weights_fn),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(
-                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                pdl_level=PDLLevel.ON if n_ranks
+                <= EP_PDL_MAX_RANKS else PDLLevel.OFF,
             ),
+            host_args=(store_fn, router_weights_fn),
         )
 
 
@@ -1886,7 +2034,7 @@ def ep_fused_combine_kernel_api[
     recv_count_ptrs: TileTensor[.uint64, Engine=RecvCountPtrsEngine, ...],
     context: DeviceContext,
     store_fn: StoreFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]] = None,
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """Execute the fused Expert Parallelism combine kernel, unweighted.
 
@@ -2018,7 +2166,7 @@ def ep_fused_combine_kernel_api[
     context: DeviceContext,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]] = None,
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """Execute the fused Expert Parallelism combine kernel.
 
@@ -2107,9 +2255,12 @@ def ep_fused_combine_kernel_api[
         if not topk_ids_p:
             raise "topk_ids_p is required when skip_a2a is True."
 
-    # Pairs with the P2P small path in `ep_fused_dispatch_kernel_api`, under
-    # the same gate; each kernel returns at once on the other's steps.
+    # Pairs with the P2P small path in `ep_fused_dispatch_kernel_api`: on the
+    # steps it takes, `p2p_small_nv_dispatch_kernel` writes this kernel's
+    # `src_info` and per-(expert, rank) counters too, so the protocol combine
+    # below runs unchanged.
     comptime counter_words = type_of(atomic_counters).static_shape[0]
+
     comptime p2p_small = ep_p2p_small_on[
         n_experts,
         top_k,
@@ -2145,8 +2296,8 @@ def ep_fused_combine_kernel_api[
             ]
             var small_func = gpu_ctx.compile_function[small_combine]()
             var small_counters = EPLocalSyncCounters[n_experts](
-                MutPointer[Int32, MutUntrackedOrigin](
-                    unsafe_from_address=Int(atomic_counters.ptr)
+                MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                    unsafe_from_address=Int(atomic_counters.unsafe_ptr())
                 )
             )
             small_func._call_with_pack_checked(
@@ -2158,8 +2309,9 @@ def ep_fused_combine_kernel_api[
                 small_counters.get_p2p_small_ptr[counter_words](),
                 my_rank,
                 host_args=(store_fn, router_weights_fn),
-                grid_dim=128,
-                block_dim=small_threads,
+                config=GPUExecutionConfiguration(
+                    grid_dim=128, block_dim=small_threads
+                ),
             )
             if num_tokens < p2p_small_max_tokens:
                 return
@@ -2177,8 +2329,8 @@ def ep_fused_combine_kernel_api[
     comptime if p2p_prefill:
         comptime prefill_threads = 256
         var prefill_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
         var prefill_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
@@ -2200,8 +2352,9 @@ def ep_fused_combine_kernel_api[
             prefill_counters.get_p2p_small_ptr[counter_words](),
             my_rank,
             host_args=(router_weights_fn,),
-            grid_dim=128,
-            block_dim=prefill_threads,
+            config=GPUExecutionConfiguration(
+                grid_dim=128, block_dim=prefill_threads
+            ),
         )
         comptime for phase in range(2):
             comptime reduce = p2p_prefill_combine_kernel[
@@ -2224,8 +2377,9 @@ def ep_fused_combine_kernel_api[
                 prefill_counters.get_p2p_small_ptr[counter_words](),
                 my_rank,
                 host_args=(store_fn,),
-                grid_dim=256,
-                block_dim=prefill_threads,
+                config=GPUExecutionConfiguration(
+                    grid_dim=256, block_dim=prefill_threads
+                ),
             )
         return
 
@@ -2246,7 +2400,6 @@ def ep_fused_combine_kernel_api[
 
     comptime if ep_local_on[
         skip_a2a,
-        gpu_ctx.target.is_nvidia_gpu(),
         has_router_weights=has_router_weights,
     ]():
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -2332,7 +2485,7 @@ def _ep_fused_combine_protocol[
     my_rank: Int32,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]],
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]],
 ) raises:
     """Launches `combine_kernel`, the fused combine's protocol kernel.
 
@@ -2405,14 +2558,20 @@ def _ep_fused_combine_protocol[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=Int(send_ptrs[gpu_id])
-        )
+        # On one node `ep.init` allocates no combine send buffer and stores 0
+        # for it; the combine kernels read the buffer only with `use_shmem`.
+        var send_ptr = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
+        comptime if use_shmem:
+            send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(send_ptrs[gpu_id])
+            )
         # Create inline arrays to store all the p2p accessible pointers
         var recv_ptrs_arr = pack_ptrs_array[
             DType.uint8, local_rank_only=skip_a2a
@@ -2421,8 +2580,8 @@ def _ep_fused_combine_protocol[
             DType.uint64, local_rank_only=skip_a2a
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -2432,7 +2591,12 @@ def _ep_fused_combine_protocol[
         #  - wait + reduce: needs num_tokens * n_chunks_per_tok work units
         #    distributed across n_warps_per_block * (grid_dim - 1) warps.
         # Take the max to be safe; cap at sm_count.
-        comptime dst_simd_width = simd_width_of[combine_dtype]()
+        # Size the grid with the device vector width: in host code a bare
+        # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
+        # 8 on the GPU).
+        comptime dst_simd_width = simd_width_of[
+            combine_dtype, target=default_accelerator()
+        ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
         )
@@ -2462,7 +2626,9 @@ def _ep_fused_combine_protocol[
             topk_ids_p,
             my_rank,
             host_args=(store_fn, router_weights_fn),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )

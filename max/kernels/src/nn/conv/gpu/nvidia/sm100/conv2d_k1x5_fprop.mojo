@@ -54,6 +54,7 @@ The filter comes in either layout a caller holds (`conv2d_k1x5_dispatch`):
 
 from std.collections import Array, OptionalReg
 from std.math import ceildiv
+from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 
@@ -98,6 +99,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import (
@@ -311,8 +313,8 @@ struct Conv2dFpropK1x5[
         out_h: Int32,
         out_w: Int32,
         m_total: Int32,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -810,14 +812,14 @@ def conv2d_k1x5_fprop[
     var out_tma = create_box_tma[K.BM, K.BN, K.SWIZZLE](ctx, out_tensor)
 
     # `output.dtype == act_type` is asserted above.
-    var out_ptr = rebind[MutPointer[Scalar[act_type], MutUntrackedOrigin]](
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    )
+    var out_ptr = rebind[
+        MutPointer[Scalar[act_type], MutUnsafeUntrackedOrigin]
+    ](output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]())
     var src_ptr = out_ptr
     comptime if has_residual:
         # SAFETY: set when has_residual == True
         src_ptr = source_ptr.unsafe_value().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     comptime kernel = K.run[EpilogueFnType, ComputeFnType]
@@ -984,13 +986,13 @@ def conv2d_k1x5_dispatch[
         # The TMA descriptors need 16-byte aligned bases, and the register
         # epilogue moves 16-byte vectors of the output and the residual.
         comptime if not filter_is_fcrs:
-            if Int(filter.unsafe_ptr()) % 16 != 0:
+            if not filter.unsafe_ptr().is_aligned_to[.of_bytes[16]()]():
                 return False
         comptime if has_epilogue_fn or has_compute_fn or has_residual:
-            if Int(output.unsafe_ptr()) % 16 != 0:
+            if not output.unsafe_ptr().is_aligned_to[.of_bytes[16]()]():
                 return False
         comptime if has_residual:
-            if Int(source_ptr.unsafe_value()) % 16 != 0:
+            if not source_ptr.unsafe_value().is_aligned_to[.of_bytes[16]()]():
                 return False
 
         var out_tt = output.reshape(
@@ -1031,9 +1033,11 @@ def conv2d_k1x5_dispatch[
             ctx.enqueue_function[pack](
                 filter.as_imm(),
                 krsc,
-                grid_dim=problem.out_channels // _PACK_ROWS,
-                block_dim=256,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=problem.out_channels // _PACK_ROWS,
+                    block_dim=256,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             conv2d_k1x5_fprop[
                 input_type,

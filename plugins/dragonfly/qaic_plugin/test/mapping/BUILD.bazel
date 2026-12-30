@@ -1,0 +1,15 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+lit_tests(
+    name = "mapping",
+    srcs = glob(["*.mojo"]),
+    mojo_deps = [
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+    tools = [
+        "//Mojo/tools/mojo",
+    ],
+)

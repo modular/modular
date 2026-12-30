@@ -17,6 +17,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Target/max_license/NVPTX/NVPTXBackend.h"
+
 #include "Target/Host/HostBackend.h"
 #include "Target/max_license/NVPTX/NVPTXTraits.h"
 
@@ -49,7 +51,7 @@ namespace {
 
 class NVPTXBackend final : public HostBackend {
 public:
-  const TargetTraits *traits() const override { return &NVPTXTraits::get(); }
+  const TargetTraits *traits() const override { return &getNVPTXTraits(); }
 
   // NVPTX codegen is inter-procedural (e.g. for argument alignment when calling
   // a function), which disables parallel/per-function llc.
@@ -228,4 +230,10 @@ RegisterTargetBackend<NVPTXBackend> registerNVPTXBackend;
 #pragma GCC diagnostic pop
 
 } // namespace
+
+const TargetBackend &getNVPTXBackend() {
+  static const NVPTXBackend backend;
+  return backend;
+}
+
 } // namespace M::KGEN

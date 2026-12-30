@@ -25,7 +25,7 @@ mogg.kernel.decl @builtin_kernels.gather_scatter.MutableStore registration = "mo
 // CHECK-NEXT:    index   ([[IDX:%[^ :,]+]]: !map.index<3>) -> !mo.tensor<[8, 16, 128], f32> {
 // CHECK-NEXT:   [[XV:%[^ ]+]] = map.load [[X]][[[IDX]]] : !mo.tensor<[8, 16, 128], f32>
 // CHECK-NEXT:   [[YV:%[^ ]+]] = map.load [[Y]][[[IDX]]] : !mo.tensor<[8, 16, 128], f32>
-// CHECK-NEXT:   [[RES:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[IDX]], [[XV]], [[YV]]) : !map.index<3>, f32, f32 -> f32
+// CHECK-NEXT:   [[RES:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[XV]], [[YV]]) : f32, f32 -> f32
 // CHECK-NEXT:   map.store [[OUTARG]][[[IDX]]] = [[RES]] : !mo.tensor<[8, 16, 128], f32>
 // CHECK-NEXT: }
 // CHECK-NEXT:   mo.output [[RESULT]] : !mo.tensor<[8, 16, 128], f32>
@@ -41,8 +41,8 @@ mo.graph @elementwiseAdd(%x: !mo.tensor<[8, 16, 128], f32>,
   {
     %xv = map.load %x[%idx] : !mo.tensor<[8, 16, 128], f32>
     %yv = map.load %y[%idx] : !mo.tensor<[8, 16, 128], f32>
-    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                : !map.index<3>, f32, f32 -> f32
+    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv)
+                : f32, f32 -> f32
     map.store %out[%idx] = %outv : !mo.tensor<[8, 16, 128], f32>
   }
   mo.output %output : !mo.tensor<[8, 16, 128], f32>
@@ -67,8 +67,8 @@ mo.graph @elementwiseAddDynamic<D0, D1>(
   {
     %xv = map.load %x[%idx] : !mo.tensor<[D0, D1], f32>
     %yv = map.load %y[%idx] : !mo.tensor<[D0, D1], f32>
-    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                : !map.index<2>, f32, f32 -> f32
+    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv)
+                : f32, f32 -> f32
     map.store %out[%idx] = %outv : !mo.tensor<[D0, D1], f32>
   }
   mo.output %output : !mo.tensor<[D0, D1], f32>
@@ -80,7 +80,7 @@ mo.graph @elementwiseAddDynamic<D0, D1>(
 // CHECK-NEXT:    outputs ()
 // CHECK-NEXT:    index   ([[IDX3:%[^ :,]+]]: !map.index<2>) chain([[INCHAIN:%[^)]+]]) -> !mo.chain {
 // CHECK-NEXT:   [[VALV:%[^ ]+]] = map.load [[VAL]][[[IDX3]]] : !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:   [[RES3:%[^ ]+]] = map.call.elementwise @builtin_kernels.gather_scatter.MutableStore([[IDX3]], [[VALV]]) : !map.index<2>, f32 -> f32
+// CHECK-NEXT:   [[RES3:%[^ ]+]] = map.call.elementwise @builtin_kernels.gather_scatter.MutableStore([[VALV]]) : f32 -> f32
 // CHECK-NEXT:   map.store [[BUF]][[[IDX3]]] = [[RES3]] : !mo.buffer<[2, 2], f32>
 // CHECK-NEXT: } {hasWriteEffect = true}
 // CHECK-NEXT:   mo.output
@@ -94,8 +94,8 @@ mo.graph @mutableStore(%val: !mo.tensor<[2, 2], f32>, %buf: !mo.buffer<[2, 2], f
       -> !mo.chain
   {
     %valv = map.load %val[%idx] : !mo.tensor<[2, 2], f32>
-    %res = map.call.elementwise @builtin_kernels.gather_scatter.MutableStore(%idx, %valv)
-                : !map.index<2>, f32 -> f32
+    %res = map.call.elementwise @builtin_kernels.gather_scatter.MutableStore(%valv)
+                : f32 -> f32
     map.store %buf[%idx] = %res : !mo.buffer<[2, 2], f32>
   } {hasWriteEffect = true}
   mo.output

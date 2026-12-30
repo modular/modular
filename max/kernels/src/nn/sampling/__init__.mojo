@@ -43,7 +43,6 @@ from .topk_fi_cluster import (
     topk_topp_masked_probs_cluster,
     topk_topp_sampling_from_prob_cluster,
 )
-from .dspark_draft import dspark_draft_sample_gpu
 from .spec_glue import accept_pair, first_rejected_index
 
 
@@ -51,20 +50,20 @@ def topk_topp_masked_probs[
     dtype: DType,
     block_size: Int = 1024,
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     ProbsLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     TopPArrEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -81,19 +80,19 @@ def topk_topp_masked_probs[
     top_p_val: Float32 = 1.0,
     top_k_arr: Optional[
         TileTensor[
-            .int64, TopKArrLayoutType, ImmutAnyOrigin, Engine=TopKArrEngine
+            .int64, TopKArrLayoutType, ImmAnyOrigin, Engine=TopKArrEngine
         ]
     ] = None,
     top_p_arr: Optional[
         TileTensor[
-            .float32, TopPArrLayoutType, ImmutAnyOrigin, Engine=TopPArrEngine
+            .float32, TopPArrLayoutType, ImmAnyOrigin, Engine=TopPArrEngine
         ]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -162,32 +161,32 @@ def topk_topp_sampling_from_prob[
     emit_dist: Bool = False,
     dist_dtype: DType = .float32,
     DistLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     IndicesLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     SeedLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     MinPLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     IndicesEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -198,22 +197,28 @@ def topk_topp_sampling_from_prob[
     # Defaulted because `out_dist` is optional: when it is None there is no
     # tile argument for the engine to be inferred from.
     OutDistEngine: TensorEngine = DefaultEngine[element_width=1],
+    DistRowsLayoutType: TensorLayout = Layout[
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
+    ],
+    DistRowsEngine: TensorEngine = DefaultEngine[element_width=1],
+    dist_rows_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     ctx: DeviceContext,
     probs: TileTensor[mut=False, dtype, ...],
     output: TileTensor[mut=True, out_idx_type, ...],
     top_k_val: Int,
     top_p_val: Float32 = 1.0,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     rng_seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     rng_offset: UInt64 = 0,
     indices: Optional[
         TileTensor[
             out_idx_type,
             IndicesLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=IndicesEngine,
         ]
     ] = None,
@@ -221,7 +226,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             out_idx_type,
             TopKArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopKArrEngine,
         ]
     ] = None,
@@ -229,7 +234,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TopPArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPArrEngine,
         ]
     ] = None,
@@ -237,18 +242,23 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     out_dist: Optional[
         TileTensor[
             dist_dtype, DistLayoutType, MutAnyOrigin, Engine=OutDistEngine
         ]
     ] = None,
+    dist_rows: Optional[
+        TileTensor[
+            .int64, DistRowsLayoutType, dist_rows_origin, Engine=DistRowsEngine
+        ]
+    ] = {},
     num_coop_blocks: Int = 0,
 ) raises:
     """Joint top-k + top-p sampling from probability distribution.
@@ -289,6 +299,7 @@ def topk_topp_sampling_from_prob[
             temperature,
             min_p,
             out_dist,
+            dist_rows,
         )
     else:
         _topk_topp_sampling_from_prob_single[
@@ -313,5 +324,6 @@ def topk_topp_sampling_from_prob[
             temperature,
             min_p,
             out_dist,
+            dist_rows,
             num_coop_blocks=num_coop_blocks,
         )

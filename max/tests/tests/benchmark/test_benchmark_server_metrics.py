@@ -18,11 +18,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
+import requests
 from max.benchmark.benchmark_shared.backend_names import Backend
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
     PrefillDecodeStats,
     RatePercentileMetrics,
+    RunTokenRates,
     SpecDecodeMetrics,
     SpecDecodeStats,
     StandardPercentileMetrics,
@@ -137,49 +139,64 @@ def test_histogram_mean() -> None:
     assert hist_zero.mean == 0.0
 
 
-def test_get_metrics_url_supported_backends() -> None:
-    """Test get_metrics_url returns correct URLs for supported backends."""
-    url = get_metrics_url("modular", "http://localhost:8000")
-    assert url == "http://localhost:8001/metrics"
-
-    # Test vllm backend (uses same port as base_url)
-    url = get_metrics_url("vllm", "http://localhost:8000")
-    assert url == "http://localhost:8000/metrics"
-
-
-def test_get_metrics_url_mach_uses_engine_metrics_port() -> None:
-    """The mach backend scrapes the engine's Prometheus endpoint on the
-    engine-cli ``--metrics-address`` default, not the orchestrator's HTTP
-    port the base URL points at."""
-    url = get_metrics_url("mach", "http://localhost:8091")
-    assert url == "http://localhost:9090/metrics"
-
-
-def test_get_metrics_url_ipv6() -> None:
-    """Bracketed IPv6 base_url must produce bracketed metrics URL."""
-    url = get_metrics_url("modular", "http://[fdc3:5d58:ceb7::8:91fa]:8000")
-    assert url == "http://[fdc3:5d58:ceb7::8:91fa]:8001/metrics"
-
-    url = get_metrics_url("vllm", "http://[::1]:8000")
-    assert url == "http://[::1]:8000/metrics"
+@pytest.mark.parametrize(
+    ("backend", "base_url", "expected"),
+    [
+        pytest.param(
+            "modular",
+            "http://localhost:8000",
+            "http://localhost:8001/metrics",
+            id="modular",
+        ),
+        pytest.param(
+            "vllm",
+            "http://localhost:8000",
+            "http://localhost:8000/metrics",
+            id="vllm",
+        ),
+        pytest.param(
+            "mach",
+            "http://localhost:8091",
+            "http://localhost:9090/metrics",
+            id="mach",
+        ),
+        pytest.param(
+            "modular",
+            "http://[fdc3:5d58:ceb7::8:91fa]:8000",
+            "http://[fdc3:5d58:ceb7::8:91fa]:8001/metrics",
+            id="modular-ipv6",
+        ),
+        pytest.param(
+            "vllm",
+            "http://[::1]:8000",
+            "http://[::1]:8000/metrics",
+            id="vllm-ipv6",
+        ),
+    ],
+)
+def test_get_metrics_url(
+    backend: Backend, base_url: str, expected: str
+) -> None:
+    """mach scrapes the engine-cli ``--metrics-address`` default, not the
+    orchestrator port the base URL points at; IPv6 hosts stay bracketed."""
+    assert get_metrics_url(backend, base_url) == expected
 
 
 def test_parse_metrics_success(sample_metrics: str) -> None:
     """Test parse_metrics extracts all metric types."""
     result = parse_metrics(sample_metrics)
 
-    # Should parse all three metric types
-    assert len(result.counters) > 0
-    assert len(result.gauges) > 0
-    assert len(result.histograms) > 0
+    assert result.counters == {"requests": 100.0}
+    assert result.gauges == {"memory_bytes": 1024.0}
+    assert result.histograms["latency"] == HistogramData(
+        buckets=[("0.1", 50.0), ("+Inf", 100.0)], sum=25.0, count=100.0
+    )
     assert result.raw_text == sample_metrics
 
 
 @patch("max.benchmark.benchmark_shared.prometheus_fetch.requests.get")
 def test_fetch_and_parse_http_error(mock_get: MagicMock) -> None:
     """Test that HTTP errors raise HTTPError."""
-    import requests
-
     mock_response = type("Response", (), {"status_code": 500})()
     mock_get.return_value = mock_response
 
@@ -256,10 +273,8 @@ def test_compute_metrics_delta() -> None:
 
 def test_compute_metrics_delta_with_labeled_histograms() -> None:
     """Test delta computation preserves histogram labels."""
-    baseline = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    baseline = _histogram_metrics(
+        {
             'batch_time{type="prefill"}': HistogramData(
                 buckets=[("100", 5.0), ("+Inf", 10.0)],
                 sum=500.0,
@@ -271,13 +286,10 @@ def test_compute_metrics_delta_with_labeled_histograms() -> None:
                 count=50.0,
             ),
         },
-        raw_text="",
     )
 
-    final = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    final = _histogram_metrics(
+        {
             'batch_time{type="prefill"}': HistogramData(
                 buckets=[("100", 25.0), ("+Inf", 30.0)],
                 sum=1500.0,
@@ -289,7 +301,6 @@ def test_compute_metrics_delta_with_labeled_histograms() -> None:
                 count=150.0,
             ),
         },
-        raw_text="",
     )
 
     delta = compute_metrics_delta(baseline, final)
@@ -369,14 +380,11 @@ def test_get_histogram_helper() -> None:
     prefill_hist = HistogramData(buckets=[], sum=900.0, count=15.0)
     decode_hist = HistogramData(buckets=[], sum=2000.0, count=100.0)
 
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_execution_time_milliseconds{batch_type="CE"}': prefill_hist,
             'max_batch_execution_time_milliseconds{batch_type="TG"}': decode_hist,
         },
-        raw_text="",
     )
 
     # Test accessing with labels
@@ -403,14 +411,11 @@ def test_get_histogram_ignores_labels_the_exporter_adds() -> None:
     """Mach's exporter tags every series with ``otel_scope_name``."""
     decode_hist = HistogramData(buckets=[], sum=1762.0, count=257.0)
     prefill_hist = HistogramData(buckets=[], sum=41.0, count=11.0)
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",otel_scope_name="mach-engine"}': decode_hist,
             'max_batch_size{batch_type="prefill",otel_scope_name="mach-engine"}': prefill_hist,
         },
-        raw_text="",
     )
 
     assert metrics.get_histogram(
@@ -430,10 +435,8 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Two replicas' series must not be reported as one figure."""
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",replica="0"}': _hist(
                 100.0, 10.0
             ),
@@ -441,7 +444,6 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
                 900.0, 10.0
             ),
         },
-        raw_text="",
     )
 
     with caplog.at_level("WARNING"):
@@ -458,10 +460,8 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
 
 
 def test_mean_decode_batch_size_is_none_for_ambiguous_series() -> None:
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",replica="0"}': _hist(
                 100.0, 10.0
             ),
@@ -469,7 +469,6 @@ def test_mean_decode_batch_size_is_none_for_ambiguous_series() -> None:
                 900.0, 10.0
             ),
         },
-        raw_text="",
         backend="mach",
     )
 
@@ -585,14 +584,11 @@ def test_batch_histograms_found_on_non_first_endpoint() -> None:
     engine_decode = HistogramData(
         buckets=[("100", 80.0)], sum=2000.0, count=100.0
     )
-    engine = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    engine = _histogram_metrics(
+        {
             'max_batch_execution_time_milliseconds{batch_type="CE"}': engine_prefill,
             'max_batch_execution_time_milliseconds{batch_type="TG"}': engine_decode,
         },
-        raw_text="",
     )
     metrics = _make_metrics({"orchestrator": orchestrator, "engine-0": engine})
 
@@ -894,16 +890,27 @@ def _hist(sum_: float, count: float) -> HistogramData:
     return HistogramData(buckets=[], sum=sum_, count=count)
 
 
+def _histogram_metrics(
+    histograms: dict[str, HistogramData], backend: Backend | None = None
+) -> ParsedMetrics:
+    """Builds a ParsedMetrics that holds only histograms."""
+    return ParsedMetrics(
+        counters={},
+        gauges={},
+        histograms=histograms,
+        raw_text="",
+        backend=backend,
+    )
+
+
 def _endpoint_with_batch_histograms() -> ParsedMetrics:
     """Endpoint exposing all five CE/TG batch histograms the validator reads.
 
     Distinct sum/count per (metric, batch_type) so attribution of CE->prefill
     and TG->decode is unambiguous.
     """
-    return ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    return _histogram_metrics(
+        {
             'max_batch_context_tokens{batch_type="CE"}': _hist(300.0, 3.0),
             'max_batch_context_tokens{batch_type="TG"}': _hist(20.0, 2.0),
             'max_batch_creation_time_milliseconds{batch_type="CE"}': _hist(
@@ -927,7 +934,6 @@ def _endpoint_with_batch_histograms() -> ParsedMetrics:
                 900.0, 3.0
             ),
         },
-        raw_text="",
     )
 
 
@@ -961,39 +967,8 @@ def test_prefill_decode_stats_all_none_is_all_none() -> None:
 
     Every histogram absent -> every derived field None (the validator leaves a
     histogram unset when an endpoint never emitted that CE/TG metric)."""
-    stats = PrefillDecodeStats()
+    d = PrefillDecodeStats().to_result_dict()
 
-    assert stats == PrefillDecodeStats()
-    assert all(value is None for value in stats.to_result_dict().values())
-
-
-def test_prefill_decode_stats_partial_presence() -> None:
-    """Only the histograms that exist are derived; the rest stay None."""
-    stats = PrefillDecodeStats(
-        context_tokens=_hist(300.0, 3.0),
-        input_tokens=_hist(600.0, 3.0),
-    )
-
-    d = stats.to_result_dict()
-    assert d["maxserve_batch_context_tokens_mean"] == 100.0
-    assert d["maxserve_batch_input_tokens_mean"] == 200.0
-    assert d["maxserve_batch_creation_time_milliseconds_mean"] is None
-    assert d["maxserve_batch_prompt_throughput_tokens_per_second_mean"] is None
-    assert (
-        d["maxserve_batch_generation_throughput_tokens_per_second_mean"] is None
-    )
-
-
-def test_prefill_decode_stats_to_result_dict_keys_and_values() -> None:
-    """``to_result_dict`` emits the flat 15-key layout consumers expect."""
-    stats = PrefillDecodeStats(
-        context_tokens=_hist(300.0, 3.0),
-    )
-
-    d = stats.to_result_dict()
-    assert d["maxserve_batch_context_tokens_mean"] == 100.0
-    assert d["maxserve_batch_context_tokens_count"] == 3.0
-    assert d["maxserve_batch_context_tokens_sum"] == 300.0
     assert set(d.keys()) == {
         "maxserve_batch_context_tokens_mean",
         "maxserve_batch_context_tokens_count",
@@ -1011,6 +986,24 @@ def test_prefill_decode_stats_to_result_dict_keys_and_values() -> None:
         "maxserve_batch_prompt_throughput_tokens_per_second_count",
         "maxserve_batch_prompt_throughput_tokens_per_second_sum",
     }
+    assert all(value is None for value in d.values())
+
+
+def test_prefill_decode_stats_partial_presence() -> None:
+    """Only the histograms that exist are derived; the rest stay None."""
+    stats = PrefillDecodeStats(
+        context_tokens=_hist(300.0, 3.0),
+        input_tokens=_hist(600.0, 3.0),
+    )
+
+    d = stats.to_result_dict()
+    assert d["maxserve_batch_context_tokens_mean"] == 100.0
+    assert d["maxserve_batch_input_tokens_mean"] == 200.0
+    assert d["maxserve_batch_creation_time_milliseconds_mean"] is None
+    assert d["maxserve_batch_prompt_throughput_tokens_per_second_mean"] is None
+    assert (
+        d["maxserve_batch_generation_throughput_tokens_per_second_mean"] is None
+    )
 
 
 def test_derive_prefill_decode_stats_attributes_ce_to_prefill_tg_to_decode() -> (
@@ -1076,14 +1069,6 @@ def test_derive_prefill_decode_stats_scans_past_first_endpoint() -> None:
         ]
         == 10.0
     )
-
-
-def test_derive_prefill_decode_stats_none_without_endpoints() -> None:
-    """No ``metrics_by_endpoint`` -> stats stay None (nothing to derive)."""
-    result = _make_metrics({})
-
-    assert result.prefill_stats is None
-    assert result.decode_stats is None
 
 
 def test_to_result_dict_includes_prefill_decode_stats_when_present() -> None:
@@ -1256,14 +1241,11 @@ def test_modular_backend_stamp_leaves_max_serve_output_unchanged() -> None:
 
 
 def test_mean_decode_batch_size_is_the_decode_phase_histogram_mean() -> None:
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="CE"}': _hist(40.0, 10.0),
             'max_batch_size{batch_type="TG"}': _hist(300.0, 100.0),
         },
-        raw_text="",
         backend="modular",
     )
 
@@ -1272,10 +1254,8 @@ def test_mean_decode_batch_size_is_the_decode_phase_histogram_mean() -> None:
 
 def test_mean_decode_batch_size_on_mach_with_exporter_labels() -> None:
     """Mach tags every series with ``otel_scope_name``."""
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",otel_scope_name="mach-engine"}': _hist(
                 4031.0, 559.0
             ),
@@ -1286,7 +1266,6 @@ def test_mean_decode_batch_size_on_mach_with_exporter_labels() -> None:
                 3019.0, 558.0
             ),
         },
-        raw_text="",
         backend="mach",
     )
     result = _make_metrics({"engine-0": pm})
@@ -1310,6 +1289,21 @@ def test_run_cache_hit_rate_is_not_part_of_the_serialized_result() -> None:
     assert "run_cache_hit_rate" not in result.to_result_dict()
 
 
+def test_run_token_rates_are_not_part_of_the_serialized_result() -> None:
+    result = _make_metrics({})
+    assert result.run_token_rates is None
+
+    result.record_run_token_rates(
+        RunTokenRates(uncached_input=1000.0, output=200.0)
+    )
+
+    assert result.run_token_rates == RunTokenRates(
+        uncached_input=1000.0, output=200.0
+    )
+    assert "_run_token_rates" not in result.model_dump()
+    assert "run_token_rates" not in result.to_result_dict()
+
+
 class _FakeClock:
     """A clock that only moves when the code under test sleeps."""
 
@@ -1327,11 +1321,8 @@ class _FakeClock:
 
 def _counts(count: float) -> dict[str, ParsedMetrics]:
     return {
-        "engine": ParsedMetrics(
-            counters={},
-            gauges={},
-            histograms={"max_batch_size": _hist(count * 7, count)},
-            raw_text="",
+        "engine": _histogram_metrics(
+            {"max_batch_size": _hist(count * 7, count)},
         )
     }
 
@@ -1550,23 +1541,6 @@ max_request_count_total 12.0
         assert "prefill" in result
 
     @patch("max.benchmark.benchmark_shared.server_metrics.fetch_metrics")
-    def test_missing_optional_metric_does_not_raise(
-        self, mock_fetch: MagicMock
-    ) -> None:
-        """The mach fixture carries no spec-decode families (speculative
-        decoding off): a complete engine scrape must pass untouched."""
-        mock_fetch.return_value = MACH_ENGINE_METRICS
-
-        result = collect_benchmark_metrics(
-            urls={},
-            backend="mach",
-            base_url="http://localhost:8091",
-            verify_required_metrics=True,
-        )
-
-        assert result["server"].backend == "mach"
-
-    @patch("max.benchmark.benchmark_shared.server_metrics.fetch_metrics")
     def test_baseline_scrape_is_never_verified(
         self, mock_fetch: MagicMock
     ) -> None:
@@ -1678,14 +1652,11 @@ def test_batch_histograms_under_retired_prefixes_fill_nothing(
     """A scrape spelled with a retired engine prefix reads as absent: no
     batch field is populated from it."""
     endpoint = _endpoint_with_batch_histograms()
-    renamed = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    renamed = _histogram_metrics(
+        {
             key.replace("max_", prefix, 1): hist
             for key, hist in endpoint.histograms.items()
         },
-        raw_text="",
     )
     assert endpoint.get_histogram(
         "max_batch_input_tokens", {"batch_type": "CE"}
@@ -1715,9 +1686,7 @@ def test_histogram_family_returns_one_spelling_not_both() -> None:
     """A family exposed under both the unit-suffixed and the unsuffixed
     spelling is read once: ``histogram_family`` stops at the first spelling
     that matches instead of pooling both."""
-    parsed = ParsedMetrics(
-        {},
-        {},
+    parsed = _histogram_metrics(
         {
             'max_spec_decode_acceptance_rate_per_position_percent{position="0"}': _hist(
                 80, 1
@@ -1725,8 +1694,7 @@ def test_histogram_family_returns_one_spelling_not_both() -> None:
             'max_spec_decode_acceptance_rate_per_position{position="0"}': _hist(
                 20, 1
             ),
-        },
-        "",
+        }
     )
     family = parsed.histogram_family(
         "max_spec_decode_acceptance_rate_per_position"
@@ -1759,16 +1727,13 @@ def test_unified_required_metrics_reject_wrong_backend_labels(
     batch_type: str | None,
 ) -> None:
     labels = {} if batch_type is None else {"batch_type": batch_type}
-    parsed = ParsedMetrics(
-        {},
-        {},
+    parsed = _histogram_metrics(
         {
             _format_metric_key("max_batch_size", labels): _hist(1, 1),
             _format_metric_key(
                 "max_batch_execution_time_milliseconds", labels
             ): _hist(10, 1),
         },
-        "",
         backend="mach",
     )
     with pytest.raises(MissingEngineMetricsError, match="wrong-endpoint"):

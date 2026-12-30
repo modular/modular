@@ -46,6 +46,7 @@ modular_py_library(
         ":run_models",
         "//max/python/max/_entrypoints",
         "//max/python/max/driver",
+        "//max/python/max/nn/legacy/hooks",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/architectures/qwen3vl:generate_utils",
@@ -86,7 +87,7 @@ modular_py_library(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/qwen3",
+        "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -147,11 +148,11 @@ modular_py_binary(
         "generate_llm_logits.py",
     ],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
     ],
     env = {
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
@@ -166,9 +167,7 @@ modular_py_binary(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/lfm3",
         "//max/python/max/pipelines/architectures/lfm3_vl",
-        "//max/python/max/pipelines/architectures/llama4",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
-        "//max/python/max/pipelines/architectures/nemotron_h",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/architectures/qwen3vl:generate_utils",
@@ -213,11 +212,11 @@ modular_py_binary(
         "debug_model.py",
     ],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
     ],
     env = {
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
@@ -251,6 +250,7 @@ modular_py_binary(
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/serve:config",
+        "//max/python/max/support:host_cpu",
         "//max/tests/integration/accuracy/logit_verification:logit_verification_config",
         requirement("click"),
     ],
@@ -263,7 +263,7 @@ modular_py_test(
     srcs = ["test_precompile_all_pipelines_cpu.py"],
     ignore_extra_deps = [
         # Imported via string lookup
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     imports = ["."],
     tags = [
@@ -276,7 +276,7 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = [
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/tests/integration/tools:precompile_all_pipelines",
         "//max/tests/integration/tools:tag_filters",
     ],

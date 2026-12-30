@@ -20,7 +20,10 @@ Both are pure data movement, so -- like the shape-rearrange family -- the
 handler bit-casts the data tensor to its same-width unsigned int
 (:func:`uint_view_dtype`), gathers, and views the result back: one graph per
 width (uint8/16/32/64) serves every dtype, including float16 and bool.
-Indices are never bit-cast and stay ``int32``/``int64``. Cache key:
+Indices are never bit-cast. ``GatherOp`` takes ``int32``, ``int64`` or
+``uint32`` indices, since a text model's last-token gather reads its indices
+from the ``uint32`` row offsets. ``GatherNdOp`` takes ``int32`` or ``int64``.
+Cache key:
 ``(op, device, data-width, index-dtype)``.
 
 ``GatherOp``'s ``axis`` is a compile-time attribute, canonicalized out: the
@@ -64,9 +67,9 @@ _UINT_FOR_SIZE = {
     8: DType.uint64,
 }
 
-# Widths the deleted gather/gather_nd dispatchers accepted; the handler raises
-# on anything else. Indices are never bit-cast (their values are indices).
-_INDEX_DTYPES = [DType.int32, DType.int64]
+# Indices are never bit-cast (their values are indices).
+_INDEX_DTYPES = [DType.int32, DType.int64, DType.uint32]
+_GATHER_ND_INDEX_DTYPES = [DType.int32, DType.int64]
 
 # No op in this family bakes a variant into its cache key anymore; kept for
 # the (op, device, data, idx, variant) shape gather_model's callers still use.
@@ -261,7 +264,7 @@ class _GatherFamily(gc_compile.GCFamilySpec):
                             module, op_type, spec, device, data, idx, variant
                         )
         for data in _WIDTH_DTYPES:
-            for idx_dtype in _INDEX_DTYPES:
+            for idx_dtype in _GATHER_ND_INDEX_DTYPES:
                 _gather_nd_graph(module, device, data, idx_dtype)
         return module
 
@@ -291,7 +294,8 @@ def gather_model(
         device: The realized input's device.
         data: The data tensor's bit-cast uint width (see
             :func:`uint_view_dtype`), not its original dtype.
-        idx: The realized index tensor's dtype (``int32`` or ``int64``).
+        idx: The realized index tensor's dtype (``int32``, ``int64`` or
+            ``uint32``).
         variant: Always ``()`` -- no op in this family bakes a variant into
             its cache key.
 
@@ -405,12 +409,15 @@ def gather_nd_model(
         return model
 
     def check_supported() -> str | None:
-        if data_udtype in _WIDTH_DTYPES and idx_dtype in _INDEX_DTYPES:
+        if (
+            data_udtype in _WIDTH_DTYPES
+            and idx_dtype in _GATHER_ND_INDEX_DTYPES
+        ):
             return None
         return (
             f"Unsupported gather_nd op/device/data/index for key {key!r}."
             f"  Supported data widths: {_WIDTH_DTYPES}; index dtypes:"
-            f" {_INDEX_DTYPES}."
+            f" {_GATHER_ND_INDEX_DTYPES}."
         )
 
     def build(module: Module) -> None:

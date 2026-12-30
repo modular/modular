@@ -22,7 +22,6 @@ from typing import ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParamInterface
-from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -32,7 +31,9 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithStoredKVParams,
     ArchConfigWithVisionCache,
     ArchVLConfigWithTextSubconfig,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import DeploymentConfig
@@ -40,12 +41,13 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
 @dataclass(kw_only=True)
 class PixtralConfig(
+    LogitRowsConfig,
     ArchVLConfigWithTextSubconfig,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
@@ -54,6 +56,7 @@ class PixtralConfig(
 ):
     """Configuration for Pixtral models."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 
@@ -88,13 +91,10 @@ class PixtralConfig(
     vision_intermediate_size: int
     vision_head_dim: int
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
-
     quantization_encoding: SupportedEncoding | None = None
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         return huggingface_config.text_config.num_hidden_layers
 
@@ -195,24 +195,24 @@ class PixtralConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, object],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Applies the requested logits mode before constructing either tower."""
+        """Applies the requested row kind before constructing either tower."""
         del huggingface_config, state_dict
-        return replace(self, return_logits=outputs.return_logits)
+        return replace(self, logit_row_kind=outputs.logit_row_kind)
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """Returns the projected image embedding width and dtype."""
         return huggingface_config.text_config.hidden_size, DType.bfloat16
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Sizes one image's projected patch rows."""
         vision = huggingface_config.vision_config

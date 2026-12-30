@@ -246,8 +246,8 @@ mo.graph @epilogueCapturedConstant(%x: !mo.tensor<[4], f32>) -> !mo.tensor<[4], 
       %idx_ = map.index.broadcast<#map.index.broadcast.spec<[] -> [4]>> (%eidx)
           : !map.index<1> -> !map.index<0>
       %bias = map.load %ccap[%idx_] : !mo.tensor<[], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%eidx, %eval, %bias)
-          : !map.index<1>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%eval, %bias)
+          : f32, f32 -> f32
       map.store %ocap[%eidx] = %sum : !mo.tensor<[4], f32>
     } : !mo.tensor<[4], f32>
     map.call.opaque @kernels.relu[] inputs (%x) outputs (%epi) kernelName = "kernels.relu" : (!mo.tensor<[4], f32>) -> (!mo.tensor<[4], f32>)

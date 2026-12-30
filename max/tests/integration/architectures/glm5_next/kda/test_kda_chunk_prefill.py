@@ -803,7 +803,7 @@ def _load_core(session: InferenceSession, routed: bool) -> Model:
                 conv_rows=i[7],
                 raw_gate=i[8],
                 beta_logits=i[9],
-                output_gate=i[10],
+                norm_gate=F.sigmoid(i[10]),
                 a_log=i[11],
                 dt_bias=i[12],
                 norm_weight=i[13],

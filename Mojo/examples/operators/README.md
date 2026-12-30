@@ -9,9 +9,9 @@ unit tests using the [Mojo testing
 framework](https://mojolang.org/docs/tools/testing).
 
 Refer to
-[Add operator support to custom types](https://mojolang.org/docs/manual/structs/operator-support)
-in the [Mojo manual](https://mojolang.org/docs/manual/) for a complete
-explanation of the implementation of the `Complex` type.
+[Implementing operators for custom types](https://mojolang.org/docs/reference/operators/)
+in the [Mojo reference](https://mojolang.org/docs/reference/) for the operator
+methods this example implements.
 
 If you have [Pixi](https://pixi.sh/latest/) installed, you can
 execute the example by running the following command:

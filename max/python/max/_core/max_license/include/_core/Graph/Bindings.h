@@ -72,6 +72,7 @@ void bindGGUFModule(nanobind::module_);
 void bindXXHashModule(nanobind::module_);
 void bindXGrammarModule(nanobind::module_);
 void bindMetricsModule(nanobind::module_);
+void bindTelemetryModule(nanobind::module_);
 void bindRequestContextModule(nanobind::module_);
 void bindDLPackModule(nanobind::module_);
 
@@ -99,7 +100,7 @@ public:
   void verifyCustomOp(MlirOperation op);
   void addPath(std::filesystem::path path);
   // Copy `mogg.kernel.decl` / `mogg.primitive.decl` ops and the
-  // `mogg.opaque_type_mapping` attribute from the analysis's standalone
+  // `mogg.kernel_decls_seeded` attribute from the analysis's standalone
   // module into `target`. Called by the compile path on a model's MLIR
   // module (a `ModuleOp` Operation) just before invoking the graph
   // compiler.

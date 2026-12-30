@@ -11,15 +11,28 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# Compiles kernels that evaluate `std.math` functions as `comptime` constants
-# for NVIDIA and AMD targets. The GPU lowerings of these functions use PTX and
-# `llvm.nvvm.*`/`llvm.amdgcn.*` intrinsics, which the compile-time interpreter
-# cannot run, so the test fails to compile if one of them is reached.
+# Fails to compile if a `comptime` `std.math` call in a kernel reaches a GPU
+# intrinsic or a negative shift, which the compile-time interpreter rejects.
 
-from std.math import cos, exp, exp2, log2, recip, rsqrt, sin, sqrt, tanh
+from std.math import (
+    cos,
+    exp,
+    exp2,
+    gamma,
+    hypot,
+    j1,
+    log2,
+    recip,
+    remainder,
+    rsqrt,
+    scalb,
+    sin,
+    sqrt,
+    tanh,
+)
 from std.sys.info import CompilationTarget
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100, MI355X, MetalM4
 from max.gpu.host.compile import _compile_code
 
 comptime _UnaryFn = def[dtype: DType, width: SIMDLength, //](
@@ -33,18 +46,36 @@ def _kernel[
     output: MutPointer[Scalar[dtype], output_origin]
 ) where dtype.is_floating_point():
     comptime result = func(Scalar[dtype](2))
-    output[0] = result
+    output[] = result
+
+
+def _kernel_flush_subnormals[
+    dtype: DType, output_origin: MutOrigin
+](
+    output: MutPointer[Scalar[dtype], output_origin]
+) where dtype.is_floating_point():
+    comptime h = hypot(Scalar[dtype](3), Scalar[dtype](4))
+    comptime g = gamma(Scalar[dtype](0.5))
+    comptime j = j1(Scalar[dtype](0.5))
+    # Only a tiny divisor reaches the rescaling path.
+    comptime r = remainder(Scalar[dtype](1e-30), Scalar[dtype](3e-36))
+    comptime s = scalb(Scalar[dtype](1), Scalar[dtype](-3))
+    output[] = h
+    output.unsafe_offset(1)[] = g
+    output.unsafe_offset(2)[] = j
+    output.unsafe_offset(3)[] = r
+    output.unsafe_offset(4)[] = s
 
 
 def _compile[func: _UnaryFn, target: CompilationTarget]():
     _ = _compile_code[
-        _kernel[func, .float32, MutUntrackedOrigin], target=target
+        _kernel[func, .float32, MutUnsafeUntrackedOrigin], target=target
     ]()
     _ = _compile_code[
-        _kernel[func, .float16, MutUntrackedOrigin], target=target
+        _kernel[func, .float16, MutUnsafeUntrackedOrigin], target=target
     ]()
     _ = _compile_code[
-        _kernel[func, .bfloat16, MutUntrackedOrigin], target=target
+        _kernel[func, .bfloat16, MutUnsafeUntrackedOrigin], target=target
     ]()
 
 
@@ -58,8 +89,21 @@ def _compile_all[target: CompilationTarget]():
     _compile[log2, target]()
     _compile[sin, target]()
     _compile[cos, target]()
+    _ = _compile_code[
+        _kernel_flush_subnormals[.float32, MutUnsafeUntrackedOrigin],
+        target=target,
+    ]()
+    _ = _compile_code[
+        _kernel_flush_subnormals[.float16, MutUnsafeUntrackedOrigin],
+        target=target,
+    ]()
+    _ = _compile_code[
+        _kernel_flush_subnormals[.bfloat16, MutUnsafeUntrackedOrigin],
+        target=target,
+    ]()
 
 
 def main():
-    _compile_all[get_gpu_target["sm_90"]()]()
-    _compile_all[get_gpu_target["mi355x"]()]()
+    _compile_all[H100]()
+    _compile_all[MI355X]()
+    _compile_all[MetalM4]()

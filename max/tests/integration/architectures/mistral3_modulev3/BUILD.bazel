@@ -1,0 +1,43 @@
+# Mistral3 ModuleV3 integration tests.
+
+load("//bazel:api.bzl", "modular_py_test")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+modular_py_test(
+    name = "test_text_encoder",
+    srcs = ["test_text_encoder.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/mistral3_modulev3",
+    ],
+)
+
+# Guards the parallel-linear helpers (nn/common_layers/linear.py), the
+# sharding rules (tensor/sharding/rules) and the collective ops
+# (functional/collective_ops.py) that place this encoder's weights and
+# exchange its layer outputs on a device mesh. Traced on virtual B200s: no
+# compile, no GPU.
+modular_py_test(
+    name = "test_text_encoder_tensor_parallel",
+    srcs = ["test_text_encoder_tensor_parallel.py"],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/mistral3_modulev3",
+    ],
+)

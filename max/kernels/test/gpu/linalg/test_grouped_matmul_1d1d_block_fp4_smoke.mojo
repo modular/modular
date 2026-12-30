@@ -271,7 +271,7 @@ def _test_grouped_1d1d_mixed_experts[
 
     var total_tokens = 0
     for i in range(num_active_experts):
-        total_tokens += tokens_per_expert_ptr[i]
+        total_tokens += tokens_per_expert_ptr.unsafe_offset(i)[]
 
     print(
         t"  mixed experts= {num_active_experts} / {num_experts}  total_tokens="
@@ -291,13 +291,13 @@ def _test_grouped_1d1d_mixed_experts[
     var a_scale_dim0 = 0
     a_offsets_host[0] = 0
     for i in range(num_active_experts):
-        var tpe = tokens_per_expert_ptr[i]
+        var tpe = tokens_per_expert_ptr.unsafe_offset(i)[]
         a_scale_offsets_host[i] = UInt32(
             a_scale_dim0 - Int(a_offsets_host[i] // UInt32(SF_MN_GROUP_SIZE))
         )
         a_offsets_host[i + 1] = a_offsets_host[i] + UInt32(tpe)
         a_scale_dim0 += ceildiv(tpe, SF_MN_GROUP_SIZE)
-        expert_ids_host[i] = eids_ptr[i]
+        expert_ids_host[i] = eids_ptr.unsafe_offset(i)[]
 
     var a_host = ctx.enqueue_create_host_buffer[a_type](total_tokens * packed_K)
     var b_host = ctx.enqueue_create_host_buffer[b_type](
@@ -615,7 +615,7 @@ def run_grouped_1d1d_block_fp4_smoke_suite[
             sf_dtype=sf_dtype,
             sf_vector_size=sf_vector_size,
             scaling_kind=scaling_kind,
-        ](ctx, 4, tpe.unsafe_ptr(), eids.unsafe_ptr())
+        ](ctx, 4, tpe.ptr(), eids.ptr())
 
     # experts 0,2: cp.async (gs=4,1); experts 1,3: TMA (gs=256,200)
     mixed4[4, 1024, 1024, 8](ctx, 4, 256, 1, 200)

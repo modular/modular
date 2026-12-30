@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, ClassVar
 
 from max.driver import DeviceSpec, load_devices
@@ -33,15 +34,17 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
+from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
@@ -50,7 +53,7 @@ from max.pipelines.lib.registration_runtime import (
     ModuleRuntime,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
@@ -66,7 +69,7 @@ SLIDING = "sliding_attention"
 FULL = "full_attention"
 
 
-def layer_types(huggingface_config: AutoConfig) -> list[str]:
+def layer_types(huggingface_config: PreTrainedConfig) -> list[str]:
     """Returns each decoder layer's KV group, from ``hybrid_layer_pattern``."""
     pattern = huggingface_config.hybrid_layer_pattern
     return [
@@ -75,7 +78,7 @@ def layer_types(huggingface_config: AutoConfig) -> list[str]:
     ]
 
 
-def qkv_chunk_layout(config: AutoConfig, sliding: bool) -> QkvChunkLayout:
+def qkv_chunk_layout(config: PreTrainedConfig, sliding: bool) -> QkvChunkLayout:
     """Returns the chunk layout of ``qkv_proj`` for one attention type.
 
     The chunk count is the tensor-parallel degree the checkpoint was saved
@@ -135,7 +138,7 @@ def validate_devices(device_specs: Sequence[DeviceSpec]) -> None:
             )
 
 
-def _validate(config: AutoConfig) -> None:
+def _validate(config: PreTrainedConfig) -> None:
     """Raises on any config value this implementation does not handle."""
     expected = {
         "scoring_func": "sigmoid",
@@ -262,8 +265,70 @@ def check_split_verify_rows(
         )
 
 
+_COLUMN_ORDER = 1
+"""The ``vit_window_attn_types`` value of a block that runs in column order."""
+
+
+@dataclass(frozen=True)
+class MiMoVisionConfig:
+    """The MiMo vision tower's geometry."""
+
+    dtype: DType
+    hidden_size: int
+    intermediate_size: int
+    depth: int
+    num_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    out_hidden_size: int
+    in_channels: int
+    patch_size: int
+    temporal_patch_size: int
+    spatial_merge_size: int
+    window: int
+    """The patches a window block's query sees on either side."""
+    fullatt_block_indexes: Sequence[int]
+    column_order_blocks: Sequence[int]
+    """The blocks that attend over the patches in column order."""
+
+    @classmethod
+    def from_huggingface(
+        cls, vision_config: Mapping[str, Any], dtype: DType = DType.bfloat16
+    ) -> MiMoVisionConfig:
+        """Reads the checkpoint's ``vision_config``.
+
+        Args:
+            vision_config: The ``vision_config`` entry of ``config.json``.
+            dtype: The dtype of the tower's weights.
+        """
+        attn_types = vision_config["vit_window_attn_types"]
+        # The tower hands the merger the patches in row order.
+        assert attn_types[-1] != _COLUMN_ORDER
+        return cls(
+            dtype=dtype,
+            hidden_size=vision_config["hidden_size"],
+            intermediate_size=vision_config["intermediate_size"],
+            depth=vision_config["depth"],
+            num_heads=vision_config["num_heads"],
+            num_key_value_heads=vision_config["num_key_value_heads"],
+            # No released checkpoint sets it; the reference defaults it too.
+            head_dim=vision_config.get("qk_channels", 64),
+            out_hidden_size=vision_config["out_hidden_size"],
+            in_channels=vision_config["in_chans"],
+            patch_size=vision_config["patch_size"],
+            temporal_patch_size=vision_config["temporal_patch_size"],
+            spatial_merge_size=vision_config["spatial_merge_size"],
+            window=vision_config["visual_token_window_size"],
+            fullatt_block_indexes=tuple(vision_config["fullatt_block_indexes"]),
+            column_order_blocks=tuple(
+                i for i, kind in enumerate(attn_types) if kind == _COLUMN_ORDER
+            ),
+        )
+
+
 @dataclass(kw_only=True)
 class MiMoV2Config(
+    LogitRowsConfig,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
     ExpertParallelDeploymentConfig,
@@ -276,6 +341,11 @@ class MiMoV2Config(
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float4_e2m1fnx2"}
+    # The decoder binds its own names out of the whole checkpoint; the tower
+    # takes the weights under its prefix.
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {GraphRole.VISION: "vision_encoder."}
+    )
 
     vocab_size: int
     hidden_size: int
@@ -315,11 +385,10 @@ class MiMoV2Config(
     kv_params: KVCacheParamInterface
     max_seq_len: int
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
     target_layer_ids: list[int] | None = None
-    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
-    (post-residual, before the final norm) are returned."""
+    """The layers whose outputs (post-residual, before the final norm) the
+    declared taps read."""
 
     ep_config: EPConfig | None = None
     """Expert-parallel communication config, set by the pipeline model when
@@ -339,7 +408,6 @@ class MiMoV2Config(
     """Attention data-parallel replicas. Reserved for the DP coupling; a
     degree above 1 is refused until the DP-attn mode is built."""
 
-    ep_dispatch_token_layout: ClassVar[str] = "dp_replicated"
     ep_row_budget: int = 0
     """The rows one EP forward step carries, from the scheduler's budget;
     0 reads ``runtime.max_batch_input_tokens``."""
@@ -347,9 +415,12 @@ class MiMoV2Config(
     chunked_prefill: bool = True
     """Whether chunked prefill is on, which the EP dispatch buffers need."""
 
+    vision_config: MiMoVisionConfig | None = None
+    """The vision tower's geometry, for a checkpoint that ships one."""
+
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -357,8 +428,8 @@ class MiMoV2Config(
         del huggingface_config, state_dict
         return replace(
             self,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
@@ -414,7 +485,7 @@ class MiMoV2Config(
             context.huggingface_config.num_attention_heads, context.kv_params
         )
         if (
-            context.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+            context.target_layer_ids
             and context.pipeline_config.runtime.ep_size > 1
             and context.pipeline_config.model.data_parallel_degree <= 1
         ):
@@ -454,7 +525,7 @@ class MiMoV2Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -552,7 +623,7 @@ class MiMoV2Config(
     @classmethod
     def from_huggingface_config(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         devices: list[DeviceRef],
         kv_params: KVCacheParamInterface,
@@ -639,4 +710,9 @@ class MiMoV2Config(
             devices=devices,
             kv_params=kv_params,
             max_seq_len=max_seq_len,
+            vision_config=(
+                MiMoVisionConfig.from_huggingface(hf.vision_config)
+                if getattr(hf, "vision_config", None)
+                else None
+            ),
         )

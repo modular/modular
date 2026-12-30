@@ -12,11 +12,16 @@
 # ===----------------------------------------------------------------------=== #
 # tests.mojo
 # Tests for literals.mdx code examples.
-# Skip: leading-zero decimal error, empty base-prefix errors,
-#        bad-exponent errors, duplicate `greet()` (signature
-#        collision), Drawable.draw error pair only, discard
-#        pattern `_, y = ...` (tuple-destructuring syntax in
-#        flux).
+#
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3191: 1.3 accuracy pass)
+#
+# Skip (compile errors, confirmed on the build above): leading-zero decimal,
+#        empty base prefixes, bad exponents, `\x` with one hex digit,
+#        surrogate and out-of-range Unicode escapes, a t-string joined to a
+#        regular string literal, format specifiers and `!r` in a t-string.
+# Skip (no runtime behavior): duplicate `greet()` (signature collision),
+#        Drawable.draw error pair only.
 from std.testing import assert_equal, assert_false
 from std.math import sqrt
 
@@ -112,6 +117,22 @@ def test_escape_sequences() raises:
     assert_equal('"', "\x22")
     assert_equal("\0", "\x00")
     assert_equal("\101", "A")  # octal 101 = 65 = 'A'
+    assert_equal("\a", "\x07")
+    assert_equal("\b", "\x08")
+    assert_equal("\f", "\x0C")
+    assert_equal("\v", "\x0B")
+    assert_equal("'", "'")
+    assert_equal('"', '"')
+
+
+# --- Numeric escapes produce code points ---
+
+
+def test_numeric_escapes_are_code_points() raises:
+    assert_equal("\377", "\u00FF")
+    assert_equal("\xff", "\u00FF")
+    assert_equal("\xff".byte_length(), 2)  # U+00FF takes two UTF-8 bytes
+    assert_equal("\777", "\u01FF")  # octal escapes run past \377
 
 
 # --- Triple-quoted line continuation ---
@@ -132,6 +153,14 @@ def test_t_string_basic() raises:
     var greeting = String(t"Hello, {name}!")
     assert_equal(greeting, "Hello, World!")
     assert_equal(String(t"1 + 1 = {1 + 1}"), "1 + 1 = 2")
+
+
+# --- Adjacent t-strings ---
+
+
+def test_t_string_adjacent() raises:
+    var name = "World"
+    assert_equal(String(t"Hello, {name}!"), "Hello, World!")
 
 
 # --- T-string literal braces ---
@@ -196,6 +225,18 @@ def test_self_literal() raises:
     assert_equal(q.distance(), 5.0)
 
 
+# --- Discard pattern ---
+
+
+def get_pair() -> Tuple[Int, Int]:
+    return (1, 2)
+
+
+def test_discard_pattern() raises:
+    _, var y = get_pair()
+    assert_equal(y, 2)
+
+
 # --- Ellipsis as required trait method ---
 
 
@@ -228,11 +269,14 @@ def main() raises:
     test_unicode_source()
     test_unicode_escapes()
     test_escape_sequences()
+    test_numeric_escapes_are_code_points()
     test_triple_line_continuation()
     test_t_string_basic()
+    test_t_string_adjacent()
     test_t_string_braces()
     test_t_string_nested()
     test_boolean()
     # test_none()
     test_self_literal()
+    test_discard_pattern()
     test_ellipsis_trait()

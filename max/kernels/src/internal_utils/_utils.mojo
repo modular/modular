@@ -16,8 +16,9 @@ from std.collections import Optional
 from std.math import ceildiv, floor, gcd
 from std.os import getenv
 from std.sys import argv, get_defined_bool, get_defined_string
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.benchmark import (
     Bench,
     Bencher,
@@ -52,7 +53,7 @@ struct InitializationType(
     # cases do not cover, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "zero".value,
         "one".value,
         "uniform_distribution".value,
@@ -60,7 +61,7 @@ struct InitializationType(
         "fill".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -128,11 +129,10 @@ def bench_compile_time[
         @inline(.always)
         def bench_iter() raises {}:
             comptime match emission_kind:
-                case "asm" | "llvm":
-                    var s = compile_info[
-                        func, emission_kind=emission_kind
-                    ]().asm
-                    keep(s)
+                case "asm":
+                    keep(compile_info[func, emission_kind=.asm]().asm)
+                case "llvm":
+                    keep(compile_info[func, emission_kind=.llvm]().asm)
                 case "ptx":
                     with DeviceContext() as ctx:
                         var func = DeviceFunction[func](ctx)
@@ -175,18 +175,20 @@ def parse_shape[name: StaticString]() -> List[Int]:
     Returns:
         A List[Int] parameter value.
     """
-    comptime zero = "0".ptr()[unsafe_offset=0]
-    comptime x_ptr = "x".ptr()[unsafe_offset=0]
+    comptime zero = "0".ptr().unsafe_offset(0)[]
+    comptime x_ptr = "x".ptr().unsafe_offset(0)[]
     comptime name_unsafe_ptr = name.as_bytes().unsafe_ptr()
 
     var vals: List[Int] = List[Int]()
     var sum: Int = 0
 
     comptime for i in range(name.byte_length()):
-        comptime diff = Int(name_unsafe_ptr[i] - zero)
-        comptime assert name_unsafe_ptr[i] == x_ptr or 0 <= diff <= 9
+        comptime diff = Int(name_unsafe_ptr.unsafe_offset(i)[] - zero)
+        comptime assert (
+            name_unsafe_ptr.unsafe_offset(i)[] == x_ptr or 0 <= diff <= 9
+        )
 
-        comptime if name_unsafe_ptr[i] == x_ptr:
+        comptime if name_unsafe_ptr.unsafe_offset(i)[] == x_ptr:
             vals.append(sum)
             sum = 0
             continue
@@ -242,22 +244,20 @@ def _get_arg(handle: String) -> Optional[String]:
         var prefix = "--" + handle + "="
         for i in range(len(args)):
             if args[i].startswith(prefix):
-                var name_val = String(args[i]).split("=", 1)
-                if len(name_val) >= 2:
-                    return String(name_val[1])
+                return String(args[i].removeprefix(prefix))
         return None
 
 
 def arg_parse(handle: String, default: Int) raises -> Int:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return Int(val)
     return default
 
 
 def arg_parse(handle: String, default: Bool) raises -> Bool:
     var val = _get_arg(handle)
-    if case .Some(value) = val:
+    if case .some(value) = val:
         match value:
             case "True":
                 return True
@@ -270,14 +270,14 @@ def arg_parse(handle: String, default: Bool) raises -> Bool:
 
 def arg_parse(handle: String, default: String) raises -> String:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return val
     return default
 
 
 def arg_parse(handle: String, default: Float64) raises -> Float64:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return atof(val)
     return default
 
@@ -293,9 +293,9 @@ struct Mode(TrivialRegisterPassable, Writable):
     comptime SEP = "+"
 
     def __init__(out self, handle: String = "run+benchmark+verify") raises:
-        var handle_lower = handle.lower().split(Self.SEP)
+        var handle_lower = handle.lower()
         self = Self.NONE
-        for h in handle_lower:
+        for h in handle_lower.split(Self.SEP):
             match h:
                 case == (String(Self.RUN.handle)):
                     self.append(Self.RUN)
@@ -406,7 +406,7 @@ def init_vector_gpu[
             # strides has threads whose first stores already land past the end.
             if tid >= _len:
                 return
-            x[tid] = values[i]
+            x.unsafe_offset(tid)[] = values[i]
             tid += stride
 
     var values = SIMD[dtype, 4]()
@@ -487,7 +487,7 @@ def _init_block_scaled_scales_gpu[
             # check does not protect the first three.
             if tid >= _len:
                 return
-            x[tid] = Scalar[dtype](values[i])
+            x.unsafe_offset(tid)[] = Scalar[dtype](values[i])
             tid += stride
 
     # Generate 4 random exponents per thread for better throughput.

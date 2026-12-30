@@ -32,38 +32,24 @@ from typing import Any
 
 import numpy as np
 from max import functional as F
-from max._artifact.vision import (
-    Glm5NextSmartResize,
-    ModalityLayout,
-    PromptText,
-    Span,
-    TemplateMarkers,
-    VisionMetadata,
-)
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import Dim, ops
 from max.nn import Module
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.legacy.graph_groups import VisionHostMax, VisionRows, VisionSegments
-from max.nn.legacy.image_preprocess import (
-    image_preprocess_input_types,
-    resize_bicubic_to,
-)
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
-from transformers import AutoConfig
 
-from ..tokenizer import _load_processor_config
-from .image_processor import Glm5NextImageProcessor
+from .image_processor import Glm5NextImageProcessor, load_processor_config
 
 __all__ = [
     "Glm5NextImagePreprocess",
-    "glm5_next_vision_metadata",
     "image_preprocess_spec",
 ]
 
-_resize_bicubic_to = F.functional(resize_bicubic_to)
 # The functional wrapper names no output dims; the graph op does.
+_resize_bicubic = F.functional(ops.resize_bicubic)
 _broadcast_to = F.functional(ops.broadcast_to)
 
 
@@ -136,7 +122,15 @@ class Glm5NextImagePreprocess(Module[..., OrderedDict[str, object]]):
         canvas = size.reshape([2]).cast(DType.float64)
         content = self._content_size(source, canvas)
         # Pillow's uint8 bicubic resize, bit for bit; `[1, 3, h, w]`.
-        resized = _resize_bicubic_to(rgb, content, 1)[0]
+        resized = _resize_bicubic(
+            rgb.permute([0, 3, 1, 2]),
+            F.concat(
+                [F.constant([1, 3], DType.int64, cpu), content],
+                axis=0,
+            ),
+            antialias=True,
+            out_dims=[1, 3, "resized_height", "resized_width"],
+        )[0]
         _, content_height, content_width = resized.shape
 
         # The rest of the canvas is zero in pixel space, so a padded patch
@@ -277,46 +271,9 @@ def image_preprocess_spec(processor: Glm5NextImageProcessor) -> GraphSpec:
     )
 
 
-def glm5_next_vision_metadata(
-    huggingface_config: AutoConfig, processor: Glm5NextImageProcessor
-) -> VisionMetadata | None:
-    """Returns the media layout a GLM-5.3-Flash checkpoint is served with.
-
-    Returns ``None`` for a checkpoint without a vision tower. The chat
-    template renders ``<|begin_of_image|><|image|><|end_of_image|>`` and the
-    tokenizer widens the one placeholder in place, so the spliced span is
-    the bare run. Video is not served from an artifact yet: the clip graph
-    is not exported, so the layout declares images only.
-    """
-    vision = getattr(huggingface_config, "vision_config", None)
-    if not hasattr(vision, "patch_size"):
-        return None
-    return VisionMetadata.from_layouts(
-        image=ModalityLayout(
-            patch_size=processor.patch_size,
-            merge_size=processor.merge_size,
-            strategy=Glm5NextSmartResize(
-                temporal_patch_size=processor.temporal_patch_size,
-                min_tokens=processor.min_image_tokens,
-                max_tokens=processor.max_image_tokens,
-            ),
-            span=Span(int(huggingface_config.image_token_id)),
-            template_markers=TemplateMarkers(
-                int(huggingface_config.image_start_token_id),
-                int(huggingface_config.image_end_token_id),
-            ),
-        ),
-        video=None,
-        # The tokenizer sets no per-image byte cap; the pixel guard applies.
-        max_image_bytes=0,
-        max_video_bytes=0,
-        prompt=PromptText(),
-    )
-
-
 def processor_for(pipeline_config: Any) -> Glm5NextImageProcessor:
     """Returns the image processor the pipeline's checkpoint ships."""
     path = pipeline_config.model
     return Glm5NextImageProcessor.from_processor_config(
-        _load_processor_config(path.model_path, path.huggingface_model_revision)
+        load_processor_config(path.model_path, path.huggingface_model_revision)
     )

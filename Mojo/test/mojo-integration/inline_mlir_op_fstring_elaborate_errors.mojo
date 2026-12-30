@@ -30,5 +30,5 @@ def bogus[
 @export
 def top(
     a: __mlir_type.`!kgen.scalar<si32>`,
-) abi("Mojo") -> __mlir_type.`!kgen.scalar<si32>`:
+) abi(.mojo) -> __mlir_type.`!kgen.scalar<si32>`:
     return bogus[__mlir_attr.`#kgen.dtype.constant<si32> : !kgen.dtype`](a)

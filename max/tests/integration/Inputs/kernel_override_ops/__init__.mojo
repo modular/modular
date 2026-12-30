@@ -40,10 +40,10 @@ struct AddOverride(ElementwiseBinaryOp):
         return lhs + rhs + 1000
 
 
-# Built-in `mo.reduce.layer_norm` computes the actual normalization.  This
+# Built-in `mo.composite.reduce.layer_norm` computes the actual normalization.  This
 # override raises immediately; the test asserts the error surfaces, which is
 # only possible if the user registration shadowed the built-in.
-@extensibility.register("mo.reduce.layer_norm")
+@extensibility.register("mo.composite.reduce.layer_norm")
 struct LayerNormOverride:
     @staticmethod
     def execute(

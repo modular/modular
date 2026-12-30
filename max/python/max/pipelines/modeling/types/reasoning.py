@@ -35,7 +35,7 @@ class ReasoningPipelineTokenizer(
     """:class:`PipelineTokenizer` that exposes its reasoning-delimiter token ids.
 
     Implemented by architecture-specific tokenizers that drive a reasoning
-    parser (Gemma 4, Kimi K2.5, MiniMax M2). The tokenizer resolves the
+    parser (Gemma 4, Kimi K2.5, Muse Glimmer). The tokenizer resolves the
     delimiter ids once at construction and exposes them as instance
     attributes so callers — for example
     :class:`~max.pipelines.lib.pipeline_variants.overlap_text_generation.OverlapTextGenerationPipeline`'s
@@ -153,6 +153,18 @@ class ReasoningParser(ABC):
     See :attr:`REASONING_START` for the declaration contract.
     """
 
+    REASONING_START_PATTERN: ClassVar[str | None] = None
+    """Pattern, for the ``regex`` module, matching every text form of
+    :attr:`REASONING_START`, for a delimiter that is not one fixed string.
+    ``None`` means the literal :attr:`REASONING_START`."""
+
+    REASONING_END_PATTERN: ClassVar[str | None] = None
+    """Like :attr:`REASONING_START_PATTERN`, for :attr:`REASONING_END`."""
+
+    DROP_PATTERN: ClassVar[str | None] = None
+    """Pattern for markup in the text that is neither reasoning nor content
+    and does not change which of the two the text around it is."""
+
     @abstractmethod
     def stream(
         self,
@@ -191,10 +203,15 @@ class ReasoningParser(ABC):
         state machine and decide whether grammar enforcement should be
         suspended for the first generated tokens.
 
+        A prompt that no chat template rendered, such as a raw
+        ``/v1/completions`` prompt, has no pre-filled reasoning opener, so it
+        returns ``False``. Decide from the prompt's own tokens rather than
+        assuming the template's pre-fill.
+
         The default implementation delegates to :meth:`stream`, which
-        scans left-to-right and returns ``is_still_reasoning``.
-        Architectures should override this when they have a more
-        reliable signal (such as a dedicated think-enable token).
+        scans left-to-right from the content state and returns
+        ``is_still_reasoning``. Architectures should override this when they
+        have a more reliable signal (such as a dedicated think-enable token).
 
         Args:
             prompt_token_ids: The full prompt token id sequence.
@@ -203,7 +220,9 @@ class ReasoningParser(ABC):
             ``True`` if the model will start with reasoning tokens;
             ``False`` otherwise.
         """
-        return self.stream(prompt_token_ids).is_still_reasoning
+        return self.stream(
+            prompt_token_ids, is_currently_reasoning=False
+        ).is_still_reasoning
 
     def may_reason_after_prompt(
         self,

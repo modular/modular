@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.collections.string.string_span import get_static_string
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import argv, size_of
 from std.ffi import (
     _get_dylib_function,
@@ -172,7 +172,7 @@ struct NVSHMEMXInitArgs:
 struct NVSHMEMXUniqueIDArgs:
     var version: c_int
 
-    var id: Optional[MutPointer[NVSHMEMXUniqueID, MutUntrackedOrigin]]
+    var id: Optional[MutPointer[NVSHMEMXUniqueID, MutUnsafeUntrackedOrigin]]
     var myrank: c_int
     var nranks: c_int
 
@@ -412,29 +412,31 @@ def nvshmem_n_pes() -> c_int:
 
 def nvshmem_malloc[
     dtype: DType
-](size: c_size_t) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](size: c_size_t) -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     return _get_nvshmem_function[
         "nvshmem_malloc",
-        def(c_size_t) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
+        def(
+            c_size_t,
+        ) thin -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     ]()(size)
 
 
 def nvshmem_calloc[
     dtype: DType
 ](count: c_size_t, size: c_size_t) -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     return _get_nvshmem_function[
         "nvshmem_calloc",
         def(
             c_size_t, c_size_t
-        ) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
+        ) thin -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     ]()(count, size)
 
 
 def nvshmem_free[
     dtype: DType, //
-](ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin]):
+](ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]):
     _get_nvshmem_function[
         "nvshmem_free",
         def(type_of(ptr)) thin -> NoneType,
@@ -557,7 +559,7 @@ def nvshmemx_signal_op(
     signal: UInt64,
     sig_op: c_int,
     pe: c_int,
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -619,7 +621,7 @@ def nvshmemx_barrier_all_on_stream(stream: CUstream):
 @extern("nvshmem_signal_wait_until")
 def nvshmem_signal_wait_until(
     sig_addr: MutPointer[UInt64, MutAnyOrigin], cmp: c_int, cmp_value: UInt64
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -630,5 +632,5 @@ def nvshmem_signal_wait_until(
 
 
 @extern("nvshmem_fence")
-def nvshmem_fence() abi("C"):
+def nvshmem_fence() abi(.c):
     ...

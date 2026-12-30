@@ -111,10 +111,10 @@ No requirements (marker).
 
 <Panel title="Deinitable" summary="(implicit) has a destructor, called at last use" source="traits/deinitable.mojo" table="requires">
 
-| Signature                          | Remark            |
-|------------------------------------|-------------------|
-| `__deinit__(deinit self, /)`       | provided          |
-| `comptime __del__is_trivial: Bool` | compile-time flag |
+| Signature                                         | Remark            |
+|---------------------------------------------------|-------------------|
+| `__deinit__(deinit self, /)`                      | provided          |
+| `comptime __unsafe_is_trivially_deinitable: Bool` | compile-time flag |
 
 Automatically added to every eligible type (all fields are also `Deinitable`). When the type is trivial, Mojo skips the destructor. Opt out with `not Deinitable` to make a linear type.
 
@@ -122,10 +122,10 @@ Automatically added to every eligible type (all fields are also `Deinitable`). W
 
 <Panel title="Movable" summary="(implicit) relocate a value to new storage" source="traits/movable.mojo" table="requires">
 
-| Signature                                  | Remark            |
-|--------------------------------------------|-------------------|
-| `__init__(out self, *, deinit move: Self)` | provided          |
-| `comptime __move_ctor_is_trivial: Bool`    | compile-time flag |
+| Signature                                      | Remark            |
+|------------------------------------------------|-------------------|
+| `__init__(out self, *, deinit move: Self)`     | provided          |
+| `comptime __unsafe_is_trivially_movable: Bool` | compile-time flag |
 
 Every type is `Movable` unless it opts out. `not Movable` pins a value
 in place: it can't go to a new binding (`var b = a^`), out of a function
@@ -139,11 +139,11 @@ method, still works.
 
 *Refines*: Movable
 
-| Signature                               | Remark            |
-|-----------------------------------------|-------------------|
-| `__init__(out self, *, copy: Self)`     | provided          |
-| `copy(self) -> Self`                    | provided          |
-| `comptime __copy_ctor_is_trivial: Bool` | compile-time flag |
+| Signature                                       | Remark            |
+|-------------------------------------------------|-------------------|
+| `__init__(out self, *, copy: Self)`             | provided          |
+| `copy(self) -> Self`                            | provided          |
+| `comptime __unsafe_is_trivially_copyable: Bool` | compile-time flag |
 
 The copy constructor is synthesized if all fields are `Copyable`.
 Call it with `.copy()`.

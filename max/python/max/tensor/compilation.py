@@ -67,6 +67,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Generic, ParamSpec, TypeVar
@@ -77,6 +78,9 @@ from max._artifact.value_types import (
     ArtifactFile,
     ArtifactType,
     decode_field,
+    decode_object,
+    decode_optional,
+    expect,
     treedef_from_json,
     treedef_to_json,
 )
@@ -248,12 +252,137 @@ def _input_buffers(
     return buffers
 
 
+@dataclass(frozen=True)
+class SignalBuffers:
+    """The signal buffers a graph's collectives take as inputs.
+
+    Args:
+        devices: The accelerator of each buffer, in graph input order.
+        index: The graph input position of the first buffer.
+    """
+
+    devices: tuple[DeviceRef, ...]
+    index: int
+
+    def __serialize__(self) -> dict[str, ArtifactType]:
+        """Returns the buffers as a JSON-compatible mapping.
+
+        Raises:
+            ValueError: If a buffer is on a device that is not a GPU, which
+                the serialized form cannot name.
+        """
+        if not all(device.is_gpu() for device in self.devices):
+            raise ValueError(
+                f"signal buffers on {list(self.devices)} cannot be"
+                " serialized: only GPU signal buffers can"
+            )
+        return {
+            "gpu_ids": [device.id for device in self.devices],
+            "index": self.index,
+        }
+
+    @classmethod
+    def __deserialize__(cls, value: ArtifactType) -> SignalBuffers:
+        """Rebuilds the value from the output of :meth:`__serialize__`.
+
+        Raises:
+            TypeError: If a field has the wrong type.
+            ValueError: If the value has a field this class doesn't.
+        """
+        # The serialized names differ from the fields, so decode_object's
+        # field check does not apply.
+        fields = expect(value, dict)
+        if unknown := sorted(set(fields) - {"gpu_ids", "index"}):
+            raise ValueError(f"unknown fields {unknown}")
+        return cls(
+            tuple(
+                DeviceRef.GPU(expect(i, int))
+                for i in expect(fields["gpu_ids"], list)
+            ),
+            expect(fields["index"], int),
+        )
+
+
+@dataclass(frozen=True)
+class LayoutTree:
+    """The tensor leaves of a call's arguments or results, and their structure.
+
+    Args:
+        layouts: The layout of each tensor leaf, in flattened order.
+        tree: The tree structure, including static leaves.
+    """
+
+    layouts: tuple[TensorLayout, ...]
+    tree: tree.TreeDef
+
+    def __serialize__(self) -> dict[str, ArtifactType]:
+        """Returns the layouts and structure as a JSON-compatible mapping."""
+        return {
+            "layouts": [layout_to_json(t) for t in self.layouts],
+            "tree": treedef_to_json(self.tree),
+        }
+
+    @classmethod
+    def __deserialize__(cls, value: ArtifactType) -> LayoutTree:
+        """Rebuilds the value from the output of :meth:`__serialize__`.
+
+        Raises:
+            ArtifactError: If a field is malformed.
+            TypeError: If ``value`` is not a mapping.
+            ValueError: If the value has a field this class doesn't.
+        """
+        fields = decode_object(value, cls)
+        return cls(
+            tuple(layouts_from_json(fields.get("layouts"), "layouts")),
+            decode_field(fields, "tree", treedef_from_json),
+        )
+
+
+@dataclass(frozen=True)
+class Signature:
+    """The calling convention of a compiled graph.
+
+    Args:
+        inputs: The layouts and structure of the arguments.
+        outputs: The layouts and structure of the results.
+        signals: The signal buffers the graph takes, if any.
+    """
+
+    inputs: LayoutTree
+    outputs: LayoutTree
+    signals: SignalBuffers | None = None
+
+    def __serialize__(self) -> dict[str, ArtifactType]:
+        """Returns the signature as a JSON-compatible mapping."""
+        return {
+            "inputs": self.inputs.__serialize__(),
+            "outputs": self.outputs.__serialize__(),
+            "signals": None
+            if self.signals is None
+            else self.signals.__serialize__(),
+        }
+
+    @classmethod
+    def __deserialize__(cls, value: Mapping[str, ArtifactType]) -> Signature:
+        """Rebuilds a signature from the output of :meth:`__serialize__`.
+
+        Raises:
+            ArtifactError: If a field is malformed.
+        """
+        return cls(
+            decode_field(value, "inputs", LayoutTree.__deserialize__),
+            decode_field(value, "outputs", LayoutTree.__deserialize__),
+            decode_field(
+                value, "signals", decode_optional(SignalBuffers.__deserialize__)
+            ),
+        )
+
+
 class StagedGraph(Generic[_P, _R]):
     """A traced graph that is ready to inspect or compile.
 
     :func:`stage` returns one. Print it to see the MLIR of the whole module,
-    including any subgraphs. Pass it to :class:`CompiledCallable` to compile
-    it.
+    including any subgraphs. Call :meth:`compile` to compile it.
 
     The following example stages a function and checks its MLIR:
 
@@ -294,19 +423,8 @@ class StagedGraph(Generic[_P, _R]):
     graph: Graph
     """The traced graph."""
 
-    in_layouts: list[TensorLayout]
-    """The layout of each tensor argument, in graph order."""
-
-    in_tree: tree.TreeDef
-    """The tree structure of the arguments, including static arguments."""
-
-    out_layouts: list[TensorLayout]
-    """The layout of each tensor result, in graph order."""
-
-    out_tree: tree.TreeDef
-    """The tree structure of the return value."""
-
-    _signal_devices: tuple[DeviceRef, ...]
+    signature: Signature
+    """The calling convention of the traced graph."""
 
     def __init__(
         self,
@@ -346,11 +464,69 @@ class StagedGraph(Generic[_P, _R]):
                 raise TypeError("a staged callable must return Tensors")
             graph.output(*(v for r in results for v in r.graph_values))
         self.graph = graph
-        self.in_layouts, self.in_tree = list(layouts), in_tree
-        self.out_layouts = [r.layout for r in results]
-        self.out_tree = out_tree
-        self._signal_devices = signal_devices
-        self._signal_buffer_index = signal_buffer_index
+        self.signature = Signature(
+            LayoutTree(tuple(layouts), in_tree),
+            LayoutTree(tuple(r.layout for r in results), out_tree),
+            SignalBuffers(signal_devices, at) if signal_devices else None,
+        )
+
+    @property
+    def in_layouts(self) -> list[TensorLayout]:
+        """The layout of each tensor argument, in graph order."""
+        return list(self.signature.inputs.layouts)
+
+    @property
+    def in_tree(self) -> tree.TreeDef:
+        """The tree structure of the arguments, including static arguments."""
+        return self.signature.inputs.tree
+
+    @property
+    def out_layouts(self) -> list[TensorLayout]:
+        """The layout of each tensor result, in graph order."""
+        return list(self.signature.outputs.layouts)
+
+    @property
+    def out_tree(self) -> tree.TreeDef:
+        """The tree structure of the return value."""
+        return self.signature.outputs.tree
+
+    def compile(
+        self,
+        weights: Mapping[str, DLPackArray] | None = None,
+        *,
+        session: InferenceSession | None = None,
+        signals_group: SignalsGroup | None = None,
+    ) -> CompiledCallable[_P, _R]:
+        """Compiles the graph and initializes it with ``weights``.
+
+        Args:
+            weights: The weight registry: a mapping from the name of each
+                weight the graph declares to its data, with one entry per
+                shard for a distributed weight.
+            session: The session that compiles and initializes the graph,
+                including its precompiled or exported MEFs and its kernel
+                options. Defaults to a session shared by the whole process.
+            signals_group: Names the graph's signal buffers when it is
+                serialized. See :meth:`CompiledCallable.graph_signature`.
+
+        Returns:
+            The callable that runs the graph.
+        """
+        session = _session() if session is None else session
+        # Use the session's MEF cache. Plain ``compile`` bypasses it.
+        artifact = session.compile_reusing_mefs(self.graph)
+        # Bind the weights now rather than on the first call, so that the
+        # first call is not slower than the rest.
+        engine_model = session.init(
+            artifact, weights_registry=dict(weights or {})
+        )
+        return CompiledCallable(
+            self.signature,
+            artifact,
+            engine_model,
+            weights,
+            signals_group=signals_group,
+        )
 
     def __str__(self) -> str:
         """Returns the MLIR of the whole module, including subgraphs."""
@@ -398,158 +574,71 @@ class CompiledCallable(Generic[_P, _R]):
         np.testing.assert_allclose(out.to_numpy(), [2.0, 2.0, 2.0])
 
     Args:
-        staged: The traced graph to compile.
-        weights: The weight registry: a mapping from the name of each weight
-            the graph declares to its data, with one entry per shard for a
-            distributed weight.
-        session: The session that compiles and initializes the graph,
-            including its precompiled or exported MEFs and its kernel
-            options. Defaults to a session shared by the whole process.
+        signature: The calling convention of the graph.
+        artifact: The compiled artifact, holding the one graph, or the path
+            of its MEF.
+        engine_model: The model initialized from ``artifact``, or ``None``
+            if the callable only describes the graph.
+        weights: The weight registry ``engine_model`` was initialized with.
         signals_group: Names the graph's signal buffers when it is
             serialized. See :meth:`graph_signature`.
     """
 
-    #: See :attr:`StagedGraph.in_layouts`.
-    in_layouts: list[TensorLayout]
-    #: See :attr:`StagedGraph.in_tree`.
-    in_tree: tree.TreeDef
-    #: See :attr:`StagedGraph.out_layouts`.
-    out_layouts: list[TensorLayout]
-    #: See :attr:`StagedGraph.out_tree`.
-    out_tree: tree.TreeDef
+    signature: Signature
+    """The calling convention of the graph."""
 
-    _weights: dict[str, DLPackArray]
-    # A deserialized callable holds the path of its MEF instead.
     _artifact: CompiledModel | Path
-    _signal_devices: tuple[DeviceRef, ...]
-    # ``None`` for a callable built without an initialized model.
     _engine_model: Model | None
-    _signal_buffers: list[Buffer]
-    _signal_buffer_index: int | None
+    _weights: dict[str, DLPackArray]
     _signals_group: SignalsGroup | None
+    _signal_buffers: list[Buffer]
 
     def __init__(
         self,
-        staged: StagedGraph[_P, _R],
-        weights: Mapping[str, DLPackArray] | None = None,
-        *,
-        session: InferenceSession | None = None,
-        signals_group: SignalsGroup | None = None,
-    ) -> None:
-        session = _session() if session is None else session
-        # Use the session's MEF cache. Plain ``compile`` bypasses it.
-        artifact = session.compile_reusing_mefs(staged.graph)
-        # Bind the weights now rather than on the first call, so that the
-        # first call is not slower than the rest.
-        engine_model = session.init(
-            artifact, weights_registry=dict(weights or {})
-        )
-        self._bind(staged, artifact, engine_model, weights)
-        self._signals_group = signals_group
-
-    @classmethod
-    def from_engine_model(
-        cls,
-        staged: StagedGraph[_P, _R],
-        artifact: CompiledModel,
-        engine_model: Model,
-        weights: Mapping[str, DLPackArray] | None = None,
-        *,
-        signals_group: SignalsGroup | None = None,
-    ) -> CompiledCallable[_P, _R]:
-        """Wraps a graph that was compiled and initialized elsewhere.
-
-        Use this when the caller compiles and initializes ``staged.graph``
-        itself, for example together with other graphs.
-
-        Args:
-            staged: The traced graph that ``artifact`` was compiled from.
-            artifact: The compiled artifact.
-            engine_model: The model initialized from ``artifact``.
-            weights: The weight registry ``engine_model`` was initialized
-                with.
-            signals_group: Names the graph's signal buffers when it is
-                serialized. See :meth:`graph_signature`.
-
-        Returns:
-            The callable that runs ``engine_model``.
-        """
-        compiled = cls.__new__(cls)
-        compiled._bind(staged, artifact, engine_model, weights)
-        compiled._signals_group = signals_group
-        return compiled
-
-    def _bind(
-        self,
-        staged: StagedGraph[_P, _R],
-        artifact: CompiledModel,
-        engine_model: Model,
-        weights: Mapping[str, DLPackArray] | None,
-    ) -> None:
-        self.in_layouts, self.in_tree = staged.in_layouts, staged.in_tree
-        self.out_layouts, self.out_tree = staged.out_layouts, staged.out_tree
-        self._signal_devices = staged._signal_devices
-        self._signal_buffer_index = staged._signal_buffer_index
-        self._artifact = artifact
-        self._weights = dict(weights or {})
-        self._engine_model = engine_model
-        self._signals_group = None
-        # Allocate the signal buffers now rather than on the first call.
-        devices = self._signal_devices
-        self._signal_buffers = (
-            _cached_signal_buffers(devices)[0] if devices else []
-        )
-
-    @classmethod
-    def from_compiled(
-        cls,
-        artifact: CompiledModel,
+        signature: Signature,
+        artifact: CompiledModel | Path,
         engine_model: Model | None,
-        in_layouts: Sequence[TensorLayout],
-        in_tree: tree.TreeDef,
-        out_layouts: Sequence[TensorLayout],
-        out_tree: tree.TreeDef,
         weights: Mapping[str, DLPackArray] | None = None,
-    ) -> CompiledCallable[..., Any]:
-        """Wraps a graph compiled elsewhere, given its signature.
+        *,
+        signals_group: SignalsGroup | None = None,
+    ) -> None:
+        self.signature = signature
+        self._artifact = artifact
+        self._engine_model = engine_model
+        self._weights = dict(weights or {})
+        self._signals_group = signals_group
+        # Allocate the signal buffers now rather than on the first call.
+        signals = signature.signals
+        self._signal_buffers = (
+            _cached_signal_buffers(signals.devices)[0] if signals else []
+        )
 
-        Use this for a graph that was traced without :func:`stage`, such as
-        a :class:`~max.nn.legacy.Module` graph. Any signal buffers are among its
-        inputs.
+    @property
+    def in_layouts(self) -> list[TensorLayout]:
+        """See :attr:`StagedGraph.in_layouts`."""
+        return list(self.signature.inputs.layouts)
 
-        Args:
-            artifact: The compiled artifact, holding the one graph.
-            engine_model: The model initialized from ``artifact``, or
-                ``None`` if the callable only describes the graph.
-            in_layouts: The layout of each tensor argument, in graph order.
-            in_tree: The tree structure of the arguments.
-            out_layouts: The layout of each tensor result, in graph order.
-            out_tree: The tree structure of the return value.
-            weights: The weight registry ``engine_model`` was initialized
-                with.
+    @property
+    def in_tree(self) -> tree.TreeDef:
+        """See :attr:`StagedGraph.in_tree`."""
+        return self.signature.inputs.tree
 
-        Returns:
-            The callable that runs ``engine_model``.
-        """
-        compiled = cls.__new__(cls)
-        compiled.in_layouts, compiled.in_tree = list(in_layouts), in_tree
-        compiled.out_layouts, compiled.out_tree = list(out_layouts), out_tree
-        compiled._signal_devices = ()
-        compiled._signal_buffer_index = None
-        compiled._artifact = artifact
-        compiled._weights = dict(weights or {})
-        compiled._engine_model = engine_model
-        compiled._signal_buffers = []
-        compiled._signals_group = None
-        return compiled
+    @property
+    def out_layouts(self) -> list[TensorLayout]:
+        """See :attr:`StagedGraph.out_layouts`."""
+        return list(self.signature.outputs.layouts)
+
+    @property
+    def out_tree(self) -> tree.TreeDef:
+        """See :attr:`StagedGraph.out_tree`."""
+        return self.signature.outputs.tree
 
     @property
     def weights(self) -> Mapping[str, DLPackArray]:
         """Returns the weight registry this callable was compiled with.
 
         The mapping is read-only. To run the same graph with different
-        weights, create a new :class:`CompiledCallable` from the same
-        :class:`StagedGraph`.
+        weights, compile the same :class:`StagedGraph` again.
         """
         return MappingProxyType(self._weights)
 
@@ -589,11 +678,12 @@ class CompiledCallable(Generic[_P, _R]):
     def signal_buffer_index(self) -> int | None:
         """Returns the input position of :attr:`signal_buffers`.
 
-        ``None`` when the graph takes them after its last input. A caller
-        that drives :attr:`engine_model` directly passes them there, as
+        ``None`` when the graph takes none. A caller that drives
+        :attr:`engine_model` directly passes them there, as
         :meth:`engine_inputs` does.
         """
-        return self._signal_buffer_index
+        signals = self.signature.signals
+        return None if signals is None else signals.index
 
     def engine_inputs(self, buffers: Sequence[Buffer]) -> list[Buffer]:
         """Returns the inputs :attr:`engine_model` takes for ``buffers``.
@@ -604,8 +694,7 @@ class CompiledCallable(Generic[_P, _R]):
 
         Returns:
             ``buffers`` with :attr:`signal_buffers` at
-            :attr:`signal_buffer_index`, or after the last buffer when it is
-            ``None``.
+            :attr:`signal_buffer_index`.
         """
         at = (
             len(buffers)
@@ -654,8 +743,8 @@ class CompiledCallable(Generic[_P, _R]):
         Args:
             buffers: One buffer per graph input, in graph order. A distributed
                 argument takes one buffer per shard. Do not pass the signal
-                buffers; they are added automatically, after the other
-                inputs or where ``signal_buffer_index`` placed them.
+                buffers; they are added automatically at
+                :attr:`signal_buffer_index`.
 
         Returns:
             One buffer per graph output, in graph order.
@@ -697,23 +786,24 @@ class CompiledCallable(Generic[_P, _R]):
                 has no ``signals_group``, or their graph inputs fall inside
                 an argument.
         """
-        if not self._signal_devices:
+        signals = self.signature.signals
+        if signals is None:
             return self.in_layouts, self.in_tree
         if self._signals_group is None:
             raise ArtifactError(
-                f"the graph takes {len(self._signal_devices)} signal"
+                f"the graph takes {len(signals.devices)} signal"
                 " buffers that its signature does not name: build the"
                 " callable with a signals_group"
             )
-        signals = tuple(
+        layouts = tuple(
             BufferLayout(t.dtype, t.shape, t.device)
-            for t in _signal_buffer_types(self._signal_devices)
+            for t in _signal_buffer_types(signals.devices)
         )
         return _with_signal_inputs(
             self.in_layouts,
             self.in_tree,
-            self._signals_group(signals),
-            self._signal_buffer_index,
+            self._signals_group(layouts),
+            signals.index,
         )
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
@@ -754,23 +844,19 @@ class CompiledCallable(Generic[_P, _R]):
             ArtifactError: If a field is malformed.
         """
         mef = decode_field(value, "mef", _mef_path)
-        compiled = cls.__new__(cls)
-        compiled.in_layouts = layouts_from_json(
-            value.get("in_layouts"), "in_layouts"
+        signature = Signature(
+            LayoutTree(
+                tuple(layouts_from_json(value.get("in_layouts"), "in_layouts")),
+                decode_field(value, "in_tree", treedef_from_json),
+            ),
+            LayoutTree(
+                tuple(
+                    layouts_from_json(value.get("out_layouts"), "out_layouts")
+                ),
+                decode_field(value, "out_tree", treedef_from_json),
+            ),
         )
-        compiled.in_tree = decode_field(value, "in_tree", treedef_from_json)
-        compiled.out_layouts = layouts_from_json(
-            value.get("out_layouts"), "out_layouts"
-        )
-        compiled.out_tree = decode_field(value, "out_tree", treedef_from_json)
-        compiled._signal_devices = ()
-        compiled._signal_buffer_index = None
-        compiled._artifact = mef
-        compiled._weights = {}
-        compiled._engine_model = None
-        compiled._signal_buffers = []
-        compiled._signals_group = None
-        return compiled
+        return cls(signature, mef, None)
 
 
 def _mef_path(value: ArtifactType) -> Path:
@@ -1095,7 +1181,7 @@ def compile(
             is_device_graph=is_device_graph,
             signal_buffer_index=signal_buffer_index,
         )(*args, **kwargs)
-        return CompiledCallable(staged, weights, session=session)
+        return staged.compile(weights, session=session)
 
     return stage_and_compile
 

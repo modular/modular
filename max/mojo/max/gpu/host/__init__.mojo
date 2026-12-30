@@ -14,6 +14,7 @@
 
 
 from .info import default_accelerator, get_gpu_target
+from ._dump import dump_kernel
 
 from ._legacy.constant_memory_mapping import ConstantMemoryMapping
 from ._legacy.device_attribute import DeviceAttribute
@@ -22,6 +23,9 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 )
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
+)
+from max._driver.max_license.device_context_dispatch.dma_buf import (
+    export_dma_buf,
 )
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
@@ -42,16 +46,16 @@ from max._driver.max_license.device_context_dispatch.host_types import (
     DeviceStream,
 )
 from max._driver.max_license.device_context_dispatch.backend_names import (
-    DefaultDeviceTypeEncoder,
     CUDA_get_current_context,
 )
+from max.gpu.host._legacy.device_context import DefaultDeviceTypeEncoder
 from max.gpu.host._driver_handles import (
     _CString,
     _DeviceBufferCpp,
     _DeviceContextPtr,
     _DeviceFunctionPtr,
 )
-from max.gpu.host._driver_common import _checked
+from max.gpu.host._driver_common import HostRegisterFlags, _checked
 from max.gpu.host._vendor_handles import (
     CUcontext,
     CUmodule,
@@ -61,10 +65,12 @@ from max.gpu.host._vendor_handles import (
     hipStream_t,
 )
 from max.gpu.host._driver_common import (
-    _DumpPath,
     _check_dim_in_range,
 )
 from std.builtin.device_passable import DeviceTypeEncoder
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from ._legacy.dim import Dim
 from .launch_config import (
     BlockExecutionConfig,
@@ -80,6 +86,7 @@ from ._legacy.launch_attribute import (
     LaunchAttribute,
     LaunchAttributeID,
     LaunchAttributeValue,
+    SharedMemoryMode,
 )
 from max._driver.max_license.device_context_dispatch.graph_names import (
     DeviceGraph,
@@ -101,7 +108,7 @@ from ._legacy._kernel_load_gate import (
     CollectiveGate,
     KernelLoadScope,
 )
-from ._legacy._metal_capture import (
+from max._driver.max_license.device_context_dispatch.metal_capture import (
     _end_metal_trace_capture,
     _set_metal_gpu_print_enabled,
     _start_metal_trace_capture,

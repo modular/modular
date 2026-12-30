@@ -14,8 +14,8 @@
 
 from std.algorithm import vectorize
 from std.math import align_up, ceildiv
-from std.memory import stack_allocation
-from std.sys import align_of, bit_width_of
+from std.memory import Alignment
+from std.sys import bit_width_of
 from std.sys.info import simd_width_of
 from std.utils.static_tuple import StaticTuple
 
@@ -35,13 +35,8 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.memory import AddressSpace
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 
@@ -278,8 +273,8 @@ def _row_scan_body[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len: Int,
 ):
     """Scans one `chunk_len`-long chunk of a row of a `[num_rows, axis_len]`
@@ -309,16 +304,16 @@ def _row_scan_body[
     # starts are multiples of `items` elements, but a view into a larger buffer
     # need not start at one, so require it of both operands and fold element by
     # element otherwise.
-    comptime wide_align = align_of[SIMD[dtype, items]]()
+    comptime wide_align = Alignment.of[SIMD[dtype, items]]()
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and input.unsafe_ptr().is_aligned_to[wide_align]()
+        and output.unsafe_ptr().is_aligned_to[wide_align]()
     )
-    var tile_total = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var tile_total_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var tile_total = tile_total_storage.unsafe_ptr()
 
     var carry_in: Scalar[accum_type] = 0
     comptime if has_carry:
@@ -381,9 +376,9 @@ def _row_scan_body[
         # skips the handoff and its two barriers.
         if tile < chunk_len:
             if tid == threads - 1:
-                tile_total[0] = offset + thread_sum
+                tile_total[] = offset + thread_sum
             barrier()
-            carry_in = tile_total[0]
+            carry_in = tile_total[]
             # The last thread rewrites `tile_total` on the next trip.
             barrier()
 
@@ -405,8 +400,8 @@ def _cumsum_row_scan_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a long row with the wide one-trip geometry."""
@@ -443,8 +438,8 @@ def _cumsum_row_scan_long_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a long row: 1024 threads x 16 elements, one trip to
@@ -479,7 +474,7 @@ def _row_chain_body[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len: Int,
@@ -516,16 +511,16 @@ def _row_chain_body[
     var begin = chunk * chunk_len
     var end = min(begin + chunk_len, axis_len)
     var tid = thread_idx.x
-    comptime wide_align = align_of[SIMD[dtype, items]]()
+    comptime wide_align = Alignment.of[SIMD[dtype, items]]()
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and input.unsafe_ptr().is_aligned_to[wide_align]()
+        and output.unsafe_ptr().is_aligned_to[wide_align]()
     )
-    var carry_box = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var carry_box_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var carry_box = carry_box_storage.unsafe_ptr()
 
     var first = begin + tid * items
     var vector = wide_ok and first + items <= end
@@ -558,7 +553,7 @@ def _row_chain_body[
     # prefix of every other thread, plus its own fold. It adds its chunk's
     # byte to the row's mask, which is what a later chunk polls; `need` is the
     # mask of the chunks before this one, in scan order.
-    var mask_ptr = masks.ptr.unsafe_offset(row)
+    var mask_ptr = masks.unsafe_ptr().unsafe_offset(row)
     if tid == threads - 1:
         totals[row, chunk] = offset + thread_sum
         _ = Atomic[UInt64].fetch_add[ordering=.release](
@@ -575,9 +570,9 @@ def _row_chain_body[
             # flight at once rather than one wait at a time.
             for earlier in range(chunk):
                 carry += totals[row, earlier]
-        carry_box[0] = carry
+        carry_box[] = carry
     barrier()
-    var carry_in = carry_box[0]
+    var carry_in = carry_box[]
 
     comptime if reverse:
         comptime for k in range(items):
@@ -637,7 +632,7 @@ def _cumsum_row_chain_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -676,7 +671,7 @@ def _cumsum_row_chain64_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -715,7 +710,7 @@ def _cumsum_row_chain_long_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -754,8 +749,8 @@ def _cumsum_row_scan64_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of an 8-byte row: 1024 threads x 8 elements, one trip to
@@ -794,8 +789,8 @@ def _cumsum_row_scan_narrow_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a short row, one element per thread at a time."""
@@ -829,7 +824,7 @@ def _cumsum_row_total_kernel[
     TotalLayoutType: TensorLayout,
 ](
     totals: TileTensor[accum_type, TotalLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Writes the sum of each `chunk_len`-long chunk of a `[num_rows,
@@ -875,8 +870,8 @@ def _cumsum_serial_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans one `chunk_len`-long chunk of one `[row, :, col]` line of a
@@ -934,7 +929,7 @@ def _cumsum_serial_total_kernel[
     TotalLayoutType: TensorLayout,
 ](
     totals: TileTensor[accum_type, TotalLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Writes the sum of each `chunk_len`-long chunk of each line of a
@@ -1011,9 +1006,11 @@ def _enqueue_scan[
                     in_rows.as_imm(),
                     carry,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_LONG_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_LONG_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if wide64:
@@ -1032,9 +1029,11 @@ def _enqueue_scan[
                     in_rows.as_imm(),
                     carry,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_WIDE64_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_WIDE64_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             comptime kernel = _cumsum_row_scan_kernel[
@@ -1052,9 +1051,11 @@ def _enqueue_scan[
                 in_rows.as_imm(),
                 carry,
                 Int32(chunk_len),
-                grid_dim=num_rows * num_chunks,
-                block_dim=_CUMSUM_SCAN_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows * num_chunks,
+                    block_dim=_CUMSUM_SCAN_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
         comptime kernel = _cumsum_row_scan_narrow_kernel[
@@ -1072,9 +1073,11 @@ def _enqueue_scan[
             in_rows.as_imm(),
             carry,
             Int32(chunk_len),
-            grid_dim=num_rows * num_chunks,
-            block_dim=_CUMSUM_NARROW_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=num_rows * num_chunks,
+                block_dim=_CUMSUM_NARROW_THREADS,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -1096,11 +1099,13 @@ def _enqueue_scan[
         in_lines.as_imm(),
         carry,
         Int32(chunk_len),
-        grid_dim=ceildiv(
-            num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(
+                num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+            ),
+            block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1132,9 +1137,11 @@ def _enqueue_chunk_totals[
             totals,
             in_rows.as_imm(),
             Int32(chunk_len),
-            grid_dim=num_rows * num_chunks,
-            block_dim=_CUMSUM_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=num_rows * num_chunks,
+                block_dim=_CUMSUM_BLOCK_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -1146,11 +1153,13 @@ def _enqueue_chunk_totals[
         totals,
         in_lines.as_imm(),
         Int32(chunk_len),
-        grid_dim=ceildiv(
-            num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(
+                num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+            ),
+            block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1317,9 +1326,11 @@ def _cumsum_gpu[
             ctx.enqueue_function[clear_kernel](
                 masks,
                 Int32(num_lines),
-                grid_dim=ceildiv(num_lines, _CUMSUM_CHAIN_CLEAR_THREADS),
-                block_dim=_CUMSUM_CHAIN_CLEAR_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(num_lines, _CUMSUM_CHAIN_CLEAR_THREADS),
+                    block_dim=_CUMSUM_CHAIN_CLEAR_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             var chunks_layout = row_major((num_lines, num_chunks))
             var totals = TileTensor(totals_buf, chunks_layout)
@@ -1343,9 +1354,11 @@ def _cumsum_gpu[
                     totals,
                     masks,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_LONG_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_LONG_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if wide64:
@@ -1365,9 +1378,11 @@ def _cumsum_gpu[
                     totals,
                     masks,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_WIDE64_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_WIDE64_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             # Reachable by construction, not in fact: only 4-byte rows reach
@@ -1390,9 +1405,11 @@ def _cumsum_gpu[
                 totals,
                 masks,
                 Int32(chunk_len),
-                grid_dim=num_rows * num_chunks,
-                block_dim=_CUMSUM_SCAN_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows * num_chunks,
+                    block_dim=_CUMSUM_SCAN_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
 

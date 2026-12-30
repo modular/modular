@@ -70,6 +70,10 @@ def KGENDialect : Dialect {
                             TypePrintFn print,
                             ParamTypePrintFn paramPrint = {});
 
+    /// Register a parameter-aware printer for a type that keeps its dialect
+    /// prefix and does not have a pretty keyword.
+    void registerParamTypePrinter(mlir::TypeID id, ParamTypePrintFn print);
+
     /// Register a custom type parser, printer, and parameter-aware printer
     /// using the type's mnemonic.
     template <typename TypeT>

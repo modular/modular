@@ -40,10 +40,12 @@ from layout import (
     DefaultEngine,
     TileTensor,
     UNKNOWN_VALUE,
-    coord_to_index_list,
     row_major,
 )
+from layout.coord import DynamicCoord
 from linalg.bmm import batched_matmul, batched_matmul_shape
+from linalg.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
+from linalg.grouped_matmul_nvfp4 import grouped_matmul_nvfp4
 from linalg.fp8_quantization import matmul_dynamic_scaled_fp8
 from linalg.block_scaled_quantization import block_scaled_matmul
 from linalg.matmul.gpu.sm100.block_scaled_dispatch import (
@@ -107,11 +109,9 @@ from nn.gemv_partial_norm import gemv_and_partial_norm
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
@@ -120,25 +120,23 @@ from extensibility import (
     UnsafeFusedView,
 )
 from extensibility import (
-    _FusedComputeOutputTensor,
     _LegacyComputable,
     _LegacyComputeOutput,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
 )
 from std.logger import Logger
 
 comptime logger = Logger()
 
 from max.algorithm.functional import elementwise
-from std.utils import IndexList
 from std.utils.numerics import get_accum_type
 
 # ===-----------------------------------------------------------------------===#
 
 
-@extensibility.register("mo.composite.matmul_fused_partial_rms_norm")
+@extensibility.register(
+    "mo.composite.matmul_fused_partial_rms_norm",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulFusedPartialRMSNorm:
     """Fuses GEMV (M=1 matmul) with partial RMS normalization.
 
@@ -277,7 +275,9 @@ struct MatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[
@@ -311,12 +311,14 @@ struct MatmulCPU:
         # buffer is memory planned instead of allocated on every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         matmul[
             transpose_a=False,
@@ -360,7 +362,13 @@ struct MatmulCPU:
         )
 
 
-@extensibility.register("mo.matmul", extensibility.ACCELERATOR)
+# Names the GPU APIs rather than using `ACCELERATOR`, which also matches
+# accelerators that register their own `mo.matmul` kernels. The predicate
+# has no negation, so the three GPU APIs are spelled out.
+@extensibility.register(
+    "mo.matmul",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulGPU:
     """Registers the `mo.matmul` graph op for GPU devices.
 
@@ -457,7 +465,7 @@ struct MatmulGPU:
             # dereferences. Replace the null tile with the output layout once
             # the store-epilogue matmul takes one.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             matmul[
                 transpose_a=False,
@@ -562,7 +570,9 @@ struct BatchMatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[
@@ -585,12 +595,14 @@ struct BatchMatmulCPU:
         # every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, c_layout),
@@ -661,7 +673,7 @@ struct BatchMatmulGPU:
         # matmul never writes `c` under a store epilogue; the one path that
         # needs the product materialized stages it in its own scratch.
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, row_major(c.shape().tuple())),
@@ -691,7 +703,7 @@ struct BatchMatmulGPU:
 @extensibility.register_shape_function("mo.batch_matmul")
 def batch_matmul_shape(
     a: Some[TileTensorable], b: Some[TileTensorable]
-) raises -> IndexList[type_of(a).rank]:
+) raises -> DynamicCoord[.int, type_of(a).rank]:
     """Computes the output shape for the `mo.batch_matmul` graph op.
 
     Args:
@@ -704,17 +716,13 @@ def batch_matmul_shape(
     comptime assert (
         type_of(a).rank == type_of(b).rank
     ), "a and b must share a rank"
-    return rebind[IndexList[type_of(a).rank]](
-        coord_to_index_list(
-            batched_matmul_shape[type_of(a).rank](
-                a.to_tile_tensor(),
-                b.to_tile_tensor(),
-            )
-        )
+    return batched_matmul_shape[type_of(a).rank](
+        a.to_tile_tensor(),
+        b.to_tile_tensor(),
     )
 
 
-@extensibility.register("mo.composite.matmul_add")
+@extensibility.register("mo.composite.matmul_add", extensibility.SM10X_NO_B300)
 struct FusedMatmulAdd:
     """Registers the `mo.composite.matmul_add` graph op with the graph compiler.
     """
@@ -931,7 +939,7 @@ struct Struct_grouped_matmul_ragged:
             # The grouped matmul accepts a dangling output when an epilogue
             # owns every store, as the LoRA grouped matmuls rely on.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             grouped_matmul[has_epilogue_fn=True](
                 TileTensor(c_ptr._unsafe_nullable(), row_major(c.shape())),
@@ -979,6 +987,145 @@ struct Struct_grouped_matmul_ragged:
             expert_start_indices.to_tile_tensor[.uint32](),
             expert_ids.to_tile_tensor[.int32](),
             expert_usage_stats.to_tile_tensor[.uint32](),
+            context,
+        )
+
+
+@extensibility.register("matmul.grouped.nvfp4_weight_only")
+struct Struct_grouped_matmul_nvfp4_weight_only:
+    """Registers the grouped NVFP4 weight matmul with the graph compiler.
+
+    A device without tensor-core block scaling cannot run
+    `mo.composite.grouped_matmul_block_scaled`, whose scales feed the SM100
+    scale-factor path. This op reads the same packed checkpoint with bfloat16
+    activations: the kernel unpacks the E2M1 nibbles, applies the
+    `float8_e4m3fn` block scale over each 16-element K group and multiplies in
+    the expert's outer scale.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_scales: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_scales: Some[Input & Tensor],
+        num_active_experts: UInt32,
+        context: DeviceContext,
+    ) raises:
+        """Runs the grouped NVFP4 weight matmul.
+
+        Args:
+            c: The output tensor of shape (total_tokens, N).
+            a: The activation tensor of shape (total_tokens, K).
+            b: The packed weight tensor of shape (num_experts, N, K // 2).
+            b_scales: The weight block scales of shape
+                (num_experts, N, K // 16), one per 16-element K group.
+            expert_start_indices: The first token row of each group.
+            expert_ids: The expert id of each group.
+            expert_scales: The per-expert outer scale of shape
+                (num_experts,).
+            num_active_experts: The number of groups the grid covers.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_scales), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_scales), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(b).rank == 3
+        comptime assert type_of(b_scales).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_scales).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "grouped NVFP4 matmul only supports GPUs"
+
+        grouped_matmul_nvfp4(
+            c.to_tile_tensor(),
+            a.to_tile_tensor(),
+            b.to_tile_tensor[.uint8](),
+            b_scales.to_tile_tensor[.float8_e4m3fn](),
+            expert_start_indices.to_tile_tensor[.uint32](),
+            expert_ids.to_tile_tensor[.int32](),
+            expert_scales.to_tile_tensor[.float32](),
+            Int(num_active_experts),
+            context,
+        )
+
+
+@extensibility.register("matmul.grouped.mxfp8_weight_only")
+struct Struct_grouped_matmul_mxfp8_weight_only:
+    """Registers the grouped MXFP8 weight matmul with the graph compiler.
+
+    A checkpoint can mix expert formats, and the MXFP8 layers of a device
+    without tensor-core block scaling cannot run
+    `mo.composite.grouped_matmul_block_scaled`. This op reads those layers'
+    `float8_e4m3fn` weights with their `float8_e8m0fnu` block scales in place
+    instead of dequantizing them to bfloat16, with bfloat16 activations.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_scales: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        num_active_experts: UInt32,
+        context: DeviceContext,
+    ) raises:
+        """Runs the grouped MXFP8 weight matmul.
+
+        Args:
+            c: The output tensor of shape (total_tokens, N).
+            a: The activation tensor of shape (total_tokens, K).
+            b: The weight tensor of shape (num_experts, N, K).
+            b_scales: The weight block scales of shape
+                (num_experts, N, K // 32), one per 32-element K group.
+            expert_start_indices: The first token row of each group.
+            expert_ids: The expert id of each group.
+            num_active_experts: The number of groups the grid covers.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_scales), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(b).rank == 3
+        comptime assert type_of(b_scales).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "grouped MXFP8 matmul only supports GPUs"
+
+        grouped_matmul_mxfp8(
+            c.to_tile_tensor(),
+            a.to_tile_tensor(),
+            b.to_tile_tensor[.float8_e4m3fn](),
+            b_scales.to_tile_tensor[.float8_e8m0fnu](),
+            expert_start_indices.to_tile_tensor[.uint32](),
+            expert_ids.to_tile_tensor[.int32](),
+            Int(num_active_experts),
             context,
         )
 
@@ -1096,8 +1243,10 @@ struct Struct_grouped_matmul_block_scaled:
                 # The row scales are read through their flat pointer; a non-pointer
                 # storage policy aborts here at run time.
                 a_row_scales=RealRowScales(
-                    rebind[Pointer[BFloat16, ImmutAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                    rebind[Pointer[BFloat16, ImmAnyOrigin]](
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1190,7 +1339,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
             a_row_scales: Per-row input scales of shape (total_tokens,),
                 multiplied into each row with its expert scale before the
                 SwiGLU. Unread unless `has_a_row_scales`.
-            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale).
+            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale),
+                read at the expert id of each group, shape (num_experts,).
             estimated_total_m: The estimated total number of tokens.
             num_active_experts: The number of active experts.
             context: The device context pointer.
@@ -1227,8 +1377,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
         comptime assert type_of(a_row_scales).rank == 1
         comptime assert type_of(c_input_scales).rank == 1
         comptime assert (
-            context.target.is_gpu()
-        ), "fused SwiGLU+NVFP4 grouped matmul only supports GPUs"
+            context.target._has_blackwell_tcgen05()
+        ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
         if num_active_experts == 0:
             return
         comptime act = get_swiglu_activation[
@@ -1262,8 +1412,10 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
                 # The row scales are read through their flat pointer; a non-pointer
                 # storage policy aborts here at run time.
                 RealRowScales(
-                    rebind[Pointer[BFloat16, ImmutAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                    rebind[Pointer[BFloat16, ImmAnyOrigin]](
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1804,7 +1956,8 @@ struct Struct_grouped_matmul_block_scaled_amd_swiglu_quant[
             -1 if decode_grid_m_cap == 0 else Int(decode_grid_m_cap),
             Int(decode_grid_m_rows),
             c_scales.to_tile_tensor[.float8_e8m0fnu]()
-            .ptr.unsafe_bitcast[UInt8]()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8]()
             .unsafe_origin_cast[MutAnyOrigin](),
             Self.scales_max_padded_m,
         )
@@ -1968,7 +2121,7 @@ struct Struct_matmul_dynamic_block_scaled:
             # `c`'s shape, over a null pointer; `block_scaled_matmul` stages
             # its vendor fallback through scratch when `c` is null.
             var c_ptr: Optional[
-                MutPointer[Scalar[c_type], MutUntrackedOrigin]
+                MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
             ] = None
             block_scaled_matmul[
                 SF_VECTOR_SIZE=SF_VECTOR_SIZE,
@@ -2445,7 +2598,7 @@ struct LayoutTransformMatmulKN2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2484,7 +2637,7 @@ struct LayoutTransformMatmulNK2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2516,7 +2669,7 @@ def pack_matmul_b_shape_func_shape[
     c_type: DType,
     c_shape: Coord,
     transpose_in_0: Bool,
-](b_input: Some[TileTensorable]) -> IndexList[2]:
+](b_input: Some[TileTensorable]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `pack_matmul_b_shape_func` graph op.
 
     Parameters:
@@ -2541,15 +2694,13 @@ def pack_matmul_b_shape_func_shape[
     """
     comptime assert type_of(b_input).rank == 2, "b_input must be rank 2"
     var kernel_type_m = 0
-    comptime if a_shape.element_types[0].is_static_value:
+    comptime if a_shape.Ts[0].is_static_value:
         kernel_type_m = Int(a_shape[0])
-    return coord_to_index_list(
-        pack_matmul_b_shape_func[
-            a_type,
-            c_type,
-            transpose_in_0,
-        ](b_input.to_tile_tensor().as_imm(), kernel_type_m)
-    )
+    return pack_matmul_b_shape_func[
+        a_type,
+        c_type,
+        transpose_in_0,
+    ](b_input.to_tile_tensor().as_imm(), kernel_type_m)
 
 
 @extensibility.register("matmul.dynamic_scaled_fp8")
@@ -2755,6 +2906,48 @@ struct MergeRaggedTensors:
         )
 
 
+@extensibility.register("ragged.merge_ragged_tensors_padded_b")
+struct MergeRaggedTensorsPaddedB:
+    """Registers the `ragged.merge_ragged_tensors_padded_b` graph op with the graph compiler.
+
+    Unlike `ragged.merge_ragged_tensors`, `b` may carry padding rows.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        output_row_offsets: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        a_row_offsets: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_row_offsets: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(output_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(a_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_row_offsets), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime rank = type_of(output).rank
+        comptime assert type_of(output_row_offsets).rank == 1
+        comptime assert type_of(a).rank == rank
+        comptime assert type_of(a_row_offsets).rank == 1
+        comptime assert type_of(b).rank == rank
+        comptime assert type_of(b_row_offsets).rank == 1
+        merge_ragged_tensors[rank=rank, padded_b=True](
+            output.to_tile_tensor(),
+            output_row_offsets.to_tile_tensor[.uint32](),
+            a.to_tile_tensor[dtype](),
+            a_row_offsets.to_tile_tensor[.uint32](),
+            b.to_tile_tensor[dtype](),
+            b_row_offsets.to_tile_tensor[.uint32](),
+            ctx,
+        )
+
+
 @extensibility.register("matmul.lora_sgmv.ragged")
 struct Struct_lora_sgmv_ragged:
     """Registers the `matmul.lora_sgmv.ragged` graph op with the graph compiler.
@@ -2916,14 +3109,16 @@ struct MatmulSwiGLUBias:
             b.to_tile_tensor(),
             ctx,
             OptionalReg(
-                ImmPointer[BFloat16, ImmutAnyOrigin](
+                ImmPointer[BFloat16, ImmAnyOrigin](
                     unsafe_from_address=Int(bias.to_tile_tensor().unsafe_ptr())
                 )
             ),
         )
 
 
-@extensibility.register("mo.composite.matmul_swiglu", extensibility.ACCELERATOR)
+@extensibility.register(
+    "mo.composite.matmul_swiglu", extensibility.SM10X_NO_B300
+)
 struct CompositeMatmulSwiGLU:
     @staticmethod
     def execute(
@@ -2936,7 +3131,7 @@ struct CompositeMatmulSwiGLU:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu_bias", extensibility.ACCELERATOR
+    "mo.composite.matmul_swiglu_bias", extensibility.SM10X_NO_B300
 )
 struct CompositeMatmulSwiGLUBias:
     @staticmethod
@@ -3159,7 +3354,15 @@ struct Struct_router_gate_mixed_gemv:
         # window: a caller whose chain still reduces with the fp32 GEMV further
         # up gets the same bits either way, but a caller whose chain crosses to
         # the TF32 tile GEMM at 64 pins the window there to stay bit-identical.
-        comptime window = min(max_m, 64 if context.target.is_amd_gpu() else 128)
+        # A positive `precise_max_m` widens it for an fp32 weight: the fused
+        # GEMV is the same IEEE-fp32 split-K product the precise matmul route
+        # runs, bit for bit, and it reads the weight once per row block where
+        # that route also pays the activation widening launch.
+        comptime precise_window = precise_max_m if b_type == .float32 else 0
+        comptime window = max(
+            min(max_m, 64 if context.target.is_amd_gpu() else 128),
+            precise_window,
+        )
         if router_gate_use_mixed_gemv(M, window):
             # Tiny-M decode: fused mixed bf16-A GEMV against the fp32 or
             # bf16 weight, one launch.
@@ -3376,7 +3579,7 @@ struct Struct_mixed_gemv_epilogue:
         # GEMV's PDL peel and bounds guards are chosen from.
         var c_tt = TileTensor(
             MutPointer[
-                Scalar[DType.float32], MutUntrackedOrigin
+                Scalar[DType.float32], MutUnsafeUntrackedOrigin
             ].unsafe_dangling(),
             row_major(M, Idx[N]),
         )
@@ -3543,11 +3746,11 @@ struct Struct_smallm_streaming_matmul:
         if M <= 32:
             # The kernel takes raw addresses; a non-pointer storage policy
             # aborts here at run time.
-            var b_ptr = ImmPointer[BFloat16, ImmutAnyOrigin](
+            var b_ptr = ImmPointer[BFloat16, ImmAnyOrigin](
                 unsafe_from_address=Int(
                     b_shuffled.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             var c_tt = TileTensor(
@@ -3562,7 +3765,7 @@ struct Struct_smallm_streaming_matmul:
                 unsafe_from_address=Int(
                     a_scratch.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             smallm_streaming_matmul[k_static=K](

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""TextTokenizer's ``--tokenizer-impl`` chat-encoder seam, with a fake encoder.
+"""TextTokenizer's ``tokenizer_impl`` chat-encoder seam, with a fake encoder.
 
 The fake claims the ``tokenizer.json`` of a tiny byte-level checkpoint written
 to disk, and answers every prompt with fixed ids HuggingFace never produces,
@@ -31,6 +31,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from max.pipelines.context.exceptions import PromptTooLongError
+from max.pipelines.lib import _chat_encoder
 from max.pipelines.lib.tokenizer import TextTokenizer
 from max.pipelines.modeling.types import (
     ChatEncoderOutcomesProbe,
@@ -114,11 +115,6 @@ class OtherTokenizerJson(FakeChatEncoder):
         return hashlib.sha256(b"{}").hexdigest()
 
 
-class DigestRaises(FakeChatEncoder):
-    def tokenizer_json_sha256(self) -> str:
-        raise RuntimeError("no digest")
-
-
 class TornOutput(FakeChatEncoder):
     def encode(self, text: str) -> bytes:
         return super().encode(text)[:-1]
@@ -126,6 +122,33 @@ class TornOutput(FakeChatEncoder):
 
 class NotAnEncoder:
     pass
+
+
+class NeedsTables:
+    """Builds only after ``install_tables_from`` ran, as the fast encoders do."""
+
+    installed_from: ClassVar[list[Path]] = []
+
+    @staticmethod
+    def tokenizer_json_sha256() -> str:
+        return hashlib.sha256(_tokenizer_json().encode()).hexdigest()
+
+    def encode(self, text: str) -> bytes:
+        return FakeChatEncoder().encode(text)
+
+    @staticmethod
+    def install_tables_from(checkpoint_dir: Path) -> None:
+        NeedsTables.installed_from.append(checkpoint_dir)
+
+    def __init__(self) -> None:
+        if not NeedsTables.installed_from:
+            raise RuntimeError("no tokenizer tables")
+
+
+class TablesWontInstall(NeedsTables):
+    @staticmethod
+    def install_tables_from(checkpoint_dir: Path) -> None:
+        raise RuntimeError("could not install tokenizer tables")
 
 
 def _impl(name: str) -> str:
@@ -136,6 +159,7 @@ def _impl(name: str) -> str:
 def _reset_fake() -> None:
     FakeChatEncoder.raises = None
     FakeChatEncoder.prompts = []
+    NeedsTables.installed_from = []
 
 
 def _checkpoint(
@@ -209,6 +233,37 @@ async def test_unset_encodes_with_hf(checkpoint: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_unset_uses_the_first_default_encoder_that_matches(
+    checkpoint: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A default this build doesn't ship is skipped; the one that declares
+    # this checkpoint's tokenizer.json serves.
+    monkeypatch.setattr(
+        _chat_encoder,
+        "DEFAULT_CHAT_ENCODERS",
+        ("no_such_fast_tokenizer:Encoder", _impl("FakeChatEncoder")),
+    )
+    tokenizer = _tokenizer(checkpoint, None)
+    assert tokenizer._chat_encoder is not None
+    assert await _ids(tokenizer, _hi()) == _FAST_IDS
+
+
+def test_unset_with_no_matching_default_encodes_with_hf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        _chat_encoder, "DEFAULT_CHAT_ENCODERS", (_impl("FakeChatEncoder"),)
+    )
+    path = _checkpoint(tmp_path, _tokenizer_json({"type": "Lowercase"}))
+    with caplog.at_level(logging.WARNING, logger="max.pipelines"):
+        assert _tokenizer(path, None)._chat_encoder is None
+    # Trying the defaults is not a warning: most checkpoints match none.
+    assert not caplog.records
+
+
+@pytest.mark.asyncio
 async def test_a_matching_encoder_encodes_the_hf_render(
     checkpoint: Path,
 ) -> None:
@@ -247,9 +302,9 @@ async def test_lone_surrogates_reach_the_encoder_replaced(
     [
         "no_such_module:FakeChatEncoder",
         "no_class_separator",
+        _impl("NoSuchClass"),
         _impl("NotAnEncoder"),
         _impl("OtherTokenizerJson"),
-        _impl("DigestRaises"),
     ],
 )
 def test_an_encoder_that_cannot_serve_is_not_used(
@@ -345,3 +400,42 @@ async def test_pickling_drops_the_encoder(checkpoint: Path) -> None:
     assert clone._chat_encoder is None
     assert isinstance(tokenizer._chat_encoder, FakeChatEncoder)
     assert await _ids(clone, _hi()) == _HF_HI
+
+
+@pytest.mark.asyncio
+async def test_an_encoder_that_needs_tables_installs_them_first(
+    checkpoint: Path,
+) -> None:
+    tokenizer = _tokenizer(checkpoint, _impl("NeedsTables"))
+    assert NeedsTables.installed_from == [checkpoint]
+    assert await _ids(tokenizer, _hi()) == _FAST_IDS
+
+
+def test_tables_are_not_installed_for_another_tokenizer_json(
+    tmp_path: Path,
+) -> None:
+    path = _checkpoint(tmp_path, _tokenizer_json({"type": "Lowercase"}))
+    assert _tokenizer(path, _impl("NeedsTables"))._chat_encoder is None
+    assert NeedsTables.installed_from == []
+
+
+def test_tables_that_wont_install_encode_with_hf(
+    checkpoint: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="max.pipelines"):
+        tokenizer = _tokenizer(checkpoint, _impl("TablesWontInstall"))
+    assert tokenizer._chat_encoder is None
+    assert "could not install tokenizer tables" in caplog.text
+
+
+def test_an_encoder_that_cannot_be_built_encodes_with_hf(
+    checkpoint: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A default whose tables are missing must not stop the tokenizer loading.
+    monkeypatch.setattr(
+        NeedsTables, "install_tables_from", staticmethod(lambda _: None)
+    )
+    monkeypatch.setattr(
+        _chat_encoder, "DEFAULT_CHAT_ENCODERS", (_impl("NeedsTables"),)
+    )
+    assert _tokenizer(checkpoint, None)._chat_encoder is None

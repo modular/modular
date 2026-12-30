@@ -23,13 +23,16 @@ the contracts the sampler relies on -- zero mass never wins, row scaling
 does not matter, and equal seeds draw with equal noise.
 """
 
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
+    launch_dependent_grids,
     pdl_launch_attributes,
 )
 from layout import TileTensor, row_major
 from std.math import sqrt
+from std.time import sleep
 from std.testing import assert_equal, assert_true
 
 from nn.topk import _gumbel_argmax_fused_kernel, gumbel_sampling_fused_gpu
@@ -185,6 +188,82 @@ def test_equal_seeds_share_noise(ctx: DeviceContext) raises:
     )
 
 
+def _publish_seeds_late(
+    seeds: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+    rows: Int32,
+    delay_us: Int32,
+):
+    """Releases the dependent grid, sleeps, then writes `seeds[row] = row`."""
+    launch_dependent_grids()
+    sleep(Float64(delay_us) * 1e-6)
+    var row = Int(thread_idx.x)
+    if row < Int(rows):
+        seeds.unsafe_offset(row).unsafe_store(UInt64(row))
+
+
+def test_seeds_from_pdl_predecessor(ctx: DeviceContext) raises:
+    """Seeds that the kernel launched just before writes reach the draw.
+
+    The rejection sampler's seeds come from the kernel launched right before
+    it, and the sampler launches with PDL, so it can start before that kernel
+    ends. The producer here releases its dependent at once and writes the seeds
+    only after a delay. A sampler that reads its seeds before the PDL wait draws
+    with the stale all-ones seeds. Uniform rows make each draw depend only on
+    its seed, so a stale seed moves the token. The driver may not overlap every
+    launch, so the check runs over several.
+    """
+    comptime d = 1024
+    comptime rows = 64
+    comptime launches = 8
+    var probs = List[Float64]()
+    var seeds = List[UInt64]()
+    for row in range(rows):
+        for _ in range(d):
+            probs.append(1.0)
+        seeds.append(UInt64(row))
+    var want = _draw(ctx, rows, d, probs, seeds)
+
+    var probs_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    for i in range(rows * d):
+        probs_host[i] = 1.0
+    var probs_dev = ctx.enqueue_create_buffer[.float32](rows * d)
+    var seeds_dev = ctx.enqueue_create_buffer[.uint64](rows)
+    var out_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var out_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    ctx.enqueue_copy(probs_dev, probs_host)
+
+    for launch in range(launches):
+        ctx.enqueue_memset[.uint64](seeds_dev, UInt64.max)
+        ctx.enqueue_function[_publish_seeds_late](
+            seeds_dev,
+            Int32(rows),
+            Int32(2000),
+            grid_dim=1,
+            block_dim=rows,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+        gumbel_sampling_fused_gpu[from_probs=True](
+            ctx,
+            TileTensor(probs_dev, row_major(rows, d)),
+            TileTensor(out_dev, row_major(rows)),
+            seed=TileTensor(seeds_dev, row_major(rows))
+            .as_unsafe_any_origin()
+            .as_imm(),
+        )
+        ctx.enqueue_copy(out_host, out_dev)
+        ctx.synchronize()
+        for row in range(rows):
+            assert_equal(
+                Int(out_host[row]),
+                want[row],
+                String(t"launch {launch}, row {row}: drew with a stale seed"),
+            )
+
+    _ = probs_dev^
+    _ = seeds_dev^
+    _ = out_dev^
+
+
 def test_empty_batch(ctx: DeviceContext) raises:
     """Zero rows must be a no-op, not a zero-sized grid launch.
 
@@ -204,7 +283,7 @@ def test_empty_batch(ctx: DeviceContext) raises:
     _ = out_dev^
 
 
-def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
+def test_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
     comptime hw_info = ctx.default_device_info
     comptime block_size = hw_info.max_thread_block_size
     var blocks_per_row = Int32(hw_info.sm_count // rows)
@@ -245,11 +324,12 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
     )
     var single_out = TileTensor(single_out_dev, row_major(rows))
     var split_out = TileTensor(split_out_dev, row_major(rows))
-    var no_temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
+    var no_temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     var no_partials: Optional[MutPointer[UInt8, MutAnyOrigin]] = None
     var no_counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None
-    var no_sub: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-    var no_fallback: Optional[ImmPointer[Int64, ImmutAnyOrigin]] = None
+    var no_sub: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    var no_fallback: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+    var no_sub_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]] = {}
     var partials = Optional[MutPointer[UInt8, MutAnyOrigin]](
         partials_dev.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     )
@@ -281,12 +361,13 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         single_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         Int32(1),
         no_partials,
         no_counters,
         no_sub,
         no_fallback,
+        no_sub_rows,
         grid_dim=rows,
         block_dim=block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -295,12 +376,13 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         split_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         blocks_per_row,
         partials,
         counters,
         no_sub,
         no_fallback,
+        no_sub_rows,
         grid_dim=rows * Int(blocks_per_row),
         block_dim=block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -322,6 +404,84 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
     _ = counters_dev^
 
 
+def test_dispatch_split_matches_single(ctx: DeviceContext) raises:
+    """`gumbel_sampling_fused_gpu` takes the split for one wide row.
+
+    Batch 1 with the MiniMax vocabulary passes the host-side split gate, so
+    the function allocates the scratch buffers and launches the multi-block
+    kernel itself. The draw must equal the single-block kernel's.
+    """
+    comptime block_size = ctx.default_device_info.max_thread_block_size
+    comptime rows = 1
+    comptime d = 200064
+
+    var probs_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    var seeds_host = ctx.enqueue_create_host_buffer[.uint64](rows)
+    seeds_host[0] = 0xC001D00D
+    for col in range(d):
+        probs_host[col] = Float32((col * 65537) % 1009 + 1) / 1009.0
+
+    var probs_dev = ctx.enqueue_create_buffer[.float32](rows * d)
+    var seeds_dev = ctx.enqueue_create_buffer[.uint64](rows)
+    var single_out_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var fused_out_dev = ctx.enqueue_create_buffer[.int64](rows)
+    ctx.enqueue_copy(probs_dev, probs_host)
+    ctx.enqueue_copy(seeds_dev, seeds_host)
+
+    var probs = (
+        TileTensor(probs_dev, row_major(rows, d))
+        .as_unsafe_any_origin()
+        .as_imm()
+    )
+    var seeds = (
+        TileTensor(seeds_dev, row_major(rows)).as_unsafe_any_origin().as_imm()
+    )
+    var single_out = TileTensor(single_out_dev, row_major(rows))
+    var no_temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    var no_partials: Optional[MutPointer[UInt8, MutAnyOrigin]] = None
+    var no_counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None
+    var no_sub: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    var no_fallback: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+    var no_sub_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]] = {}
+
+    comptime single_kernel = _gumbel_argmax_fused_kernel[
+        DType.float32,
+        DType.int64,
+        probs.LayoutType,
+        single_out.LayoutType,
+        from_probs=True,
+        multi_block=False,
+        InputEngine=probs.Engine,
+        OutIdxEngine=single_out.Engine,
+    ]
+    ctx.enqueue_function[single_kernel](
+        probs,
+        single_out,
+        no_temperature,
+        Optional(seeds.unsafe_ptr()),
+        Int32(1),
+        no_partials,
+        no_counters,
+        no_sub,
+        no_fallback,
+        no_sub_rows,
+        grid_dim=rows,
+        block_dim=block_size,
+        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+    gumbel_sampling_fused_gpu[from_probs=True](
+        ctx, probs, TileTensor(fused_out_dev, row_major(rows)), seed=seeds
+    )
+
+    with single_out_dev.map_to_host() as single_host, fused_out_dev.map_to_host() as fused_host:
+        assert_equal(fused_host[0], single_host[0])
+
+    _ = probs_dev^
+    _ = seeds_dev^
+    _ = single_out_dev^
+    _ = fused_out_dev^
+
+
 def _draw_residual(
     ctx: DeviceContext,
     rows: Int,
@@ -330,43 +490,60 @@ def _draw_residual(
     proposal: List[Float64],
     seeds: List[UInt64],
     fallback: List[Int64],
+    sub_rows: Optional[List[Int64]] = None,
 ) raises -> List[Int]:
-    """Runs one residual launch and returns the drawn token per row."""
+    """Runs one residual launch and returns the drawn token per row.
+
+    With `sub_rows`, `proposal` holds a pool and each row names its row of it.
+    """
+    var proposal_rows = len(proposal) // d
     var probs_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
-    var proposal_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    var proposal_host = ctx.enqueue_create_host_buffer[.float32](len(proposal))
     var seeds_host = ctx.enqueue_create_host_buffer[.uint64](rows)
     var fallback_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    var sub_rows_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    for i in range(len(proposal)):
+        proposal_host[i] = Float32(proposal[i])
     for row in range(rows):
         for col in range(d):
             probs_host[row * d + col] = Float32(probs[row * d + col])
-            proposal_host[row * d + col] = Float32(proposal[row * d + col])
         seeds_host[row] = seeds[row]
         fallback_host[row] = fallback[row]
+        if case .some(sub_rows) = sub_rows:
+            sub_rows_host[row] = sub_rows[row]
 
     var probs_dev = ctx.enqueue_create_buffer[.float32](rows * d)
-    var proposal_dev = ctx.enqueue_create_buffer[.float32](rows * d)
+    var proposal_dev = ctx.enqueue_create_buffer[.float32](len(proposal))
     var seeds_dev = ctx.enqueue_create_buffer[.uint64](rows)
     var fallback_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var sub_rows_dev = ctx.enqueue_create_buffer[.int64](rows)
     var out_dev = ctx.enqueue_create_buffer[.int64](rows)
     ctx.enqueue_copy(probs_dev, probs_host)
     ctx.enqueue_copy(proposal_dev, proposal_host)
     ctx.enqueue_copy(seeds_dev, seeds_host)
     ctx.enqueue_copy(fallback_dev, fallback_host)
+    ctx.enqueue_copy(sub_rows_dev, sub_rows_host)
 
     var seed_tile = (
         TileTensor(seeds_dev, row_major(rows)).as_unsafe_any_origin().as_imm()
     )
+    var sub_rows_arg = Optional(
+        TileTensor(sub_rows_dev, row_major(rows)).as_imm()
+    )
+    if not sub_rows:
+        sub_rows_arg = None
     gumbel_sampling_fused_gpu[from_probs=False, subtract=True](
         ctx,
         TileTensor(probs_dev, row_major(rows, d)),
         TileTensor(out_dev, row_major(rows)),
         seed=seed_tile,
-        sub=TileTensor(proposal_dev, row_major(rows, d))
+        sub=TileTensor(proposal_dev, row_major(proposal_rows, d))
         .as_unsafe_any_origin()
         .as_imm(),
         fallback=TileTensor(fallback_dev, row_major(rows))
         .as_unsafe_any_origin()
         .as_imm(),
+        sub_rows=sub_rows_arg,
     )
 
     var out_host = ctx.enqueue_create_host_buffer[.int64](rows)
@@ -381,6 +558,7 @@ def _draw_residual(
     _ = proposal_dev^
     _ = seeds_dev^
     _ = fallback_dev^
+    _ = sub_rows_dev^
     _ = out_dev^
     return out^
 
@@ -476,6 +654,47 @@ def test_residual_matches_materialized(ctx: DeviceContext, d: Int) raises:
             fused[row],
             reference[row],
             String(t"d={d}, row={row}: fused {fused[row]} != {reference[row]}"),
+        )
+
+
+def test_residual_reads_pool_rows(ctx: DeviceContext, rows: Int, d: Int) raises:
+    """A pooled draw subtracts the pool row each row names, or nothing.
+
+    The pool holds the proposals in reverse order after a row no step row
+    names, so a draw that read row `r` of the pool, or the unnamed row,
+    subtracts another row's proposal and disagrees with the reference.
+    """
+    var probs = List[Float64]()
+    var pool = List[Float64](length=(rows + 1) * d, fill=1.0)
+    var proposal = List[Float64]()
+    var seeds = List[UInt64]()
+    var fallback = List[Int64]()
+    var sub_rows = List[Int64]()
+    for row in range(rows):
+        # Every fourth row names no proposal and subtracts nothing.
+        var named = row % 4 != 3
+        for col in range(d):
+            var q = Float64((row * 4099 + col * 8191) % 997) / 997.0
+            probs.append(Float64((row * 8191 + col * 65537) % 1009) / 1009.0)
+            pool[(rows - row) * d + col] = q
+            proposal.append(q if named else 0.0)
+        seeds.append(UInt64(row * 104729 + 11))
+        fallback.append(-1)
+        sub_rows.append(Int64(rows - row) if named else -1)
+
+    var pooled = _draw_residual(
+        ctx, rows, d, probs, pool, seeds, fallback, sub_rows^
+    )
+    var reference = _draw_materialized_residual(
+        ctx, rows, d, probs, proposal, seeds, fallback
+    )
+    for row in range(rows):
+        assert_equal(
+            pooled[row],
+            reference[row],
+            String(
+                t"d={d}, row={row}: pooled {pooled[row]} != {reference[row]}"
+            ),
         )
 
 
@@ -593,6 +812,10 @@ def main() raises:
         test_frequencies_match_distribution(ctx)
         test_residual_frequencies_match_distribution(ctx)
         test_residual_fallback_subtracts_one_hot(ctx)
+        test_residual_reads_pool_rows(ctx, rows=40, d=1024)
+        test_residual_reads_pool_rows(ctx, rows=40, d=2049)
+        # Few enough rows of a wide enough vocabulary to split each one.
+        test_residual_reads_pool_rows(ctx, rows=4, d=131073)
         # Even widths stay in full chunks; the odd ones take the ragged tail.
         test_residual_matches_materialized(ctx, d=1024)
         test_residual_matches_materialized(ctx, d=2049)
@@ -601,8 +824,15 @@ def main() raises:
         # Real Llama-3.1-8B vocabulary width.
         test_zero_mass_never_wins(ctx, d=128256)
         test_equal_seeds_share_noise(ctx)
+        comptime if ctx.target.is_nvidia_gpu():
+            test_seeds_from_pdl_predecessor(ctx)
+            test_split_matches_single(ctx, rows=5, d=200064)
+            test_split_matches_single(ctx, rows=5, d=200065)
+            test_split_matches_single(ctx, rows=35, d=200064)
+            test_split_matches_single(ctx, rows=35, d=200065)
+            test_dispatch_split_matches_single(ctx)
         comptime if ctx.target.is_amd_gpu():
-            test_amd_split_matches_single(ctx, rows=32, d=200064)
-            test_amd_split_matches_single(ctx, rows=32, d=200065)
-            test_amd_split_matches_single(ctx, rows=96, d=200064)
-            test_amd_split_matches_single(ctx, rows=96, d=200065)
+            test_split_matches_single(ctx, rows=32, d=200064)
+            test_split_matches_single(ctx, rows=32, d=200065)
+            test_split_matches_single(ctx, rows=96, d=200064)
+            test_split_matches_single(ctx, rows=96, d=200065)

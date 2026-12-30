@@ -1,0 +1,51 @@
+[package]
+name = "encoder-service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+# Explicit [[bin]] targets below; autodiscovery off so src/bin/serve.rs is not
+# built without its `serve` feature.
+autobins = false
+description = "Multimodal encoder composition root: binds one model at boot (its tokenizer via tokenizer-models, its vision config from the multimodal registry) and encodes chat requests. A CLI front for now; a transport wraps the same core later."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[[bin]]
+name = "encoder-service"
+path = "src/main.rs"
+
+[[bin]]
+name = "encoder-serve"
+path = "src/bin/serve.rs"
+required-features = ["serve"]
+
+[features]
+# The HTTP transport: an axum `POST /v1/encode` server exposing `encode_media`.
+# Off by default so the rlib core stays dependency-light (mirroring
+# encoder-fetch's `http` feature); enabling it pulls axum + tokio and the
+# SSRF-guarded http(s) fetcher.
+serve = ["dep:axum", "dep:tokio", "dep:serde", "encoder-fetch/http"]
+
+[dependencies]
+tokenizer-models = { path = "../../../../tokenizer/crates/tokenizer-models" }
+multimodal = { path = "../multimodal" }
+encoder-request = { path = "../encoder-request" }
+encoder-fetch = { path = "../encoder-fetch" }
+serde_json.workspace = true
+axum = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["full"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+base64 = "0.22"

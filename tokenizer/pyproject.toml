@@ -1,0 +1,15 @@
+# Closed-source overlay for ruff (and any other Python tooling that does
+# pyproject.toml discovery walking up from a source file). Keeps tokenizer-
+# specific lint excludes out of the OSS pyproject at //oss/modular.
+#
+# `extend` inherits everything from the monorepo root pyproject (line length,
+# rule selection, lint ignores, format settings, …) and `extend-exclude`
+# adds the vendored mammoth scripts that we don't want to lint.
+
+[tool.ruff]
+extend = "../pyproject.toml"
+extend-exclude = [
+  "scripts/**",  # Vendored mammoth golden-generation scripts
+  "hack/**",     # Vendored mammoth fuzz/bench scripts
+  "testdata/**", # Vendored mammoth HF-oracle + corpus generator
+]

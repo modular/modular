@@ -2,342 +2,354 @@
 title: Mojo function overload reference
 sidebar_label: Function overloads
 description: >
-  Reference for function overloads, one of two or more function declarations
-  that share a name but differ in their signature.
+  Reference for Mojo function overloads: two or more declarations that share
+  a name but differ in their signatures. Covers overload sets, resolution
+  rules, tiebreakers, ambiguous calls, and what doesn't distinguish
+  overloads.
 ---
 
-{/* VERIFIED: OverloadFitness::isBetter in OverloadFitness.cpp,
-     filterForBestCandidates in OverloadSet.cpp, ParamInf.cpp.
-     "Cannot overload on return type only" diagnostic:
-     DeclResolution.cpp around the `redefinition of function` emit.
-     Raises-only redefinition behavior: verified by experiment to
-     emit `redefinition of function '<name>' with identical
-     signature` from the same DeclResolution.cpp path; `raises` is
-     not part of the signature for overload-set purposes. */}
+{/*
+Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-14 (1.3 refresh)
 
-A *function overload* is one of two or more function declarations
-that share a name but differ in their signature. The compiler picks
-one of them at each call site. This is *static dispatch*: there's no
-runtime lookup. The choice is fixed when the call is type-checked.
+VERIFIED: compiler probes and a run of every code block on the build above;
+Mojo/docs/site/code/reference/function-overloads/tests.mojo.
+Leads only: Mojo/lib/MojoParser/OverloadFitness.cpp (OverloadFitness::isBetter),
+Mojo/lib/MojoParser/OverloadSet.cpp (filterForBestCandidates).
+*/}
 
-An *overload set* is the collection of overloads the compiler
-considers at a call site. It contains the declarations that share
-the same name in the same scope.
+A *function overload* is one of two or more declarations that share a name
+but differ in their signatures. At each call site, the compiler picks one
+overload. The choice is static: it's fixed when the call is type-checked, and
+there's no runtime lookup.
 
-Use overloads to give one operation more than one shape: different
-argument types, different argument counts, different keyword names,
-different `self` conventions, or different compile-time parameter
-signatures.
+<!--
+# spellchecker:off
+-->
 
 ```mojo
-def add(x: Int, y: Int) -> Int:
-    return x + y
+def combine(lhs: Int, rhs: Int) -> Int:
+    return lhs + rhs
 
-def add(x: String, y: String) -> String:
-    return x + y
+def combine(lhs: String, rhs: String) -> String:
+    return lhs + rhs
 
 def main():
-    print(add(1, 2))           # 3
-    print(add("Hi, ", "Mojo")) # Hi, Mojo
+    print(combine(40, 2))            # 42
+    print(combine("shoul", "der"))   # shoulder
 ```
 
-## Where overload sets form
+<!--
+# spellchecker:on
+-->
 
-Each scope builds its own overload set:
+## What distinguishes overloads
 
-- *Module scope.* Declarations with the same name in the same module
-  form one overload set.
-- *Struct scope.* Methods on a struct (including `@staticmethod`)
-  form one overload set per method name.
-- *Trait scope.* Required and provided methods on a trait form one
-  overload set per method name.
+{/* markdownlint-disable MD013 */}
 
-An overload set can't be extended across scopes. An import brings the name
-in as a non-function reference: you can't add another overload to it from
-your own module, and you can't redefine it. A local declaration that
-collides with an import produces an error.
+| Signature difference                    | Distinguishes overloads |
+|-----------------------------------------|-------------------------|
+| Argument types                          | Yes                     |
+| Argument count                          | Yes                     |
+| Keyword argument names                  | Yes                     |
+| Compile-time parameter types            | Yes                     |
+| `where` clauses                         | Yes                     |
+| The `self` convention                   | Yes                     |
+| Instance method versus `@staticmethod`  | Yes                     |
+| Other argument conventions              | No                      |
+| Return type                             | No                      |
+| `raises`, or the error type it names    | No                      |
+| Parameter names alone                   | No                      |
 
-To avoid the error, use an alias:
-
-```mojo
-from some_package import add as imported_add
-
-def add(x: Float64, y: Float64) -> Float64:
-    return x + y
-
-# `add` resolves to the local definition.
-# `imported_add` resolves to the imported one.
-```
-
-### What the compiler considers
-
-Overload resolution looks at:
-
-- The number, position, and keyword of each argument.
-- The type of each argument and each compile-time parameter.
-- The argument conventions on each argument.
-- Whether the candidate is an instance method or `@staticmethod`.
-- Whether a deinitializer is `@implicit`.
-
-Overload resolution doesn't look at the return type or any other
-context surrounding the call.
-
-### Resolution rules
-
-The compiler discards every candidate whose signature can't be
-satisfied by the call. It then compares the remaining candidates
-pairwise.
-
-It applies the following rules in order until one wins. The
-compiler selects that candidate.
-
-1. Pick the candidate that uses fewer implicit conversions
-   between arguments and parameters. An empty match against an
-   `*args` argument counts as an implicit conversion, so an
-   exact match beats it.
-
-2. Pick the candidate that doesn't bind non-empty variadic
-   arguments. A signature without `*args` beats one whose
-   `*args` argument receives at least one value.
-
-3. Pick the candidate with fewer mismatched argument
-   conventions.
-
-4. Pick the candidate with a shorter parameter list. A function
-   with no compile-time parameters beats one that declares a
-   parameter. The parameter list also counts implicit parameters
-   synthesized from argument types (for example, the unbound
-   parameters of a `SIMD[...]` argument become implicit parameters
-   on the function).
-
-After fitness comparisons, the compiler applies two
-tiebreakers:
-
-5. Pick the candidate that is an instance method over a
-   `@staticmethod` with the same name.
-
-6. Pick the candidate that is a non-implicit deinitializer
-   over an implicit one.
-
-If two candidates are equally good after these steps, the call
-is ambiguous. The compiler rejects it.
-
-:::note
-Rule 4 means a concrete function wins over a parameterized one.
-`def foo(a: Int)` beats `def foo[T: AnyType](a: T)` for a call with
-an `Int` argument, even though both signatures match.
-:::
-
-### Overloading parameters
-
-Functions can overload on compile-time parameters as well as on
-arguments:
+{/* markdownlint-enable MD013 */}
 
 ```mojo
-def take_param[a: Int, b: Int]():
-    print("take_param[a: Int, b: Int]")
+def area(side: Int) -> Int:
+    return side * side
 
-def take_param[a: Int, b: String]():
-    print("take_param[a: Int, b: String]")
+def area(width: Int, height: Int) -> Int:
+    return width * height
+
+def make_box(*, side: Int) -> Int:
+    return side * side
+
+def make_box(*, width: Int, height: Int) -> Int:
+    return width * height
 
 def main():
-    take_param[1, 2]()       # take_param[a: Int, b: Int]
-    take_param[1, "hi"]()    # take_param[a: Int, b: String]
+    print(area(4), area(4, 5))                               # 16 20
+    print(make_box(side=4), make_box(width=4, height=5))     # 16 20
 ```
 
-### Overloading the `self` convention
+## Overload sets
 
-A method can be overloaded by its `self` convention. The default call site
-uses an immutable reference for `self`, so `ref self` wins. To reach the
-`var self` overload, the caller transfers with `^` at the call site:
+An *overload set* holds the declarations that share a name in one scope:
+
+- **Module scope.** Functions with the same name in one module.
+- **Function scope.** Nested functions with the same name in one function.
+- **Struct scope.** Methods with the same name, including `@staticmethod`
+  methods.
+- **Trait scope.** Required and provided methods with the same name.
+
+An import doesn't join an overload set. Declaring a function with the same
+name as an imported one is an error. Import under another name to keep both:
+
+```mojo
+from std.math import sqrt as math_sqrt
+
+def sqrt(value: Int) -> Int:
+    return value
+
+def main():
+    print(sqrt(4), math_sqrt(16.0))  # 4 4.0
+```
+
+## Resolution rules
+
+The compiler discards every overload the call can't satisfy, including any
+whose `where` clause fails. It compares the rest pairwise with these rules, in
+order. The first rule that separates two candidates decides:
+
+1. Fewer implicit conversions wins.
+2. A candidate that passes no values to a `*args` argument wins.
+3. Fewer compile-time parameters wins. Implicit parameters from `Some[...]`
+   and unbound types count.
+
+Two tiebreakers apply to candidates still equal:
+
+4. An instance method wins over a `@staticmethod`.
+5. An explicit initializer wins over an `@implicit` one.
+
+Candidates still equal make the call ambiguous, which is an error.
+
+### Exact match beats conversion
+
+```mojo
+def describe(value: Int):
+    print("Int")
+
+def describe(value: Float64):
+    print("Float64")
+
+def main():
+    describe(5500)  # Int
+    describe(2.5)   # Float64
+```
+
+### Non-variadic beats variadic
+
+```mojo
+def take(reading: Int):
+    print("single")
+
+def take(*readings: Int):
+    print("variadic")
+
+def main():
+    take(5500)        # single
+    take(5500, 5480)  # variadic (the only match)
+```
+
+### Concrete beats parametric
+
+```mojo
+def show(value: Int):
+    print("concrete")
+
+def show[T: Writable](value: T):
+    print("parametric")
+
+def main():
+    show(5500)        # concrete
+    show("shoulder")  # parametric (the only match)
+```
+
+### Instance beats static
+
+```mojo
+struct Gauge:
+    def __init__(out self):
+        pass
+
+    def read(mut self):
+        print("instance")
+
+    @staticmethod
+    def read():
+        print("static")
+
+def main():
+    var gauge = Gauge()
+    gauge.read()  # instance
+    Gauge.read()  # static (called through the type)
+```
+
+### Explicit initializer beats `@implicit`
+
+```mojo
+struct Level:
+    var value: Int
+
+    @implicit
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def __init__(out self, value: Int, *, scaled: Bool = False):
+        self.value = value * 10
+
+def main():
+    var level = Level(3)
+    print(level.value)  # 30 (the explicit initializer)
+```
+
+## Overloading parameters
+
+Overloads can differ in compile-time parameter types:
+
+```mojo
+def tag[width: Int, label: Int]():
+    print("Int label")
+
+def tag[width: Int, label: String]():
+    print("String label")
+
+def main():
+    tag[1, 2]()           # Int label
+    tag[1, "shoulder"]()  # String label
+```
+
+Overloads with complementary `where` clauses select by the parameter's value:
+
+```mojo
+def chunk_kind[size: Int]() -> String where size > 64:
+    return "large"
+
+def chunk_kind[size: Int]() -> String where size <= 64:
+    return "small"
+
+def main():
+    print(chunk_kind[128](), chunk_kind[16]())  # large small
+```
+
+Edge case: a `where`-constrained overload doesn't beat an unconstrained one.
+When both accept the call, the call is ambiguous.
+
+## Overloading the `self` convention
+
+A method can overload on its `self` convention. A plain call uses the
+`ref self` overload. Transferring the value with `^` reaches the `var self`
+overload:
 
 ```mojo
 @fieldwise_init
-struct Counter(Copyable):
-    var n: Int
+struct Buffer(Copyable):
+    var data: List[Int]
 
     def which(ref self) -> Int:
         return 1
 
-    # Constrain `var self` to types where `^` actually transfers.
-    # For `TrivialRegisterPassable` types, `^` is a no-op. This
-    # overload would otherwise be silently unreachable.
-    def which(var self) -> Int where not conforms_to(
-        Self, TrivialRegisterPassable
-    ):
+    def which(var self) -> Int:
         return 2
 
 def main():
-    var c1 = Counter(0)
-    print(c1.which())     # 1: default call uses an immutable self reference
-    var c2 = Counter(0)
-    print((c2^).which())  # 2: caller transfers self
+    var first = Buffer([5500])
+    print(first.which())      # 1
+    var second = Buffer([5500])
+    print((second^).which())  # 2
 ```
 
-:::caution Sharp edge
-For `TrivialRegisterPassable` types, the transfer operator `^` is a no-op.
-When using a trivial register type like `Int`, `Float64`, or similar,
-`(c^).which()` becomes `c.which()`. The compiler will warn you but won't
-reject your code.
-
-The compile-time conformance check in the `where` clause above makes a
-non-trivial constraint explicit. It filters the `var self` overload out for
-trivial register types instead of leaving it silently unreachable.
+:::caution
+For a type that conforms to `TrivialRegisterPassable`, `^` has no effect, and
+the compiler warns that the transfer can be removed. `(value^).which()` then
+calls the `ref self` overload, so the `var self` overload can't be reached.
+The conformance decides this, not the field types: a struct with only an `Int`
+field reaches `var self` unless it declares `TrivialRegisterPassable`.
 :::
 
-### Instance methods beat static methods
+Only `self` can overload on its convention. Two functions that differ only in
+another argument's convention, such as `mut total: Int` and `total: Int`, are
+an error.
 
-When both an instance method and a `@staticmethod` have the same
-name, a method-call expression picks the instance method (rule 5):
+## Ambiguous calls
 
-```mojo
-struct StaticOverload:
-    def __init__(out self):
-        pass
-
-    def foo(mut self):
-        print("instance method")
-
-    @staticmethod
-    def foo():
-        print("static method")
-
-def main():
-    var a = StaticOverload()
-    a.foo()  # instance method
-```
-
-To call the static method explicitly, use the type name:
+Two candidates that need the same number of implicit conversions make a call
+ambiguous:
 
 ```mojo
-StaticOverload.foo()  # static method
-```
-
-### Variadic candidates lose ties
-
-A signature without `*args` beats a variadic signature when both
-match the call, because the variadic version costs one implicit
-conversion for the empty pack (rule 1) or, with values supplied,
-loses on rule 2:
-
-```mojo
-def take(x: Int):
-    print("take(x: Int)")
-
-def take(*xs: Int):
-    print("take(*xs: Int)")
-
-def main():
-    take(1)        # take(x: Int)
-    take(1, 2, 3)  # take(*xs: Int): the only match.
-```
-
-### Ambiguous calls
-
-When two candidates are equally good, the call fails:
-
-```mojo
-struct MyString:
+struct Meters:
     @implicit
-    def __init__(out self, s: String):
+    def __init__(out self, reading: String):
         pass
 
-struct YourString:
+struct Feet:
     @implicit
-    def __init__(out self, s: String):
+    def __init__(out self, reading: String):
         pass
 
-def foo(name: MyString):
-    print("MyString")
-
-def foo(name: YourString):
-    print("YourString")
-
-def main():
-    # Error because the call is ambiguous: both overloads need exactly
-    # one implicit conversion from `String`
-    foo("Hello")
-```
-
-Resolve ambiguity by casting at the call site:
-
-```mojo
-def main():
-    foo(MyString("Hello"))   # MyString
-    foo(YourString("Hello")) # YourString
-```
-
-Literals can trigger the same kind of ambiguity. An `IntLiteral`
-converts to both `Int` and `Float64` at equal cost, so a call like
-`take_param[1, 2]()` against the two overloads below is ambiguous:
-
-```mojo
-def take_param[a: Int, b: Int]():
+def record(distance: Meters):
     pass
 
-def take_param[a: Int, b: Float64]():
+def record(distance: Feet):
     pass
 
 def main():
-    # Error because `IntLiteral` converts to both `Int` and `Float64`
-    # at equal cost; the compiler can't pick a winner
-    take_param[1, 2]()
+    record("42")  # Error: both overloads need one implicit conversion
 ```
 
-To resolve, remove the ambiguity or remove the overload by renaming one
-version.
+Convert explicitly at the call site to choose one: `record(Meters("42"))`.
 
-### Return types don't disambiguate
-
-Two overloads that differ only in their return type are
-indistinguishable to overload resolution:
+An integer literal is ambiguous as a parameter but not as an argument. In the
+parameter list, `IntLiteral` converts to `Int` and `Float64` at equal cost:
 
 ```mojo
-def parse(s: String) -> Int:
+def tag[width: Int, label: Int]():
+    pass
+
+def tag[width: Int, label: Float64]():
+    pass
+
+def main():
+    tag[1, 2]()  # Error: ambiguous call
+```
+
+As an argument, `describe(5500)` picks `describe(value: Int)` over
+`describe(value: Float64)`.
+
+## Redefinition errors
+
+A second declaration that differs only in something overloads ignore is a
+redefinition error:
+
+```mojo
+def parse(text: String) -> Int:
     return 0
 
-# Error because `parse` cannot overload on return type only;
-# the differing return type doesn't form a new overload
-def parse(s: String) -> Float64:
+def parse(text: String) -> Float64:  # Error: return type only
     return 0.0
 ```
 
-Use different argument types, an extra parameter, or a different
-function name instead.
-
-### `raises` doesn't disambiguate
-
-Two functions that differ only in whether they `raises` have the
-same signature for overload-set purposes. The compiler rejects the
-second declaration:
-
 ```mojo
-def maybe_raise(x: Int) -> Int:
-    return x
+def parse(text: String) -> Int:
+    return 0
 
-# Error because `maybe_raise` already has this signature;
-# `raises` isn't part of the signature for overload purposes
-def maybe_raise(x: Int) raises -> Int:
-    raise Error("nope")
+def parse(text: String) raises -> Int:  # Error: raises only
+    return 0
 ```
 
-If both behaviors are needed, give them distinct names or make the
-raising version take a different argument shape.
+The same applies to two overloads that differ only in parameter names, such
+as `show[T: Writable](value: T)` and `show[U: Writable](value: U)`.
 
-### Best practices
+## Errors
 
-- Use overloads when each version implements the same
-  operation on a different shape of input. Don't overload to mean
-  different things under the same name.
-- Don't rely on two implicit initializers being reachable from the
-  same source type. Cast at the call site or make one initializer
-  non-implicit.
-- Prefer overloading on argument *type* over overloading on
-  convention. Convention-based overloads work, but they're easy to
-  misread.
-- When an overload set should accept many types, write one
-  parameterized function constrained with `where` instead of many
-  near-duplicates. The compiler picks the concrete signature when
-  both are present (rule 4).
-- Don't define a function with the same name as one you imported.
-  The compiler rejects it. Import under an alias when you need both names.
+{/* markdownlint-disable MD013 */}
+
+| Complaint                                    | Trigger                                                                                              |
+|----------------------------------------------|------------------------------------------------------------------------------------------------------|
+| Ambiguous call, one implicit conversion each | Two overloads reach the argument through `@implicit` initializers                                    |
+| Ambiguous call                               | Equal candidates, such as a literal parameter or a `where`-constrained and an unconstrained overload |
+| Can't overload on return type                | Two declarations that differ only in return type                                                     |
+| Can't overload on argument conventions       | Two declarations that differ only in a non-`self` convention or in `raises`                          |
+| Identical signature                          | Two declarations that differ only in parameter names or error type                                   |
+| Invalid redefinition                         | A function with the same name as an import                                                           |
+
+{/* markdownlint-enable MD013 */}

@@ -87,6 +87,11 @@ ErrorTreeOrSuccess sortAndBundleOffloadOps(
 /// concrete and the parametric elaborator, which is why it is one function.
 std::string makeOffloadGroupKey(CompileOffloadOp op);
 
+/// Replace an offload with its compiled artifact and module name.
+ErrorTreeOrSuccess materializeOffloadResult(CompileOffloadOp op,
+                                            mlir::StringAttr content,
+                                            mlir::StringAttr moduleName);
+
 /// Count the operations in `region`, nested ones included.
 int64_t countOps(mlir::Region &region);
 

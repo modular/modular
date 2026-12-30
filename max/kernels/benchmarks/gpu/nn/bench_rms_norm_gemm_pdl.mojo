@@ -189,7 +189,7 @@ def bench_rms_norm_gemm_pdl[
     comptime WeightType = TileTensor[
         dtype,
         type_of(row_major(Idx[gemm_n], Idx[num_cols])),
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
     ]
 
     comptime ARawType = type_of(a_raw)
@@ -246,7 +246,7 @@ def bench_rms_norm_gemm_pdl[
                 c_tile,
                 a_normed,
                 WeightType(
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         cb_weights.offset_ptr(cache_iter)
                     ),
                     row_major(Idx[gemm_n], Idx[num_cols]),

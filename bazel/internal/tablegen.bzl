@@ -18,7 +18,7 @@ def td_library(name, srcs = [], includes = [], **kwargs):
         name = name,
         srcs = overlay_srcs(srcs),
         includes = overlay_includes(includes),
-        **kwargs
+        **kwargs,
     )
 
 def gentbl_filegroup(name, td_file, td_srcs = [], includes = [], **kwargs):
@@ -36,7 +36,7 @@ def gentbl_filegroup(name, td_file, td_srcs = [], includes = [], **kwargs):
         td_file = overlay_src(td_file),
         td_srcs = overlay_srcs(td_srcs),
         includes = overlay_includes(includes),
-        **kwargs
+        **kwargs,
     )
 
 def gentbl_cc_library(name, td_file, td_srcs = [], includes = [], **kwargs):
@@ -54,7 +54,7 @@ def gentbl_cc_library(name, td_file, td_srcs = [], includes = [], **kwargs):
         td_file = overlay_src(td_file),
         td_srcs = overlay_srcs(td_srcs),
         includes = overlay_includes(includes),
-        **kwargs
+        **kwargs,
     )
 
 def driver_option_tablegen(

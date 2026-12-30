@@ -64,6 +64,7 @@
 #include "mlir/IR/Value.h"
 
 namespace M::KGEN::LIT {
+class ASTDecl;
 class BaseDLValue;
 struct ParsedArgument;
 class ExprNode;
@@ -73,6 +74,7 @@ class FnOp;
 class ExprDest;
 class StructFieldOp;
 class CallOperands;
+class TypeCheckedFnSignature;
 class AnyValue;
 class FnTypeGeneratorType;
 enum class CaptureConvention : uint8_t;
@@ -453,29 +455,45 @@ public:
   bool operator!() const { return isNull(); }
   explicit operator bool() const { return !isNull(); }
 
-  /// `partialSignature` refers to its own parameters and implicit origins by
-  /// index. `params` and `args` are the ones the user wrote, in order; the
-  /// signature can also have parameters and arguments that type checking
-  /// synthesized.
+  /// Builds the partial signature from `tcSignature`. The partial signature
+  /// refers to its own parameters and implicit origins by index, and the scope
+  /// of `tcSignature` declares them by name. `params` and `args` are the ones
+  /// the user wrote, in order; the signature can also have parameters and
+  /// arguments that type checking synthesized.
+  ///
+  /// When all parameters and arguments are typed, this also builds the
+  /// tentative signature. An elided result type is then the type of the body,
+  /// which is type checked in the scope of `tcSignature`. Returns null if the
+  /// signature or the body does not type check; the error is already reported.
   static LambdaUValue
-  create(SMLoc loc, FnTypeGeneratorType partialSignature,
+  create(IREmitter &emitter, SMLoc loc,
+         const TypeCheckedFnSignature &tcSignature,
          ArrayRef<ParsedArgument> params, ArrayRef<ParsedArgument> args,
-         const ExprNode *bodyExpr, ArrayRef<Capture> captures,
-         bool hasExplicitCaptureList,
+         const ParsedArgument *resultArg, const ExprNode *bodyExpr,
+         ArrayRef<Capture> captures, bool hasExplicitCaptureList,
          std::optional<CaptureConvention> captureAllByConvention);
 
   SMLoc getLoc() const;
   FnTypeGeneratorType getPartialSignature() const;
+  /// Returns the signature the lambda takes when there is no contextual type,
+  /// could be null if a parameter or argument is untyped (which makes it
+  /// impossible to infer the result type).
+  FnTypeGeneratorType getTentativeSignature() const;
+
   ArrayRef<ParsedArgument> getParams() const;
   ArrayRef<ParsedArgument> getArgs() const;
+  /// Returns the parsed result, from either `-> T` or an `out` argument.
+  const ParsedArgument &getResultArg() const;
   const ExprNode *getBodyExpr() const;
   ArrayRef<Capture> getCaptures() const;
   bool hasExplicitCaptureList() const;
   std::optional<CaptureConvention> getCaptureAllByConvention() const;
 
+  CValue emitAsCValue(IREmitter &emitter, ExprDest &dest);
   CValue emitAsCValue(IREmitter &emitter, FnTypeGeneratorType ctxSig,
                       bool requireThin);
 
+  bool hasFullyTypedArgParamList() const;
   bool mightBeThin() const {
     return !getCaptureAllByConvention().has_value() && getCaptures().empty();
   }

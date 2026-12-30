@@ -475,7 +475,7 @@ __extension SM100MLA:
 
         barrier()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
         var role = warp_idx_to_role(warp_idx)
 
         match role:
@@ -512,7 +512,7 @@ __extension SM100MLA:
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
+                                ImmAnyOrigin,
                                 address_space=.shared,
                             ]
                         ](q_scale_smem)
@@ -521,7 +521,7 @@ __extension SM100MLA:
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
+                                ImmAnyOrigin,
                                 address_space=.shared,
                             ]
                         ](k_scale_smem)
@@ -702,23 +702,23 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.element_types[
+        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_nope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_nope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_nope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QNopeType = SMemTensorLT[q_nope_elems]
-        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.element_types[
+        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_rope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_rope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_rope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QRopeType = RopeMemTensorLT[q_rope_elems]
@@ -728,21 +728,13 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_scale_elems_tma = type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime q_scale_elems_tma = type_of(q_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(q_scale_tma_op).tile_shape.Ts[1].static_value
         comptime QScaleSmemType = ScaleSmemLT[q_scale_elems_tma]
-        comptime k_scale_elems_tma = type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime k_scale_elems_tma = type_of(k_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(k_scale_tma_op).tile_shape.Ts[1].static_value
         comptime KScaleSmemType = ScaleSmemLT[k_scale_elems_tma]
         comptime q_scale_elems = Self.config.BM
         comptime k_scale_elems = Self.config.BN
@@ -1435,7 +1427,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[Self.qkv_dtype]](),
                         tt_row_major[q_nope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.nope_depth,
                         decoding=False,
@@ -1452,7 +1444,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[config.rope_gmem_dtype]](),
                         tt_row_major[q_rope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.rope_depth,
                         decoding=False,
@@ -1468,7 +1460,7 @@ __extension SM100MLA:
                         q_scale_smem.unsafe_offset(Self.config.BM // 2),
                         tt_row_major[q_scale_elems_tma](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     (Int(q_gmem_row), 0),
                     e,
                 )
@@ -1631,7 +1623,7 @@ __extension SM100MLA:
                 `expect_bytes_pred` itself.
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             comptime produce_k_split_paged_type = type_of(paged_rows)
@@ -1717,7 +1709,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1728,7 +1720,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[Self.KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     mbar,
                     rope_nvp,
@@ -1785,7 +1777,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[Self.qkv_dtype]](),
                         tt_row_major[q_nope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.nope_depth,
                         decoding=False,
@@ -1802,7 +1794,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[config.rope_gmem_dtype]](),
                         tt_row_major[q_rope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.rope_depth,
                         decoding=False,
@@ -1816,7 +1808,7 @@ __extension SM100MLA:
                         q_scale_smem.unsafe_offset(Self.config.BM // 2),
                         tt_row_major[q_scale_elems_tma](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     (Int(q_gmem_row), 0),
                     e,
                 )
@@ -2081,7 +2073,7 @@ def mla_sm100_prefill_per_token_scale[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_nope_tma_op = q_tma_prefill[
@@ -2091,7 +2083,7 @@ def mla_sm100_prefill_per_token_scale[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q_nope.ptr,
+        q_nope.unsafe_ptr(),
         num_rows_q,
     )
 

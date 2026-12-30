@@ -344,7 +344,7 @@ struct HopperMatmulSM90Kernel[
     comptime AccumRegTile = TileTensor[
         Self.accum_type,
         type_of(Self.AccumRegTileLayout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -563,14 +563,14 @@ struct HopperMatmulSM90Kernel[
         comptime for i in range(Self.adjusted_num_pipeline_stages):
             comptime if Self.cluster_size > 1:
                 if warp_group_thread_idx < Self.cluster_size:
-                    _ = rebind[MbarPtr](pipeline.consumer_mbar(UInt32(i)))[
-                        0
-                    ].arrive_cluster(UInt32(warp_group_thread_idx))
+                    _ = rebind[MbarPtr](
+                        pipeline.consumer_mbar(UInt32(i))
+                    )[].arrive_cluster(UInt32(warp_group_thread_idx))
             else:
                 if warp_group_thread_idx == 0:
-                    _ = rebind[MbarPtr](pipeline.consumer_mbar(UInt32(i)))[
-                        0
-                    ].arrive()
+                    _ = rebind[MbarPtr](
+                        pipeline.consumer_mbar(UInt32(i))
+                    )[].arrive()
 
     @staticmethod
     @inline(.always)
@@ -591,7 +591,7 @@ struct HopperMatmulSM90Kernel[
             comptime if Self.hilbert_swizzle:
                 # Hilbert curve ordering maximizes spatial locality
                 var linear = UInt32(block_idx.y * grid_dim.x + block_idx.x)
-                var packed = lut_ptr.unsafe_value()[linear]
+                var packed = lut_ptr.unsafe_value().unsafe_offset(linear)[]
                 var new_x = packed & 0xFFFF
                 var new_y = packed >> 16
                 return (new_x, new_y)
@@ -744,10 +744,10 @@ struct HopperMatmulSM90Kernel[
         ](),
     ](
         a: TileTensor[
-            Self.a_type, Self.a_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, Self.a_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, Self.b_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, Self.b_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
     ) -> Tuple[
         TileLoaderCPAsync[
@@ -901,10 +901,10 @@ struct HopperMatmulSM90Kernel[
         b_tma_op: TMATensorTile[Self.b_type, b_tile_shape, b_desc_shape],
         c_tma_op: TMATensorTile[Self.c_type, c_tile_shape, c_desc_shape],
         a: TileTensor[
-            Self.a_type, a_tensor_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, a_tensor_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, b_tensor_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, b_tensor_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
         c: TileTensor[
             Self.c_type, c_tensor_layout, MutAnyOrigin, Engine=Self.c_engine
@@ -1519,7 +1519,7 @@ struct HopperMatmulSM90Kernel[
             comptime if has_compute_fn or has_epilogue_fn:
                 # `c_by_expert` indexes this group's rows from 0; the
                 # epilogues take rows of all of `c`.
-                var c_ptr = c.ptr
+                var c_ptr = c.unsafe_ptr()
 
                 @inline(.always)
                 @__allow_legacy_any_origin_fields

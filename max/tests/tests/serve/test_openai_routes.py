@@ -32,15 +32,19 @@ from async_asgi_testclient import TestClient as AsyncTestClient
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient as SyncTestClient
-from max.pipelines.architectures.kimik2_5.tokenizer import (
+from max.pipelines.architectures.kimik2_5_modulev3.tokenizer import (
     TOOL_CALL_ARGUMENT_BEGIN,
     TOOL_CALL_BEGIN,
     TOOL_CALL_END,
     TOOL_CALLS_SECTION_BEGIN,
     TOOL_CALLS_SECTION_END,
 )
-from max.pipelines.architectures.kimik2_5.tool_parser import KimiToolParser
-from max.pipelines.architectures.qwen3_5.tool_parser import Qwen3_5ToolParser
+from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
+    KimiToolParser,
+)
+from max.pipelines.architectures.qwen3_5_modulev3.tool_parser import (
+    Qwen3_5ToolParser,
+)
 from max.pipelines.context import (
     BaseContext,
     GenerationStatus,
@@ -78,7 +82,7 @@ from max.pipelines.modeling.types import (
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.mocks.mock_api_requests import simple_openai_request
 from max.serve.parser import LlamaToolParser
 from max.serve.pipelines.echo_gen import (
@@ -88,6 +92,7 @@ from max.serve.pipelines.echo_gen import (
 from max.serve.pipelines.llm import TokenGeneratorOutput, TokenGeneratorPipeline
 from max.serve.request import register_request
 from max.serve.router import _image_resolution
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.router._disconnect import (
     ClientDisconnected,
     raise_on_disconnect,
@@ -107,7 +112,6 @@ from max.serve.router.openai_routes import (
     _conversation_turn,
     _convert_chat_completion_tools_to_token_generator_tools,
     _create_response_format,
-    _get_cache_salt,
     _process_chat_log_probabilities,
     _record_request_feature_metrics,
     _resolve_grammar_constraints,
@@ -138,7 +142,7 @@ from PIL import Image
 from pydantic import AnyUrl, ValidationError
 from sse_starlette.sse import AppStatus
 from starlette.types import Message, Scope
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 if sys.version_info >= (3, 11):
     from asyncio import TaskGroup
@@ -178,7 +182,7 @@ def patch_pipeline_registry_context_type(
 
 @pytest_asyncio.fixture(scope="function")
 def app(fixture_tokenizer, mock_pipeline_config: PipelineConfig):  # noqa: ANN001, ANN201
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
 
     model_factory = EchoTokenGenerator
     tokenizer = EchoPipelineTokenizer()
@@ -501,7 +505,7 @@ def text_tokenizer_app(
     tokenizer_config = MagicMock()
     tokenizer_config.tokenizer_impl = None
     tokenizer_config.draft_model = None
-    tokenizer_config.model.huggingface_config = PretrainedConfig(
+    tokenizer_config.model.huggingface_config = PreTrainedConfig(
         vocab_size=_TESTDATA_VOCAB_SIZE
     )
     serving_settings = ServingTokenGeneratorSettings(
@@ -511,7 +515,7 @@ def text_tokenizer_app(
             str(fixture_testdatadirectory), tokenizer_config
         ),
     )
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
     return fastapi_app(settings, serving_settings)
 
 
@@ -607,7 +611,7 @@ async def _post_image_with_prompt_tokens(
 ) -> Any:
     """Posts a one-image chat request with ``prompt_tokens`` set."""
     app = fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         ServingTokenGeneratorSettings(
             model_factory=EchoTokenGenerator,
             pipeline_config=pipeline_config,
@@ -1123,36 +1127,6 @@ def test_max_server_response() -> None:
     CreateChatCompletionResponse.model_validate_json(response)
 
 
-def test_create_chat_completion_request_with_target_endpoint() -> None:
-    """Test that CreateChatCompletionRequest correctly parses target_endpoint field."""
-    # Test with target_endpoint provided
-    request_with_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-        "target_endpoint": "endpoint-instance-123",
-    }
-
-    parsed_request = CreateChatCompletionRequest.model_validate(
-        request_with_target
-    )
-    assert parsed_request.target_endpoint == "endpoint-instance-123"
-    assert parsed_request.model == "gpt-3.5-turbo"
-    assert len(parsed_request.messages) == 1
-    assert parsed_request.messages[0]["content"] == "Hello, world!"
-
-    # Test without target_endpoint (should default to None)
-    request_without_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-    }
-
-    parsed_request_default = CreateChatCompletionRequest.model_validate(
-        request_without_target
-    )
-    assert parsed_request_default.target_endpoint is None
-    assert parsed_request_default.model == "gpt-3.5-turbo"
-
-
 def test_create_chat_completion_request_with_cache_salt() -> None:
     """Test that CreateChatCompletionRequest correctly parses cache_salt field
     and enforces the 512-char length cap."""
@@ -1202,7 +1176,7 @@ def _make_request(headers: dict[str, str]) -> Request:
 def test_get_cache_salt_header_takes_precedence_over_body() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-header"
     )
 
@@ -1210,20 +1184,20 @@ def test_get_cache_salt_header_takes_precedence_over_body() -> None:
 def test_get_cache_salt_falls_back_to_body_without_header() -> None:
     request = _make_request({})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-body"
     )
 
 
 def test_get_cache_salt_returns_none_when_neither_present() -> None:
     request = _make_request({})
-    assert _get_cache_salt(request, None, use_client_cache_salt=True) is None
+    assert get_cache_salt(request, None, use_client_cache_salt=True) is None
 
 
 def test_get_cache_salt_ignored_when_not_trusted() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=False)
+        get_cache_salt(request, "from-body", use_client_cache_salt=False)
         is None
     )
 
@@ -1688,7 +1662,7 @@ def _make_disconnect_request(
         state=SimpleNamespace(
             pipeline=pipeline,
             pipeline_config=pipeline_config,
-            settings=Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+            settings=Settings(use_heartbeat=False),
         )
     )
     request.body = AsyncMock(return_value=body)
@@ -1851,9 +1825,7 @@ async def test_non_streaming_cancels_behind_middleware(
     app = FastAPI()
     app.state.pipeline = pipeline
     app.state.pipeline_config = mock_pipeline_config
-    app.state.settings = Settings(
-        api_types=[APIType.OPENAI], use_heartbeat=False
-    )
+    app.state.settings = Settings(use_heartbeat=False)
     register_request(app)
     app.add_api_route(
         "/v1/chat/completions",
@@ -1953,9 +1925,7 @@ async def test_streaming_cancels_pending_request_behind_middleware(
     app = FastAPI()
     app.state.pipeline = pipeline
     app.state.pipeline_config = mock_pipeline_config
-    app.state.settings = Settings(
-        api_types=[APIType.OPENAI], use_heartbeat=False
-    )
+    app.state.settings = Settings(use_heartbeat=False)
     register_request(app)
     app.add_api_route(
         "/v1/chat/completions",
@@ -4399,7 +4369,7 @@ def speculative_app(fixture_tokenizer, mock_pipeline_config: PipelineConfig):  #
         tokenizer=EchoPipelineTokenizer(),
     )
     return fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
 
@@ -4449,7 +4419,7 @@ async def test_completion_logprobs_with_speculative_decoding_rejected(
     _assert_speculative_logprobs_error(response)
 
 
-@pytest_asyncio.fixture(scope="function")
+@pytest.fixture
 def enable_echo_app(mock_pipeline_config: PipelineConfig) -> FastAPI:
     model = mock_pipeline_config.model.model_copy(update={"enable_echo": True})
     serving_settings = ServingTokenGeneratorSettings(
@@ -4460,7 +4430,7 @@ def enable_echo_app(mock_pipeline_config: PipelineConfig) -> FastAPI:
         tokenizer=EchoPipelineTokenizer(),
     )
     return fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
 
@@ -4891,7 +4861,7 @@ async def test_parse_chat_completion_accepts_replayed_reasoning_key() -> None:
     runs. Mirrors the agentic replay: assistant reasoning + tool_calls
     followed by the tool reply.
     """
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
     request = CreateChatCompletionRequest.model_validate(
         {
             "model": "gpt-3.5-turbo",
@@ -4937,7 +4907,7 @@ async def test_parse_chat_completion_reasoning_content_key_and_precedence() -> (
     None
 ):
     """``reasoning_content`` still works and wins when both keys are present."""
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
 
     # ``reasoning_content`` alone (no regression).
     request = CreateChatCompletionRequest.model_validate(
@@ -5010,21 +4980,6 @@ def _feature_metrics_request(**extra: Any) -> CreateChatCompletionRequest:
 def test_tool_choice_label(tool_choice: Any, expected: str) -> None:
     """Every tool_choice maps to a bounded label; a named choice hides the name."""
     assert _tool_choice_label(tool_choice) == expected
-
-
-def test_empty_tools_array_is_truthy_but_converts_to_empty_list() -> None:
-    """Pins the trap the feature counter has to route around.
-
-    ``CreateChatCompletionRequest.tools`` is a lazily-validated pydantic
-    ``Iterable``: it is truthy even for ``tools: []``, and iterating it
-    consumes it. The converted list is the only safe thing to test.
-    """
-    request = _feature_metrics_request(tools=[])
-    assert bool(request.tools) is True
-    assert (
-        _convert_chat_completion_tools_to_token_generator_tools(request.tools)
-        == []
-    )
 
 
 @pytest.mark.parametrize(

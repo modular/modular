@@ -53,7 +53,6 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -62,13 +61,15 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 ATTN_CACHE_KEY = "attn"
@@ -80,8 +81,37 @@ CONV_LEAF_ID = "conv"
 
 ATTENTION_LAYER_TYPES = ("full_attention",)
 
+MAX_IMAGES_PER_REQUEST = "max_images_per_request"
+"""The one ``--vision-config-overrides`` key LFM2-VL reads."""
 
-def text_config_of(huggingface_config: AutoConfig) -> AutoConfig:
+
+def max_images_per_request(pipeline_config: PipelineConfig) -> int:
+    """Returns the per-request image cap: 1, or 0 for text only.
+
+    Set with ``--vision-config-overrides '{"max_images_per_request": 0}'``
+    to serve text only: the vision tower is not built or exported, and an
+    image request is refused. The port serves at most one image per
+    request, so 1 is the default and the only other value.
+
+    Raises:
+        ValueError: On any other override key, or a cap other than 0 or 1.
+    """
+    overrides = dict(pipeline_config.model.vision_config_overrides)
+    unknown = sorted(overrides.keys() - {MAX_IMAGES_PER_REQUEST})
+    if unknown:
+        raise ValueError(
+            f"LFM2-VL vision_config_overrides accepts only "
+            f"{MAX_IMAGES_PER_REQUEST!r}, got {unknown}"
+        )
+    cap = overrides.get(MAX_IMAGES_PER_REQUEST, 1)
+    if isinstance(cap, bool) or cap not in (0, 1):
+        raise ValueError(
+            f"{MAX_IMAGES_PER_REQUEST} must be 0 (text only) or 1, got {cap!r}"
+        )
+    return cap
+
+
+def text_config_of(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     """The decoder's sub-config of an LFM2-VL checkpoint."""
     text = getattr(huggingface_config, "text_config", None)
     if text is None:
@@ -92,7 +122,7 @@ def text_config_of(huggingface_config: AutoConfig) -> AutoConfig:
     return text
 
 
-def vision_config_of(huggingface_config: AutoConfig) -> AutoConfig:
+def vision_config_of(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     """The vision tower's sub-config of an LFM2-VL checkpoint."""
     vision = getattr(huggingface_config, "vision_config", None)
     if vision is None:
@@ -120,6 +150,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         "bfloat16",
         "float32",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     # MAX plumbing
     dtype: DType
@@ -147,7 +178,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     #: The tower's geometry belongs to the checkpoint's own sub-config:
     #: only `initialize()` may supply it, and the `vision_*` properties
-    #: read it.
+    #: read it. `None` serves text only: no tower is built.
     vision: object | None = None
 
     # Projector / processor
@@ -163,10 +194,6 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     #: checkpoint), read by the batch processor to find the token rows
     #: the tower's output replaces.
     image_token_id: int = -1
-
-    # pipeline outputs
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
 
     def __post_init__(self) -> None:
         if self.head_dim is None:
@@ -294,7 +321,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The sequence-length ceiling implied by the cache budget."""
@@ -309,7 +336,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -364,13 +391,13 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Cache layers for the offline tools: decoder attention only."""
         text = text_config_of(huggingface_config)
         return sum(1 for t in text.layer_types if t in ATTENTION_LAYER_TYPES)
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """The decoder's per-head attention width."""
         text = text_config_of(huggingface_config)
         return getattr(text, "head_dim", None) or (
@@ -378,7 +405,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def _rope_theta(text: AutoConfig) -> float:
+    def _rope_theta(text: PreTrainedConfig) -> float:
         # transformers 5.x normalizes rope fields into rope_parameters
         # (the shipped config: {"rope_theta": 1e6, "rope_type": "default"}).
         rp = getattr(text, "rope_parameters", None)
@@ -404,7 +431,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         return float(theta)
 
     @staticmethod
-    def _intermediate_size(text: AutoConfig, declared: int) -> int:
+    def _intermediate_size(text: PreTrainedConfig, declared: int) -> int:
         # LFM2's SwiGLU sizing rule, kept exactly (monorepo lfm2
         # `_resolve_intermediate_size`): inactive for the shipped
         # checkpoint (block_auto_adjust_ff_dim=false -> 10752 as declared).
@@ -485,8 +512,11 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 getattr(text, "max_position_embeddings", 32_768)
             ),
             # The tower's geometry travels as the checkpoint's own
-            # sub-config; the `vision_*` properties read it.
-            vision=vision,
+            # sub-config; the `vision_*` properties read it. An image cap
+            # of 0 serves text only, so no tower is built.
+            vision=(
+                vision if max_images_per_request(pipeline_config) else None
+            ),
             projector_hidden_size=int(
                 getattr(huggingface_config, "projector_hidden_size", 2048)
             ),
@@ -511,21 +541,18 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, Any],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
     ) -> None:
-        """Checks the tower's fixed choices, then stores the output modes.
+        """Checks the tower's fixed choices.
 
-        `vision_use_head=True` or a nonzero attention_dropout would need
+        `vision_use_head=true` or a nonzero attention_dropout would need
         paths this port does not implement; the shipped checkpoint ships
         `vision_use_head=false` and `attention_dropout 0.0`.
         """
-        del huggingface_config, state_dict
+        del huggingface_config, state_dict, outputs
         if self.vision is None:
-            self.return_logits = return_logits
-            self.return_hidden_states = return_hidden_states
             return
         if self.vision_use_head:
             raise ValueError(
@@ -543,5 +570,3 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 "implemented for the tower's MLP, got "
                 f"{self.vision_hidden_act!r}"
             )
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states

@@ -311,16 +311,33 @@ _SEQ_LENS = [[1] * 64, [1], [5, 1, 9], [300, 1, 40, 1, 700]]
 _IDS = ["decode64", "decode1", "mixed", "prefill"]
 
 
+@pytest.fixture(scope="module")
+def _conv_models(session: InferenceSession) -> dict[bool, Model]:
+    return {fused: session.load(_conv_graph(fused)) for fused in (True, False)}
+
+
+@pytest.fixture(scope="module")
+def _ssd_models(session: InferenceSession) -> dict[bool, Model]:
+    return {fused: session.load(_ssd_graph(fused)) for fused in (True, False)}
+
+
+@pytest.fixture(scope="module")
+def _gate_models(session: InferenceSession) -> dict[bool, Model]:
+    return {fused: session.load(_gate_graph(fused)) for fused in (True, False)}
+
+
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
 @pytest.mark.parametrize("seq_lens", _SEQ_LENS, ids=_IDS)
 def test_fused_inputs_match_plain_inputs(
-    session: InferenceSession, seq_lens: list[int]
+    _conv_models: dict[bool, Model],
+    _ssd_models: dict[bool, Model],
+    seq_lens: list[int],
 ) -> None:
     s = _random_state(seq_lens, seed=len(seq_lens))
-    conv_fused = session.load(_conv_graph(fused=True))
-    conv_plain = session.load(_conv_graph(fused=False))
-    ssd_fused = session.load(_ssd_graph(fused=True))
-    ssd_plain = session.load(_ssd_graph(fused=False))
+    conv_fused = _conv_models[True]
+    conv_plain = _conv_models[False]
+    ssd_fused = _ssd_models[True]
+    ssd_plain = _ssd_models[False]
 
     # Conv: a column range of ``proj`` against the same columns made contiguous.
     conv_common = [s["conv_weight"], s["conv_bias"], s["conv_pool"]]
@@ -415,11 +432,15 @@ def _copies(launches: Counter[str]) -> list[str]:
 
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
-def test_fused_inputs_launch_no_copies(session: InferenceSession) -> None:
+def test_fused_inputs_launch_no_copies(
+    _conv_models: dict[bool, Model],
+    _ssd_models: dict[bool, Model],
+    _gate_models: dict[bool, Model],
+) -> None:
     """Neither the operand slices, the gate slice nor the pool rows are copied."""
     s = _random_state([1] * 64, seed=7)
-    ssd = session.load(_ssd_graph(fused=True))
-    conv = session.load(_conv_graph(fused=True))
+    ssd = _ssd_models[True]
+    conv = _conv_models[True]
     ssd_inputs = [
         s["proj"],
         torch.zeros(64, _CONV_DIM, dtype=torch.bfloat16),
@@ -442,7 +463,7 @@ def test_fused_inputs_launch_no_copies(session: InferenceSession) -> None:
         s["has_initial_state"],
         s["layer"],
     ]
-    gate = session.load(_gate_graph(fused=True))
+    gate = _gate_models[True]
     gate_inputs = [
         torch.randn(64, _INTERMEDIATE).to(torch.bfloat16),
         s["proj"],
@@ -464,6 +485,7 @@ def test_fused_inputs_launch_no_copies(session: InferenceSession) -> None:
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
 def test_computed_operand_matches_materialized(
     session: InferenceSession,
+    _ssd_models: dict[bool, Model],
 ) -> None:
     """An operand the graph computes rather than slices still reads right.
 
@@ -489,7 +511,7 @@ def test_computed_operand_matches_materialized(
         s["ssm_rows"][_LAYER],
         s["layer"],
     ]
-    plain = session.load(_ssd_graph(fused=False))
+    plain = _ssd_models[False]
     with Graph("ssd_computed_dt", input_types=_ssd_input_types(False)) as graph:
         inputs = graph.inputs
         dt_in, x, B, C, A, D, dt_bias = (v.tensor for v in inputs[:7])
@@ -707,15 +729,15 @@ def _gate_graph(fused: bool) -> Graph:
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
 @pytest.mark.parametrize("rows", [1, 64, 700], ids=["one", "decode", "prefill"])
 def test_gate_slice_matches_contiguous_gate(
-    session: InferenceSession, rows: int
+    _gate_models: dict[bool, Model], rows: int
 ) -> None:
     """The norm reads its gate in place out of the in-projection."""
     gen = torch.Generator().manual_seed(rows)
     proj = torch.randn(rows, _PROJ_WIDTH, generator=gen).to(torch.bfloat16)
     y = torch.randn(rows, _INTERMEDIATE, generator=gen).to(torch.bfloat16)
     weight = torch.rand(_INTERMEDIATE, generator=gen) + 0.5
-    fused = session.load(_gate_graph(fused=True))
-    plain = session.load(_gate_graph(fused=False))
+    fused = _gate_models[True]
+    plain = _gate_models[False]
     (out_fused,) = fused.execute(
         *_to_device([y, proj, weight], fused.input_devices)
     )
@@ -731,7 +753,9 @@ def test_gate_slice_matches_contiguous_gate(
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
 @pytest.mark.parametrize("cast_to_float32", [False, True], ids=["abs", "cast"])
 def test_computed_gate_matches_materialized_gate(
-    session: InferenceSession, cast_to_float32: bool
+    session: InferenceSession,
+    _gate_models: dict[bool, Model],
+    cast_to_float32: bool,
 ) -> None:
     """A gate the graph computes, which has no storage to read, is correct."""
     rows = 5
@@ -760,7 +784,6 @@ def test_computed_gate_matches_materialized_gate(
             )
         )
     computed = session.load(graph)
-    plain = session.load(_gate_graph(fused=False))
 
     gate_values = proj[:, :_INTERMEDIATE]
     gate_values = gate_values.float() if cast_to_float32 else gate_values.abs()
@@ -780,6 +803,8 @@ def test_computed_gate_matches_materialized_gate(
                 )
             )
         plain = session.load(plain_graph)
+    else:
+        plain = _gate_models[False]
 
     (out_computed,) = computed.execute(
         *_to_device([y, proj, weight], computed.input_devices)
@@ -793,6 +818,12 @@ def test_computed_gate_matches_materialized_gate(
 
 
 _STRIDED = ["transposed", "stepped"]
+_NON_CONTIGUOUS_DIMS: dict[str, list[int]] = {
+    "dt": [_HEADS],
+    "x": [_HEADS, _HEAD_DIM],
+    "B": [_GROUPS, _STATE],
+    "C": [_GROUPS, _STATE],
+}
 
 
 def _storage_type(tail: list[int], kind: str) -> TensorType:
@@ -819,105 +850,82 @@ def _view(storage: TensorValue, kind: str) -> TensorValue:
     return storage[(*[slice(None)] * (storage.rank - 1), slice(None, None, 2))]
 
 
-@pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
-@pytest.mark.parametrize("kind", _STRIDED)
-@pytest.mark.parametrize("seq_lens", [[1] * 8, [5, 1, 9, 300]], ids=["d", "p"])
-def test_non_contiguous_operands_match_contiguous(
-    session: InferenceSession, kind: str, seq_lens: list[int]
-) -> None:
-    """Operands whose last dim is not contiguous still read right.
-
-    ``dt``, ``x``, ``B``, ``C``, the conv input and the gate are transposed or
-    stepped views, so a vector load of a few elements of one row cannot be a
-    contiguous read. Outputs and state pools must equal a run on contiguous
-    copies.
-    """
-    s = _random_state(seq_lens, seed=17)
-    n = sum(seq_lens)
-    dims = {
-        "dt": [_HEADS],
-        "x": [_HEADS, _HEAD_DIM],
-        "B": [_GROUPS, _STATE],
-        "C": [_GROUPS, _STATE],
-    }
-    gen = torch.Generator().manual_seed(23)
-    operands = {
-        name: torch.randn(n, *tail, generator=gen).to(torch.bfloat16)
-        for name, tail in dims.items()
-    }
-
-    def ssd_graph(strided: bool) -> Graph:
-        types: list[TensorType | BufferType] = [
-            _storage_type(tail, kind)
-            if strided
-            else TensorType(_BF16, ["n", *tail], device=_GPU)
-            for tail in dims.values()
+def _non_contiguous_ssd_graph(kind: str | None) -> Graph:
+    types: list[TensorType | BufferType] = [
+        _storage_type(tail, kind)
+        if kind is not None
+        else TensorType(_BF16, ["n", *tail], device=_GPU)
+        for tail in _NON_CONTIGUOUS_DIMS.values()
+    ]
+    types += [
+        TensorType(_BF16, [_HEADS], device=_GPU),
+        TensorType(_BF16, [_HEADS], device=_GPU),
+        TensorType(_BF16, [_HEADS], device=_GPU),
+        _ssm_pool(),
+        TensorType(DType.int32, ["batch_plus_one"], device=_GPU),
+        TensorType(DType.bool, ["batch"], device=_GPU),
+        TensorType(DType.uint32, ["batch"], device=_GPU),
+    ]
+    with Graph(
+        "ssd_strided" if kind is not None else "ssd_contiguous",
+        input_types=types,
+    ) as graph:
+        dt, x, B, C, A, D, dt_bias, pool, qsl, his, rows = graph.inputs
+        ops_in = [
+            _view(v.tensor, kind) if kind is not None else v.tensor
+            for v in (dt, x, B, C)
         ]
-        types += [
-            TensorType(_BF16, [_HEADS], device=_GPU),
-            TensorType(_BF16, [_HEADS], device=_GPU),
-            TensorType(_BF16, [_HEADS], device=_GPU),
-            _ssm_pool(),
-            TensorType(DType.int32, ["batch_plus_one"], device=_GPU),
-            TensorType(DType.bool, ["batch"], device=_GPU),
-            TensorType(DType.uint32, ["batch"], device=_GPU),
-        ]
-        with Graph(
-            "ssd_strided" if strided else "ssd_contiguous", input_types=types
-        ) as graph:
-            dt, x, B, C, A, D, dt_bias, pool, qsl, his, rows = graph.inputs
-            ops_in = [
-                _view(v.tensor, kind) if strided else v.tensor
-                for v in (dt, x, B, C)
-            ]
-            graph.output(
-                _ssd(
-                    (ops_in[0], ops_in[1], ops_in[2], ops_in[3]),
-                    [
-                        A.tensor,
-                        D.tensor,
-                        dt_bias.tensor,
-                        qsl.tensor,
-                        his.tensor,
-                    ],
-                    pool.buffer,
-                    rows.tensor,
-                )
-            )
-        return graph
-
-    def conv_graph(strided: bool) -> Graph:
-        x_type = (
-            _storage_type([_CONV_DIM], kind)
-            if strided
-            else TensorType(_BF16, ["n", _CONV_DIM], device=_GPU)
-        )
-        with Graph(
-            "conv_strided" if strided else "conv_contiguous",
-            input_types=[
-                x_type,
-                TensorType(_BF16, [_CONV_DIM, _KERNEL], device=_GPU),
-                TensorType(_BF16, [_CONV_DIM], device=_GPU),
-                _conv_pool(),
-                TensorType(DType.int32, ["batch_plus_one"], device=_GPU),
-                TensorType(DType.uint32, ["batch"], device=_GPU),
-                TensorType(DType.bool, ["batch"], device=_GPU),
-            ],
-        ) as graph:
-            x, w, b, pool, qsl, rows, his = graph.inputs
-            graph.output(
-                _conv(
-                    _view(x.tensor, kind) if strided else x.tensor,
-                    w.tensor,
-                    b.tensor,
-                    pool.buffer,
+        graph.output(
+            _ssd(
+                (ops_in[0], ops_in[1], ops_in[2], ops_in[3]),
+                [
+                    A.tensor,
+                    D.tensor,
+                    dt_bias.tensor,
                     qsl.tensor,
-                    rows.tensor,
                     his.tensor,
-                )
+                ],
+                pool.buffer,
+                rows.tensor,
             )
-        return graph
+        )
+    return graph
 
+
+def _non_contiguous_conv_graph(kind: str | None) -> Graph:
+    x_type = (
+        _storage_type([_CONV_DIM], kind)
+        if kind is not None
+        else TensorType(_BF16, ["n", _CONV_DIM], device=_GPU)
+    )
+    with Graph(
+        "conv_strided" if kind is not None else "conv_contiguous",
+        input_types=[
+            x_type,
+            TensorType(_BF16, [_CONV_DIM, _KERNEL], device=_GPU),
+            TensorType(_BF16, [_CONV_DIM], device=_GPU),
+            _conv_pool(),
+            TensorType(DType.int32, ["batch_plus_one"], device=_GPU),
+            TensorType(DType.uint32, ["batch"], device=_GPU),
+            TensorType(DType.bool, ["batch"], device=_GPU),
+        ],
+    ) as graph:
+        x, w, b, pool, qsl, rows, his = graph.inputs
+        graph.output(
+            _conv(
+                _view(x.tensor, kind) if kind is not None else x.tensor,
+                w.tensor,
+                b.tensor,
+                pool.buffer,
+                qsl.tensor,
+                rows.tensor,
+                his.tensor,
+            )
+        )
+    return graph
+
+
+def _non_contiguous_gate_graph(kind: str) -> Graph:
     with Graph(
         "gate_strided",
         input_types=[
@@ -936,13 +944,61 @@ def test_non_contiguous_operands_match_contiguous(
                 group_size=_INTERMEDIATE // _GROUPS,
             )
         )
+    return gate_graph
 
-    strided = session.load(ssd_graph(True))
-    plain = session.load(ssd_graph(False))
-    conv_s = session.load(conv_graph(True))
-    conv_p = session.load(conv_graph(False))
-    gs = session.load(gate_graph)
-    gp = session.load(_gate_graph(fused=False))
+
+@pytest.fixture(scope="module")
+def _contiguous_operand_models(
+    session: InferenceSession,
+) -> tuple[Model, Model]:
+    return (
+        session.load(_non_contiguous_ssd_graph(None)),
+        session.load(_non_contiguous_conv_graph(None)),
+    )
+
+
+@pytest.fixture(scope="module")
+def _strided_operand_models(
+    session: InferenceSession,
+) -> dict[str, tuple[Model, Model, Model]]:
+    return {
+        kind: (
+            session.load(_non_contiguous_ssd_graph(kind)),
+            session.load(_non_contiguous_conv_graph(kind)),
+            session.load(_non_contiguous_gate_graph(kind)),
+        )
+        for kind in _STRIDED
+    }
+
+
+@pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
+@pytest.mark.parametrize("kind", _STRIDED)
+@pytest.mark.parametrize("seq_lens", [[1] * 8, [5, 1, 9, 300]], ids=["d", "p"])
+def test_non_contiguous_operands_match_contiguous(
+    _contiguous_operand_models: tuple[Model, Model],
+    _strided_operand_models: dict[str, tuple[Model, Model, Model]],
+    _gate_models: dict[bool, Model],
+    kind: str,
+    seq_lens: list[int],
+) -> None:
+    """Operands whose last dim is not contiguous still read right.
+
+    ``dt``, ``x``, ``B``, ``C``, the conv input and the gate are transposed or
+    stepped views, so a vector load of a few elements of one row cannot be a
+    contiguous read. Outputs and state pools must equal a run on contiguous
+    copies.
+    """
+    s = _random_state(seq_lens, seed=17)
+    n = sum(seq_lens)
+    gen = torch.Generator().manual_seed(23)
+    operands = {
+        name: torch.randn(n, *tail, generator=gen).to(torch.bfloat16)
+        for name, tail in _NON_CONTIGUOUS_DIMS.items()
+    }
+
+    plain, conv_p = _contiguous_operand_models
+    strided, conv_s, gs = _strided_operand_models[kind]
+    gp = _gate_models[False]
 
     tail = [
         s["A"],
@@ -955,10 +1011,14 @@ def test_non_contiguous_operands_match_contiguous(
     ]
     y_s, pool_s = _run(
         strided,
-        [_storage(operands[k], kind) for k in dims] + tail,
+        [_storage(operands[k], kind) for k in _NON_CONTIGUOUS_DIMS] + tail,
         pool_index=7,
     )
-    y_p, pool_p = _run(plain, [operands[k] for k in dims] + tail, pool_index=7)
+    y_p, pool_p = _run(
+        plain,
+        [operands[k] for k in _NON_CONTIGUOUS_DIMS] + tail,
+        pool_index=7,
+    )
     assert torch.isfinite(y_s.float()).all()
     assert torch.equal(y_s, y_p)
     assert torch.equal(pool_s, pool_p)

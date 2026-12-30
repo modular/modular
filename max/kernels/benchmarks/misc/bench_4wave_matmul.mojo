@@ -29,7 +29,7 @@ from std.benchmark import (
 from max.gpu import global_idx, grid_dim, block_dim, thread_idx, block_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives import block
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from internal_utils import (
     CacheBustingBuffer,
     arg_parse,
@@ -50,8 +50,8 @@ from linalg.matmul.gpu.amd.amd_4wave_matmul import structured_4wave_matmul
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length_dev: Int32,
     atol: Float32,
     rtol: Float32,
@@ -78,8 +78,8 @@ def _verify_buffers_gpu[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < length:
-        var x = output[i].cast[.float32]()
-        var y = reference[i].cast[.float32]()
+        var x = output.unsafe_offset(i)[].cast[.float32]()
+        var y = reference.unsafe_offset(i)[].cast[.float32]()
         abs_diff_sum += abs(x - y)
         abs_ref_sum += abs(y)
         max_violation = max(max_violation, abs(x - y) - (atol + rtol * abs(y)))
@@ -99,11 +99,11 @@ def _verify_buffers_gpu[
     # Each block writes its partial results
     if thread_idx.x == 0:
         var base = block_idx.x * 5
-        result[base + 0] = abs_diff_sum
-        result[base + 1] = abs_ref_sum
-        result[base + 2] = max_violation
-        result[base + 3] = out_nz
-        result[base + 4] = ref_nz
+        result.unsafe_offset(base + 0)[] = abs_diff_sum
+        result.unsafe_offset(base + 1)[] = abs_ref_sum
+        result.unsafe_offset(base + 2)[] = max_violation
+        result.unsafe_offset(base + 3)[] = out_nz
+        result.unsafe_offset(base + 4)[] = ref_nz
 
 
 def verify_matmul[
@@ -233,11 +233,13 @@ def verify_matmul[
 
     for b_idx in range(NUM_BLOCKS):
         var base = b_idx * 5
-        total_abs_diff += result_host[base + 0]
-        total_abs_ref += result_host[base + 1]
-        worst_violation = max(worst_violation, result_host[base + 2])
-        any_out_nz = max(any_out_nz, result_host[base + 3])
-        any_ref_nz = max(any_ref_nz, result_host[base + 4])
+        total_abs_diff += result_host.unsafe_offset(base + 0)[]
+        total_abs_ref += result_host.unsafe_offset(base + 1)[]
+        worst_violation = max(
+            worst_violation, result_host.unsafe_offset(base + 2)[]
+        )
+        any_out_nz = max(any_out_nz, result_host.unsafe_offset(base + 3)[])
+        any_ref_nz = max(any_ref_nz, result_host.unsafe_offset(base + 4)[])
 
     dealloc(result_host_alloc^)
 
@@ -296,12 +298,12 @@ def _get_run_name[
     # N
     var n_str = String(
         shape_c[1],
-        "_dynamic" if not shape_c.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_c.Ts[1].is_static_value else "",
     )
     # K
     var k_str = String(
         shape_a[1],
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
     )
 
     var transpose_b_str = String(

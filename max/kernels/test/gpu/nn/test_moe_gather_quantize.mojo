@@ -196,11 +196,35 @@ def launch_gather(
     )
 
 
+def group_of[
+    num_experts: Int
+](start: HostBuffer[.uint32], ids: HostBuffer[.int32]) raises -> List[Int]:
+    """Returns each expert's group index in a CSR group table.
+
+    Checks that `ids` is a permutation of the experts and that `start` is a
+    non-decreasing prefix sum from 0. Slot membership must then be checked
+    through the returned map, so that a table that gives an expert another
+    expert's rows fails.
+    """
+    assert_equal(Int(start[0]), 0, "first group start")
+    var out = List[Int](length=num_experts, fill=-1)
+    for g in range(num_experts):
+        var e = Int(ids[g])
+        assert_true(
+            0 <= e and e < num_experts and out[e] < 0,
+            "expert_ids is not a permutation",
+        )
+        assert_true(start[g] <= start[g + 1], "group starts decrease")
+        out[e] = g
+    return out^
+
+
 def check_order_contract(
     topk: List[Int32],
     order: HostBuffer[.uint32],
     start: HostBuffer[.uint32],
     restore: HostBuffer[.uint32],
+    ids: HostBuffer[.int32],
     num_slots: Int,
 ) raises:
     """The index contract downstream relies on: `order` is a bijection, each
@@ -208,12 +232,14 @@ def check_order_contract(
     var counts = List[Int](length=NUM_EXPERTS, fill=0)
     for i in range(num_slots):
         counts[Int(topk[i])] += 1
-    var ref_start = List[Int](length=NUM_EXPERTS + 1, fill=0)
-    for g in range(NUM_EXPERTS):
-        ref_start[g + 1] = ref_start[g] + counts[g]
-    for g in range(NUM_EXPERTS + 1):
+    var gof = group_of[NUM_EXPERTS](start, ids)
+    assert_equal(Int(start[NUM_EXPERTS]), num_slots, "last group end")
+    for e in range(NUM_EXPERTS):
+        var g = gof[e]
         assert_equal(
-            Int(start[g]), ref_start[g], "expert_start_indices mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            counts[e],
+            "expert group size differs from its token count",
         )
 
     var seen = List[Bool](length=num_slots, fill=False)
@@ -222,9 +248,9 @@ def check_order_contract(
         assert_true(0 <= i and i < num_slots, "order value out of range")
         assert_true(not seen[i], "order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = gof[Int(topk[i])]
         assert_true(
-            ref_start[g] <= p and p < ref_start[g + 1],
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "slot sorted outside its expert's range",
         )
     for i in range(num_slots):
@@ -322,6 +348,7 @@ def run_case(num_tokens: Int, spread: String, ctx: DeviceContext) raises:
     var order_h = ctx.enqueue_create_host_buffer[.uint32](slots)
     var start_h = ctx.enqueue_create_host_buffer[.uint32](NUM_EXPERTS + 1)
     var restore_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var ids_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
     var chain_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
         slots * LATENT
     )
@@ -337,13 +364,14 @@ def run_case(num_tokens: Int, spread: String, ctx: DeviceContext) raises:
     ctx.enqueue_copy(order_h, order_d)
     ctx.enqueue_copy(start_h, start_d)
     ctx.enqueue_copy(restore_h, restore_d)
+    ctx.enqueue_copy(ids_h, ids_d)
     ctx.enqueue_copy(chain_q_h, chain_q_d)
     ctx.enqueue_copy(chain_s_h, chain_s_d)
     ctx.enqueue_copy(fused_q_h, fused_q_d)
     ctx.enqueue_copy(fused_s_h, fused_s_d)
     ctx.synchronize()
 
-    check_order_contract(topk_h, order_h, start_h, restore_h, slots)
+    check_order_contract(topk_h, order_h, start_h, restore_h, ids_h, slots)
     check_bytes_equal(chain_q_h, chain_s_h, fused_q_h, fused_s_h, slots)
     print("ok M=", num_tokens, " spread=", spread, sep="")
 
@@ -532,12 +560,12 @@ def run_teeth[broken: Int](ctx: DeviceContext) raises:
 def _moe_sort_broken_rank_kernel[
     BUG: Int
 ](
-    order: MutPointer[UInt32, MutUntrackedOrigin],
-    start: MutPointer[UInt32, MutUntrackedOrigin],
-    restore: MutPointer[UInt32, MutUntrackedOrigin],
-    ids: MutPointer[Int32, MutUntrackedOrigin],
-    stats: MutPointer[UInt32, MutUntrackedOrigin],
-    topk_ids: ImmPointer[Int32, ImmUntrackedOrigin],
+    order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    start: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    restore: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    stats: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     num_slots: Int32,
 ):
     """The frozen negative control for the index checks: the production
@@ -691,23 +719,29 @@ def check_sort_indices_contract[
     stats: HostBuffer[.uint32],
     num_slots: Int,
 ) raises:
-    """The byte-identity scope for the sort-fused kernel's index outputs.
+    """The identity scope for the sort-fused kernel's index outputs.
 
-    `expert_start_indices`, `expert_ids` and `expert_usage_stats` must be
-    byte-equal to `moe_create_indices`'s on the same ids. The order pair
+    Each expert's group must hold the same slots as in `moe_create_indices`'s
+    output on the same ids, but the groups can come in another order.
+    `expert_usage_stats` must be byte-equal. The order pair
     follows a relaxed-atomic cursor in the reference, so the order check is
     per-group membership, bijection and `restore == order^-1` -- never exact
     intra-expert positions.
     """
-    for g in range(num_experts + 1):
+    var want_of = group_of[num_experts](ref_start, ref_ids)
+    var got_of = group_of[num_experts](start, ids)
+    assert_equal(
+        Int(start[num_experts]),
+        Int(ref_start[num_experts]),
+        "sortfused last group end differs from moe_create_indices'",
+    )
+    for e in range(num_experts):
+        var w = want_of[e]
+        var g = got_of[e]
         assert_equal(
-            Int(start[g]),
-            Int(ref_start[g]),
-            "sortfused expert_start_indices differs from moe_create_indices'",
-        )
-    for g in range(num_experts):
-        assert_equal(
-            Int(ids[g]), Int(ref_ids[g]), "sortfused expert_ids mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            Int(ref_start[w + 1]) - Int(ref_start[w]),
+            "sortfused expert group size differs from moe_create_indices'",
         )
     assert_equal(
         Int(stats[0]),
@@ -727,9 +761,9 @@ def check_sort_indices_contract[
         )
         assert_true(not seen[i], "sortfused order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = got_of[Int(topk[i])]
         assert_true(
-            Int(ref_start[g]) <= p and p < Int(ref_start[g + 1]),
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "sortfused slot sorted outside its expert's range",
         )
         assert_equal(
@@ -1428,7 +1462,7 @@ def run_cast_window_case[
         stats_tt,
         topk_tt,
         topk,
-        window=fused_window_tt.as_unsafe_any_origin().ptr,
+        window=fused_window_tt.as_unsafe_any_origin().unsafe_ptr(),
     )
     # The arm that serves the shapes the one-launch kernel does not.
     moe_cast_window_bf16[
@@ -1482,6 +1516,220 @@ def run_cast_window_case[
     _ = q_d
     _ = s_d
     _ = topk_d
+
+
+def _window_differs(
+    a: HostBuffer[.bfloat16], b: HostBuffer[.bfloat16], n: Int
+) -> Bool:
+    """Whether two window buffers differ over their first `n` elements."""
+    for p in range(n):
+        if bitcast[.uint16](a[p]) != bitcast[.uint16](b[p]):
+            return True
+    return False
+
+
+def run_source_window_case[
+    num_experts: Int = NUM_EXPERTS,
+    num_cols: Int = LATENT,
+    topk: Int = TOPK,
+    window_cols: Int = 1536,
+](num_tokens: Int, spread: String, ctx: DeviceContext) raises:
+    """The source-major scatter's in-CTA window narrowing.
+
+    The large-P arm already runs one CTA per source token row, so it rounds
+    that row's trailing window instead of leaving `moe_cast_window_bf16` a
+    launch of its own. Both arms read the same `moe_create_indices` restore,
+    so the payload, the scales and the window must match byte for byte.
+
+    The RED arm re-runs the folded kernel with its window pointer shifted by
+    one row -- the write a `t + 1` indexing bug produces -- and the window
+    comparison must catch it while the payload and scale bytes still match.
+    """
+    comptime scale_cols = num_cols // SF
+    comptime poison_cols = 32
+    comptime wide_cols = num_cols + window_cols + poison_cols
+    var slots = num_tokens * topk
+    var window_elems = num_tokens * window_cols
+    var topk_h = gen_topk_ids[num_experts, topk](spread, num_tokens, 7)
+    var latent_h = gen_latent[num_cols](num_tokens, 11)
+    # The row the merged entry GEMM writes: the latent, then the window with
+    # round-to-nearest-even ties, then NaN poison no arm may read.
+    var wide_h = List[Scalar[.float32]]()
+    var expect_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var expect_tt = TileTensor(expect_h, row_major(num_tokens, window_cols))
+    for row in range(num_tokens):
+        for col in range(wide_cols):
+            if col < num_cols:
+                wide_h.append(
+                    _rounding_probe(latent_h[row * num_cols + col], col)
+                )
+            elif col < num_cols + window_cols:
+                var probe = _window_probe(
+                    latent_h[row * num_cols + (col - num_cols) % num_cols],
+                    col,
+                )
+                wide_h.append(probe)
+                expect_tt[row, col - num_cols] = _bf16_rne(probe)
+            else:
+                wide_h.append(_nan())
+
+    var topk_d = ctx.enqueue_create_buffer[.int32](slots)
+    var wide_d = ctx.enqueue_create_buffer[.float32](num_tokens * wide_cols)
+    var order_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var start_d = ctx.enqueue_create_buffer[.uint32](num_experts + 1)
+    var restore_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var ids_d = ctx.enqueue_create_buffer[.int32](num_experts)
+    var stats_d = ctx.enqueue_create_buffer[.uint32](2)
+    var ref_q_d = ctx.enqueue_create_buffer[.float8_e4m3fn](slots * num_cols)
+    var ref_s_d = ctx.enqueue_create_buffer[.float8_e8m0fnu](slots * scale_cols)
+    var cand_q_d = ctx.enqueue_create_buffer[.float8_e4m3fn](slots * num_cols)
+    var cand_s_d = ctx.enqueue_create_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var ref_window_d = ctx.enqueue_create_buffer[.bfloat16](window_elems)
+    var cand_window_d = ctx.enqueue_create_buffer[.bfloat16](window_elems)
+    # One spare row: the RED arm's shifted pointer writes past the last row.
+    var red_window_elems = window_elems + window_cols
+    var red_window_d = ctx.enqueue_create_buffer[.bfloat16](red_window_elems)
+
+    var topk_tt = TileTensor(topk_d, row_major(slots))
+    var wide_tt = TileTensor(wide_d, row_major(num_tokens, wide_cols))
+    var order_tt = TileTensor(order_d, row_major(slots))
+    var start_tt = TileTensor(start_d, row_major(num_experts + 1))
+    var restore_tt = TileTensor(restore_d, row_major(slots))
+    var ids_tt = TileTensor(ids_d, row_major(num_experts))
+    var stats_tt = TileTensor(stats_d, row_major(2))
+    var ref_q_tt = TileTensor(ref_q_d, row_major(slots, num_cols))
+    var ref_s_tt = TileTensor(ref_s_d, row_major(slots, scale_cols))
+    var cand_q_tt = TileTensor(cand_q_d, row_major(slots, num_cols))
+    var cand_s_tt = TileTensor(cand_s_d, row_major(slots, scale_cols))
+    var ref_window_tt = TileTensor(
+        ref_window_d, row_major(num_tokens, window_cols)
+    )
+    var cand_window_tt = TileTensor(
+        cand_window_d, row_major(num_tokens, window_cols)
+    )
+    var red_window_tt = TileTensor(
+        red_window_d, row_major(num_tokens + 1, window_cols)
+    )
+
+    var poison_h = ctx.enqueue_create_host_buffer[.bfloat16](red_window_elems)
+    for p in range(red_window_elems):
+        poison_h[p] = bitcast[.bfloat16](UInt16(0xABCD))
+
+    ctx.enqueue_copy(topk_d, topk_h)
+    ctx.enqueue_copy(wide_d, wide_h)
+    ctx.enqueue_copy(cand_window_d, poison_h)
+    ctx.enqueue_copy(red_window_d, poison_h)
+
+    moe_create_indices[input_type=DType.int32](
+        order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+    )
+    # The unfolded reference: the window as its own launch, the scatter
+    # without one.
+    moe_cast_window_bf16[
+        in_dtype=DType.float32, num_cols=num_cols, cast_cols=window_cols
+    ](ctx, ref_window_tt, wide_tt)
+    moe_source_scatter_quantize_mx_amd[num_cols=num_cols](
+        ctx, ref_q_tt, ref_s_tt, wide_tt, restore_tt, topk
+    )
+    # The folded arm.
+    moe_source_scatter_quantize_mx_amd[
+        num_cols=num_cols, cast_cols=window_cols
+    ](
+        ctx,
+        cand_q_tt,
+        cand_s_tt,
+        wide_tt,
+        restore_tt,
+        topk,
+        cand_window_tt.as_unsafe_any_origin().unsafe_ptr(),
+    )
+
+    var ref_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+        slots * num_cols
+    )
+    var ref_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var cand_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+        slots * num_cols
+    )
+    var cand_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var ref_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var cand_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var red_h = ctx.enqueue_create_host_buffer[.bfloat16](red_window_elems)
+    ctx.enqueue_copy(ref_q_h, ref_q_d)
+    ctx.enqueue_copy(ref_s_h, ref_s_d)
+    ctx.enqueue_copy(cand_q_h, cand_q_d)
+    ctx.enqueue_copy(cand_s_h, cand_s_d)
+    ctx.enqueue_copy(ref_h, ref_window_d)
+    ctx.enqueue_copy(cand_h, cand_window_d)
+    ctx.synchronize()
+
+    check_bytes_equal[num_cols, scale_cols](
+        ref_q_h, ref_s_h, cand_q_h, cand_s_h, slots
+    )
+    for p in range(window_elems):
+        assert_equal(
+            bitcast[.uint16](cand_h[p]),
+            bitcast[.uint16](expect_h[p]),
+            String(
+                t"the folded window differs from the graph cast's at {p}"
+                t" (M={num_tokens}, spread={spread})"
+            ),
+        )
+        assert_equal(
+            bitcast[.uint16](cand_h[p]),
+            bitcast[.uint16](ref_h[p]),
+            String(
+                t"the folded window differs from the standalone cast's at {p}"
+                t" (M={num_tokens}, spread={spread})"
+            ),
+        )
+    print(
+        "ok source-window M=",
+        num_tokens,
+        " lat=",
+        num_cols,
+        " window=",
+        window_cols,
+        " spread=",
+        spread,
+        sep="",
+    )
+
+    # RED: the same launch with its window pointer one row ahead. The payload
+    # and scales must still match -- only the window moves -- and the window
+    # comparison above must reject it.
+    var red_window_p = red_window_tt.as_unsafe_any_origin().unsafe_ptr()
+    var shifted_p = red_window_p.unsafe_offset(window_cols)
+    moe_source_scatter_quantize_mx_amd[
+        num_cols=num_cols, cast_cols=window_cols
+    ](ctx, cand_q_tt, cand_s_tt, wide_tt, restore_tt, topk, shifted_p)
+    ctx.enqueue_copy(red_h, red_window_d)
+    ctx.enqueue_copy(cand_q_h, cand_q_d)
+    ctx.enqueue_copy(cand_s_h, cand_s_d)
+    ctx.synchronize()
+    check_bytes_equal[num_cols, scale_cols](
+        ref_q_h, ref_s_h, cand_q_h, cand_s_h, slots
+    )
+    assert_true(
+        _window_differs(ref_h, red_h, window_elems),
+        (
+            "the RED window arm (one row ahead) passed the window check: the"
+            " check has no teeth"
+        ),
+    )
+    print("ok source-window RED M=", num_tokens, " spread=", spread, sep="")
+
+    _ = order_d
+    _ = start_d
+    _ = restore_d
+    _ = ids_d
+    _ = stats_d
 
 
 def run_sort_out_of_range_case[
@@ -1609,19 +1857,20 @@ def run_sort_out_of_range_case[
     ctx.enqueue_copy(cand_s_h, cand_s_d)
     ctx.synchronize()
 
-    # The index outputs must byte-equal `moe_create_indices`'s.
-    for g in range(num_experts + 1):
+    # Each expert's group must hold the same slots as in
+    # `moe_create_indices`'s output, which may order its groups differently.
+    var want_of = group_of[num_experts](start_h, ids_h)
+    var got_of = group_of[num_experts](cand_start_h, cand_ids_h)
+    for e in range(num_experts):
+        var w = want_of[e]
+        var g = got_of[e]
         assert_equal(
-            Int(cand_start_h[g]),
-            Int(start_h[g]),
+            Int(cand_start_h[g + 1]) - Int(cand_start_h[g]),
+            Int(start_h[w + 1]) - Int(start_h[w]),
             (
-                "sortfused out-of-range: expert_start_indices differs from"
+                "sortfused out-of-range: expert group size differs from"
                 " moe_create_indices'"
             ),
-        )
-    for g in range(num_experts):
-        assert_equal(
-            Int(cand_ids_h[g]), Int(ids_h[g]), "sortfused out-of-range ids"
         )
     for s in range(2):
         assert_equal(
@@ -1662,8 +1911,9 @@ def run_sort_out_of_range_case[
                 i,
                 "sortfused out-of-range: restore is not order's inverse",
             )
+            var g = got_of[e]
             assert_true(
-                Int(cand_start_h[e]) <= pos and pos < Int(cand_start_h[e + 1]),
+                Int(cand_start_h[g]) <= pos and pos < Int(cand_start_h[g + 1]),
                 (
                     "sortfused out-of-range: a valid pair sorted outside its"
                     " expert's range"
@@ -1912,6 +2162,106 @@ def run_gather_order_guard_case(ctx: DeviceContext) raises:
     _ = ref_q
     _ = ref_s
     _ = patched
+
+
+def run_swapped_ids_tooth(ctx: DeviceContext) raises:
+    """Proves the index-contract checks fail when two equal-sized non-empty
+    groups swap their `expert_ids`.
+
+    Such a table keeps every group size and slot position, so only a check
+    that maps each expert through the candidate's own `expert_ids` catches
+    that the GEMM would apply the wrong expert's weights to the rows.
+    """
+    comptime num_tokens = 32
+    var slots = num_tokens * TOPK
+    var topk_h = gen_topk_ids("u", num_tokens, 7)
+
+    var topk_d = ctx.enqueue_create_buffer[.int32](slots)
+    var order_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var start_d = ctx.enqueue_create_buffer[.uint32](NUM_EXPERTS + 1)
+    var restore_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var ids_d = ctx.enqueue_create_buffer[.int32](NUM_EXPERTS)
+    var stats_d = ctx.enqueue_create_buffer[.uint32](2)
+    ctx.enqueue_copy(topk_d, topk_h)
+    moe_create_indices[input_type=DType.int32](
+        TileTensor(order_d, row_major(slots)),
+        TileTensor(start_d, row_major(NUM_EXPERTS + 1)),
+        TileTensor(restore_d, row_major(slots)),
+        TileTensor(ids_d, row_major(NUM_EXPERTS)),
+        TileTensor(stats_d, row_major(2)),
+        TileTensor(topk_d, row_major(slots)),
+        ctx,
+    )
+
+    var order_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var start_h = ctx.enqueue_create_host_buffer[.uint32](NUM_EXPERTS + 1)
+    var restore_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var ids_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
+    var stats_h = ctx.enqueue_create_host_buffer[.uint32](2)
+    var swapped_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
+    ctx.enqueue_copy(order_h, order_d)
+    ctx.enqueue_copy(start_h, start_d)
+    ctx.enqueue_copy(restore_h, restore_d)
+    ctx.enqueue_copy(ids_h, ids_d)
+    ctx.enqueue_copy(stats_h, stats_d)
+    ctx.enqueue_copy(swapped_h, ids_d)
+    ctx.synchronize()
+
+    # The untouched table must pass, so a failure below is the swap's.
+    check_order_contract(topk_h, order_h, start_h, restore_h, ids_h, slots)
+    check_sort_indices_contract(
+        topk_h,
+        start_h,
+        ids_h,
+        stats_h,
+        order_h,
+        start_h,
+        restore_h,
+        ids_h,
+        stats_h,
+        slots,
+    )
+
+    var a = -1
+    var b = -1
+    for g in range(NUM_EXPERTS):
+        var size = Int(start_h[g + 1]) - Int(start_h[g])
+        if size == 0:
+            continue
+        if a < 0:
+            a = g
+        elif size == Int(start_h[a + 1]) - Int(start_h[a]):
+            b = g
+            break
+    assert_true(b >= 0, "no two equal-sized non-empty groups to swap")
+    swapped_h[a] = ids_h[b]
+    swapped_h[b] = ids_h[a]
+
+    with assert_raises(contains="outside its expert's range"):
+        check_order_contract(
+            topk_h, order_h, start_h, restore_h, swapped_h, slots
+        )
+    with assert_raises(contains="outside its expert's range"):
+        check_sort_indices_contract(
+            topk_h,
+            start_h,
+            ids_h,
+            stats_h,
+            order_h,
+            start_h,
+            restore_h,
+            swapped_h,
+            stats_h,
+            slots,
+        )
+    print("swapped-ids tooth failed as expected")
+
+    _ = topk_d
+    _ = order_d
+    _ = start_d
+    _ = restore_d
+    _ = ids_d
+    _ = stats_d
 
 
 def run_sort_teeth[bug: Int](ctx: DeviceContext) raises:
@@ -2224,10 +2574,10 @@ def run_source_major_case[
 def _moe_source_broken_kernel[
     BUG: Int
 ](
-    output: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[.bfloat16], ImmUntrackedOrigin],
-    restore: ImmPointer[UInt32, ImmUntrackedOrigin],
+    output: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[.bfloat16], ImmUnsafeUntrackedOrigin],
+    restore: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     topk: Int32,
     num_slots: Int32,
 ):
@@ -2887,6 +3237,7 @@ def main() raises:
         run_sort_out_of_range_case(8, ctx)
         run_sort_out_of_range_case[64, 256, 4](8, ctx)
 
+        run_swapped_ids_tooth(ctx)
         run_sort_teeth[1](ctx)
         run_sort_teeth[2](ctx)
         run_sort_teeth[3](ctx)
@@ -2928,6 +3279,15 @@ def main() raises:
         _ = sm_restore_d
         _ = sm_q_d
         _ = sm_s_d
+
+        # The source-major arm's window fold: the same bytes as the
+        # standalone cast, and a one-row offset must fail.
+        for m in [1, 16, 28, 32, 128]:
+            for spread in ["u", "s", "p"]:
+                run_source_window_case(m, spread, ctx)
+        # A window wider than one pass of the CTA's writers (it covers
+        # `num_cols` window columns per pass).
+        run_source_window_case[window_cols=4608](16, "u", ctx)
 
         run_source_major_teeth[1](ctx)
         run_source_major_teeth[2](ctx)

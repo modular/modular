@@ -18,11 +18,11 @@ from std.utils.coord import DynamicCoord
 
 comptime fp8_dtype = (
     DType.float8_e4m3fnuz if DeviceContext[].default_device_info.compute
-    <= MI300X.compute else DType.float8_e4m3fn
+    <= MI300X.gpu_info().compute else DType.float8_e4m3fn
 )
 comptime bf8_dtype = (
     DType.float8_e5m2fnuz if DeviceContext[].default_device_info.compute
-    <= MI300X.compute else DType.float8_e5m2
+    <= MI300X.gpu_info().compute else DType.float8_e5m2
 )
 
 # CHECK-LABEL: test_load_and_mma_f32_f32_16x16x4

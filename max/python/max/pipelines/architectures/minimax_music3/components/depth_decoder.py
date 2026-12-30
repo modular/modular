@@ -64,14 +64,13 @@ class Attention(Module[[Tensor], Tensor]):
         batch, seq = int(x.shape[0]), int(x.shape[1])
         shape = [batch, seq, self.heads, self.head_dim]
 
-        def heads_first(projection: Tensor) -> Tensor:
-            return projection.reshape(shape).transpose(1, 2)
+        query = self.to_q(x).reshape(shape).cast(DType.float32)
+        key = self.to_k(x).reshape(shape).cast(DType.float32)
+        value = self.to_v(x).reshape(shape)
 
-        query = heads_first(self.to_q(x)).cast(DType.float32)
-        key = heads_first(self.to_k(x)).cast(DType.float32)
-        value = heads_first(self.to_v(x))
-
-        scores = query @ F.transpose(key, -1, -2) / math.sqrt(self.head_dim)
+        scores = F.einsum("bqhd,bkhd->bhqk", query, key) / math.sqrt(
+            self.head_dim
+        )
         # Additive rather than a select, so the softmax's own max subtraction
         # handles the masked positions. `exclude` inverts the band, so the
         # infinities land strictly above the diagonal and the rest is zero.
@@ -88,7 +87,7 @@ class Attention(Module[[Tensor], Tensor]):
         scores = scores + mask
         weights = F.softmax(scores).cast(x.dtype)
 
-        attended = F.transpose(weights @ value, 1, 2)
+        attended = F.einsum("bhqk,bkhd->bqhd", weights, value)
         return self.to_out(
             F.reshape(attended, [batch, seq, self.heads * self.head_dim])
         )

@@ -41,7 +41,8 @@ from max.nn.common_layers.quant_tensor import (
     all_nvfp4,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+from max.tensor.compilation import stage
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded, TensorLayout
 
 
 def test_init_stores_tensors_and_block_size() -> None:
@@ -300,6 +301,25 @@ def test_fp8_shard_3d_down_proj_shape() -> None:
                 hidden // 128,
                 moe_dim // 128 // num_devices,
             ]
+
+
+def test_fp8_stacked_zeros_adds_an_expert_axis() -> None:
+    """A stack gains a leading expert axis on the data and on the scale grid, a
+    grid that does not divide evenly rounds up, and the scales take the dtype
+    they are asked to be stored in."""
+    with F.lazy():
+        qt = FP8BlockTensor.stacked_zeros(4, (256, 512))
+        assert qt.weight.dtype == DType.float8_e4m3fn
+        assert list(qt.weight.shape) == [4, 256, 512]
+        assert qt.weight_scale_inv.dtype == DType.float32
+        assert list(qt.weight_scale_inv.shape) == [4, 2, 4]
+        assert qt.block_size == (128, 128)
+
+        ragged = FP8BlockTensor.stacked_zeros(
+            3, (130, 100), scale_dtype=DType.bfloat16
+        )
+        assert list(ragged.weight_scale_inv.shape) == [3, 2, 1]
+        assert ragged.weight_scale_inv.dtype == DType.bfloat16
 
 
 # --------------------------------------------------------------------------- #
@@ -675,6 +695,30 @@ def test_nvfp4_quantizer_rejects_a_late_global_scale_pin(
         pinned = Tensor.zeros((), dtype=DType.float32, device=CPU())
         with pytest.raises(RuntimeError, match="before its fused"):
             qt.pin_global_amax(pinned)
+
+
+def test_nvfp4_mse_sweep_stages_a_valid_graph(sm100_arch: None) -> None:
+    """Nothing the sweep's loop body creates escapes into its output.
+
+    ``input_scale`` is cached on first read. A first read inside the loop
+    body would put the cached tensor in the body's region, and the
+    quantization after the loop returns it, which fails graph verification.
+    """
+    del sm100_arch
+
+    def quantize(weight: Tensor) -> tuple[Tensor, ...]:
+        quantized = NVFP4TensorQuantizer(
+            weight, mse_sweep_scales=True
+        ).quant_tensor
+        return (
+            quantized.weight,
+            quantized.weight_scale,
+            quantized.weight_scale_2,
+            quantized.input_scale,
+        )
+
+    spec = TensorLayout(DType.bfloat16, [128, 64], CPU())
+    stage(quantize)(spec)
 
 
 def test_type_guards_narrow_homogeneous_bundles() -> None:

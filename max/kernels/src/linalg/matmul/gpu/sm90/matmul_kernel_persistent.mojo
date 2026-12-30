@@ -215,8 +215,8 @@ __extension HopperMatmulSM90Kernel:
         has_compute_fn: Bool,
     ](
         c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-        a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=Self.a_engine],
-        b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=Self.b_engine],
+        a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=Self.a_engine],
+        b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=Self.b_engine],
         c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=Self.c_engine],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,

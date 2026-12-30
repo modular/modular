@@ -14,7 +14,7 @@
 from max.gpu import block_idx, thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.id import lane_id, warp_id
 from max.gpu.primitives.warp import shuffle_up
 
@@ -51,10 +51,10 @@ def warp_scan(val: Float32) -> Float32:
 
 # ========================== TEST CODE ==========================
 def test_interblock_scan(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
-    flags: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Test kernel for inter-block scan.
@@ -67,22 +67,26 @@ def test_interblock_scan(
         N: Number of elements.
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
-    var val = Float32(0.0) if i >= Int(N) else input[i]
+    var val = Float32(0.0) if i >= Int(N) else input.unsafe_offset(i)[]
 
     # Allocate shared memory
-    @__address_space(.shared)
-    var warp_sums_storage = Array[Float32, NUM_WARPS](uninitialized=True)
-    var warp_sums = warp_sums_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var prev_block_sum_ptr_storage = Array[Float32, 1](uninitialized=True)
-    var prev_block_sum_ptr = prev_block_sum_ptr_storage.unsafe_ptr()
+    var warp_sums = unsafe_stack_allocation[
+        NUM_WARPS,
+        Float32,
+        address_space=.shared,
+    ]()
+    var prev_block_sum_ptr = unsafe_stack_allocation[
+        1,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Block-level scan using warp primitives
     var result = warp_scan(val)
 
     # Collect warp sums
     if UInt32(lane_id()) == UInt32(WARP_SIZE - 1):
-        warp_sums[warp_id()] = result
+        warp_sums.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -90,16 +94,16 @@ def test_interblock_scan(
     if warp_id() == 0:
         var warp_sum = Float32(0.0)
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums[thread_idx.x]
+            warp_sum = warp_sums.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums[thread_idx.x] = warp_sum
+            warp_sums.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Add previous warp's scanned sum
     if warp_id() > 0:
-        result += warp_sums[warp_id() - 1]
+        result += warp_sums.unsafe_offset(warp_id() - 1)[]
 
     # Inter-block scan - all threads call but only last thread does the work
     if thread_idx.x == BLOCK_DIM - 1:
@@ -110,12 +114,12 @@ def test_interblock_scan(
                 pass
 
             # Read previous block's partial sum
-            prev_block_sum_ptr[0] = partial_sums[bid - 1]
+            prev_block_sum_ptr[] = partial_sums.unsafe_offset(bid - 1)[]
         else:
-            prev_block_sum_ptr[0] = 0.0
+            prev_block_sum_ptr[] = 0.0
 
         # Write this block's partial sum
-        partial_sums[bid] = prev_block_sum_ptr[0] + result
+        partial_sums.unsafe_offset(bid)[] = prev_block_sum_ptr[] + result
 
         # Set this block's flag
         _ = Atomic.fetch_add(flags.unsafe_offset(bid), UInt32(1))
@@ -123,10 +127,10 @@ def test_interblock_scan(
     barrier()
 
     # Add previous blocks' sum
-    val = result + prev_block_sum_ptr[0]
+    val = result + prev_block_sum_ptr[]
 
     if i < Int(N):
-        output[i] = val
+        output.unsafe_offset(i)[] = val
 
 
 def cpu_scan(
@@ -141,9 +145,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:
@@ -153,13 +159,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching inter-block scan (Fig 11.17) with",
@@ -180,11 +182,8 @@ def main() raises:
         ctx.enqueue_copy(d_input, h_input)
 
         # Initialize flags to 0
-        var h_flags = unsafe_alloc[UInt32](num_blocks)
-        for i in range(num_blocks):
-            h_flags[i] = 0
+        var h_flags = List(length=num_blocks, fill=UInt32(0))
         ctx.enqueue_copy(d_flags, h_flags)
-        h_flags.unsafe_free()
 
         # Launch kernel
         ctx.enqueue_function[test_interblock_scan](
@@ -200,9 +199,11 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_output, d_output)
         ctx.synchronize()
+        # Keep `h_flags` alive until its async copy completes.
+        _ = h_flags^
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, UInt32(N))
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), UInt32(N))
 
     # Verify results
     var errors = 0
@@ -218,11 +219,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

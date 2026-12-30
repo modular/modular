@@ -1,0 +1,78 @@
+Restores llc-driver, the llc library that llvm/llvm-project#244971 removed.
+
+llc-driver builds llc.cpp as a library whose entry point is
+extern "C" int llcMain(int argc, char **argv), the interface of upstream's
+former LLVMLlcDriver (llvm/llvm-project#221896). A tool links it to register
+an optional target, such as SPIRV, and then run llc; the tool creates
+InitLLVM. The library defines LLVM_LLC_DRIVER_LIBRARY, which turns llc.cpp's
+main into llcMain, so the llc binary does not change.
+
+The OpenCL hardware plugin's spirv-llc uses it. Temporary: drop this patch
+once upstream has an embeddable llc driver again, or once spirv-llc no longer
+runs llc.
+
+On an LLVM bump: refresh the llc.cpp hunk if the first lines of llc's main
+change.
+
+diff --git a/llvm/tools/llc/llc.cpp b/llvm/tools/llc/llc.cpp
+index e3c510d..860df07 100644
+--- a/llvm/tools/llc/llc.cpp
++++ b/llvm/tools/llc/llc.cpp
+@@ -368,8 +368,13 @@ GetOutputStream(const cl::LibraryOptionsContext &LibraryOptions,
+ 
+ // main - Entry point for the llc compiler.
+ //
++#ifdef LLVM_LLC_DRIVER_LIBRARY
++// Entry point of the llc-driver library. The calling tool creates InitLLVM.
++extern "C" int llcMain(int argc, char **argv) {
++#else
+ int main(int argc, char **argv) {
+   InitLLVM X(argc, argv);
++#endif
+ 
+   // Enable debug stream buffering.
+   EnableDebugBuffering = true;
+diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+index 2e8c01c..b243a0d 100644
+--- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+@@ -5760,6 +5760,39 @@ cc_binary(
+     ],
+ )
+ 
++# llc as a library whose entry point is extern "C" llcMain, so a tool can
++# register an optional target before it runs llc. The tool creates InitLLVM.
++cc_library(
++    name = "llc-driver",
++    srcs = glob([
++        "tools/llc/*.cpp",
++        "tools/llc/*.h",
++    ]),
++    copts = llvm_copts,
++    local_defines = ["LLVM_LLC_DRIVER_LIBRARY"],
++    deps = [
++        ":AllTargetsAsmParsers",
++        ":AllTargetsCodeGens",
++        ":Analysis",
++        ":AsmParser",
++        ":BitReader",
++        ":CodeGen",
++        ":CodeGenTypes",
++        ":Core",
++        ":IRPrinter",
++        ":IRReader",
++        ":MC",
++        ":Passes",
++        ":Plugins",
++        ":Remarks",
++        ":Scalar",
++        ":Support",
++        ":Target",
++        ":TargetParser",
++        ":TransformUtils",
++    ],
++)
++
+ cc_binary(
+     name = "lli",
+     srcs = glob([

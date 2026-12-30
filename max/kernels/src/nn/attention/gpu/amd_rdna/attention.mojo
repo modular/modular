@@ -312,8 +312,8 @@ struct AttentionRDNA[
         Self.num_heads * Self.q_depth if not Self.token_gen else Self.q_depth
     )
     comptime QTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.q_depth]].element_types,
-        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.q_depth]].Ts,
+        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _output_stride0 = (
@@ -321,14 +321,14 @@ struct AttentionRDNA[
         * Self.output_depth if not Self.token_gen else Self.output_depth
     )
     comptime OutputTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.output_depth]].element_types,
-        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.output_depth]].Ts,
+        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _kv_stride0 = Self.kv_num_heads * Self.depth
     comptime KvTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.depth]].element_types,
-        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.depth]].Ts,
+        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _smem_alignment = align_of[
@@ -351,10 +351,10 @@ struct AttentionRDNA[
     var softmax: Self.SoftmaxType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.k_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.v_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -449,7 +449,7 @@ struct AttentionRDNA[
     ) -> TileTensor[
         operand_t.dtype,
         Self.KvTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=operand_t.Engine,
     ]:
         return operand.block_paged_tile[Self.BN](
@@ -559,12 +559,12 @@ struct AttentionRDNA[
     def __init__(
         out self,
         output_ptr: MutPointer[Scalar[Self.output_type], MutAnyOrigin],
-        q: ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin],
+        q: ImmPointer[Scalar[Self.q_type], ImmAnyOrigin],
         k: Self.k_t,
         v: Self.v_t,
         mask: Self.mask_t,
         sink_weights: OptionalReg[
-            ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[Self.q_type], ImmAnyOrigin]
         ],
         batch_idx: Int,
         scale: Float32,
@@ -623,7 +623,7 @@ struct AttentionRDNA[
             Self.output_depth
         ]()
 
-        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmutAnyOrigin](
+        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmAnyOrigin](
             ptr=q.unsafe_offset(Int(q_offset)),
             layout=Self.QTileLayout(
                 Coord(
@@ -673,7 +673,9 @@ struct AttentionRDNA[
                 sink_weights
             ), "expect sink_weights to be non-null when sink=true"
             var sink_weight = (
-                sink_weights.value()[self.q_head_idx()].cast[Self.accum_type]()
+                sink_weights.value()
+                .unsafe_offset(self.q_head_idx())[]
+                .cast[Self.accum_type]()
                 * log2e
             )
             _ = self.softmax.rowmax_tensor.fill(sink_weight)
@@ -802,5 +804,5 @@ struct AttentionRDNA[
             if thread_idx.x < Self.group:
                 var row_sum = self.softmax.rowsum_tensor[0, 0][0]
                 var row_max = self.softmax.rowmax_tensor[0, 0][0]
-                exp_sum_ptr[q_head_idx] = row_sum
-                qk_max_ptr[q_head_idx] = row_max
+                exp_sum_ptr.unsafe_offset(q_head_idx)[] = row_sum
+                qk_max_ptr.unsafe_offset(q_head_idx)[] = row_max

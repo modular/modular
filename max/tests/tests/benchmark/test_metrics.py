@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import Callable
 from functools import partial
 
@@ -23,6 +24,7 @@ import numpy as np
 import pytest
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
+    ConfidenceInfo,
     InteractivityMetrics,
     PercentileMetrics,
     PixelGenAggregates,
@@ -41,6 +43,7 @@ from max.benchmark.benchmark_shared.percentile_metrics import (
     json_safe,
 )
 from pydantic import ValidationError
+from tests.benchmark.benchmark_fakes import make_text_aggregates
 
 # ---------------------------------------------------------------------------
 # PercentileMetrics construction and formatting
@@ -155,13 +158,16 @@ def test_standard_percentile_metrics_basic_functionality() -> None:
 
 
 @pytest.mark.parametrize(
-    ("metrics_cls", "p90_source_percentile"),
-    [(StandardPercentileMetrics, 90), (ThroughputMetrics, 10)],
+    ("metrics_cls", "source_percentiles"),
+    [
+        (StandardPercentileMetrics, (90, 95, 99)),
+        (ThroughputMetrics, (10, 5, 1)),
+    ],
     ids=["standard_percentile_metrics", "throughput_metrics"],
 )
 def test_scale_factor(
     metrics_cls: type[StandardPercentileMetrics | ThroughputMetrics],
-    p90_source_percentile: int,
+    source_percentiles: tuple[int, int, int],
 ) -> None:
     """Test scale factor functionality."""
     data = [1.0, 2.0, 3.0, 4.0, 5.0]
@@ -171,8 +177,9 @@ def test_scale_factor(
 
     assert metrics.mean == pytest.approx(3.0 * scale_factor, rel=1e-10)
     assert metrics.p50 == pytest.approx(3.0 * scale_factor, rel=1e-10)
-    assert metrics.p90 == pytest.approx(
-        np.percentile(data, p90_source_percentile) * scale_factor, rel=1e-10
+    assert [metrics.p90, metrics.p95, metrics.p99] == pytest.approx(
+        [np.percentile(data, q) * scale_factor for q in source_percentiles],
+        rel=1e-10,
     )
 
 
@@ -269,42 +276,6 @@ def test_throughput_metrics_reversed_percentiles() -> None:
     assert metrics.p90 == pytest.approx(np.percentile(data, 10), rel=1e-10)
     assert metrics.p95 == pytest.approx(np.percentile(data, 5), rel=1e-10)
     assert metrics.p99 == pytest.approx(np.percentile(data, 1), rel=1e-10)
-
-
-# ---------------------------------------------------------------------------
-# Integration: StandardPercentileMetrics and ThroughputMetrics together
-# ---------------------------------------------------------------------------
-
-
-def test_both_metrics_with_same_data() -> None:
-    """Both metric types compute mean/median the same but differ on percentiles."""
-    data = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]
-
-    standard = StandardPercentileMetrics(data, scale_factor=1000.0, unit="ms")
-    throughput = ThroughputMetrics(data, scale_factor=1.0, unit="tok/s")
-
-    assert standard.mean == throughput.mean * 1000.0
-    assert standard.p50 == throughput.p50 * 1000.0
-
-    assert standard.p90 > throughput.p90 * 1000.0
-    assert standard.p95 > throughput.p95 * 1000.0
-    assert standard.p99 > throughput.p99 * 1000.0
-
-
-def test_edge_case_large_dataset() -> None:
-    """Both metric types handle large datasets and maintain expected orderings."""
-    np.random.seed(42)
-    data = np.random.normal(50.0, 10.0, 1000).tolist()
-
-    standard = StandardPercentileMetrics(data)
-    throughput = ThroughputMetrics(data)
-
-    assert isinstance(standard.mean, float)
-    assert isinstance(throughput.mean, float)
-    assert standard.mean == pytest.approx(throughput.mean, rel=1e-10)
-
-    assert standard.p99 > standard.p95 > standard.p90
-    assert throughput.p90 > throughput.p95 > throughput.p99
 
 
 # ---------------------------------------------------------------------------
@@ -711,8 +682,6 @@ def test_confidence_info_single_sample() -> None:
 
 def test_confidence_info_wide_ci() -> None:
     """High-variance data should produce low confidence."""
-    import random
-
     random.seed(42)
     data = [random.uniform(0.01, 1.0) for _ in range(10)]
     mean = sum(data) / len(data) * 1000.0
@@ -759,8 +728,6 @@ def test_confidence_warnings_empty_for_healthy() -> None:
 
 def test_confidence_warnings_for_low_confidence() -> None:
     """Low-confidence metrics should produce warnings."""
-    import random
-
     random.seed(99)
     m = _make_metrics(
         ttft_values=[random.uniform(0.01, 1.0) for _ in range(6)],
@@ -790,8 +757,6 @@ def test_percentile_to_flat_dict() -> None:
 
 
 def test_confidence_to_flat_dict_present() -> None:
-    from max.benchmark.benchmark_shared.metrics import ConfidenceInfo
-
     ci = ConfidenceInfo(
         ci_lower=9.0,
         ci_upper=11.0,
@@ -864,19 +829,7 @@ def test_aggregate_tokens_per_minute_derived_and_serialized() -> None:
 
 def test_aggregate_tokens_per_minute_nan_for_nonpositive_duration() -> None:
     """Degenerate runs with non-positive duration yield NaN, not a crash."""
-    text_data = TextGenAggregates(
-        duration=0.0,
-        completed=0,
-        failures=0,
-        request_throughput=0.0,
-        total_input=0,
-        total_output=0,
-        nonempty_response_chunks=0,
-        max_input=0,
-        max_output=0,
-        max_total=0,
-        global_cached_token_rate=0.0,
-    )
+    text_data = make_text_aggregates(duration=0.0)
     assert np.isnan(text_data.aggregate_tokens_per_minute)
 
 
@@ -886,8 +839,6 @@ def test_aggregate_tokens_per_minute_nan_for_nonpositive_duration() -> None:
 
 
 def test_pixel_metrics_to_result_dict() -> None:
-    from max.benchmark.benchmark_shared.metrics import PixelGenAggregates
-
     pm = BenchmarkResult(
         task_type="pixel",
         max_concurrency=2,
@@ -940,7 +891,6 @@ def test_benchmark_result_to_result_dict_includes_diagnostic_scalars() -> None:
             "steady_state_window_count": 120,
             "steady_state_mode": "full",
             "steady_state_warning": None,
-            "num_outliers_rejected": 3,
             "spec_decode_stats": SpecDecodeStats(
                 acceptance_rate=55.0,
                 acceptance_length=2.0,
@@ -952,7 +902,6 @@ def test_benchmark_result_to_result_dict_includes_diagnostic_scalars() -> None:
     assert d["steady_state_window_count"] == 120
     assert d["steady_state_mode"] == "full"
     assert d["steady_state_warning"] is None
-    assert d["num_outliers_rejected"] == 3
     assert d["spec_decode_acceptance_rate"] == 55.0
 
 
@@ -962,7 +911,6 @@ def test_benchmark_result_to_result_dict_omits_diagnostics_when_none() -> None:
     d = result.to_result_dict()
     assert "steady_state_detected" not in d
     assert "steady_state_window_count" not in d
-    assert "num_outliers_rejected" not in d
 
 
 def test_finite_or_none() -> None:

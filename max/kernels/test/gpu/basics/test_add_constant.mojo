@@ -28,7 +28,7 @@ def add_constant_fn[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = input[tid] + constant
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] + constant
 
 
 def run_add_constant(ctx: DeviceContext) raises:

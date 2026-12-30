@@ -31,7 +31,13 @@ from max.driver import Accelerator, Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
-from max.nn._graph_ops import hyper_connection_gates, mhc_pre, mhc_pre_supports
+from max.nn._graph_ops import (
+    hyper_connection_gates,
+    mhc_post,
+    mhc_post_pre,
+    mhc_pre,
+    mhc_pre_supports,
+)
 from torch.utils.dlpack import from_dlpack
 
 _HC = 4
@@ -460,3 +466,100 @@ def test_pre_rejects_unsupported_hidden_size() -> None:
     ) as graph:
         with pytest.raises(ValueError, match="multiple of 1024"):
             _fused(cfg, [v.tensor for v in graph.inputs])
+
+
+def _post_pre_graph(
+    session: InferenceSession, cfg: _Config, device: DeviceRef
+) -> Model:
+    """Loads ``mhc_post_pre`` next to ``mhc_post`` then ``mhc_pre``."""
+    types = [
+        TensorType(DType.bfloat16, ["tokens", _HC, cfg.hidden], device=device),
+        TensorType(DType.bfloat16, ["tokens", cfg.hidden], device=device),
+        TensorType(DType.float32, ["tokens", _HC], device=device),
+        TensorType(DType.float32, ["tokens", _HC, _HC], device=device),
+        TensorType(cfg.fn_dtype, [_MIX, _HC * cfg.hidden], device=device),
+        TensorType(DType.float32, [_MIX], device=device),
+        TensorType(DType.float32, [3], device=device),
+        TensorType(DType.bfloat16, [cfg.hidden], device=device),
+    ]
+    name = f"mhc_post_pre_{cfg.fn_dtype}_{int(cfg.has_norm)}_{cfg.hidden}"
+    with Graph(name, input_types=types) as graph:
+        streams, y, post, comb, hc_fn, base, scale, gamma = (
+            v.tensor for v in graph.inputs
+        )
+        norm_gamma = gamma if cfg.has_norm else None
+        norm_eps = _NORM_EPS if cfg.has_norm else None
+        fused = mhc_post_pre(
+            streams,
+            y,
+            post,
+            comb,
+            hc_fn,
+            base,
+            scale,
+            hc_sinkhorn_iters=_ITERS,
+            rms_eps=_RMS_EPS,
+            hc_eps=_HC_EPS,
+            gamma=norm_gamma,
+            norm_eps=norm_eps,
+        )
+        new_streams = mhc_post(streams, y, post, comb)
+        chain = mhc_pre(
+            new_streams,
+            hc_fn,
+            base,
+            scale,
+            hc_sinkhorn_iters=_ITERS,
+            rms_eps=_RMS_EPS,
+            hc_eps=_HC_EPS,
+            gamma=norm_gamma,
+            norm_eps=norm_eps,
+        )
+        graph.output(*fused, new_streams, *chain)
+    return session.load(graph)
+
+
+@pytest.fixture(scope="module")
+def post_pre_models(gpu_session: InferenceSession) -> dict[_Config, Model]:
+    """The loaded post_pre graphs by config; the token axis is symbolic, so
+    one model serves every token count."""
+    return {
+        cfg: _post_pre_graph(gpu_session, cfg, DeviceRef.GPU())
+        for cfg in _CONFIGS
+    }
+
+
+@pytest.mark.parametrize("tokens", [1, 3, 16, 17, 128, 1024, 8192])
+@pytest.mark.parametrize("cfg", _CONFIGS, ids=str)
+def test_post_pre_is_post_then_pre(
+    post_pre_models: dict[_Config, Model], cfg: _Config, tokens: int
+) -> None:
+    """The fused write back and pre site equal the two ops, bit for bit."""
+    model = post_pre_models[cfg]
+    streams, hc_fn, base, scale, *rest = _inputs(cfg, tokens, seed=tokens)
+    gen = torch.Generator(device="cuda").manual_seed(tokens + 1)
+    y = torch.randn(tokens, cfg.hidden, generator=gen, device="cuda").to(
+        torch.bfloat16
+    )
+    post = 2 * torch.rand(tokens, _HC, generator=gen, device="cuda")
+    comb = torch.softmax(
+        torch.randn(tokens, _HC, _HC, generator=gen, device="cuda"), dim=-1
+    )
+    gamma = (
+        rest[0]
+        if rest
+        else torch.ones(cfg.hidden, dtype=torch.bfloat16, device="cuda")
+    )
+    outs = [
+        from_dlpack(b).clone()
+        for b in model.execute(
+            streams, y, post, comb, hc_fn, base, scale, gamma
+        )
+    ]
+    fused_streams, fused_post, fused_comb, fused_collapsed, fused_pre = outs[:5]
+    chain_streams, chain_post, chain_comb, chain_collapsed, chain_pre = outs[5:]
+    assert torch.equal(fused_streams, chain_streams)
+    assert torch.equal(fused_post, chain_post)
+    assert torch.equal(fused_comb, chain_comb)
+    assert torch.equal(fused_collapsed, chain_collapsed)
+    assert torch.equal(fused_pre, chain_pre)

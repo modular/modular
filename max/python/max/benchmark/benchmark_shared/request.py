@@ -29,9 +29,9 @@ import urllib.parse
 from abc import ABC, abstractmethod
 from array import array
 from collections.abc import (
-    AsyncIterator,
+    AsyncGenerator,
+    Generator,
     Iterable,
-    Iterator,
     Mapping,
     MutableMapping,
     Sequence,
@@ -53,9 +53,7 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import NotRequired, TypedDict
 
 from .config import (
-    PIXEL_GENERATION_TASKS,
     Backend,
-    BenchmarkTask,
     SamplingConfig,
     get_video_request_schema,
 )
@@ -69,6 +67,10 @@ from .datasets.types import (
     ToolCallFunction,
 )
 from .sse import SSEDecoder
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import deadline_passed, openai_bearer_auth_headers
 
 # 30 minute timeout per request session
@@ -96,7 +98,7 @@ logger = logging.getLogger(__name__)
 
 
 @contextlib.asynccontextmanager
-async def benchmark_client_session() -> AsyncIterator[aiohttp.ClientSession]:
+async def benchmark_client_session() -> AsyncGenerator[aiohttp.ClientSession]:
     """Yields the one keep-alive connection pool a benchmark run shares."""
     connector = aiohttp.TCPConnector(
         limit=0, limit_per_host=0, keepalive_timeout=KEEPALIVE_TIMEOUT_S
@@ -749,7 +751,7 @@ def progressbar_request_driver(
     *,
     disable_tqdm: bool = False,
     desc: str | None = None,
-) -> Iterator[RequestDriver]:
+) -> Generator[RequestDriver]:
     """Yield a request driver that advances a progress bar per request.
 
     When *disable_tqdm* is set, the driver is yielded unwrapped and no bar is
@@ -2442,7 +2444,7 @@ async def _fetch_sglang_video_content(
 
 
 class SglangVideoRequestDriver(RequestDriver):
-    """Request driver for sglang's async /v1/videos endpoint.
+    """Request driver for the async /v1/videos endpoint of sglang and TRT-LLM.
 
     POST /v1/videos queues a job, then poll GET /v1/videos/{id} until done.
     Ref: https://github.com/sgl-project/sglang/blob/v0.5.10.post1/python/sglang/multimodal_gen/benchmarks/bench_serving.py#L224
@@ -2491,7 +2493,8 @@ class SglangVideoRequestDriver(RequestDriver):
             async with self.session.post(
                 url=base_url, headers=headers, **post_kwargs
             ) as response:
-                if response.status != 200:
+                # TRT-LLM answers a queued job with 202 Accepted.
+                if response.status not in (200, 202):
                     body = await response.text()
                     output.latency = time.perf_counter() - start
                     output.error = (

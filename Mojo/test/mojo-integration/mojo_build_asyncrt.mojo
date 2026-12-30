@@ -17,21 +17,21 @@
 # Test that we can build executables that rely on AsyncRT and the runtime
 # libraries.
 
-from std.runtime._asyncrt import create_task
+from std.runtime._asyncrt import ForkJoin
 
 
-# CHECK-LABEL: test_runtime_task
+# CHECK-LABEL: test_runtime_fork_join
 def main():
-    print("== test_runtime_task")
+    print("== test_runtime_fork_join")
 
-    __async def test_asyncrt_add[lhs: Int](rhs: Int) -> Int:
-        return lhs + rhs
+    var sums = List[Int](length=2, fill=0)
 
-    __async def test_asyncrt_add_two_of_them(a: Int, b: Int) -> Int:
-        return __await create_task(
-            test_asyncrt_add[1](a)
-        ) + __await create_task(test_asyncrt_add[2](b))
+    def add(i: Int) {mut sums}:
+        sums[i] = (10 if i == 0 else 20) + i + 1
 
-    var task = create_task(test_asyncrt_add_two_of_them(10, 20))
+    var group = ForkJoin(2, add)
+    group.start(0)
+    group.start(1)
+    group.wait()
     # CHECK: 33
-    print(task.wait())
+    print(sums[0] + sums[1])

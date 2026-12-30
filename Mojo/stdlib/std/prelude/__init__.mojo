@@ -36,12 +36,9 @@ from std.collections import (
 )
 from std.collections.string import (
     Codepoint,
-    ImmStringSpan,
-    ImmStringSlice,
     StaticString,
     String,
     StringSpan,
-    StringSlice,
     ascii,
     atof,
     atol,
@@ -61,11 +58,11 @@ from std.builtin.anytype import (
 from std.builtin.bool import Bool, Boolable, all, any
 from std.builtin.breakpoint import breakpoint
 from std.builtin.builtin_slice import Slice, slice
+from std.builtin.calling_convention import CallingConvention
 from std.builtin.comparable import Comparable, Equatable
 from std.builtin.debug_assert import debug_assert
 from std.builtin.dtype import DType
 from std.builtin.inline_level import InlineLevel
-from std.builtin.enum_like import EnumLike
 from std.builtin.error import Error
 from std.builtin.float_literal import FloatLiteral
 from std.builtin.floatable import Floatable, FloatableRaising
@@ -89,6 +86,7 @@ from std.math.math import (
     pow,
     round,
 )
+from std.builtin.never import Never
 from std.builtin.none import NoneType
 from std.builtin.range import range
 from std.builtin.rebind import rebind, rebind_var
@@ -127,7 +125,6 @@ from std.builtin.sort import partition, sort
 from std.builtin.string_literal import StringLiteral
 from std.builtin.swap import swap
 from std.builtin.tuple import Tuple
-from std.builtin.type_aliases import Never
 from std.builtin.value import (
     Defaultable,
     materialize,
@@ -154,21 +151,14 @@ from std.iter import (
     zip,
 )
 from std.memory import (
-    alloc,
     AddressSpace,
-    ImmOpaquePointer,
-    MutOpaquePointer,
-    OpaquePointer,
-    OptionalImmPointer,
-    OptionalMutPointer,
-    OptionalPointer,
     ImmPointer,
     MutPointer,
     Pointer,
 )
 from std.origin import (
     AnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     ImmOrigin,
     MutAnyOrigin,
     MutOrigin,
@@ -178,6 +168,9 @@ from std.origin import (
     UntrackedOrigin,
     ImmUntrackedOrigin,
     MutUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
+    UnsafeUntrackedOrigin,
     UnsafeAnyOrigin,
     MutUnsafeAnyOrigin,
     ImmUnsafeAnyOrigin,

@@ -54,6 +54,15 @@ def eatError(err: Error):
     pass
 
 
+def deprecatedConditionalClauses(value: Bool):
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    if value; value:
+        pass
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    guard value; value else:
+        return
+
+
 # CHECK-LABEL: lit.fn @"tryExceptArgDef
 def tryExceptArgDef():
     try:
@@ -84,8 +93,7 @@ def tryFinally():
             # CHECK-NEXT: lit.try.yield
             pass
         # CHECK-NEXT: except
-        # CHECK-NEXT: lit.call {{.*}}Error::@"__init__{{.*}}"{{.*}}(%__try_error___0, %__try_error__){{.*}}*, "move"
-        # CHECK-NEXT: lit.raise
+        # CHECK-NEXT: hlcf.unreachable
         finally:
             pass
     except:
@@ -306,7 +314,7 @@ def typed_except():
         # CHECK-NEXT: %[[FLOAT_ERROR_ALIAS:.*]] = kgen.rebind %[[FLOAT_ERROR]]
         # CHECK-NEXT: lit.ref.store %[[FLOAT_ERROR_ALIAS]], %err : {{.*}}Float32
         raise_int()
-    except Float32 __as err:
+    except Float32 as err:
         # CHECK: } except {
         # CHECK-NEXT: %converted = lit.var.decl "converted" var : !lit.ref{{.*}}Float32
         # CHECK-NEXT: %[[EXCEPT_ERROR:.*]] = lit.ref.load %err : {{.*}}Float32
@@ -319,7 +327,7 @@ def inferred_except_as():
     # CHECK: %err = lit.var.decl "err" var : !lit.ref{{.*}}Int
     try:
         raise_int()
-    except __as err:
+    except as err:
         var converted: Int = err
 
 
@@ -350,14 +358,71 @@ def multiple_typed_handlers(first: Bool):
         else:
             # CHECK: lit.raise handler 1
             raise_second_error()
-    except FirstError __as error:
+    except FirstError as error:
         # CHECK: } except {
         # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
         _ = error
-    except SecondError __as error:
+    except SecondError as error:
         # CHECK: } except {
         # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
         _ = error
+
+
+# CHECK-LABEL: lit.fn @"typed_try_finally(
+def typed_try_finally(first: Bool):
+    try:
+        try:
+            if first:
+                # CHECK: lit.call {{.*}}raise_first_error
+                # CHECK: lit.raise
+                raise_first_error()
+            else:
+                # CHECK: lit.call {{.*}}raise_second_error
+                # CHECK: lit.raise handler 1
+                raise_second_error()
+        # CHECK: } except {
+        # CHECK: lit.raise handler 0
+        # CHECK: } except {
+        # CHECK: lit.raise handler 1
+        finally:
+            pass
+    except FirstError as error:
+        # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
+        _ = error
+    except SecondError as error:
+        # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
+        _ = error
+
+
+trait HasErrorType:
+    comptime ErrorType: AnyType
+
+
+struct WithErrorType(HasErrorType):
+    comptime ErrorType = Error
+
+
+def raise_associated_error[T: HasErrorType]() raises T.ErrorType:
+    pass
+
+
+def raise_plain_error() raises:
+    pass
+
+
+# Both calls share an error slot, but the second call needs a branch-local
+# rebind. The forwarding handler must use the slot that dominates the try.
+# CHECK-LABEL: lit.fn @"finally_with_rebound_error_slot
+def finally_with_rebound_error_slot(first: Bool) raises:
+    try:
+        if first:
+            raise_associated_error[WithErrorType]()
+        else:
+            # CHECK: kgen.rebind
+            # CHECK: lit.call {{.*}}raise_plain_error
+            raise_plain_error()
+    finally:
+        pass
 
 
 # CHECK-LABEL: lit.fn @"typed_handler_with_catch_all
@@ -369,6 +434,7 @@ def typed_handler_with_catch_all(first: Bool):
             raise_int()
     except FirstError:
         pass
+    # expected-warning @+1 {{'__as' is deprecated; use 'as'}}
     except __as error:
         # CHECK: lit.ownership.use %error : {{.*}}Int
         _ = error
@@ -388,3 +454,57 @@ def fallback_to_error_try():
         # CHECK-NEXT: {{.*}}lit.call {{.*}}Error::@"use{{.*}}(%[[EXCEPT_ERROR]])
         # This method is only valid on Error.
         err.use()
+
+
+##===----------------------------------------------------------------------===##
+# The `Never` struct as an error and result type
+##===----------------------------------------------------------------------===##
+
+
+def raise_never() raises Never:
+    pass
+
+
+def stop() -> Never:
+    abort()
+
+
+# CHECK-LABEL: lit.fn @"call_never_raising_and_never_returning
+def call_never_raising_and_never_returning() -> Int:
+    raise_never()
+    stop()
+
+
+# A call that returns a type without cases does not return, also inside that
+# type, and checking for cases there does not report a cycle.
+union Halt(Copyable):
+    @staticmethod
+    def halt() -> Self:
+        abort()
+
+    # CHECK-LABEL: lit.fn @"halt_from_inside()"
+    # CHECK: hlcf.unreachable
+    @staticmethod
+    def halt_from_inside() -> Int:
+        Self.halt()
+
+    # `copy` is a trait default. The synthesized method forwards to a call that
+    # returns `Self`.
+    # CHECK-LABEL: lit.fn @"copy_from_inside(raise_and_try::Halt)"
+    # CHECK: hlcf.unreachable
+    # CHECK-LABEL: lit.fn @"copy(raise_and_try::Halt)Copyable"
+    # CHECK: hlcf.unreachable
+    def copy_from_inside(self) -> Int:
+        self.copy()
+
+
+# A call that returns an enum with cases returns, also inside the enum.
+enum Phase(Copyable):
+    case idle
+
+    # CHECK-LABEL: lit.fn @"copy_from_inside(raise_and_try::Phase)"
+    # CHECK-NOT: hlcf.unreachable
+    # CHECK: lit.return
+    def copy_from_inside(self) -> Self:
+        var next = self.copy()
+        return next

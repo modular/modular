@@ -11,7 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from tests.util import assert_format, assert_mojo_format
+import pytest
+from tests.util import assert_format, assert_mojo_format, mojo_format_str
 
 import mblack
 
@@ -316,20 +317,15 @@ def f(cond):
     assert_mojo_format(source, expected)
 
 
-def test_mojo_formats_deprecated_guard_condition():
+def test_mojo_rejects_removed_guard_keyword():
     source = """\
 def f(cond):
     __guard   cond   else:
         return
     use()
 """
-    expected = """\
-def f(cond):
-    __guard cond else:
-        return
-    use()
-"""
-    assert_mojo_format(source, expected)
+    with pytest.raises(mblack.parsing.InvalidInput):
+        mojo_format_str(source)
 
 
 def test_mojo_formats_comptime_guard_condition():

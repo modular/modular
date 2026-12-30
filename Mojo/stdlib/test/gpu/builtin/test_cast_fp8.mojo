@@ -55,21 +55,21 @@ def cast_kernel[
     var base = 8 * group
 
     var lo = SIMD[F32, 4](
-        src[unsafe_offset=base],
-        src[unsafe_offset=base + 1],
-        src[unsafe_offset=base + 2],
-        src[unsafe_offset=base + 3],
+        src.unsafe_offset(base)[],
+        src.unsafe_offset(base + 1)[],
+        src.unsafe_offset(base + 2)[],
+        src.unsafe_offset(base + 3)[],
     )
     var hi = SIMD[F32, 4](
-        src[unsafe_offset=base + 4],
-        src[unsafe_offset=base + 5],
-        src[unsafe_offset=base + 6],
-        src[unsafe_offset=base + 7],
+        src.unsafe_offset(base + 4)[],
+        src.unsafe_offset(base + 5)[],
+        src.unsafe_offset(base + 6)[],
+        src.unsafe_offset(base + 7)[],
     )
-    packed4[unsafe_offset=2 * group] = bitcast[DType.uint32, 1](
+    packed4.unsafe_offset(2 * group)[] = bitcast[DType.uint32, 1](
         lo.cast[dtype]()
     )
-    packed4[unsafe_offset=2 * group + 1] = bitcast[DType.uint32, 1](
+    packed4.unsafe_offset(2 * group + 1)[] = bitcast[DType.uint32, 1](
         hi.cast[dtype]()
     )
 
@@ -77,11 +77,11 @@ def cast_kernel[
         lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]
     )
     var wide_bytes = bitcast[DType.uint32, 2](wide.cast[dtype]())
-    packed8[unsafe_offset=2 * group] = wide_bytes[0]
-    packed8[unsafe_offset=2 * group + 1] = wide_bytes[1]
+    packed8.unsafe_offset(2 * group)[] = wide_bytes[0]
+    packed8.unsafe_offset(2 * group + 1)[] = wide_bytes[1]
 
-    per_element[unsafe_offset=2 * group] = packed_byte_words[dtype](lo)
-    per_element[unsafe_offset=2 * group + 1] = packed_byte_words[dtype](hi)
+    per_element.unsafe_offset(2 * group)[] = packed_byte_words[dtype](lo)
+    per_element.unsafe_offset(2 * group + 1)[] = packed_byte_words[dtype](hi)
 
 
 def check_cast[

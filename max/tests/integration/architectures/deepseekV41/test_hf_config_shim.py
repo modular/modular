@@ -46,7 +46,7 @@ def test_deepseekV41_text_config_yarn_standardization() -> None:
     """Checks the text sub-config loads with YaRN ``rope_scaling`` standardized.
 
     Standardization reads ``max_position_embeddings``, so the shim must bind
-    it before ``PretrainedConfig.__init__`` runs.
+    it before ``PreTrainedConfig.__init__`` runs.
     """
     config = AutoConfig.from_pretrained(str(TESTDATA / "config.json"))
     text = config.text_config

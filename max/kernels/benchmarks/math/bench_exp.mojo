@@ -30,11 +30,11 @@ from layout import Coord, TileTensor, row_major
 from std.builtin.range import _StridedRange
 from std.compile import compile_info
 from std.memory import (
+    alloc,
     Alignment,
     Layout as AllocLayout,
     bitcast,
     dealloc,
-    unsafe_stack_allocation,
 )
 
 
@@ -421,9 +421,9 @@ def accuracy_test() raises:
     comptime delta_max = 15
     comptime delta_range = delta_max - delta_min + 1
 
-    var deltas_ptr = unsafe_stack_allocation[delta_range, DType.int32]()
+    var deltas_storage = Array[Int32, delta_range](fill=0)
+    var deltas_ptr = deltas_storage.unsafe_ptr()
     var deltas = TileTensor(deltas_ptr, row_major[delta_range]())
-    _ = deltas.fill(Int32(0))
 
     for i in range(0x3000_0000, 0x42B0_0000, 1):
         var f = bitcast[.float32, 1](UInt32(i))

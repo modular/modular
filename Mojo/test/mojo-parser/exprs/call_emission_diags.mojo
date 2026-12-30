@@ -14,7 +14,7 @@
 # RUN: %parse-mojo-isolated %s -verify-diagnostics
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_pos_only_arg(a: Int, b: Int, /):
     pass
 
@@ -27,7 +27,7 @@ def test_pos_only_arg_passed_by_kw(x: Int):
     takes_pos_only_arg(b=x, a=x)
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_kw_only_arg(*, a: Int, b: Int, c: Int = 7):
     pass
 
@@ -41,7 +41,7 @@ def test_missing_kw_only_arg(x: Int):
     takes_kw_only_arg()
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(4) {{function declared here}}
 def takes_pos_or_kw_arg(i: Int, j: Int):
     pass
 
@@ -51,7 +51,7 @@ def var_arg_func(*args: Int):
     pass
 
 
-# expected-note @+1 {{declared here}}
+# expected-note @+1 @times(2) {{declared here}}
 def pack_func[*Ts: AnyType](*args: *Ts):
     pass
 
@@ -75,7 +75,7 @@ def test_passed_by_pos_and_kw_arg(x: Int):
     takes_pos_or_kw_arg(x, x, j=x, i=x)
 
 
-# expected-note @+1 {{declared here}}
+# expected-note @+1 @times(2) {{declared here}}
 def takes_pos_or_kw_param[i: Int, j: Int]():
     pass
 
@@ -89,7 +89,7 @@ def test_unknown_kw_param[x: Int]():
     pack_func[Ts=Int]
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_pos_only_param[a: Int, b: Int, /]():
     pass
 
@@ -102,7 +102,7 @@ def test_pos_only_param_passed_by_kw[x: Int]():
     takes_pos_only_param[b=x, a=x]()
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def takes_kw_only_param[*, a: Int, b: Int, c: Int = 7]():
     pass
 
@@ -254,12 +254,12 @@ struct MyStruct(ImplicitlyCopyable):
     var b: Int
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def mutate_pack[*Ts: AnyType](mut *strs: *Ts):
     pass
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def consume_owned_variadic_pack[*Ts: AnyType](var *inner: *Ts):
     pass
 
@@ -368,7 +368,7 @@ struct StructWithFlexParam[T: AnyType, //, x: T](Movable where False):
     pass
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(4) {{function declared here}}
 def takeWith4(a: StructWithFlexParam[4]):
     pass
 

@@ -37,7 +37,8 @@ To find a place to start, see the
 [open good first compiler issues](https://github.com/modular/modular/issues?q=is%3Aissue+state%3Aopen+label%3A%22good+first+issue%22+label%3A%22help+wanted%22+label%3A%22Team%3A+Mojo+Compiler%22).
 
 For technical details on working in the compiler codebase, see the
-[compiler contributor docs](compiler/README.md).
+[compiler contributor docs](compiler/README.md). Compiler changes follow the
+[compiler style guide](compiler/code-style.md).
 
 ## Standard library
 
@@ -79,7 +80,7 @@ documents:
 
 - [Standard library development](stdlib/stdlib-development.md) covers building,
   testing, and other information you need to work in the standard library.
-- [Standard library code style](stdlib/stdlib-code-style.md) provides
+- [Standard library code style](stdlib/code-style.md) provides
   guidelines for writing standard library code.
 
 ## Our priorities

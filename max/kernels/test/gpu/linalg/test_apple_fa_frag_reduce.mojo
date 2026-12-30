@@ -91,7 +91,7 @@ def _frag_reduce_kernel[
     comptime for el in range(8):
         var row = row_lo + (8 if el > 3 else 0)
         var col = col_base + (el & 3)
-        frag[el] = d_ptr[row * MMA_DIM + col]
+        frag[el] = d_ptr.unsafe_offset(row * MMA_DIM + col)[]
 
     var rmax = _frag_row_max(frag)
     var rsum = _frag_row_sum(frag)
@@ -99,10 +99,10 @@ def _frag_reduce_kernel[
     # The 8 lanes with col_base == 0 cover row_lo 0..7 uniquely, so they write
     # all 16 rows exactly once -- no races.
     if col_base == 0:
-        out_max[row_lo] = rmax[0]
-        out_max[row_lo + 8] = rmax[1]
-        out_sum[row_lo] = rsum[0]
-        out_sum[row_lo + 8] = rsum[1]
+        out_max.unsafe_offset(row_lo)[] = rmax[0]
+        out_max.unsafe_offset(row_lo + 8)[] = rmax[1]
+        out_sum.unsafe_offset(row_lo)[] = rsum[0]
+        out_sum.unsafe_offset(row_lo + 8)[] = rsum[1]
 
 
 def test_frag_row_reduce(ctx: DeviceContext) raises:

@@ -44,6 +44,7 @@ def test_reduce_add(session: InferenceSession) -> None:
     @settings(max_examples=100, deadline=None)
     @given(batch_size=batch_sizes, reduction_dim=reduction_dims)
     def check_reduce_add(batch_size: int, reduction_dim: int) -> None:
+        torch.manual_seed(42)
         # Generate random input data
         input_data = torch.randn(
             (batch_size, reduction_dim), dtype=torch.float32

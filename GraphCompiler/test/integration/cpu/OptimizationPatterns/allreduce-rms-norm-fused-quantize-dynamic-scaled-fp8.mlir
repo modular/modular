@@ -1,6 +1,11 @@
 // COM: Test AllReduce + RMSNorm + FP8 dynamic quantization op fusion
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
+// The fusion needs a kernel for the composite on every GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @allreduce_add_rms_norm_quant_fp8 registration = "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 mo.graph @all_reduce_rms_norm_quantize_dynamic_scaled_fp8<total_seq_len>(
   %input0: !mo.tensor<[total_seq_len, 16384], bf16, gpu:0>,
   %input1: !mo.tensor<[total_seq_len, 16384], bf16, gpu:1>,

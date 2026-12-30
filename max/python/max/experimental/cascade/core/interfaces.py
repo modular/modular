@@ -19,6 +19,7 @@ import functools
 import inspect
 from abc import ABC, abstractmethod
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -54,6 +55,24 @@ R = TypeVar("R")
 P = ParamSpec("P")
 
 
+class InvalidRequestError(ValueError):
+    """A worker refused a request that the caller can fix.
+
+    Serving answers it with a 400; any other worker error is a 500.
+    """
+
+    def __init__(
+        self, message: str, code: str | None = None, param: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        """The OpenAI error code, such as ``context_length_exceeded``, or
+        ``None`` for a plain 400."""
+        self.param = param
+        """The request field at fault, such as ``tool_choice``, or ``None``
+        when no single field is."""
+
+
 @dataclass
 class Worker:
     """Base class for cascade workers with deployment metadata."""
@@ -63,7 +82,7 @@ class Worker:
     deploy_timeout: float | None = None
 
     @asynccontextmanager
-    async def open(self) -> AsyncIterator[Worker]:
+    async def open(self) -> AsyncGenerator[Worker]:
         """Lifecycle context manager. Override to add setup/teardown."""
         yield self
 

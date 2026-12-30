@@ -62,7 +62,6 @@ from std.benchmark import (
     Report,
     ThroughputMeasure,
 )
-from std.memory.alloc import unsafe_alloc
 from algorithm.bisect import bisect_left
 from comm.sync import enable_p2p
 from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
@@ -195,7 +194,7 @@ def fill_topk_ids[
             bisect_left(
                 n_experts - 1,
                 u,
-                lambda (i: Int) {cdf} -> Float64: cdf[i],
+                lambda i {cdf}: cdf[i],
             )
         )
 
@@ -207,12 +206,12 @@ def fill_topk_ids[
             while clash:
                 clash = False
                 for j in range(k):
-                    if row[j] == pick:
+                    if row.unsafe_offset(j)[] == pick:
                         clash = True
                         break
                 if clash:
                     pick = draw()
-            row[k] = pick
+            row.unsafe_offset(k)[] = pick
 
 
 def bench_combine[
@@ -282,7 +281,7 @@ def bench_combine[
     # Shared atomic counter buffer for dispatch and combine
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = Array[MutPointer[Int32, MutAnyOrigin], n_ranks](uninitialized=True)
+    var host_topk_ids_list = List[List[Int32]](length=n_ranks, fill_with=lambda _i: List(length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)))
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
     var device_input_bufs_list = List[DeviceBuffer[input_type]](capacity=n_ranks)
@@ -313,8 +312,6 @@ def bench_combine[
             n_slots * EPLocalSyncCounters[n_experts].total_size()
         ))
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
-
-        host_topk_ids_list[i] = unsafe_alloc[Int32](n_slots * n_tokens_per_rank * top_k).as_unsafe_any_origin()
 
         device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_tokens_per_rank * top_k))
         device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * n_tokens_per_rank * hidden_size))
@@ -347,7 +344,9 @@ def bench_combine[
         var ctx = list_of_ctx[dev_idx]
         seed(dev_idx)
         fill_topk_ids[n_experts, top_k](
-            host_topk_ids_list[dev_idx], n_slots * n_tokens_per_rank, cdf
+            host_topk_ids_list[dev_idx].unsafe_ptr(),
+            n_slots * n_tokens_per_rank,
+            cdf,
         )
         # Perf-only: token content is never verified, so skip the slow randn
         # fill and the input upload.
@@ -360,12 +359,8 @@ def bench_combine[
     # (destination expert, source rank), the unit of work one thread block
     # owns, so `max/mean` over pairs is the factor by which the slowest block
     # outlasts the average one.
-    var pair_counts = unsafe_alloc[Int32](n_experts * n_ranks)
-    var rank_counts = unsafe_alloc[Int32](n_ranks)
-    for i in range(n_experts * n_ranks):
-        pair_counts[i] = 0
-    for i in range(n_ranks):
-        rank_counts[i] = 0
+    var pair_counts = List(length=n_experts * n_ranks, fill=Int32(0))
+    var rank_counts = List(length=n_ranks, fill=Int32(0))
     for src_rank in range(n_ranks):
         for i in range(n_slots * n_tokens_per_rank * top_k):
             var e = Int(host_topk_ids_list[src_rank][i])
@@ -390,24 +385,34 @@ def bench_combine[
         t" {Float64(max_pair) / mean_pair} ,busiest_gpu_share:"
         t" {Float64(max_rank) / Float64(total)}"
     )
-    pair_counts.unsafe_free()
-    rank_counts.unsafe_free()
 
     # fmt: off
+    comptime U8Ptr = MutPointer[UInt8, MutAnyOrigin]
+    comptime U64Ptr = MutPointer[UInt64, MutAnyOrigin]
+
     # Dispatch buffers
-    var dispatch_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var dispatch_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
+    var dispatch_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_bufs_list, imm}: dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var dispatch_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_count_bufs_list, imm}: dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Combine buffers
-    var combine_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var combine_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-
-    for slot_idx in range(n_slots):
-        for dev_idx in range(n_ranks):
-            dispatch_recv_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
-            dispatch_recv_count_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
-            combine_recv_bufs_inputs[slot_idx][dev_idx] = combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
-            combine_recv_count_bufs_inputs[slot_idx][dev_idx] = combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+    var combine_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_bufs_list, imm}: combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var combine_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_count_bufs_list, imm}: combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Dispatch helpers
     @inline(.always)
@@ -444,7 +449,7 @@ def bench_combine[
     # fmt: on
 
     comptime get_topk_ids_tensor_result_type = TileTensor[
-        .int32, type_of(topk_ids_layout), ImmutAnyOrigin
+        .int32, type_of(topk_ids_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -463,7 +468,7 @@ def bench_combine[
         )
 
     comptime get_input_tokens_tensor_result_type = TileTensor[
-        input_type, type_of(input_tokens_layout), ImmutAnyOrigin
+        input_type, type_of(input_tokens_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -671,9 +676,9 @@ def bench_combine[
     # The kernel APIs take peer pointers as uint64 tensors, one entry per
     # rank, rather than the raw arrays the kernels themselves take.
     # fmt: off
-    var c_send_ptrs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var c_recv_ptrs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var c_recv_count_ptrs = unsafe_alloc[UInt64](n_slots * n_ranks)
+    var c_send_ptrs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var c_recv_ptrs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var c_recv_count_ptrs = List(length=n_slots * n_ranks, fill=UInt64(0))
     for slot_idx in range(n_slots):
         for dev_idx in range(n_ranks):
             var ptr_idx = slot_idx * n_ranks + dev_idx
@@ -683,20 +688,20 @@ def bench_combine[
 
     var c_ptrs_layout = row_major[n_ranks]()
 
-    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_send_ptrs(slot_idx: Int, out result: get_c_send_ptrs_result_type) raises {imm}:
-        return type_of(result)(ptr=c_send_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
+        return type_of(result)(ptr=c_send_ptrs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=c_ptrs_layout)
 
-    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_ptrs(slot_idx: Int, out result: get_c_recv_ptrs_result_type) raises {imm}:
-        return type_of(result)(ptr=c_recv_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
+        return type_of(result)(ptr=c_recv_ptrs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=c_ptrs_layout)
 
-    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_count_ptrs(slot_idx: Int, out result: get_c_recv_count_ptrs_result_type) raises {imm}:
-        return type_of(result)(ptr=c_recv_count_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
+        return type_of(result)(ptr=c_recv_count_ptrs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=c_ptrs_layout)
     # fmt: on
 
     # combine_wait reduces over top_k only when it is given router weights;
@@ -1114,8 +1119,27 @@ def bench_combine[
 
     b_final.info_vec.append(results_b[max_loc].copy())
 
-    for dev_idx in range(n_ranks):
-        host_topk_ids_list[dev_idx].unsafe_free()
+    # Keep `host_topk_ids_list` alive until its async copies complete.
+    _ = host_topk_ids_list^
+    # The pointer tables and tensor helpers above reach these buffers through
+    # untracked pointers.
+    _ = c_send_ptrs^
+    _ = c_recv_ptrs^
+    _ = c_recv_count_ptrs^
+    _ = dispatch_send_bufs_list^
+    _ = dispatch_recv_bufs_list^
+    _ = dispatch_recv_count_bufs_list^
+    _ = combine_send_bufs_list^
+    _ = combine_recv_bufs_list^
+    _ = combine_recv_count_bufs_list^
+    _ = atomic_counters_list^
+    _ = device_topk_bufs_list^
+    _ = device_input_bufs_list^
+    _ = device_output_bufs_list^
+    _ = device_row_offsets_bufs_list^
+    _ = device_expert_ids_bufs_list^
+    _ = device_src_token_info_bufs_list^
+    _ = device_output_2_bufs_list^
 
 
 def bench_shape[

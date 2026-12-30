@@ -1,0 +1,72 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test", "rust_library")
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Everything in the crate besides its Rust sources, for sibling crates whose
+# tests embed or read this crate's fixtures.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = [
+            "**/*.rs",
+            "BUILD.bazel",
+        ],
+    ),
+    visibility = ["//max/mach:__subpackages__"],
+)
+
+rust_library(
+    name = "multimodal",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/python/max/experimental/cascade/rust_runtime:__pkg__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "multimodal_test",
+    # The in-crate tests `include_bytes!` this clip.
+    compile_data = ["testdata/tiny_16f_8fps_64x64.mp4"],
+    crate = ":multimodal",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+)
+
+# The parity tests `include_str!` their goldens and read clip headers at run
+# time from CARGO_MANIFEST_DIR, which is set relative to the runfiles root so
+# the path resolves wherever the test runs. The vision_config round trip also
+# reads MAX's export snapshots through it.
+[
+    modular_rust_test(
+        name = src.removeprefix("tests/").removesuffix(".rs"),
+        srcs = [src],
+        compile_data = glob(["tests/testdata/*.json"]),
+        data = glob(["tests/testdata/**"]) + (
+            [
+                "//max/tests/tests/pipelines:testdata/vision_metadata.json",
+                "//max/tests/tests/pipelines:testdata/minimax_m3_vision_metadata.json",
+            ] if src == "tests/vision_config_roundtrip.rs" else []
+        ),
+        edition = "2024",
+        rustc_env = {"CARGO_MANIFEST_DIR": package_name()},
+        target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+        deps = [
+            ":multimodal",
+        ] + all_crate_deps(
+            cargo_only = True,
+            normal = True,
+        ),
+    )
+    for src in glob(["tests/*.rs"])
+]

@@ -25,9 +25,6 @@ use crate::{
     },
 };
 
-/// The null block's `bid` in every cache, inside huge block 0.
-const NULL_BID: usize = 0;
-
 /// A pool that cannot be built, or a cache the pool can no longer serve.
 #[derive(Debug, Clone)]
 pub enum JengaError {
@@ -57,12 +54,14 @@ impl std::error::Error for JengaError {}
 /// default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolOptions {
-    /// Reserves huge block 0 for the null block, as MAX's device pool does.
+    /// Pins one huge block per cache for life, as MAX's device pool does, and
+    /// makes its first little block that cache's null block.
     ///
-    /// Dummy and padding requests point their lookup tables at block 0 of
-    /// every cache, so that block is never handed out, freed, evicted or
-    /// committed, and the rest of huge block 0 (ids `1..ratio` of each cache)
-    /// never exists. The pool then needs at least two huge blocks.
+    /// Dummy and padding requests point their lookup tables at their cache's
+    /// null block, so it is never handed out, freed, evicted or committed; the
+    /// rest of the pinned huge block is ordinary pages of that cache. Cache
+    /// `c` pins huge block `min_huge_bid + c`, so the pool needs a huge block
+    /// per cache.
     pub null_block: bool,
     /// Drops every commit, so the pool stages blocks without ever serving a
     /// prefix hit. The tiered connector sets it when the host tier only stages
@@ -111,14 +110,14 @@ pub struct CacheOccupancy {
 ///   sliding (x2)   |  0  |  1  |  2  |  3  |  4  |  5  |  6  |  7  |
 /// ```
 ///
-/// With [`PoolOptions::null_block`], huge block 0 is spent on the null block
-/// (`N`) that dummy and padding requests share, which leaves the rest of it
-/// (`.`) unusable, and starts real ids at 1 and at `ratio`:
+/// With [`PoolOptions::null_block`], each cache pins a huge block for life
+/// and its first little block (`N`) is the null block that the cache's dummy
+/// and padding requests share; the rest of it are ordinary pages:
 ///
 /// ```text
 ///   huge block     |     0     |     1     |     2     |     3     |
-///   global  (x4)   | N| .| .| .| 4| 5| 6| 7| 8| 9|10|11|12|13|14|15|
-///   sliding (x2)   |  N  |  .  |  2  |  3  |  4  |  5  |  6  |  7  |
+///   global  (x4)   | N| 1| 2| 3| - - - - - | 8| 9|10|11|12|13|14|15|
+///   sliding (x2)   | - - - - - |  N  |  3  |  4  |  5  |  6  |  7  |
 /// ```
 ///
 /// Those views alias, so a huge block serves one cache at a time -- its
@@ -133,8 +132,8 @@ pub struct CacheOccupancy {
 /// ```
 ///
 /// Bytes change hands only while nothing references them, so the split between
-/// caches follows live demand rather than a knob. A huge block other than the
-/// null block's is therefore always in one of two states:
+/// caches follows live demand rather than a knob. A huge block is therefore
+/// always in one of two states (a pinned one is always claimed):
 ///
 /// ```text
 ///   parked                                      claimed by cache c
@@ -167,10 +166,9 @@ pub struct CacheOccupancy {
 pub struct JengaBlockPool<H> {
     /// How many of each cache's little blocks fit in a huge block.
     pub cache_ratios: Vec<usize>,
-    /// Indexed by huge `bid`, including the null block's huge block 0.
+    /// Indexed by huge `bid`.
     pub huge_blocks: Vec<HugeBlock>,
-    /// `little_blocks[cache][bid]`, for every cache, including the ones in the
-    /// null block's huge block 0.
+    /// `little_blocks[cache][bid]`, for every cache.
     pub little_blocks: Vec<Vec<LittleBlock<H>>>,
     /// Each cache's eviction candidates in huge blocks it has claimed: blocks
     /// no request references, beside ones a request does.
@@ -196,31 +194,27 @@ pub struct JengaBlockPool<H> {
     /// How many of each cache's committed blocks no request references, kept
     /// up to date so [`Self::occupancy`] need not scan the prefix cache.
     num_cached: Vec<usize>,
+    /// Each cache's null block, empty without [`PoolOptions::null_block`].
+    null_bids: Vec<usize>,
     options: PoolOptions,
 }
 
 impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
-    /// Builds a pool of `num_huge_blocks` huge blocks, all parked but the null
-    /// block's.
+    /// Builds a pool of `num_huge_blocks` huge blocks, all parked but the ones
+    /// the caches' null blocks pin.
     ///
     /// `cache_ratios[cache]` is how many of that cache's pages fit in a huge
     /// block, as Python's `compute_jenga_ratios` returns them (by leaf order).
-    /// `num_huge_blocks` counts the null block's huge block, as Python's does.
     ///
     /// # Errors
     /// [`JengaError::InvalidGeometry`] if no huge block is left to allocate,
-    /// or if `cache_ratios` is empty or gives a cache a ratio of zero.
+    /// or none to pin each cache's null block in, or if `cache_ratios` is
+    /// empty or gives a cache a ratio of zero.
     pub fn new(
         num_huge_blocks: usize,
         cache_ratios: Vec<usize>,
         options: PoolOptions,
     ) -> Result<Self, JengaError> {
-        if options.null_block && num_huge_blocks < 2 {
-            return Err(JengaError::InvalidGeometry(format!(
-                "num_huge_blocks must be at least 2, since huge block 0 is the null block, \
-                 found {num_huge_blocks}"
-            )));
-        }
         if num_huge_blocks == 0 {
             return Err(JengaError::InvalidGeometry(
                 "num_huge_blocks must be at least 1, found 0".to_owned(),
@@ -242,18 +236,26 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
                 "cache_ratios must be positive, but cache {idx}'s ratio is 0"
             )));
         }
+        if options.null_block && num_huge_blocks - options.min_huge_bid < cache_ratios.len() {
+            return Err(JengaError::InvalidGeometry(format!(
+                "every cache pins a huge block for its null block, so {} caches need at least \
+                 {} allocatable huge blocks, found {}",
+                cache_ratios.len(),
+                cache_ratios.len(),
+                num_huge_blocks - options.min_huge_bid
+            )));
+        }
 
         // Every allocatable huge block starts parked, in ascending id order,
         // so no cache has any little block in circulation yet.
         let mut huge_blocks: Vec<HugeBlock> =
             (0..num_huge_blocks).map(|_| HugeBlock::default()).collect();
-        let first_huge_bid = usize::from(options.null_block).max(options.min_huge_bid);
         let free_huge_blocks =
-            FreeList::with_ids(&mut huge_blocks, first_huge_bid..num_huge_blocks);
+            FreeList::with_ids(&mut huge_blocks, options.min_huge_bid..num_huge_blocks);
 
         let num_caches = cache_ratios.len();
 
-        Ok(JengaBlockPool {
+        let mut pool = JengaBlockPool {
             little_blocks: cache_ratios
                 .iter()
                 .map(|ratio| {
@@ -271,27 +273,37 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
             cache_ratios,
             huge_blocks,
             free_huge_blocks,
+            null_bids: Vec::new(),
             options,
-        })
+        };
+        // Each cache claims the lowest parked huge block and holds its first
+        // little block forever, so the huge block is never parked or retyped.
+        if options.null_block {
+            pool.null_bids = (0..num_caches)
+                .map(|cache| {
+                    pool.alloc_block(cache)
+                        .expect("checked a huge block per cache")
+                })
+                .collect();
+        }
+        Ok(pool)
     }
 
-    /// Returns the null block's `bid`, the same in every cache, if the pool
-    /// reserves one.
+    /// Returns `cache`'s null block `bid`, if the pool reserves one.
     #[must_use]
-    pub fn null_bid(&self) -> Option<usize> {
-        self.options.null_block.then_some(NULL_BID)
+    pub fn null_bid(&self, cache: usize) -> Option<usize> {
+        self.null_bids.get(cache).copied()
     }
 
-    /// Returns the huge blocks allocation can hand out: all of them, but huge
-    /// block 0 when it holds the null block and any below
-    /// [`PoolOptions::min_huge_bid`].
+    /// Returns the huge blocks allocation can hand out: all of them but any
+    /// below [`PoolOptions::min_huge_bid`].
     #[must_use]
     pub fn allocatable_huge_bids(&self) -> Range<usize> {
-        usize::from(self.options.null_block).max(self.options.min_huge_bid)..self.huge_blocks.len()
+        self.options.min_huge_bid..self.huge_blocks.len()
     }
 
-    fn is_null(&self, bid: usize) -> bool {
-        self.options.null_block && bid == NULL_BID
+    fn is_null(&self, cache: usize, bid: usize) -> bool {
+        self.null_bid(cache) == Some(bid)
     }
 
     /// Returns where the next block of `cache` comes from: its claimed huge
@@ -423,7 +435,10 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
     /// already carries a hash, or if `hash` is already committed in this
     /// cache.
     pub fn commit_into_prefix_cache(&mut self, cache: usize, hash: H, bid: usize) {
-        assert!(!self.is_null(bid), "the null block cannot be committed");
+        assert!(
+            !self.is_null(cache, bid),
+            "the null block cannot be committed"
+        );
         if self.options.skip_prefix_cache {
             return;
         }
@@ -453,7 +468,7 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
     /// negative -- a double free.
     pub fn free_block(&mut self, cache: usize, bid: usize) {
         let ratio = self.cache_ratios[cache];
-        if self.is_null(bid) {
+        if self.is_null(cache, bid) {
             return;
         }
         let JengaBlockPool {
@@ -537,7 +552,10 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
         hash: H,
         bid: usize,
     ) -> Option<usize> {
-        assert!(!self.is_null(bid), "the null block cannot be committed");
+        assert!(
+            !self.is_null(cache, bid),
+            "the null block cannot be committed"
+        );
         // Check if a block with the same hash is already committed. If so, we
         // reuse the already committed block.
         if let Some(committed) = self.prefix_caches[cache].get(&hash) {
@@ -570,7 +588,7 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
     /// tensor, so only a cache's own commits are touchable.
     pub fn touch(&mut self, cache: usize, bid: usize) {
         let ratio = self.cache_ratios[cache];
-        if self.is_null(bid) {
+        if self.is_null(cache, bid) {
             return;
         }
         let huge_bid = bid / ratio;
@@ -610,7 +628,7 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
     /// # Panics
     /// If the pool does not serve `cache`.
     pub fn refresh(&mut self, cache: usize, bid: usize) {
-        if self.is_null(bid) || self.little_blocks[cache][bid].ref_cnt > 0 {
+        if self.is_null(cache, bid) || self.little_blocks[cache][bid].ref_cnt > 0 {
             return;
         }
         let ratio = self.cache_ratios[cache];
@@ -645,8 +663,8 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
             + self.parked_little_blocks[cache].len()
     }
 
-    /// Returns how many blocks of `cache` the pool is currently serving. The
-    /// null block does not count.
+    /// Returns how many blocks of `cache` the pool is currently serving, its
+    /// null block included.
     ///
     /// # Panics
     /// If the pool does not serve `cache`.
@@ -673,11 +691,13 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
         // in a huge block typed to `cache`, and an unreferenced one is on its
         // free list.
         let cached = self.num_cached[cache];
+        // The null block and its pinned huge block are not the cache's load.
+        let pinned = usize::from(self.options.null_block);
         CacheOccupancy {
-            referenced,
+            referenced: referenced - pinned,
             cached,
             free: self.num_free_blocks(cache) - cached,
-            claimed_huge_blocks,
+            claimed_huge_blocks: claimed_huge_blocks - pinned,
             parked_huge_blocks: self.parked_and_typed[cache],
         }
     }
@@ -704,10 +724,15 @@ impl<H: Copy + Eq + Hash> JengaBlockPool<H> {
     #[must_use]
     pub fn can_satisfy_demand(&self, demand: &[usize], at_capacity: bool) -> bool {
         if at_capacity {
+            // Each cache's null block takes a page of its pinned huge block.
+            let demand: Vec<usize> = demand
+                .iter()
+                .map(|&num_blocks| num_blocks + usize::from(self.options.null_block))
+                .collect();
             return pristine_pool_can_satisfy(
                 self.allocatable_huge_bids().len(),
                 &self.cache_ratios,
-                demand,
+                &demand,
             );
         }
         assert_eq!(
@@ -879,16 +904,15 @@ mod tests {
         min_huge_bid: 0,
     };
 
-    /// Builds a pool with `allocatable` huge blocks to hand out, plus huge
-    /// block 0 when the null block takes it, so a Python test's
-    /// `num_huge_blocks=n` is `pool(n - 1, .., true)`.
+    /// Builds a pool with `allocatable` huge blocks to hand out, plus one per
+    /// cache when the null blocks pin them.
     fn pool(allocatable: usize, ratios: &[usize], null_block: bool) -> Pool {
         let options = PoolOptions {
             null_block,
             ..PoolOptions::default()
         };
         Pool::new(
-            allocatable + usize::from(null_block),
+            allocatable + if null_block { ratios.len() } else { 0 },
             ratios.to_vec(),
             options,
         )
@@ -923,15 +947,17 @@ mod tests {
     /// A huge block is either parked in `free_huge_blocks` with none of its
     /// little blocks in circulation, or claimed by one cache, in which case
     /// each of that cache's little blocks in it is referenced or free-listed,
-    /// never both and never neither. The null block's huge block is neither:
-    /// it is never parked or typed, so the walk below also checks that none of
-    /// its little blocks -- the null blocks included -- is ever referenced,
-    /// free-listed or committed.
+    /// never both and never neither. A null block pins its huge block: it
+    /// stays referenced, uncommitted and claimed by its own cache.
     fn check_invariants<H: Copy + Eq + Hash + fmt::Debug>(p: &JengaBlockPool<H>) {
-        if p.null_bid().is_some() {
-            let null_huge = &p.huge_blocks[0];
-            assert!(!null_huge.is_free(), "the null huge block is parked");
-            assert_eq!(null_huge.little_block_type, None);
+        for cache in 0..p.cache_ratios.len() {
+            if let Some(null) = p.null_bid(cache) {
+                let null_huge = &p.huge_blocks[null / p.cache_ratios[cache]];
+                assert!(!null_huge.is_free(), "a null block's huge block is parked");
+                assert_eq!(null_huge.little_block_type, Some(cache));
+                assert!(p.little_blocks[cache][null].ref_cnt > 0);
+                assert!(p.little_blocks[cache][null].block_hash.is_none());
+            }
         }
 
         let mut num_free = vec![0; p.cache_ratios.len()];
@@ -1088,14 +1114,13 @@ mod tests {
             check_invariants(&p);
         }
 
-        let all_but_one = PoolOptions {
-            min_huge_bid: 10,
+        // Only the two pinned huge blocks: cache 0's null block is 18 of 18..20.
+        let pinned_only = PoolOptions {
+            min_huge_bid: 9,
             ..options
         };
-        let mut p = Pool::new(11, ratios.to_vec(), all_but_one).expect("a pool");
-        let mut bids = alloc_n(&mut p, 0, 2);
-        bids.sort_unstable();
-        assert_eq!(bids, [20, 21]);
+        let mut p = Pool::new(11, ratios.to_vec(), pinned_only).expect("a pool");
+        assert_eq!(alloc_n(&mut p, 0, 1), [19]);
         expect_exhausted(&mut p, 0);
 
         let err = Pool::new(
@@ -1115,28 +1140,23 @@ mod tests {
         let ratios = [5, 2];
         for null_block in [false, true] {
             let p = pool(42, &ratios, null_block);
-            let null_huge_blocks = usize::from(null_block);
+            let pinned = if null_block { ratios.len() } else { 0 };
 
-            // Python's `huge_blocks` and `little_blocks` leave out huge block
-            // 0 when it holds the null block. Here it stays, so a bid indexes
-            // the arrays directly and `bid / ratio` is still its huge block.
-            assert_eq!(p.huge_blocks.len(), 42 + null_huge_blocks);
-            assert_eq!(
-                p.allocatable_huge_bids(),
-                null_huge_blocks..42 + null_huge_blocks
-            );
+            // A bid indexes the arrays directly and `bid / ratio` is its huge
+            // block.
+            assert_eq!(p.huge_blocks.len(), 42 + pinned);
+            assert_eq!(p.allocatable_huge_bids(), 0..42 + pinned);
             assert_eq!(p.free_huge_blocks.len, 42);
             for (cache, &ratio) in ratios.iter().enumerate() {
-                assert_eq!(
-                    p.little_blocks[cache].len(),
-                    ratio * (42 + null_huge_blocks)
-                );
+                assert_eq!(p.little_blocks[cache].len(), ratio * (42 + pinned));
                 assert_eq!(p.cache_ratios[cache], ratio);
-                // Nothing is in circulation yet, but every parked huge block is
-                // still available to whichever cache asks first.
-                assert_eq!(p.free_little_blocks[cache].len(), 0);
-                assert_eq!(p.num_free_blocks(cache), 42 * ratio);
-                assert_eq!(p.num_used_blocks(cache), 0);
+                // Nothing is in circulation yet but the rest of a pinned huge
+                // block, and every parked huge block is still available to
+                // whichever cache asks first.
+                let rest_of_pinned = if null_block { ratio - 1 } else { 0 };
+                assert_eq!(p.free_little_blocks[cache].len(), rest_of_pinned);
+                assert_eq!(p.num_free_blocks(cache), 42 * ratio + rest_of_pinned);
+                assert_eq!(p.num_used_blocks(cache), pinned * ratio - rest_of_pinned);
                 assert!(p.prefix_caches[cache].is_empty());
             }
             check_invariants(&p);
@@ -1145,17 +1165,14 @@ mod tests {
 
     #[test]
     fn invalid_constructor() {
-        // A pool of one huge block is all null block and nothing to hand out.
-        for num_huge_blocks in [0, 1] {
-            let err = Pool::new(num_huge_blocks, vec![1], WITH_NULL).unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                format!(
-                    "invalid jenga pool geometry: num_huge_blocks must be at least 2, since huge \
-                     block 0 is the null block, found {num_huge_blocks}"
-                )
-            );
-        }
+        // Every cache pins a huge block for its null block.
+        let err = Pool::new(2, vec![1, 2, 3], WITH_NULL).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid jenga pool geometry: every cache pins a huge block for its null block, so 3 \
+             caches need at least 3 allocatable huge blocks, found 2"
+        );
+        assert!(Pool::new(1, vec![1], WITH_NULL).is_ok());
         // Without a null block one huge block is a usable pool, so only zero
         // is rejected. Python has no such pool.
         let err = Pool::new(0, vec![1], PoolOptions::default()).unwrap_err();
@@ -1184,106 +1201,92 @@ mod tests {
     /// `test_alloc`.
     #[test]
     fn alloc_claims_huge_blocks_as_needed() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[42, 43, 3], null_block);
+        let mut p = pool(2, &[42, 43, 3], false);
 
-            let bids = alloc_n(&mut p, 2, 6);
-            expect_exhausted(&mut p, 2);
+        let bids = alloc_n(&mut p, 2, 6);
+        expect_exhausted(&mut p, 2);
 
-            let (expected_bids, expected_huge_bids) = if null_block {
-                (3..9, [1, 2])
-            } else {
-                (0..6, [0, 1])
-            };
-            assert_eq!(bids, expected_bids.collect::<Vec<_>>());
-            assert!(bids.iter().all(|&bid| p.little_blocks[2][bid].ref_cnt == 1));
-            assert_eq!(huge_bids(&p, 2, &bids), expected_huge_bids);
-            check_invariants(&p);
-        }
+        assert_eq!(bids, (0..6).collect::<Vec<_>>());
+        assert!(bids.iter().all(|&bid| p.little_blocks[2][bid].ref_cnt == 1));
+        assert_eq!(huge_bids(&p, 2, &bids), [0, 1]);
+        check_invariants(&p);
     }
 
     #[test]
     fn caches_split_the_pool_by_live_demand() {
-        for null_block in [false, true] {
-            let mut p = pool(5, &[4, 1], null_block);
+        let mut p = pool(5, &[4, 1], false);
 
-            // No knob decides the split: whichever cache asks takes the next
-            // huge block.
-            let global_bids = alloc_n(&mut p, 0, 8);
-            let sliding_bids = alloc_n(&mut p, 1, 2);
+        // No knob decides the split: whichever cache asks takes the next
+        // huge block.
+        let global_bids = alloc_n(&mut p, 0, 8);
+        let sliding_bids = alloc_n(&mut p, 1, 2);
 
-            let first = usize::from(null_block);
-            assert_eq!(p.free_huge_blocks.len, 1);
-            assert_eq!(huge_bids(&p, 0, &global_bids), [first, first + 1]);
-            assert_eq!(huge_bids(&p, 1, &sliding_bids), [first + 2, first + 3]);
-            check_invariants(&p);
+        assert_eq!(p.free_huge_blocks.len, 1);
+        assert_eq!(huge_bids(&p, 0, &global_bids), [0, 1]);
+        assert_eq!(huge_bids(&p, 1, &sliding_bids), [2, 3]);
+        check_invariants(&p);
 
-            for &bid in &global_bids {
-                p.free_block(0, bid);
-            }
-            for &bid in &sliding_bids {
-                p.free_block(1, bid);
-            }
-
-            // With the pool idle, either cache can have all of it.
-            let global_bids = alloc_n(&mut p, 0, 20);
-            expect_exhausted(&mut p, 0);
-            for &bid in &global_bids {
-                p.free_block(0, bid);
-            }
-
-            alloc_n(&mut p, 1, 5);
-            expect_exhausted(&mut p, 1);
-            check_invariants(&p);
+        for &bid in &global_bids {
+            p.free_block(0, bid);
         }
+        for &bid in &sliding_bids {
+            p.free_block(1, bid);
+        }
+
+        // With the pool idle, either cache can have all of it.
+        let global_bids = alloc_n(&mut p, 0, 20);
+        expect_exhausted(&mut p, 0);
+        for &bid in &global_bids {
+            p.free_block(0, bid);
+        }
+
+        alloc_n(&mut p, 1, 5);
+        expect_exhausted(&mut p, 1);
+        check_invariants(&p);
     }
 
     #[test]
     fn fragmentation_can_cause_oom() {
-        for null_block in [false, true] {
-            let mut p = pool(4, &[1, 2, 3, 4, 5], null_block);
-            for cache in [0, 1, 2, 3] {
-                p.alloc_block(cache).expect("a free block");
-            }
-
-            // Cache 0 or 4 needs a whole new huge block, which is not available.
-            for cache in [0, 4] {
-                expect_exhausted(&mut p, cache);
-            }
-
-            // Can allocate little blocks for caches 1, 2 and 3.
-            for cache in [1, 2, 3] {
-                p.alloc_block(cache).expect("a free block");
-            }
-            check_invariants(&p);
+        let mut p = pool(4, &[1, 2, 3, 4, 5], false);
+        for cache in [0, 1, 2, 3] {
+            p.alloc_block(cache).expect("a free block");
         }
+
+        // Cache 0 or 4 needs a whole new huge block, which is not available.
+        for cache in [0, 4] {
+            expect_exhausted(&mut p, cache);
+        }
+
+        // Can allocate little blocks for caches 1, 2 and 3.
+        for cache in [1, 2, 3] {
+            p.alloc_block(cache).expect("a free block");
+        }
+        check_invariants(&p);
     }
 
     #[test]
     fn partly_freed_huge_block_stays_with_its_cache() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2, 2], null_block);
+        let mut p = pool(2, &[2, 2], false);
 
-            let bids = alloc_n(&mut p, 0, 2);
-            p.free_block(0, bids[0]);
+        let bids = alloc_n(&mut p, 0, 2);
+        p.free_block(0, bids[0]);
 
-            // One live reference keeps the bytes typed, so the other cache
-            // cannot have them however much it wants them.
-            assert_eq!(p.free_huge_blocks.len, 1);
-            assert_eq!(p.free_little_blocks[0].len(), 1);
-            assert_eq!(p.num_free_blocks(1), 2);
-            check_invariants(&p);
+        // One live reference keeps the bytes typed, so the other cache
+        // cannot have them however much it wants them.
+        assert_eq!(p.free_huge_blocks.len, 1);
+        assert_eq!(p.free_little_blocks[0].len(), 1);
+        assert_eq!(p.num_free_blocks(1), 2);
+        check_invariants(&p);
 
-            p.free_block(0, bids[1]);
-            assert_eq!(p.free_huge_blocks.len, 2);
-            // The huge block went idle, but its little blocks stay on cache
-            // 0's parked list -- still directly allocable by cache 0 without
-            // a reclaim -- even though the huge block itself is now also up
-            // for grabs.
-            assert_eq!(p.parked_little_blocks[0].len(), 2);
-            assert_eq!(p.num_free_blocks(1), 4);
-            check_invariants(&p);
-        }
+        p.free_block(0, bids[1]);
+        assert_eq!(p.free_huge_blocks.len, 2);
+        // The huge block went idle, but its little blocks stay on cache
+        // 0's parked list -- still directly allocable by cache 0 without
+        // a reclaim -- even though the huge block itself is now also up
+        // for grabs.
+        assert_eq!(p.parked_little_blocks[0].len(), 2);
+        assert_eq!(p.num_free_blocks(1), 4);
+        check_invariants(&p);
     }
 
     #[test]
@@ -1404,123 +1407,110 @@ mod tests {
             fold
         };
         assert_eq!(fingerprint(false), 7_631_814_408_683_305_336);
-        assert_eq!(fingerprint(true), 9_593_804_921_475_115_732);
+        assert_eq!(fingerprint(true), 16_452_178_055_358_922_624);
     }
 
     #[test]
     fn idle_huge_block_can_be_retyped() {
-        for null_block in [false, true] {
-            let mut p = pool(1, &[2, 1], null_block);
-            // Python's `huge_blocks[0]`, which leaves out the null block's.
-            let only_huge_bid = usize::from(null_block);
+        let mut p = pool(1, &[2, 1], false);
 
-            let bid = p.alloc_block(0).expect("a free block");
-            p.free_block(0, bid);
-            let retyped = p.alloc_block(1).expect("a free block");
+        let bid = p.alloc_block(0).expect("a free block");
+        p.free_block(0, bid);
+        let retyped = p.alloc_block(1).expect("a free block");
 
-            assert_eq!(p.huge_blocks[only_huge_bid].little_block_type, Some(1));
-            assert_eq!(retyped / p.cache_ratios[1], only_huge_bid);
-            assert_eq!(p.little_blocks[0][bid].ref_cnt, 0);
-            assert_eq!(p.num_free_blocks(1), 0);
-            // The stolen-from cache must not still think its parked-and-typed
-            // huge block counts as headroom now that it's gone.
-            assert_eq!(p.num_free_blocks(0), 0);
-            check_invariants(&p);
-        }
+        assert_eq!(p.huge_blocks[0].little_block_type, Some(1));
+        assert_eq!(retyped / p.cache_ratios[1], 0);
+        assert_eq!(p.little_blocks[0][bid].ref_cnt, 0);
+        assert_eq!(p.num_free_blocks(1), 0);
+        // The stolen-from cache must not still think its parked-and-typed
+        // huge block counts as headroom now that it's gone.
+        assert_eq!(p.num_free_blocks(0), 0);
+        check_invariants(&p);
     }
 
     #[test]
     fn prefer_claim_huge_avoids_evicting_a_commit() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2], null_block);
+        let mut p = pool(2, &[2], false);
 
-            let bids = alloc_n(&mut p, 0, 2);
-            p.commit_into_prefix_cache(0, "apple", bids[0]);
-            p.free_block(0, bids[0]);
-            p.commit_into_prefix_cache(0, "banana", bids[1]);
-            p.free_block(0, bids[1]);
+        let bids = alloc_n(&mut p, 0, 2);
+        p.commit_into_prefix_cache(0, "apple", bids[0]);
+        p.free_block(0, bids[0]);
+        p.commit_into_prefix_cache(0, "banana", bids[1]);
+        p.free_block(0, bids[1]);
 
-            // The second huge block is still virgin, so the next alloc claims
-            // it instead of evicting either commit.
-            let new = p.alloc_block(0).expect("a free block");
+        // The second huge block is still virgin, so the next alloc claims
+        // it instead of evicting either commit.
+        let new = p.alloc_block(0).expect("a free block");
 
-            let second_huge_bid = if null_block { 2 } else { 1 };
-            assert_eq!(new / p.cache_ratios[0], second_huge_bid);
-            assert_eq!(
-                p.prefix_caches[0],
-                HashMap::from([("apple", bids[0]), ("banana", bids[1])])
-            );
-            check_invariants(&p);
-        }
+        assert_eq!(new / p.cache_ratios[0], 1);
+        assert_eq!(
+            p.prefix_caches[0],
+            HashMap::from([("apple", bids[0]), ("banana", bids[1])])
+        );
+        check_invariants(&p);
     }
 
     #[test]
     fn parking_keeps_the_head_of_a_prefix_evicted_last() {
-        for null_block in [false, true] {
-            let mut p = pool(1, &[3], null_block);
-            let bids = alloc_n(&mut p, 0, 3);
-            // Reuse hands the prefix its blocks out of bid order.
-            p.free_block(0, bids[0]);
-            p.free_block(0, bids[1]);
-            let head = p.alloc_block(0).expect("a free block");
-            let tail = p.alloc_block(0).expect("a free block");
-            assert!(head > tail);
-            p.commit_into_prefix_cache(0, "head", head);
-            p.commit_into_prefix_cache(0, "tail", tail);
-            p.free_block(0, tail);
-            p.free_block(0, head);
+        let mut p = pool(1, &[3], false);
+        let bids = alloc_n(&mut p, 0, 3);
+        // Reuse hands the prefix its blocks out of bid order.
+        p.free_block(0, bids[0]);
+        p.free_block(0, bids[1]);
+        let head = p.alloc_block(0).expect("a free block");
+        let tail = p.alloc_block(0).expect("a free block");
+        assert!(head > tail);
+        p.commit_into_prefix_cache(0, "head", head);
+        p.commit_into_prefix_cache(0, "tail", tail);
+        p.free_block(0, tail);
+        p.free_block(0, head);
 
-            // Park the huge block, then claim it back.
-            p.free_block(0, bids[2]);
-            assert_eq!(p.free_huge_blocks.len, 1);
-            assert_eq!(p.alloc_block(0).expect("a free block"), bids[2]);
+        // Park the huge block, then claim it back.
+        p.free_block(0, bids[2]);
+        assert_eq!(p.free_huge_blocks.len, 1);
+        assert_eq!(p.alloc_block(0).expect("a free block"), bids[2]);
 
-            assert_eq!(p.alloc_block(0).expect("a free block"), tail);
-            assert_eq!(p.prefix_caches[0], HashMap::from([("head", head)]));
-            check_invariants(&p);
-        }
+        assert_eq!(p.alloc_block(0).expect("a free block"), tail);
+        assert_eq!(p.prefix_caches[0], HashMap::from([("head", head)]));
+        check_invariants(&p);
     }
 
     #[test]
     fn alloc_fills_claimed_huge_blocks_before_parked_ones() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2], null_block);
-            let bids = alloc_n(&mut p, 0, 4);
-            // The first huge block frees a page while a request still holds
-            // its other one, then the second huge block parks.
-            p.free_block(0, bids[0]);
-            p.free_block(0, bids[2]);
-            p.free_block(0, bids[3]);
+        let mut p = pool(2, &[2], false);
+        let bids = alloc_n(&mut p, 0, 4);
+        // The first huge block frees a page while a request still holds
+        // its other one, then the second huge block parks.
+        p.free_block(0, bids[0]);
+        p.free_block(0, bids[2]);
+        p.free_block(0, bids[3]);
 
-            // Taking a parked page would unpark bytes any cache could claim.
-            assert_eq!(p.alloc_block(0).expect("a free block"), bids[0]);
-            assert_eq!(p.free_huge_blocks.len, 1);
-            check_invariants(&p);
-        }
+        // Taking a parked page would unpark bytes any cache could claim.
+        assert_eq!(p.alloc_block(0).expect("a free block"), bids[0]);
+        assert_eq!(p.free_huge_blocks.len, 1);
+        check_invariants(&p);
     }
 
     #[test]
     fn alloc_evicts_the_least_recently_used_commit_even_when_parked() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2], null_block);
-            let bids = alloc_n(&mut p, 0, 4);
-            for (bid, hash) in bids.iter().zip(["a", "b", "c", "d"]) {
-                p.commit_into_prefix_cache(0, hash, *bid);
-            }
-            // The second huge block parks, then the first frees a page while a
-            // request still holds its other one.
-            p.free_block(0, bids[2]);
-            p.free_block(0, bids[3]);
-            p.free_block(0, bids[0]);
-
-            // The page beside a live one is the newest commit, so it stays.
-            assert_eq!(p.alloc_block(0).expect("a free block"), bids[2]);
-            assert_eq!(
-                p.prefix_caches[0],
-                HashMap::from([("a", bids[0]), ("b", bids[1]), ("d", bids[3])])
-            );
-            check_invariants(&p);
+        let mut p = pool(2, &[2], false);
+        let bids = alloc_n(&mut p, 0, 4);
+        for (bid, hash) in bids.iter().zip(["a", "b", "c", "d"]) {
+            p.commit_into_prefix_cache(0, hash, *bid);
         }
+        // The second huge block parks, then the first frees a page while a
+        // request still holds its other one.
+        p.free_block(0, bids[2]);
+        p.free_block(0, bids[3]);
+        p.free_block(0, bids[0]);
+
+        // The page beside a live one is the newest commit, so it stays.
+        assert_eq!(p.alloc_block(0).expect("a free block"), bids[2]);
+        assert_eq!(
+            p.prefix_caches[0],
+            HashMap::from([("a", bids[0]), ("b", bids[1]), ("d", bids[3])])
+        );
+        check_invariants(&p);
     }
 
     /// Ports the design simulation's churn: requests grow a full cache and
@@ -1580,93 +1570,85 @@ mod tests {
 
     #[test]
     fn retyping_evicts_what_the_outgoing_cache_committed() {
-        for null_block in [false, true] {
-            let mut p = pool(1, &[2, 1], null_block);
+        let mut p = pool(1, &[2, 1], false);
 
-            let bid = p.alloc_block(0).expect("a free block");
-            p.commit_into_prefix_cache(0, "prefix", bid);
-            p.free_block(0, bid);
-            // Parked, but still serving its hash: the global cache gets it back
-            // for free if it asks before anyone else claims the bytes.
-            assert_eq!(p.prefix_caches[0], HashMap::from([("prefix", bid)]));
+        let bid = p.alloc_block(0).expect("a free block");
+        p.commit_into_prefix_cache(0, "prefix", bid);
+        p.free_block(0, bid);
+        // Parked, but still serving its hash: the global cache gets it back
+        // for free if it asks before anyone else claims the bytes.
+        assert_eq!(p.prefix_caches[0], HashMap::from([("prefix", bid)]));
 
-            p.alloc_block(1).expect("a free block");
+        p.alloc_block(1).expect("a free block");
 
-            assert!(p.prefix_caches[0].is_empty());
-            assert_eq!(p.little_blocks[0][bid].block_hash, None);
-            check_invariants(&p);
-        }
+        assert!(p.prefix_caches[0].is_empty());
+        assert_eq!(p.little_blocks[0][bid].block_hash, None);
+        check_invariants(&p);
     }
 
     #[test]
     fn prefix_hit_reclaims_a_parked_huge_block() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2], null_block);
+        let mut p = pool(2, &[2], false);
 
-            let bid = p.alloc_block(0).expect("a free block");
-            assert_eq!(bid, if null_block { 2 } else { 0 });
-            p.commit_into_prefix_cache(0, "prefix", bid);
-            p.free_block(0, bid);
-            assert_eq!(p.free_huge_blocks.len, 2);
+        let bid = p.alloc_block(0).expect("a free block");
+        assert_eq!(bid, 0);
+        p.commit_into_prefix_cache(0, "prefix", bid);
+        p.free_block(0, bid);
+        assert_eq!(p.free_huge_blocks.len, 2);
 
-            let hit = p.lookup_hash(0, "prefix").expect("a committed block");
-            p.touch(0, hit);
+        let hit = p.lookup_hash(0, "prefix").expect("a committed block");
+        p.touch(0, hit);
 
-            assert_eq!(p.little_blocks[0][bid].ref_cnt, 1);
-            assert_eq!(p.little_blocks[0][bid].block_hash, Some("prefix"));
-            assert_eq!(p.free_huge_blocks.len, 1);
-            // Its sibling was never evicted from circulation by the park -- it
-            // stayed on cache 0's free list the whole time -- so it is still
-            // free.
-            assert!(p.little_blocks[0][bid + 1].is_free());
-            check_invariants(&p);
-        }
+        assert_eq!(p.little_blocks[0][bid].ref_cnt, 1);
+        assert_eq!(p.little_blocks[0][bid].block_hash, Some("prefix"));
+        assert_eq!(p.free_huge_blocks.len, 1);
+        // Its sibling was never evicted from circulation by the park -- it
+        // stayed on cache 0's free list the whole time -- so it is still
+        // free.
+        assert!(p.little_blocks[0][bid + 1].is_free());
+        check_invariants(&p);
     }
 
     #[test]
     fn allocating_over_a_committed_block_evicts_it() {
-        for null_block in [false, true] {
-            let mut p = pool(1, &[2], null_block);
+        let mut p = pool(1, &[2], false);
 
-            let bids = alloc_n(&mut p, 0, 2);
-            p.commit_into_prefix_cache(0, "apple", bids[0]);
-            p.free_block(0, bids[0]);
-            p.commit_into_prefix_cache(0, "banana", bids[1]);
-            p.free_block(0, bids[1]);
-            assert_eq!(p.prefix_caches[0].len(), 2);
+        let bids = alloc_n(&mut p, 0, 2);
+        p.commit_into_prefix_cache(0, "apple", bids[0]);
+        p.free_block(0, bids[0]);
+        p.commit_into_prefix_cache(0, "banana", bids[1]);
+        p.free_block(0, bids[1]);
+        assert_eq!(p.prefix_caches[0].len(), 2);
 
-            let new = p.alloc_block(0).expect("a free block");
+        let new = p.alloc_block(0).expect("a free block");
 
-            // Allocating a new global block evicts a single oldest entry from
-            // the global prefix cache.
-            assert_eq!(new, bids[0]);
-            assert_eq!(p.little_blocks[0][new].block_hash, None);
-            assert_eq!(p.prefix_caches[0], HashMap::from([("banana", bids[1])]));
-            check_invariants(&p);
-        }
+        // Allocating a new global block evicts a single oldest entry from
+        // the global prefix cache.
+        assert_eq!(new, bids[0]);
+        assert_eq!(p.little_blocks[0][new].block_hash, None);
+        assert_eq!(p.prefix_caches[0], HashMap::from([("banana", bids[1])]));
+        check_invariants(&p);
     }
 
     #[test]
     fn allocating_from_different_cache_over_a_committed_block_evicts_it() {
-        for null_block in [false, true] {
-            let mut p = pool(1, &[2, 1], null_block);
+        let mut p = pool(1, &[2, 1], false);
 
-            let bids = alloc_n(&mut p, 0, 2);
-            p.commit_into_prefix_cache(0, "apple", bids[0]);
-            p.free_block(0, bids[0]);
-            p.commit_into_prefix_cache(0, "banana", bids[1]);
-            p.free_block(0, bids[1]);
-            assert_eq!(p.prefix_caches[0].len(), 2);
+        let bids = alloc_n(&mut p, 0, 2);
+        p.commit_into_prefix_cache(0, "apple", bids[0]);
+        p.free_block(0, bids[0]);
+        p.commit_into_prefix_cache(0, "banana", bids[1]);
+        p.free_block(0, bids[1]);
+        assert_eq!(p.prefix_caches[0].len(), 2);
 
-            p.alloc_block(1).expect("a free block");
+        p.alloc_block(1).expect("a free block");
 
-            // Allocating a single sliding block evicts the whole global prefix
-            // cache, because it takes the only huge block backing it.
-            assert_eq!(p.little_blocks[0][bids[0]].block_hash, None);
-            assert_eq!(p.little_blocks[0][bids[1]].block_hash, None);
-            assert!(p.prefix_caches[0].is_empty());
-            check_invariants(&p);
-        }
+        // Allocating a single sliding block evicts the whole global prefix
+        // cache, because it takes the only huge block backing it.
+        assert_eq!(p.little_blocks[0][bids[0]].block_hash, None);
+        assert_eq!(p.little_blocks[0][bids[1]].block_hash, None);
+        assert!(p.prefix_caches[0].is_empty());
+        check_invariants(&p);
     }
 
     #[test]
@@ -1725,52 +1707,59 @@ mod tests {
     }
 
     #[test]
-    fn every_cache_gets_a_null_block_at_id_zero() {
+    fn every_cache_pins_its_own_null_block() {
         let mut p = pool(2, &[2, 1], true);
 
-        // Dummy and padding requests point at block 0, which is why real
-        // blocks start at id `ratio` and real huge blocks at id 1.
-        assert_eq!(p.null_bid(), Some(0));
-        assert_eq!(p.allocatable_huge_bids(), 1..3);
-        // The null block costs no capacity, since it is outside the pool.
-        assert_eq!(p.num_free_blocks(0), 4);
+        // Cache 0 pins huge block 0 and cache 1 huge block 1, each's null
+        // block the first page of it, so no two caches share null bytes.
+        assert_eq!(p.null_bid(0), Some(0));
+        assert_eq!(p.null_bid(1), Some(1));
+        assert_eq!(p.allocatable_huge_bids(), 0..4);
+        // The rest of a pinned huge block is ordinary pages of its cache.
+        assert_eq!(p.num_free_blocks(0), 5);
+        assert_eq!(p.occupancy(0).referenced, 0);
+        assert_eq!(p.occupancy(0).claimed_huge_blocks, 0);
+        // At capacity, each cache's null block takes a page of its own.
+        assert!(p.can_satisfy_demand(&[5, 0], true));
+        assert!(!p.can_satisfy_demand(&[6, 0], true));
         check_invariants(&p);
 
-        // Given the whole pool, a cache gets every id but huge block 0's: its
-        // null block, and the ids past it that never exist.
-        for (cache, ratio) in [(0, 2), (1, 1)] {
-            let bids = alloc_n(&mut p, cache, 2 * ratio);
+        // Given the whole pool, a cache gets every page but the other cache's
+        // pinned huge block and its own null block.
+        for (cache, expected) in [(0, vec![1, 4, 5, 6, 7]), (1, vec![2, 3])] {
+            let bids = alloc_n(&mut p, cache, expected.len());
             expect_exhausted(&mut p, cache);
-            assert_eq!(bids, (ratio..3 * ratio).collect::<Vec<_>>());
-            assert_eq!(p.num_used_blocks(cache), 2 * ratio);
+            assert_eq!(bids, expected);
             check_invariants(&p);
             for bid in bids {
                 p.free_block(cache, bid);
             }
         }
+        // Freeing everything never parks a pinned huge block.
+        assert_eq!(p.free_huge_blocks.len, 2);
         check_invariants(&p);
 
-        assert_eq!(pool(2, &[2, 1], false).null_bid(), None);
+        assert_eq!(pool(2, &[2, 1], false).null_bid(0), None);
     }
 
     #[test]
     fn the_null_block_is_never_allocated_or_freed() {
         let mut p = pool(1, &[1], true);
-        let null = p.null_bid().expect("a null block");
+        let null = p.null_bid(0).expect("a null block");
 
         // Exhausting the pool hands out its one real block, not the null one.
         assert_ne!(p.alloc_block(0).expect("a free block"), null);
         expect_exhausted(&mut p, 0);
 
         // Requests share the null block, so releasing or reviving it must not
-        // put it in circulation -- however many dummy requests do. Python pins
-        // its reference count instead; here it is never counted at all.
+        // put it in circulation -- however many dummy requests do.
         for _ in 0..3 {
             p.free_block(0, null);
             p.touch(0, null);
+            p.refresh(0, null);
         }
 
-        assert_eq!(p.little_blocks[0][null].ref_cnt, 0);
+        assert_eq!(p.little_blocks[0][null].ref_cnt, 1);
         assert!(!p.little_blocks[0][null].is_free());
         expect_exhausted(&mut p, 0);
         check_invariants(&p);
@@ -1796,26 +1785,28 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "does not belong to")]
-    fn ids_past_the_null_block_do_not_exist() {
-        let mut p = pool(1, &[2], true);
-        p.touch(0, 1);
+    fn another_caches_pinned_huge_block_is_not_ours() {
+        let mut p = pool(1, &[2, 1], true);
+        p.touch(1, 0);
     }
 
     #[test]
-    fn retyping_never_reaches_the_null_block() {
+    fn retyping_never_reaches_a_pinned_huge_block() {
         let mut p = pool(1, &[2, 1], true);
 
-        let bid = p.alloc_block(0).expect("a free block");
-        p.free_block(0, bid);
-        // The only bytes to retype are huge block 1's: huge block 0 holds every
-        // cache's null block at once, so it is never claimed.
-        let retyped = p.alloc_block(1).expect("a free block");
-        assert_eq!(retyped, 1);
+        // Cache 0 fills the rest of its pinned huge block 0, then huge block 2.
+        let bids = alloc_n(&mut p, 0, 3);
+        assert_eq!(bids, [1, 4, 5]);
         expect_exhausted(&mut p, 0);
+        for bid in bids {
+            p.free_block(0, bid);
+        }
+        // Only huge block 2 changes hands: huge block 0 stays cache 0's with
+        // every other page free.
+        assert_eq!(p.alloc_block(1).expect("a free block"), 2);
         expect_exhausted(&mut p, 1);
-
-        p.free_block(1, retyped);
-        assert_eq!(p.alloc_block(0).expect("a free block"), 2);
+        assert_eq!(p.alloc_block(0).expect("a free block"), 1);
+        expect_exhausted(&mut p, 0);
         check_invariants(&p);
     }
 
@@ -1913,44 +1904,40 @@ mod tests {
     /// `test_can_satisfy_demand_charges_every_cache_to_one_budget`.
     #[test]
     fn can_satisfy_demand_charges_every_cache_to_one_budget() {
-        for null_block in [false, true] {
-            // 4 allocatable huge blocks: 8 GLOBAL pages or 16 SCALES pages on
-            // their own, but only 3 huge blocks' worth once both are asked for
-            // at once.
-            let p = pool(4, &[2, 4], null_block);
-            assert_eq!(p.num_free_blocks(0), 8);
-            assert_eq!(p.num_free_blocks(1), 16);
+        // 4 allocatable huge blocks: 8 GLOBAL pages or 16 SCALES pages on
+        // their own, but only 3 huge blocks' worth once both are asked for
+        // at once.
+        let p = pool(4, &[2, 4], false);
+        assert_eq!(p.num_free_blocks(0), 8);
+        assert_eq!(p.num_free_blocks(1), 16);
 
-            assert!(p.can_satisfy_demand(&[8, 0], false));
-            assert!(p.can_satisfy_demand(&[0, 16], false));
-            // 8 GLOBAL pages take all 4 huge blocks, leaving none for the scales.
-            assert!(!p.can_satisfy_demand(&[8, 1], false));
-            assert!(p.can_satisfy_demand(&[6, 4], false));
-        }
+        assert!(p.can_satisfy_demand(&[8, 0], false));
+        assert!(p.can_satisfy_demand(&[0, 16], false));
+        // 8 GLOBAL pages take all 4 huge blocks, leaving none for the scales.
+        assert!(!p.can_satisfy_demand(&[8, 1], false));
+        assert!(p.can_satisfy_demand(&[6, 4], false));
     }
 
     /// `test_can_satisfy_demand_credits_pages_already_carved`.
     #[test]
     fn can_satisfy_demand_credits_pages_already_carved() {
-        for null_block in [false, true] {
-            let mut p = pool(2, &[2, 4], null_block);
-            // Carve one huge block for each cache and hand a page back, so both
-            // have free pages while no huge block is left to claim.
-            for cache in 0..2 {
-                let bid = p.alloc_block(cache).expect("a free block");
-                p.free_block(cache, bid);
-            }
-
-            // Each cache alone would retype the other's parked huge block, so
-            // on its own it counts far more than the pages both can hold at
-            // once.
-            assert_eq!(p.num_free_blocks(0), 4);
-            assert_eq!(p.num_free_blocks(1), 8);
-            assert!(p.can_satisfy_demand(&[2, 4], false));
-            assert!(!p.can_satisfy_demand(&[3, 4], false));
-            assert!(!p.can_satisfy_demand(&[4, 8], false));
-            check_invariants(&p);
+        let mut p = pool(2, &[2, 4], false);
+        // Carve one huge block for each cache and hand a page back, so both
+        // have free pages while no huge block is left to claim.
+        for cache in 0..2 {
+            let bid = p.alloc_block(cache).expect("a free block");
+            p.free_block(cache, bid);
         }
+
+        // Each cache alone would retype the other's parked huge block, so
+        // on its own it counts far more than the pages both can hold at
+        // once.
+        assert_eq!(p.num_free_blocks(0), 4);
+        assert_eq!(p.num_free_blocks(1), 8);
+        assert!(p.can_satisfy_demand(&[2, 4], false));
+        assert!(!p.can_satisfy_demand(&[3, 4], false));
+        assert!(!p.can_satisfy_demand(&[4, 8], false));
+        check_invariants(&p);
     }
 
     /// `test_can_satisfy_demand_retypes_surplus_parked_pages`.
@@ -1973,18 +1960,16 @@ mod tests {
     /// `test_can_satisfy_demand_at_capacity_ignores_what_is_out`.
     #[test]
     fn can_satisfy_demand_at_capacity_ignores_what_is_out() {
-        for null_block in [false, true] {
-            let mut p = pool(4, &[2, 4], null_block);
-            let demand = [6, 4];
-            assert!(p.can_satisfy_demand(&demand, false));
+        let mut p = pool(4, &[2, 4], false);
+        let demand = [6, 4];
+        assert!(p.can_satisfy_demand(&demand, false));
 
-            // Drain the pool: the live answer flips, the geometric one does not.
-            alloc_n(&mut p, 0, 8);
-            assert!(!p.can_satisfy_demand(&demand, false));
-            assert!(p.can_satisfy_demand(&demand, true));
-            // Still bounded by the geometry -- 4 huge blocks is all there ever is.
-            assert!(!p.can_satisfy_demand(&[8, 1], true));
-        }
+        // Drain the pool: the live answer flips, the geometric one does not.
+        alloc_n(&mut p, 0, 8);
+        assert!(!p.can_satisfy_demand(&demand, false));
+        assert!(p.can_satisfy_demand(&demand, true));
+        // Still bounded by the geometry -- 4 huge blocks is all there ever is.
+        assert!(!p.can_satisfy_demand(&[8, 1], true));
     }
 
     #[test]

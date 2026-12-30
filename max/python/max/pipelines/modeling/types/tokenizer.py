@@ -138,7 +138,7 @@ class VisionPreprocessCacheStats:
 class ChatEncoderOutcomesProbe(Protocol):
     """Optional tokenizer capability: report how its chat prompts encoded.
 
-    A tokenizer that can encode chats with a ``--tokenizer-impl`` encoder
+    A tokenizer that can encode chats with a fast chat encoder
     implements this so the server can count the chats that encoder served
     and the ones that fell back to HuggingFace. A separate protocol for the
     reasons given on :class:`PreprocessCacheStatsProbe`.

@@ -25,3 +25,15 @@ modular_cc_library(
     # constructs (e.g. <cstddef>, enum class) are caught.
     tags = ["clang-tidy-is-c-tu"],
 )
+
+# The symbol manifest and the headers it must cover, read as data by the test
+# that holds them and the Mojo bindings to each other.
+exports_files(
+    ["include/HAL/M_driver_hal_symbols.inc"],
+    visibility = ["//SDK:consumers"],
+)
+
+filegroup(
+    name = "hal_headers",
+    srcs = glob(["include/HAL/*.h"]),
+)

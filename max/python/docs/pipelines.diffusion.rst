@@ -19,6 +19,7 @@ Submodules
 
    max.pipelines.diffusion.config
    max.pipelines.diffusion.schedulers
+   max.pipelines.diffusion.vae
 
 .. toctree::
    :maxdepth: 1
@@ -26,6 +27,7 @@ Submodules
 
    pipelines.diffusion.config
    pipelines.diffusion.schedulers
+   pipelines.diffusion.vae
 
 Pipelines
 ---------

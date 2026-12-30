@@ -160,8 +160,8 @@ def run_config(
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var tokens = batch_size * seq_len
@@ -234,7 +234,7 @@ def run_config(
     var topk_lengths_tt = TileTensor(
         ws.topk_lengths.unsafe_ptr(), row_major(tokens)
     )
-    var attn_sink = Optional[Pointer[Float32, ImmutAnyOrigin]](
+    var attn_sink = Optional[Pointer[Float32, ImmAnyOrigin]](
         ws.sink.unsafe_ptr().as_unsafe_any_origin()
     )
 

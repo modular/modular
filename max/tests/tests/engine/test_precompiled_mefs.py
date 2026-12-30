@@ -22,6 +22,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
+import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -550,16 +554,25 @@ def test_editing_a_kernel_library_changes_the_digest(tmp_path: Path) -> None:
     assert before != after
 
 
+@pytest.mark.parametrize(
+    ("tile_based_fusion", "k_major_matmul_weights"),
+    [(True, True), (False, False)],
+)
 def test_reusing_an_artifact_built_with_other_options_raises(
-    tmp_path: Path,
+    tmp_path: Path, tile_based_fusion: bool, k_major_matmul_weights: bool
 ) -> None:
-    # Tile-based fusion selects different kernels, and an artifact cannot be
-    # recompiled under it: the program it holds is the one it was built with.
+    # A compile option changes the kernels or the weight layouts, and an
+    # artifact cannot be recompiled under it: the program it holds is the one
+    # it was built with.
     InferenceSession(devices=[CPU()], export_mefs=tmp_path).load(_graph())
 
     session = InferenceSession(devices=[CPU()], precompiled_mefs=tmp_path)
     with pytest.raises(ArtifactBodyMismatch, match="different program"):
-        session.load(_graph(), tile_based_fusion=True)
+        session.load(
+            _graph(),
+            tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
+        )
 
 
 def test_an_artifact_recorded_under_another_digest_raises(
@@ -665,3 +678,112 @@ def test_a_name_cannot_also_be_a_graphs_artifact(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="already a graph's artifact"):
         store.claim_export_artifact(taken)
+
+
+def _recording_compiles(
+    monkeypatch: pytest.MonkeyPatch,
+    before_compiling: Callable[[], None] = lambda: None,
+) -> list[object]:
+    """Records what each :meth:`InferenceSession.compile` compiles from."""
+    compiled_from: list[object] = []
+    compile = InferenceSession.compile
+
+    def recording(session: InferenceSession, model: Any, **kwargs: Any) -> Any:
+        compiled_from.append(model)
+        if isinstance(model, Graph):
+            before_compiling()
+        return compile(session, model, **kwargs)
+
+    monkeypatch.setattr(InferenceSession, "compile", recording)
+    return compiled_from
+
+
+def test_a_caching_store_compiles_each_program_once(
+    tmp_path: Path, _no_default_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled_from = _recording_compiles(monkeypatch)
+    InferenceSession.default_mef_store = MefStore.for_cache(tmp_path)
+    first = InferenceSession(devices=[CPU()]).compile_reusing_mefs(_graph())
+    again = InferenceSession(devices=[CPU()]).compile_reusing_mefs(_graph())
+    assert again is first
+    (artifact,) = tmp_path.glob("*.mef")
+
+    # Another process's store over the same directory, as a helper's is.
+    InferenceSession.default_mef_store = MefStore.for_cache(tmp_path)
+    session = InferenceSession(devices=[CPU()])
+    reused = session.load(_graph())
+    other = session.load(_graph_adding("g", 2.0))
+
+    assert [isinstance(model, Graph) for model in compiled_from] == [
+        True,
+        False,
+        True,
+    ]
+    assert compiled_from[1] == artifact
+    assert len(list(tmp_path.glob("*.mef"))) == 2
+    np.testing.assert_allclose(_execute(reused), np.ones(4))
+    np.testing.assert_allclose(_execute(other), np.full(4, 2.0))
+
+
+_LOADING = """
+import sys
+
+import numpy as np
+from max.driver import CPU
+from max.dtype import DType
+from max.engine import InferenceSession, MefStore
+from max.graph import DeviceRef, Graph, TensorType
+
+InferenceSession.default_mef_store = MefStore.for_cache(sys.argv[1])
+dtype = TensorType(DType.float32, [4], device=DeviceRef.CPU())
+with Graph("add_one", input_types=[dtype]) as graph:
+    graph.output(graph.inputs[0].tensor + 1.0)
+print("loading", flush=True)
+model = InferenceSession(devices=[CPU()]).load(graph)
+(result,) = model.execute(np.zeros(4, dtype=np.float32))
+sys.exit(0 if np.array_equal(result.to_numpy(), np.ones(4)) else 1)
+"""
+
+
+def test_a_process_loading_a_program_being_compiled_waits_for_it(
+    tmp_path: Path, _no_default_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    waiter = subprocess.Popen(
+        [sys.executable, "-c", _LOADING, str(tmp_path)],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+    def wait_for_the_waiter() -> None:
+        # The waiter reaches the lock this process holds, and stays there.
+        assert waiter.stdout is not None
+        assert waiter.stdout.readline().strip() == "loading"
+        time.sleep(2)
+        assert waiter.poll() is None
+
+    _recording_compiles(monkeypatch, wait_for_the_waiter)
+    InferenceSession.default_mef_store = MefStore.for_cache(tmp_path)
+    InferenceSession(devices=[CPU()]).load(_graph())
+    (artifact,) = tmp_path.glob("*.mef")
+    written = artifact.stat().st_ino
+
+    assert waiter.wait(timeout=120) == 0
+    # A waiter that compiled would have renamed its own artifact into place.
+    assert artifact.stat().st_ino == written
+    assert len(list(tmp_path.glob("*.mef"))) == 1
+
+
+def test_only_a_caching_store_compiles_cached_artifacts(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="only a caching store"):
+        MefStore.for_export(tmp_path).compile_cached(
+            "a program", load=_never, compile=_never
+        )
+
+
+def _never(*args: object) -> Any:
+    raise AssertionError("not reached")

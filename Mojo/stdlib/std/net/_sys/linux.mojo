@@ -10,15 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Linux (glibc) socket address layouts and constants.
+"""Linux (glibc) socket layouts and constants.
 
 The layouts and values are transcribed from `<sys/socket.h>`,
 `<netinet/in.h>`, and `<sys/un.h>` on x86-64 and aarch64 Linux.
 """
 
-from std.ffi import c_char, c_int, c_uint, c_ulong, c_ushort, external_call
+from std.ffi import (
+    c_char,
+    c_int,
+    c_size_t,
+    c_uint,
+    c_ulong,
+    c_ushort,
+    external_call,
+)
 from std.sys import size_of
+from std.sys._libc import uintptr_t
 from std.sys.info import CompilationTarget
+from std.testing._ffi import CField
 
 from .inet import (
     SockaddrIn,
@@ -150,7 +160,7 @@ struct sockaddr_in6(ImplicitlyCopyable, SockaddrIn6, Writable):
         return self.sin6_scope_id
 
 
-comptime _SUN_PATH_LEN = 108
+comptime _sun_path_len = 108
 
 
 @fieldwise_init
@@ -159,7 +169,7 @@ struct sockaddr_un(Copyable, Writable):
 
     var sun_family: sa_family_t
     """The address family (`AF_UNIX`)."""
-    var sun_path: Array[c_char, _SUN_PATH_LEN]
+    var sun_path: Array[c_char, _sun_path_len]
     """The filesystem path, NUL-terminated unless it fills the array."""
 
 
@@ -193,6 +203,29 @@ struct sockaddr_storage(SockaddrStorage, Writable):
 
     def family(self) -> c_int:
         return self.ss_family.cast[c_int.dtype]()
+
+
+@fieldwise_init
+struct msghdr(TrivialRegisterPassable, Writable):
+    """C `struct msghdr`: the message of a `sendmsg` or `recvmsg` call. Its
+    pointer fields are addresses as integers."""
+
+    @__annotation(CField(c_type="void *"))
+    var msg_name: uintptr_t
+    var msg_namelen: socklen_t
+
+    @__annotation(CField(c_type="struct iovec *"))
+    var msg_iov: uintptr_t
+
+    @__annotation(CField(c_type="size_t"))
+    var msg_iovlen: c_size_t
+
+    @__annotation(CField(c_type="void *"))
+    var msg_control: uintptr_t
+
+    @__annotation(CField(c_type="size_t"))
+    var msg_controllen: c_size_t
+    var msg_flags: c_int
 
 
 def accept4(

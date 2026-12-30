@@ -74,6 +74,10 @@ struct RaiseContext {
   void recordRaiseSite(MLValue errorSlot, LIT::RaiseOp terminator,
                        Operation *sourceOperation, SMLoc sourceLoc);
 
+  /// Returns the type that every deferred error converts to, or null when the
+  /// errors have no such type. At least one error must have been raised.
+  ASTType findUnifiedErrorType(IREmitter &emitter) const;
+
   /// Converts deferred errors to a common slot, optionally constrained to
   /// `requiredErrorType`. When `isSlotRequired`, creates an `Error` slot if
   /// no error was raised and no type was specified.
@@ -89,8 +93,15 @@ struct RaiseContext {
   /// Routes all pending raises to the catch-all handler.
   void selectCatchAllHandler(size_t handlerIndex);
 
+  /// Routes pending raises to one forwarding handler per error slot, without
+  /// introducing conversions. Returns the slots in handler order.
+  SmallVector<MLValue> selectForwardingHandlers(IREmitter &emitter);
+
   /// Returns the distinct error types that no handler has consumed.
   SmallVector<ASTType> getPendingErrorTypes() const;
+
+  /// Drops the raise sites inside `region`, which is about to be erased.
+  void forgetRaiseSitesIn(Region &region);
 
   /// Returns whether this context writes directly to a fixed error slot or
   /// collects all the raised temporaries and processes them at finalization
@@ -251,6 +262,10 @@ public:
 
   RaiseContext *getRaiseContext() { return raiseContext; }
 
+  // Whether the emitter is only speculatively emitting stuff (the result will
+  // be discarded eventually). E.g, when emitting things like `type_of`.
+  bool isSpeculativeEmitting = false;
+
   /// Return information about the scope we're looking into.
   ASTDecl &getDeclScope() const { return declScope; }
 
@@ -410,6 +425,12 @@ public:
                     ASTType resultType = {});
   LValue emitLValue(ASTExprAnd<AnyValue> value, ExprDest &dest);
 
+  /// Diagnose attempts to materialize a type object or a value whose type
+  /// contains an origin that cannot exist at runtime, such as a pointer into
+  /// compile-time storage.
+  LogicalResult checkMaterializableValue(ASTExprAnd<PValue> value,
+                                         ExprContext context);
+
   /// Emit a register passable PValue to an SRValue.
   SRValue emitPValueToSRValue(ASTExprAnd<PValue> value, ExprContext context);
 
@@ -425,6 +446,11 @@ public:
   /// returns null if emission fails.
   MRValue emitMRValue(ASTExprAnd<AnyValue> value, ExprContext context,
                       ASTType resultType = {});
+
+  /// Moves an owned memory value into independent storage. Register-passable
+  /// values become SRValues; memory-only values use a synthesized variable.
+  /// Returns null if emission fails.
+  RValue emitIndependentRValue(ASTExprAnd<MRValue> value, ExprContext context);
 
   /// This helper emits the specified value as an MBValue which has
   /// memory-only representation, materializing PValues as needed. This
@@ -509,15 +535,18 @@ public:
   //===--------------------------------------------------------------------===//
   // Parametric closure trait helpers.
 
-  /// Create the universal parametric closure trait, a synthetic trait that
-  /// any fn signature can be adapted to
-  static ASTDecl *createParametricClosureTrait(SharedState &shared);
+  /// Create a universal parametric closure trait for the given `self` argument
+  /// convention, a synthetic trait that any fn signature can be adapted to.
+  static ASTDecl *createParametricClosureTrait(SharedState &shared,
+                                               KGEN::ArgConvention convention);
 
   /// Bind the universal parametric closure trait's parameters to match the
   /// given function signature, returning the resulting concrete `TraitType`.
-  TraitSymbolAttr bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig);
+  TraitSymbolAttr
+  bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
+                                  KGEN::ArgConvention convention);
 
-  /// Remove the `_Self` parameter and `mut self` argument that the universal
+  /// Remove the `_Self` parameter and the `self` argument that the universal
   /// parametric closure trait prepends, recovering the closure's own signature.
   /// This is the inverse of `bindParamsToClosureTraitFromSig`.
   static FnTypeGeneratorType
@@ -632,10 +661,9 @@ public:
   /// there is no consuming dest, otherwise a BValue.
   CValue emitCopyOfValue(ASTExprAnd<CValue> value, ExprDest &dest);
 
-  /// Copy a reference outside the default address space to a new owned value
-  /// in the default address space, where argument conventions take values.
-  /// Emits an error and returns null if the type is not provably trivially
-  /// copyable.
+  /// Bring a reference into the default address space as an owned value.
+  /// An owned source requires a trivial move; other sources require an
+  /// implicit trivial copy.
   RValue emitCopyFromNonDefaultAddressSpace(ASTExprAnd<AnyValue> value,
                                             ExprContext context);
 
@@ -720,6 +748,10 @@ public:
   /// emitting an error at `expr` and returning failure when one does not.
   LogicalResult checkRootOriginsOutliveBlock(TypedAttr origin, Block &block,
                                              const ExprNode *expr);
+
+  /// Returns a variable declared in `block` that an origin in `type` is rooted
+  /// at, or null when `type` names no such origin.
+  VarDeclOp findOriginDeclaredIn(ASTType type, Block &block);
 
   /// Emit a normal return (not a 'raise' return) out of the function, along
   /// with any special logic that goes with it.  `funcDecl` indicates the

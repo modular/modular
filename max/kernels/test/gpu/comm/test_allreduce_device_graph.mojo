@@ -54,11 +54,11 @@ comptime test_gpu_counts = (2, 4)
 
 def _source_of(
     mut buf: DeviceBuffer[dtype],
-) -> Pointer[NoneType, MutUntrackedOrigin]:
+) -> Pointer[NoneType, MutUnsafeUntrackedOrigin]:
     return (
         buf.unsafe_ptr()
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -110,10 +110,8 @@ def device_graph_allreduce_test[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Which input a graph publishes when it is (re)built. The build closure
@@ -132,11 +130,12 @@ def device_graph_allreduce_test[
         # Every input, this device's included, is read through its slot. The
         # tiles are built here on the host; the slot is dereferenced only
         # inside the recorded kernels.
-        var in_tensors = Array[InType, ngpus](uninitialized=True)
-        for j in range(ngpus):
-            in_tensors[j] = stable_tile_tensor[dtype](
-                builder.get_stable(j), row_major(length)
+        def make_in_tensor(i: Int) raises {ref builder, imm} -> InType:
+            return stable_tile_tensor[dtype](
+                builder.get_stable(i), row_major(length)
             )
+
+        var in_tensors = Array[InType, ngpus](fill_with=make_in_tensor)
 
         allreduce[ngpus=ngpus](
             in_tensors,
@@ -156,9 +155,7 @@ def device_graph_allreduce_test[
             return String(t"stable_allreduce_{length}_{n}")
 
     var cache = DeviceGraphCache()
-    var stable_devices = List[Int](
-        length=ngpus, fill_with=lambda (i: Int) -> Int: i
-    )
+    var stable_devices = List[Int](length=ngpus, fill_with=lambda i: i)
 
     def reset_outputs() raises {imm}:
         for i in range(ngpus):
@@ -233,7 +230,7 @@ def main() raises:
         for i in range(ngpus):
             ctx_list.append(DeviceContext(device_id=i))
         var ctxs = Array[DeviceContext[], ngpus](
-            fill_with=lambda (i: Int) {ref} -> DeviceContext[]: ctx_list[i]
+            fill_with=lambda i {ref}: ctx_list[i]
         )
 
         comptime for length_idx in range(len(test_lengths)):

@@ -40,7 +40,7 @@ def test_slice_dim[
     dtype: DType, numelems: Int, outer_rank: Int, dim: Int
 ](dims: IndexList[outer_rank], start: Int, stop: Int, step: Int) raises:
     var memory1 = Array[Scalar[dtype], numelems](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i)
+        fill_with=lambda i: Scalar[dtype](i)
     )
     var in_tensor = TileTensor(
         memory1,

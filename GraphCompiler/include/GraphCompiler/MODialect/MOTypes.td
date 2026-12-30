@@ -115,9 +115,6 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
     TensorType cloneWith(DictionaryAttr metadataAttr) const;
     TensorType cloneWith(DeviceRefAttr device) const;
 
-    bool hasRank() const;
-
-    /// Fails if not statically ranked.
     size_t getRank() const;
 
     /// Like getRank, but scalars are rank 1.
@@ -130,31 +127,24 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
     /// Returns the referenced parameter names (shape or dimension).
     SmallPtrSet<StringAttr, 4> getUsedParamNames() const;
 
-    /// Fails if the shape is unknown.
     ArrayRef<TypedAttr> getDims() const;
 
-    /// Fails if the shape is unknown.
     TypedAttr getDim(size_t n) const;
 
     /// True for parameters and parametric expressions (e.g. A + 2), not `?`.
-    /// Fails if dynamically ranked.
     bool isParameterizedDim(size_t n) const;
 
-    /// Fails if dynamically ranked.
     bool isIntegerDim(size_t n) const;
 
     static bool isParameterizedDimParam(TypedAttr attr);
     static bool isIntegerDimParam(TypedAttr attr);
 
-    /// Unknown dimensions are mlir::ShapedType::kDynamic. Fails if the shape is
-    /// unknown.
+    /// Non-static dimensions are mlir::ShapedType::kDynamic.
     SmallVector<int64_t> getIntDims() const;
 
-    /// Unknown dimensions are mlir::ShapedType::kDynamic. Fails if the shape is
-    /// unknown.
+    /// Non-static dimensions are mlir::ShapedType::kDynamic.
     int64_t getIntDim(size_t n) const;
 
-    /// Fails if not statically ranked.
     TypedAttr getSymbolicNumElements() const;
 
     /// Returns no value unless all dimensions are known integers >= 0.
@@ -186,23 +176,6 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
     /// through it at run time (see `!mgp.stable_addr`).
     bool isStable() const;
   }];
-}
-
-//===----------------------------------------------------------------------===//
-// MO_List
-//===----------------------------------------------------------------------===//
-
-def MO_List : MO_Type<"List", "list", [MO_HasDeviceTypeInterface,
-  DeclareTypeInterfaceMethods<MO_HasDeviceTypeInterface, ["getDeviceRef", "cloneWithNewDevice"]>]>
-{
-  let summary = "Type of immutable list container.";
-  let description = [{
-    Elements are currently restricted to `!mo.tensor`.
-  }];
-
-  let parameters = (ins "Type":$elementType);
-  let assemblyFormat = "`<` $elementType `>`";
-  let genVerifyDecl = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -343,50 +316,6 @@ def MO_Chain : MO_Type<"Chain", "chain"> {
 }
 
 //===----------------------------------------------------------------------===//
-// MO_Opaque
-//===----------------------------------------------------------------------===//
-
-def MO_Opaque : MO_Type<"Opaque", "opaque",
-  [DeclareTypeInterfaceMethods<MO_KernelOperandTypeInterface,
-                               ["getKernelOperandOpaqueName"]>]> {
-  let summary = "Opaque MO type.";
-  let description = [{
-    A custom user-defined type.
-      Example:
-      ```mlir
-        !mo.opaque<"my_list">
-        !mo.opaque<"my_list", {foo = 42}>
-      ```
-  }];
-
-  let parameters = (ins
-    "StringAttr": $symbol,
-    DefaultValuedParameter<"::mlir::DictionaryAttr",
-                           "::mlir::DictionaryAttr::get($_ctxt)">:$parameters
-  );
-
-  let builders = [
-    TypeBuilder<(ins "StringAttr": $symbol, "DictionaryAttr": $parameters)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol,
-                                        "DictionaryAttr": $parameters)>,
-  ];
-
-  let assemblyFormat = "`<` $symbol (`,` $parameters^)? `>`";
-  let skipDefaultBuilders = true;
-
-  let extraClassDeclaration = [{
-    /// For converting to MGP::OpaqueType; std::nullopt if empty.
-    std::optional<DictionaryAttr> getOptionalParameters() const {
-      DictionaryAttr params = getParameters();
-      if (params && !params.empty())
-        return params;
-      return std::nullopt;
-    }
-  }];
-}
-
-//===----------------------------------------------------------------------===//
 // ODS constraints to inject verifier logic via type annotation.
 //===----------------------------------------------------------------------===//
 
@@ -444,9 +373,6 @@ def MO_AnyNonBufferType : Type<
 def MO_RankedScalarTensor : MO_ConfinedTensor<
   [MO_HasAnyRankOfPred<[0]>], "ranked scalar tensor">;
 
-def MO_ScalarTensorIfRanked : MO_ConfinedTensor<
-  [MO_HasAnyRankOfPred<[0]>], "scalar or unranked tensor">;
-
 def MO_RankedScalarIndexTensor : MO_ConfinedTensor<
   [MO_HasAnyRankOfPred<[0]>, IntOrIndexElementTypePred],
   "ranked scalar index tensor">;
@@ -455,14 +381,10 @@ def MO_RankedScalarFloatTensor : MO_ConfinedTensor<
   [MO_HasAnyRankOfPred<[0]>, FloatElementTypePred],
   "ranked scalar floating point tensor">;
 
-def MO_FloatScalarIfRanked : MO_ConfinedTensor<
-  [FloatElementTypePred, MO_HasAnyRankOfPred<[0]>],
-  "rank 0 or unranked with float elements">;
-
 def MO_FloatTensor : MO_ConfinedTensor<[FloatElementTypePred], "floating point tensor">;
 
-def MO_NonScalarIfRanked: MO_ConfinedTensor<
-  [Neg<MO_HasAnyRankOfPred<[0]>>], "unranked or non-scalar tensor">;
+def MO_NonScalarTensor: MO_ConfinedTensor<
+  [Neg<MO_HasAnyRankOfPred<[0]>>], "non-scalar tensor">;
 
 def MO_Rank1FloatTensor: MO_ConfinedTensor<
   [MO_HasAnyRankOfPred<[1]>, FloatElementTypePred], "rank-1 tensor with floats">;
@@ -504,29 +426,6 @@ def MO_PaddingLike : MO_ConfinedTensor<
   [MO_HasAnyRankOfPred<[1]>, Or<[HasSI64ElementTypePred, HasSI32ElementTypePred]>],
   "shape [N] and signed 64 or signed 32 integer elements">;
 
-def MO_PaddingLikeIfRanked : MO_ConfinedTensor<
-  [MO_HasAnyRankOfPred<[1]>, Or<[HasSI64ElementTypePred, HasSI32ElementTypePred]>],
-  "unranked or shape [N] and signed 64 or signed 32 integer elements">;
-
-def MO_ShapeLikeIfRanked : MO_ConfinedTensor<
-  [MO_HasAnyRankOfPred<[1]>, Or<[HasSI64ElementTypePred,
-                               HasSI32ElementTypePred]>],
-  "rank 1 or unranked with signed 64 or signed 32 integer elements">;
-
-def MO_VectorIfRanked : MO_ConfinedTensor<
-  [MO_HasAnyRankOfPred<[1]>], "rank 1 or unranked">;
-
-def MO_IndicesVectorIfRanked : MO_ConfinedTensor<
-  [IntOrIndexElementTypePred, MO_HasAnyRankOfPred<[1]>],
-  "rank 1 or unranked with integer or index elements">;
-
-def MO_IndexScalarIfRanked : MO_ConfinedTensor<
-  [IntOrIndexElementTypePred, MO_HasAnyRankOfPred<[0]>],
-  "rank 0 or unranked with integer or index elements">;
-
-def MO_MatrixIfRanked : MO_ConfinedTensor<
-  [MO_HasAnyRankOfPred<[2]>], "rank 2 or unranked">;
-
 def MO_ScalarOfAnyRank : MO_ConfinedTensor<
   [CPred<"cast<MO::TensorType>($_self).getNumElements().value_or(0) == 1">],
   "Has exactly one element">;
@@ -544,12 +443,6 @@ def MO_CondLike :
     ::MO::TensorType::get(::llvm::ArrayRef<::mlir::TypedAttr>{},
                           $_builder.getI1Type())
   }];
-}
-
-def MO_CondLikeIfRanked : ConfinedType<MO_Tensor,
-    [MO_HasAnyRankOfPred<[0]>, HasBoolElementTypePred],
-    "rank 0 or unranked with boolean element type"> {
-  let cppType = "::M::MO::TensorType";
 }
 
 def MO_I64Tensor : ConfinedType<MO_Tensor,

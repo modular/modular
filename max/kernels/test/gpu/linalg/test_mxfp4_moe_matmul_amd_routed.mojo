@@ -853,7 +853,7 @@ def test_l3_kimi_down_real(ctx: DeviceContext) raises:
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "MoE-routed MXFP4 matmul exhaustive test requires MI355X"
 
     # Layer 1 — structural

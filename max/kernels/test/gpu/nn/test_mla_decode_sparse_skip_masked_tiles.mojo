@@ -344,8 +344,8 @@ def _run_case_impl[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout_type = Collection.blocks_tt_layout

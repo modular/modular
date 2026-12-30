@@ -42,6 +42,7 @@ def test_load_rejects_non_contiguous_weights() -> None:
     session = InferenceSession(devices=[CPU()])
 
     # Create a non-contiguous weight tensor for the registry
+    torch.manual_seed(42)
     weight_tensor = torch.randn(4, 4).t()  # transpose makes it non-contiguous
     assert not weight_tensor.is_contiguous()
 
@@ -65,6 +66,7 @@ def test_execute_rejects_non_contiguous_input() -> None:
     model = session.load(graph)
 
     # Create a non-contiguous input tensor
+    torch.manual_seed(42)
     input_tensor = torch.randn(4, 4).t()  # transpose makes it non-contiguous
     assert not input_tensor.is_contiguous()
 

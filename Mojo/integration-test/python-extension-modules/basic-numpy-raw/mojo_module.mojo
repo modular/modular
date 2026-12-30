@@ -19,15 +19,17 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
-    """Create a Python module with a function binding for `mojo_incr_np_array`.
+def PyInit_mojo_module() abi(.c) -> PythonObject:
+    """Creates a Python module with a function binding for `mojo_incr_np_array`.
     """
 
     try:
         var b = PythonModuleBuilder("mojo_module")
         b.def_function[mojo_incr_np_array](
             "mojo_incr_np_array",
-            docstring="Increment the contents of a numpy array by one",
+            docstring=StaticString(
+                "Increment the contents of a numpy array by one"
+            ),
         )
         return b.finalize()
     except e:
@@ -42,12 +44,12 @@ struct PyArrayObject[dtype: DType](ImplicitlyCopyable):
     See: https://numpy.org/doc/2.1/reference/c-api/types-and-structures.html#c.PyArrayObject
     """
 
-    var data: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var data: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     var nd: Int
 
-    var dimensions: Pointer[Int, MutUntrackedOrigin]
+    var dimensions: Pointer[Int, MutUnsafeUntrackedOrigin]
 
-    var strides: Pointer[Int, MutUntrackedOrigin]
+    var strides: Pointer[Int, MutUnsafeUntrackedOrigin]
     var base: PyObjectPtr
     var descr: PyObjectPtr
     var flags: Int
@@ -78,11 +80,11 @@ def mojo_incr_np_array(
     print("  nd:", nd)
     print("  dimensions:", end=" ")
     for i in range(nd):
-        print(py_array_object_ptr[].dimensions[unsafe_offset=i], end=" ")
+        print(py_array_object_ptr[].dimensions.unsafe_offset(i)[], end=" ")
     print()
     print("  strides:", end=" ")
     for i in range(nd):
-        print(py_array_object_ptr[].strides[unsafe_offset=i], end=" ")
+        print(py_array_object_ptr[].strides.unsafe_offset(i)[], end=" ")
     print()
     print("  descr:", py_array_object_ptr[].descr)
     print("  flags:", hex(py_array_object_ptr[].flags))
@@ -94,11 +96,11 @@ def mojo_incr_np_array(
 
     var num_elts = 1
     for i in range(nd):
-        var dim = py_array_object_ptr[].dimensions[unsafe_offset=i]
+        var dim = py_array_object_ptr[].dimensions.unsafe_offset(i)[]
         num_elts *= dim
 
     for i in range(num_elts):
-        data_ptr[unsafe_offset=i] += 1
+        data_ptr.unsafe_offset(i)[] += 1
 
     print("Goodbye from mojo_incr_np_array")
     return PythonObject(None)

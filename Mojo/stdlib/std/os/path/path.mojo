@@ -116,10 +116,11 @@ def expanduser[PathLike: stdPathLike, //](path: PathLike) raises -> String:
     var userhome = _user_home_path(fspath)
     if not userhome:
         return fspath
-    var path_split = fspath.split(sep, 1)
     # If there is a properly formatted separator, return expanded fspath.
-    if len(path_split) == 2:
-        return join(userhome, String(path_split[1]))
+    if case .some(sep_start) = fspath.find(sep):
+        return join(
+            userhome, String(fspath[byte = sep_start + sep.byte_length() :])
+        )
     # Path was a single `~` character, return home path
     return userhome
 
@@ -128,7 +129,7 @@ def expanduser[PathLike: stdPathLike, //](path: PathLike) raises -> String:
 # isdir
 # ===----------------------------------------------------------------------=== #
 def isdir[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path is an existing directory. This follows
+    """Returns True if path is an existing directory. This follows
     symbolic links, so both islink() and isdir() can be true for the same path.
 
     Parameters:
@@ -165,7 +166,7 @@ def isdir[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def isfile[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Test whether a path is a regular file.
+    """Tests whether a path is a regular file.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -198,7 +199,7 @@ def isfile[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 # islink
 # ===----------------------------------------------------------------------=== #
 def islink[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path refers to an existing directory entry that is a
+    """Returns True if path refers to an existing directory entry that is a
     symbolic link.
 
     Parameters:
@@ -251,7 +252,7 @@ def dirname[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head = String(fspath[byte=:i])
     if head and head != sep * head.byte_length():
@@ -326,7 +327,7 @@ def realpath[
 
 
 def exists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path exists.
+    """Returns True if path exists.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -358,7 +359,7 @@ def exists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def lexists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path exists or is a broken symlink.
+    """Returns True if path exists or is a broken symlink.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -382,7 +383,7 @@ def lexists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def getsize[PathLike: stdPathLike, //](path: PathLike) raises -> Int:
-    """Return the size, in bytes, of the specified path.
+    """Returns the size, in bytes, of the specified path.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -405,7 +406,7 @@ def getsize[PathLike: stdPathLike, //](path: PathLike) raises -> Int:
 
 
 def is_absolute[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if `path` is an absolute path name.
+    """Returns True if `path` is an absolute path name.
     On Unix, that means it begins with a slash.
 
     Parameters:
@@ -437,7 +438,7 @@ def is_absolute[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 #   Use StringSpan here once param inference bug for empty variadic
 #   list of parameterized types is fixed.
 def join(var path: String, *paths: String) -> String:
-    """Join two or more pathname components, inserting '/' as needed.
+    """Joins two or more pathname components, inserting '/' as needed.
     If any component is an absolute path, all previous path components
     will be discarded.  An empty last part will result in a path that
     ends with a separator.
@@ -477,7 +478,7 @@ def join(var path: String, *paths: String) -> String:
 
 def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     """
-    Split a given pathname into two components: head and tail. This is useful
+    Splits a given pathname into two components: head and tail. This is useful
     for separating the directory path from the filename. If the input path ends
     with a separator, the tail component will be empty. If there is no separator
     in the path, the head component will be empty, and the entire path will be
@@ -504,7 +505,7 @@ def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head, tail = fspath[byte=:i], fspath[byte=i:]
     if head and head != String(sep) * head.byte_length():
@@ -533,7 +534,7 @@ def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head = fspath[byte=i:]
     if head and head != sep * head.byte_length():
@@ -591,15 +592,15 @@ def _split_extension(
     """
     # The last path component starts just past the last separator, or at 0.
     var file_start = 0
-    if case .Some(last_sep) = path.rfind(sep):
+    if case .some(last_sep) = path.rfind(sep):
         file_start = last_sep + 1
     if alt_sep:
-        if case .Some(last_alt_sep) = path.rfind(alt_sep):
+        if case .some(last_alt_sep) = path.rfind(alt_sep):
             file_start = max(file_start, last_alt_sep + 1)
 
     # Find the last extension separator after the last separator.
     # If it comes before `file_start`, the loop below doesn't run.
-    if case .Some(file_end) = path.rfind(extension_sep):
+    if case .some(file_end) = path.rfind(extension_sep):
         # skip all leading dots
         while file_start < file_end:
             if StringSpan(path[byte=file_start]) != extension_sep:
@@ -728,7 +729,7 @@ def normpath[PathLike: stdPathLike, //](path: PathLike) -> String:
     var _, root, tail = splitroot(path_str)
 
     var comps = tail.split(sep)
-    var new_comps = type_of(comps)()
+    var new_comps = List[type_of(comps).Element]()
     for comp in comps:
         if not comp or comp == dot:
             continue

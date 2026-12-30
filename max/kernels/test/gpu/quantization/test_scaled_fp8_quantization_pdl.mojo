@@ -40,7 +40,6 @@ at `ON`.
 """
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.sys import size_of
 from std.testing import assert_equal, assert_true
 from std.time import global_perf_counter_ns, sleep
@@ -69,11 +68,11 @@ comptime scales_dtype = DType.float32
 def late_producer[
     dtype: DType
 ](
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
-    src_limit: MutPointer[UInt32, MutUntrackedOrigin],
-    dst_limit: MutPointer[UInt32, MutUntrackedOrigin],
+    src_limit: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    dst_limit: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     """Releases dependents at once, then publishes the activations late."""
     launch_dependent_grids()
@@ -82,16 +81,16 @@ def late_producer[
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
     if tid == 0:
-        dst_limit[0] = src_limit[0]
+        dst_limit[] = src_limit[]
 
 
 def consumer[
     dtype: DType
 ](
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
 ):
     """Copies a quantizer output after waiting on it."""
@@ -100,17 +99,17 @@ def consumer[
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
-def overlap_probe(waited_ns: MutPointer[UInt64, MutUntrackedOrigin]):
+def overlap_probe(waited_ns: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records how long this grid was resident before its predecessor finished.
     """
     var start = global_perf_counter_ns()
     wait_on_dependent_grids()
     var waited = global_perf_counter_ns() - start
     if thread_idx.x == 0:
-        waited_ns[0] = waited
+        waited_ns[] = waited
 
 
 def check_equal[
@@ -127,7 +126,7 @@ def check_equal[
     var want_bytes = want.unsafe_bitcast[UInt8]()
     var mismatch = 0
     for i in range(length * size_of[dtype]()):
-        if got_bytes[i] != want_bytes[i]:
+        if got_bytes.unsafe_offset(i)[] != want_bytes.unsafe_offset(i)[]:
             mismatch += 1
     assert_equal(
         mismatch,
@@ -174,12 +173,10 @@ def run_case[
     var sc_elems = num_groups * rows
     var live_rows = rows // 2 + 1 if bounded else rows
 
-    var in_host = unsafe_alloc[Scalar[in_dtype]](in_elems)
+    var in_host = List(length=in_elems, fill=Scalar[in_dtype](0))
     random(TileTensor(in_host, row_major(rows, Idx[K])), -1.0, 1.0)
-    var limit_host = unsafe_alloc[UInt32](1)
-    limit_host[0] = UInt32(live_rows)
-    var zero_limit_host = unsafe_alloc[UInt32](1)
-    zero_limit_host[0] = 0
+    var limit_host: List[UInt32] = [UInt32(live_rows)]
+    var zero_limit_host: List[UInt32] = [0]
 
     var src_in = ctx.enqueue_create_buffer[in_dtype](in_elems)
     var dst_in = ctx.enqueue_create_buffer[in_dtype](in_elems)
@@ -240,18 +237,18 @@ def run_case[
             1200.0,
             ctx,
             rows,
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                 src_limit.unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .as_imm()
             ),
         )
     ctx.synchronize()
 
-    var want_out = unsafe_alloc[Scalar[out_dtype]](out_elems)
-    var want_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
-    var got_out = unsafe_alloc[Scalar[out_dtype]](out_elems)
-    var got_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
+    var want_out = List(length=out_elems, fill=Scalar[out_dtype](0))
+    var want_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
+    var got_out = List(length=out_elems, fill=Scalar[out_dtype](0))
+    var got_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
     ctx.enqueue_copy(want_out, ref_out)
     ctx.enqueue_copy(want_sc, ref_sc)
     ctx.synchronize()
@@ -294,9 +291,9 @@ def run_case[
                 1200.0,
                 ctx,
                 rows,
-                row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+                row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                     dst_limit.unsafe_ptr()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                     .as_imm()
                 ),
             )
@@ -326,17 +323,20 @@ def run_case[
         ctx.synchronize()
 
         if it % 2 == 0:
-            check_equal(got_out, want_out, out_elems, "quantized values")
+            check_equal(
+                got_out.unsafe_ptr(),
+                want_out.unsafe_ptr(),
+                out_elems,
+                "quantized values",
+            )
         else:
-            check_equal(got_sc, want_sc, sc_elems, "scales")
+            check_equal(
+                got_sc.unsafe_ptr(), want_sc.unsafe_ptr(), sc_elems, "scales"
+            )
 
-    in_host.unsafe_free()
-    limit_host.unsafe_free()
-    zero_limit_host.unsafe_free()
-    want_out.unsafe_free()
-    want_sc.unsafe_free()
-    got_out.unsafe_free()
-    got_sc.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = in_host^
+    _ = limit_host^
 
 
 def run_batched[
@@ -361,7 +361,7 @@ def run_batched[
     var in_elems = batch * rows * K
     var sc_elems = batch * num_groups * rows
 
-    var in_host = unsafe_alloc[Scalar[in_dtype]](in_elems)
+    var in_host = List(length=in_elems, fill=Scalar[in_dtype](0))
     random(TileTensor(in_host, row_major(batch, rows, Idx[K])), -1.0, 1.0)
     var dummy_limit = ctx.enqueue_create_buffer[.uint32](1)
     ctx.enqueue_memset[.uint32](dummy_limit, 0)
@@ -406,10 +406,10 @@ def run_batched[
     ](src_fn, ref_out_t, ref_sc_t, 1200.0, ctx, rows, batch)
     ctx.synchronize()
 
-    var want_out = unsafe_alloc[Scalar[out_dtype]](in_elems)
-    var want_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
-    var got_out = unsafe_alloc[Scalar[out_dtype]](in_elems)
-    var got_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
+    var want_out = List(length=in_elems, fill=Scalar[out_dtype](0))
+    var want_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
+    var got_out = List(length=in_elems, fill=Scalar[out_dtype](0))
+    var got_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
     ctx.enqueue_copy(want_out, ref_out)
     ctx.enqueue_copy(want_sc, ref_sc)
     ctx.synchronize()
@@ -459,15 +459,18 @@ def run_batched[
         ctx.synchronize()
 
         if it % 2 == 0:
-            check_equal(got_out, want_out, in_elems, "quantized values")
+            check_equal(
+                got_out.unsafe_ptr(),
+                want_out.unsafe_ptr(),
+                in_elems,
+                "quantized values",
+            )
         else:
-            check_equal(got_sc, want_sc, sc_elems, "scales")
+            check_equal(
+                got_sc.unsafe_ptr(), want_sc.unsafe_ptr(), sc_elems, "scales"
+            )
 
-    in_host.unsafe_free()
-    want_out.unsafe_free()
-    want_sc.unsafe_free()
-    got_out.unsafe_free()
-    got_sc.unsafe_free()
+    _ = in_host^
 
 
 def longest_residency_ns[
@@ -491,9 +494,8 @@ def longest_residency_ns[
     var sc = ctx.enqueue_create_buffer[scales_dtype](num_groups * rows)
     var limit = ctx.enqueue_create_buffer[.uint32](1)
     var waited = ctx.enqueue_create_buffer[.uint64](1)
-    var limit_host = unsafe_alloc[UInt32](1)
-    limit_host[0] = UInt32(rows)
-    var waited_host = unsafe_alloc[UInt64](1)
+    var limit_host: List[UInt32] = [UInt32(rows)]
+    var waited_host = List(length=1, fill=UInt64(0))
     ctx.enqueue_memset[in_dtype](src_in, 0)
     ctx.enqueue_copy(limit, limit_host)
 
@@ -525,9 +527,9 @@ def longest_residency_ns[
             1200.0,
             ctx,
             rows,
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                 limit.unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .as_imm()
             ),
         )
@@ -541,8 +543,7 @@ def longest_residency_ns[
         ctx.synchronize()
         longest = max(longest, waited_host[0])
 
-    limit_host.unsafe_free()
-    waited_host.unsafe_free()
+    _ = limit_host^
     return longest
 
 

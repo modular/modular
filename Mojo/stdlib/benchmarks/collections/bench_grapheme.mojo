@@ -17,7 +17,7 @@ text profiles (English, Spanish, Arabic, Russian, Chinese) and lengths.
 """
 
 from std.os import abort
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 from std.sys import stderr
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
@@ -31,7 +31,7 @@ from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 def make_string[
     length: Int = 0
 ](filename: String = "UN_charter_EN.txt") -> String:
-    """Make a `String` from the `./data` directory.
+    """Makes a `String` from the `./data` directory.
 
     Parameters:
         length: The length in bytes. If == 0 -> the whole file.

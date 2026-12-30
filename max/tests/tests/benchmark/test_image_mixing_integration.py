@@ -21,7 +21,6 @@ images to outgoing requests, and --dry-run workload stats reporting them.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 import pytest
 from max.benchmark.benchmark_shared.config import SamplingConfig
@@ -37,6 +36,7 @@ from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatMessage,
     ImageContentBlock,
+    IndexedChatSession,
     OpenAIImage,
     TextContentBlock,
 )
@@ -47,6 +47,7 @@ from max.benchmark.benchmark_shared.request import (
     RequestCounter,
     RequestFuncInput,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
@@ -54,8 +55,8 @@ from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import (
     CapturingDriver,
     FakeTokenizer,
-    StreamBody,
     fake_loader,
+    mock_chat_turns,
     sent_json,
 )
 
@@ -80,7 +81,7 @@ def test_image_mixing_pipeline_end_to_end(
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test-integration",
         )
 
@@ -91,6 +92,7 @@ def test_image_mixing_pipeline_end_to_end(
         image_long_side=64,
         image_aspect_ratio=1.0,
         turn="first",
+        seeds=Seeds(0),
     )
 
     # The first user turn of every session should carry exactly one image.
@@ -108,9 +110,10 @@ def test_image_mixing_pipeline_end_to_end(
             api_url="http://localhost:8000/v1/chat/completions",
             request_driver=driver,
             request_counter=RequestCounter(max_requests=10),
-            chat_session=samples.chat_sessions[0],
+            indexed=IndexedChatSession(0, samples.chat_sessions[0]),
             max_chat_len=100_000,
             sampling=SamplingConfig(),
+            seeds=Seeds(0),
         )
 
     asyncio.run(run_first_session())
@@ -138,7 +141,6 @@ async def test_serialized_payload_carries_the_image(
     drops images during serialization, which is the failure this whole
     feature is exposed to.
     """
-    mocker.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
     image: OpenAIImage = {
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,AAA"},
@@ -160,23 +162,7 @@ async def test_serialized_payload_carries_the_image(
         wire_history=wire,
     )
 
-    client = mocker.MagicMock()
-
-    def post(**_: Any) -> Any:
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = StreamBody(
-            [
-                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
-                b"data: [DONE]\n\n",
-            ]
-        )
-        post_ctx = mocker.AsyncMock()
-        post_ctx.__aenter__ = mocker.AsyncMock(return_value=response)
-        post_ctx.__aexit__ = mocker.AsyncMock(return_value=None)
-        return post_ctx
-
-    client.post = mocker.Mock(side_effect=post)
+    client = mock_chat_turns(mocker)
 
     await OpenAIChatCompletionsRequestDriver(session=client).request(
         request_input

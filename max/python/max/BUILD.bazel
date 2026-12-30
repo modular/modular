@@ -308,6 +308,7 @@ modular_py_library(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/mlir",
+        "//max/python/max/support:host_cpu",
         requirement("numpy"),
         requirement("rich"),
         requirement("typing-extensions"),

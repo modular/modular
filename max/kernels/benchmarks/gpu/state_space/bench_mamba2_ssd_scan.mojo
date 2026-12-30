@@ -24,7 +24,6 @@ reports contain means of the same samples, without remeasurement.
 
 from std.benchmark import Batch, Bench, BenchmarkInfo, Report
 from std.builtin.sort import sort
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, seed
 from std.time import perf_counter_ns
 
@@ -272,49 +271,41 @@ def _bench_ssd[
     var pool_size = max_slots * state_size
     var y_size = total_len * nheads * head_dim
 
-    var x_h = unsafe_alloc[Scalar[dtype]](total_len * x_row)
-    var dt_h = unsafe_alloc[Scalar[dtype]](total_len * nheads)
-    var A_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var B_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var C_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var D_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var dt_bias_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var is_h = unsafe_alloc[Float32](batch * state_size)
-    var his_h = unsafe_alloc[Scalar[.bool]](batch)
-    var us_h = unsafe_alloc[Scalar[.bool]](batch)
-    var qsl_h = unsafe_alloc[Int32](batch + 1)
-    var slot_h = unsafe_alloc[UInt32](batch)
-    var pool_h = unsafe_alloc[Float32](pool_size)
-    var y_h = unsafe_alloc[Scalar[dtype]](y_size + 64)
+    var x_h = List(length=total_len * x_row, fill=Scalar[dtype](0))
+    var dt_h = List(length=total_len * nheads, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var C_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var is_h = List(length=batch * state_size, fill=Float32(0))
+    var his_h = List(length=batch, fill=Scalar[.bool](True))
+    var us_h = List(length=batch, fill=Scalar[.bool](True))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List[UInt32](length=batch, fill_with=lambda b: UInt32(b + 1))
+    var pool_h = List(length=pool_size, fill=Float32(0))
+    var y_h = List(length=y_size + 64, fill=Scalar[dtype](0))
 
     # Match the seeded inputs used for the original before/after measurements.
     seed(1234)
-    rand(x_h, total_len * x_row)
-    rand(dt_h, total_len * nheads)
-    rand(A_h, nheads)
-    rand(B_h, total_len * bc_row)
-    rand(C_h, total_len * bc_row)
-    rand(D_h, nheads)
-    rand(dt_bias_h, nheads)
-    rand(is_h, batch * state_size)
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
+    rand(is_h)
     for i in range(nheads):
-        A_h.unsafe_store(i, Scalar[dtype](-Float32(A_h.unsafe_load(i)) - 0.1))
+        A_h[i] = Scalar[dtype](-Float32(A_h[i]) - 0.1)
     for i in range(total_len * nheads):
-        dt_h.unsafe_store(i, Scalar[dtype](Float32(dt_h.unsafe_load(i)) - 0.5))
-    for i in range(pool_size):
-        pool_h.unsafe_store(i, 0)
+        dt_h[i] = Scalar[dtype](Float32(dt_h[i]) - 0.5)
     var offset = 0
-    qsl_h.unsafe_store(0, 0)
     for b in range(batch):
-        his_h.unsafe_store(b, True)
-        us_h.unsafe_store(b, True)
-        slot_h.unsafe_store(b, UInt32(b + 1))
         offset += seq_lengths[b]
-        qsl_h.unsafe_store(b + 1, Int32(offset))
+        qsl_h[b + 1] = Int32(offset)
         for i in range(state_size):
-            pool_h.unsafe_store(
-                (b + 1) * state_size + i, is_h.unsafe_load(b * state_size + i)
-            )
+            pool_h[(b + 1) * state_size + i] = is_h[b * state_size + i]
     print(
         t"SSD_SHAPE,nheads={nheads},head_dim={head_dim},groups={ngroups},batch={batch},tokens={total_len},split={DSTATE_SPLIT},channels={CH_PER_THREAD},prefill={prefill},lengths={seq_lengths}"
     )
@@ -342,34 +333,20 @@ def _bench_ssd[
         nheads,
         batch,
         0,
-        x_h,
-        dt_h,
-        A_h,
-        B_h,
-        C_h,
-        D_h,
-        dt_bias_h,
-        qsl_h,
-        his_h,
-        us_h,
-        slot_h,
-        y_h,
-        pool_h,
+        x_h.unsafe_ptr(),
+        dt_h.unsafe_ptr(),
+        A_h.unsafe_ptr(),
+        B_h.unsafe_ptr(),
+        C_h.unsafe_ptr(),
+        D_h.unsafe_ptr(),
+        dt_bias_h.unsafe_ptr(),
+        qsl_h.unsafe_ptr(),
+        his_h.unsafe_ptr(),
+        us_h.unsafe_ptr(),
+        slot_h.unsafe_ptr(),
+        y_h.unsafe_ptr(),
+        pool_h.unsafe_ptr(),
     )
-    x_h.unsafe_free()
-    dt_h.unsafe_free()
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    D_h.unsafe_free()
-    dt_bias_h.unsafe_free()
-    is_h.unsafe_free()
-    his_h.unsafe_free()
-    us_h.unsafe_free()
-    qsl_h.unsafe_free()
-    slot_h.unsafe_free()
-    pool_h.unsafe_free()
-    y_h.unsafe_free()
 
 
 def _benchmark_ssd_shape(

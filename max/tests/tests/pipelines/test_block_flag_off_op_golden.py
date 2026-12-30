@@ -38,6 +38,7 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.driver import DraftCache
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
 from spec_step_stubs import stub_kv_leaf
@@ -55,6 +56,7 @@ class _AcceptOnlyProposer:
     mask_token_id = VOCAB - 1
     samples_from_anchor = False
     supports_zero_draft_rows = False
+    draft_cache = DraftCache.OWN
 
     def materialize(self, *args: object) -> None:
         raise NotImplementedError
@@ -71,6 +73,7 @@ class _AcceptOnlyProposer:
         block_hs: None,
         accepted: Accepted,
         sampler: DraftSampler,
+        state: object = None,
     ) -> TensorValue:
         raise NotImplementedError
 
@@ -98,6 +101,7 @@ class _StubBlockProposer(_AcceptOnlyProposer):
         block_hs: None,
         accepted: Accepted,
         sampler: DraftSampler,
+        state: object = None,
     ) -> TensorValue:
         return batch.draft_tokens
 

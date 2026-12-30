@@ -22,13 +22,13 @@
 
 
 @deprecated("deprecated struct")
-# expected-note @below {{'DeprecatedStruct' declared here}}
+# expected-note @below @times(2) {{'DeprecatedStruct' declared here}}
 struct DeprecatedStruct(Movable where False):
     pass
 
 
 @deprecated("deprecated function")
-# expected-note @below {{'deprecated_fn' declared here}}
+# expected-note @below @times(2) {{'deprecated_fn' declared here}}
 def deprecated_fn():
     pass
 
@@ -65,7 +65,7 @@ struct StructWithDeprecatedMembers(Movable where False):
         pass
 
     @deprecated("deprecated method")
-    # expected-note @below {{'deprecated_method' declared here}}
+    # expected-note @below @times(2) {{'deprecated_method' declared here}}
     def deprecated_method(self):
         pass
 

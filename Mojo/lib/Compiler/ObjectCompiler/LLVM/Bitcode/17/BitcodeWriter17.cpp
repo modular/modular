@@ -365,6 +365,9 @@ private:
                        unsigned Abbrev);
   void writeDILayerLocList(const DILayerLocList *N,
                            SmallVectorImpl<uint64_t> &Record, unsigned Abbrev);
+  void writeMDFunctionLocalContext(const MDFunctionLocalContext *N,
+                                   SmallVectorImpl<uint64_t> &Record,
+                                   unsigned Abbrev);
   void writeDIImportedEntity(const DIImportedEntity *N,
                              SmallVectorImpl<uint64_t> &Record,
                              unsigned Abbrev);
@@ -908,9 +911,6 @@ uint64_t getAttrKindEncoding(Attribute::AttrKind Kind) {
     llvm_unreachable("Can not encode end-attribute kinds marker.");
   case Attribute::None:
     llvm_unreachable("Can not encode none-attribute.");
-  case Attribute::EmptyKey:
-  case Attribute::TombstoneKey:
-    llvm_unreachable("Trying to encode EmptyKey/TombstoneKey");
   }
 
   llvm_unreachable("Trying to encode unknown attribute");
@@ -1806,11 +1806,10 @@ static uint64_t getOptimizationFlags(const Value *V) {
   } else if (const auto *NNI = dyn_cast<PossiblyNonNegInst>(V)) {
     if (NNI->hasNonNeg())
       Flags |= 1 << bitc::PNNI_NON_NEG;
-  } else if (const auto *TI = dyn_cast<TruncInst>(V)) {
-    if (TI->hasNoSignedWrap())
-      Flags |= 1 << bitc::TIO_NO_SIGNED_WRAP;
-    if (TI->hasNoUnsignedWrap())
-      Flags |= 1 << bitc::TIO_NO_UNSIGNED_WRAP;
+  } else if (isa<TruncInst>(V)) {
+    // LLVM 19 added the nuw and nsw flags of trunc, and Metal's reader does
+    // not accept them. Dropping them keeps the semantics.
+    return Flags;
   } else if (const auto *GEP = dyn_cast<GEPOperator>(V)) {
     if (GEP->isInBounds())
       Flags |= 1 << bitc::GEP_INBOUNDS;
@@ -2482,6 +2481,14 @@ void ModuleBitcodeWriter::writeDILayerLocList(const DILayerLocList *,
                                               SmallVectorImpl<uint64_t> &,
                                               unsigned) {
   llvm_unreachable("DILayerLocList cannot be encoded in this bitcode version");
+}
+
+// Function-local metadata (FLMD) postdates this bitcode format, whose readers
+// have no record for it. Mojo debug info never builds it.
+void ModuleBitcodeWriter::writeMDFunctionLocalContext(
+    const MDFunctionLocalContext *, SmallVectorImpl<uint64_t> &, unsigned) {
+  llvm_unreachable(
+      "MDFunctionLocalContext cannot be encoded in this bitcode version");
 }
 
 void ModuleBitcodeWriter::writeDIImportedEntity(

@@ -20,11 +20,32 @@ from max.tensor.tensor import Tensor
 
 
 def print(value: Tensor, name: str) -> None:
-    """Prints a tensor to the console.
+    """Prints a tensor with a label, now or when its graph runs.
+
+    A realized tensor prints immediately. A realized distributed tensor
+    prints its shape, dtype, and ``mapping``, not its values. For an
+    unrealized tensor, such as one inside a :func:`lazy` block or a
+    :class:`~max.graph.Graph`, ``print()`` adds a print op to the graph, and
+    the values print when the graph runs. For an unrealized distributed
+    tensor, ``print()`` adds one print op per shard, labeled with ``name``
+    and the shard's device. Print a tensor inside a :func:`lazy` block:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor import Tensor
+
+        x = Tensor([1.0, 2.0], dtype=DType.float32, device=CPU())
+        with F.lazy():
+            y = F.add(x, 1.0)
+            F.print(y, "y")
+        values = y.to_numpy()  # Runs the graph.
 
     Args:
         value: The tensor to print.
-        name: The name of the tensor.
+        name: The label printed with the tensor.
     """
     if value.real:
         # Realized tensors have concrete storage and no graph value to emit, so

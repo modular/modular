@@ -489,7 +489,7 @@ struct HoleInStructParam[X: PositiveOnly[_]](Movable where False):
 
 
 struct BigForHole[N: Int]
-    # expected-note @below {{constraint declared here needs evidence for}}
+    # expected-note @below @times(2) {{constraint declared here needs evidence for}}
     (Movable where False) where N > 10:
     pass
 

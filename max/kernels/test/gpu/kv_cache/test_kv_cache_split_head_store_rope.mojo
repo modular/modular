@@ -110,8 +110,8 @@ def run_case[
         split_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime PaddedCollection = PagedKVCacheCollection[
@@ -119,8 +119,8 @@ def run_case[
         padded_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime assert split_params.v_col_base() == k_dim

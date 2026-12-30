@@ -40,12 +40,15 @@ from max.graph import DeviceRef, Graph, Module, TensorType, ops
 def _cast_dtypes(device: Device) -> list[DType]:
     """The dtypes cast sweeps on *device* (both endpoints drawn from this set).
 
-    - Floats: the shared conservative set (:func:`gc_compile.float_dtypes`),
-      f32/f64 on CPU and f16/f32/bf16 on GPU.
+    - Floats: f16/f32/bf16 on GPU, and f32/f64/bf16 on CPU. Only cast adds
+      bf16 on CPU. :func:`gc_compile.float_dtypes` says why f16 stays out.
     - Every integer dtype and bool, on both.
     """
+    floats = gc_compile.float_dtypes(device)
+    if device.label == "cpu":
+        floats = floats + [DType.bfloat16]
     return (
-        gc_compile.float_dtypes(device)
+        floats
         + gc_compile.SIGNED_INT_DTYPES
         + gc_compile.UNSIGNED_INT_DTYPES
         + [DType.bool]
@@ -139,7 +142,7 @@ def cast_model(device: Device, src: DType, dst: DType) -> engine.Model:
 
     Raises:
         KeyError: If (device, src, dst) is outside the swept matrix (such as a
-            16-bit-float endpoint on CPU); or, with ``MAX_EAGER_OP_PRECOMPILE=1``,
+            float16 endpoint on CPU); or, with ``MAX_EAGER_OP_PRECOMPILE=1``,
             if a supported target was not swept.
     """
     key = _graph_name(device, src, dst)

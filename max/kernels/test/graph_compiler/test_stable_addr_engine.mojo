@@ -40,9 +40,11 @@ def _fake_slot(mut target: Int) -> StableAddr:
     var contents = (
         Pointer(to=target)
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
-    var slot = Pointer(to=contents).unsafe_origin_cast[MutUntrackedOrigin]()
+    var slot = Pointer(to=contents).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     return StableAddr(slot)
 
 

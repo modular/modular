@@ -193,26 +193,15 @@ lit.fn @ref_upcast_nested_to_root_subtree<life: origin<true>>(
     : !lit.ref<index, mut #lit.origin.subtree<#kgen.param.decl.ref<"life"> : !lit.origin<true>>>
 }
 
-lit.fn @ref_pointer<life: origin<true>, ilife: origin<false>>
+lit.fn @ref_pointer<life: origin<true>>
      (%ref1: !lit.ref<@MyStruct, mut life>) {
   // CHECK: %0 = lit.ref.to_pointer %ref1 : <!lit.struct<@MyStruct>, mut life>
   %ptr = lit.ref.to_pointer %ref1: <!lit.struct<@MyStruct>, mut life>
-  // CHECK: %1 = lit.ref.from_pointer %0 "reference value" : <!lit.struct<@MyStruct>, imm ilife>
-  %ref2 = lit.ref.from_pointer %ptr "reference value" : !lit.ref<!lit.struct<@MyStruct>, imm ilife>
+  // CHECK: %1 = lit.ref.from_pointer %0 "reference value" : !lit.ref<!lit.struct<@MyStruct>, mut pointee>
+  %ref2 = lit.ref.from_pointer %ptr "reference value" : !lit.ref<!lit.struct<@MyStruct>, mut pointee>
 
-  // CHECK: %2 = lit.ref.to_pointer %1 : <!lit.struct<@MyStruct>, imm ilife>
-  %ptr2 = lit.ref.to_pointer %ref2: !lit.ref<!lit.struct<@MyStruct>, imm ilife>
-  lit.end_fn
-}
-
-lit.fn @ref_kgen_ptr<life: origin<true>, ilife: origin<false>>
-     (%ref1: !lit.ref<@MyStruct, mut life>) {
-  // CHECK: %0 = lit.ref.to_kgen_ptr %ref1 : <!lit.struct<@MyStruct>, mut life> -> <struct<(i64)>>
-  %ptr = lit.ref.to_kgen_ptr %ref1 : !lit.ref<!lit.struct<@MyStruct>, mut life>
-                                   -> !kgen.pointer<!kgen.struct<(i64)>>
-  // CHECK: %1 = lit.ref.from_kgen_ptr %0 : <struct<(i64)>> -> <!lit.struct<@MyStruct>, imm ilife>
-  %ref2 = lit.ref.from_kgen_ptr %ptr : !kgen.pointer<!kgen.struct<(i64)>>
-                                     -> !lit.ref<!lit.struct<@MyStruct>, imm ilife>
+  // CHECK: %2 = lit.ref.to_pointer %1 : <!lit.struct<@MyStruct>, mut pointee>
+  %ptr2 = lit.ref.to_pointer %ref2: !lit.ref<!lit.struct<@MyStruct>, mut pointee>
   lit.end_fn
 }
 

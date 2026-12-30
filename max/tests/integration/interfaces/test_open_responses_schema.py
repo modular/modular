@@ -35,7 +35,6 @@ from max.pipelines.request.open_responses import (
 )
 from max.pipelines.request.provider_options import (
     ImageProviderOptions,
-    MaxProviderOptions,
     ProviderOptions,
 )
 from pydantic import ValidationError
@@ -300,40 +299,20 @@ def test_output_text_content_with_annotations() -> None:
 
 
 def test_create_response_body_with_provider_options() -> None:
-    """Test OpenResponsesRequestBody with provider options."""
-    request = OpenResponsesRequestBody(
-        model="gpt-4",
-        input="Hello, world!",
-        provider_options=ProviderOptions(
-            max=MaxProviderOptions(target_endpoint="instance-123")
-        ),
-    )
-
-    assert request.model == "gpt-4"
-    assert request.provider_options is not None
-    assert request.provider_options.max is not None
-    assert request.provider_options.max.target_endpoint == "instance-123"
-    assert request.provider_options.image is None
-    assert request.provider_options.video is None
-
-
-def test_create_response_body_with_max_and_image_options() -> None:
-    """Test OpenResponsesRequestBody with both MAX and image modality options."""
+    """Test OpenResponsesRequestBody with image provider options."""
     request = OpenResponsesRequestBody(
         model="vision-model",
         input="Describe this image",
         provider_options=ProviderOptions(
-            max=MaxProviderOptions(target_endpoint="instance-456"),
             image=ImageProviderOptions(width=512, height=512),
         ),
     )
 
     assert request.provider_options is not None
-    assert request.provider_options.max is not None
-    assert request.provider_options.max.target_endpoint == "instance-456"
     assert request.provider_options.image is not None
     assert request.provider_options.image.width == 512
     assert request.provider_options.image.height == 512
+    assert request.provider_options.video is None
 
 
 def test_create_response_body_provider_options_json_serialization() -> None:
@@ -342,20 +321,14 @@ def test_create_response_body_provider_options_json_serialization() -> None:
         model="gpt-4",
         input="Hello!",
         provider_options=ProviderOptions(
-            max=MaxProviderOptions(target_endpoint="instance-123"),
             image=ImageProviderOptions(width=1024, height=768),
         ),
     )
 
-    json_str = request.model_dump_json()
-    json_data = json.loads(json_str)
+    json_data = json.loads(request.model_dump_json())
 
     assert json_data["model"] == "gpt-4"
     assert json_data["input"] == "Hello!"
-    assert (
-        json_data["provider_options"]["max"]["target_endpoint"]
-        == "instance-123"
-    )
     assert json_data["provider_options"]["image"]["width"] == 1024
     assert json_data["provider_options"]["image"]["height"] == 768
 
@@ -365,10 +338,7 @@ def test_create_response_body_provider_options_json_deserialization() -> None:
     json_data = {
         "model": "gpt-4",
         "input": "Hello!",
-        "provider_options": {
-            "max": {"target_endpoint": "instance-123"},
-            "image": {"width": 512, "height": 512},
-        },
+        "provider_options": {"image": {"width": 512, "height": 512}},
     }
 
     request = OpenResponsesRequestBody.model_validate(json_data)
@@ -376,11 +346,21 @@ def test_create_response_body_provider_options_json_deserialization() -> None:
     assert request.model == "gpt-4"
     assert request.input == "Hello!"
     assert request.provider_options is not None
-    assert request.provider_options.max is not None
-    assert request.provider_options.max.target_endpoint == "instance-123"
     assert request.provider_options.image is not None
     assert request.provider_options.image.width == 512
     assert request.provider_options.image.height == 512
+
+
+def test_create_response_body_rejects_max_provider_options() -> None:
+    """The removed ``max`` provider section is rejected."""
+    with pytest.raises(ValidationError):
+        OpenResponsesRequestBody.model_validate(
+            {
+                "model": "gpt-4",
+                "input": "Hello!",
+                "provider_options": {"max": {"target_endpoint": "x"}},
+            }
+        )
 
 
 def test_create_response_body_without_provider_options() -> None:
@@ -393,43 +373,12 @@ def test_create_response_body_without_provider_options() -> None:
     assert request.model == "gpt-4"
     # provider_options defaults to ProviderOptions with default ImageProviderOptions
     assert request.provider_options is not None
-    assert request.provider_options.max is None
     assert request.provider_options.image is not None
     assert request.provider_options.image.guidance_scale == 3.5
     assert request.provider_options.image.true_cfg_scale == 1.0
     assert request.provider_options.image.steps is None
     assert request.provider_options.image.num_images == 1
     assert request.provider_options.video is None
-
-
-def test_create_response_body_with_partial_provider_options() -> None:
-    """Test OpenResponsesRequestBody with only some provider options fields."""
-    # Only MAX options
-    request = OpenResponsesRequestBody(
-        model="gpt-4",
-        input="Hello!",
-        provider_options=ProviderOptions(
-            max=MaxProviderOptions(target_endpoint="instance-123")
-        ),
-    )
-    assert request.provider_options is not None
-    assert request.provider_options.max is not None
-    assert request.provider_options.image is None
-    assert request.provider_options.video is None
-
-    # Only image options
-    request = OpenResponsesRequestBody(
-        model="vision-model",
-        input="Describe this",
-        provider_options=ProviderOptions(
-            image=ImageProviderOptions(width=512, height=512)
-        ),
-    )
-    assert request.provider_options is not None
-    assert request.provider_options.max is None
-    assert request.provider_options.image is not None
-    assert request.provider_options.image.width == 512
-    assert request.provider_options.image.height == 512
 
 
 def test_image_generation_details_from_images() -> None:

@@ -28,7 +28,6 @@ from max.benchmark.benchmark_shared.datasets.types import (
     ChatSession,
     OpenAIImage,
     RequestSamples,
-    SampledRequest,
     SessionMessage,
     encode_image,
 )
@@ -42,6 +41,7 @@ from max.benchmark.benchmark_shared.metrics import (
     ThroughputMetrics,
     build_result_groups,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
     PercentileRow,
@@ -56,6 +56,7 @@ from max.benchmark.benchmark_shared.serving_result_output import (
 )
 from tests.benchmark.benchmark_fakes import (
     make_sample_interactivity,
+    make_sampled_request,
     make_text_aggregates,
 )
 
@@ -351,12 +352,14 @@ def test_print_benchmark_summary_reports_bunched_reads(
     assert "120 of 400 reads carried several text events;" in out
     assert "their ITLs were split evenly" in out
 
-    _print_summary(
-        _with_client_reads(
-            _gpu_benchmark_result(), reads=400, bunched=0, max_events=1
-        )
+    result = _with_client_reads(
+        _gpu_benchmark_result(), reads=400, bunched=0, max_events=1
     )
-    assert "carried several events" not in capsys.readouterr().out
+    # The unresolved event makes the diagnostics section print.
+    _print_summary(result.model_copy(update={"itl_unresolved": 1}))
+    out = capsys.readouterr().out
+    assert "carry no ITL sample" in out
+    assert "carried several text events" not in out
 
 
 def test_print_benchmark_summary_flags_client_bound_itl(
@@ -465,22 +468,12 @@ def test_print_benchmark_summary_omits_the_client_rows_without_a_probe(
     assert "WARNING:" not in out
 
 
-def _make_request(
-    prompt_len: int = 10, encoded_images: list[OpenAIImage] | None = None
-) -> SampledRequest:
-    return SampledRequest(
-        prompt_formatted="hello",
-        prompt_len=prompt_len,
-        output_len=5,
-        encoded_images=encoded_images or [],
-        ignore_eos=False,
-    )
-
-
 def test_print_workload_stats_request_samples_without_images_omits_section(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    samples = RequestSamples(requests=[_make_request() for _ in range(3)])
+    samples = RequestSamples(
+        requests=[make_sampled_request() for _ in range(3)]
+    )
     print_workload_stats(samples)
     out = capsys.readouterr().out
     assert "Image count" not in out
@@ -489,9 +482,13 @@ def test_print_workload_stats_request_samples_without_images_omits_section(
 def test_print_workload_stats_request_samples_with_images_prints_section(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    image = encode_image(generate_random_image(64, 64))
+    image = encode_image(
+        generate_random_image(64, 64, Seeds(0).images(0).stream())
+    )
     samples = RequestSamples(
-        requests=[_make_request(encoded_images=[image]) for _ in range(3)]
+        requests=[
+            make_sampled_request(encoded_images=[image]) for _ in range(3)
+        ]
     )
     print_workload_stats(samples)
     out = capsys.readouterr().out
@@ -502,7 +499,9 @@ def test_print_workload_stats_request_samples_with_images_prints_section(
 def test_print_workload_stats_chat_samples_with_images_prints_per_session(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    image = encode_image(generate_random_image(32, 32))
+    image = encode_image(
+        generate_random_image(32, 32, Seeds(0).images(0).stream())
+    )
     session = ChatSession(
         id=0,
         messages=[
@@ -522,9 +521,13 @@ def test_print_workload_stats_reports_image_aspect_ratio(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Long side alone hides what shape a sampled aspect ratio produced."""
-    image = encode_image(generate_random_image(256, 1024))
+    image = encode_image(
+        generate_random_image(256, 1024, Seeds(0).images(0).stream())
+    )
     samples = RequestSamples(
-        requests=[_make_request(encoded_images=[image]) for _ in range(3)]
+        requests=[
+            make_sampled_request(encoded_images=[image]) for _ in range(3)
+        ]
     )
     print_workload_stats(samples)
     out = capsys.readouterr().out
@@ -532,12 +535,16 @@ def test_print_workload_stats_reports_image_aspect_ratio(
 
 
 def test_image_dimensions_decodes_width_and_height() -> None:
-    image = encode_image(generate_random_image(48, 96))
+    image = encode_image(
+        generate_random_image(48, 96, Seeds(0).images(0).stream())
+    )
     assert _image_dimensions(image) == (96, 48)
 
 
 def test_image_long_side_decodes_data_uri() -> None:
-    image = encode_image(generate_random_image(48, 96))
+    image = encode_image(
+        generate_random_image(48, 96, Seeds(0).images(0).stream())
+    )
     assert _image_long_side(image) == 96
 
 
@@ -565,20 +572,7 @@ def test_save_result_json_writes_labels_in_base_layout(
     result = BenchmarkResult(
         task_type="text",
         max_concurrency=4,
-        text_data=TextGenAggregates(
-            duration=1.0,
-            completed=2,
-            failures=0,
-            request_throughput=2.0,
-            total_input=10,
-            total_output=7,
-            nonempty_response_chunks=7,
-            max_input=5,
-            max_output=4,
-            max_total=9,
-            global_cached_token_rate=0.0,
-            output_lens=[3, 4],
-        ),
+        text_data=make_text_aggregates(completed=2, output_lens=[3, 4]),
     )
     path = tmp_path / "result.json"
 

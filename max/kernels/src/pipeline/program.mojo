@@ -26,6 +26,7 @@ from .types import OpDesc, OpRole, Phase, _Ops
 # =============================================================================
 
 
+@fieldwise_init
 struct MMABlockSpec(ImplicitlyCopyable, Movable):
     """Declarative specification for one MMA block in a pipeline schedule.
 
@@ -44,30 +45,30 @@ struct MMABlockSpec(ImplicitlyCopyable, Movable):
     """
 
     var mma: OpDesc
-    var pre_op_0: OpDesc
-    var pre_op_1: OpDesc
-    var global_load: OpDesc
-    var global_load_1: OpDesc
-    var entry_wait: OpDesc
+    var pre_op_0: OpDesc = OpDesc.none()
+    var pre_op_1: OpDesc = OpDesc.none()
+    var global_load: OpDesc = OpDesc.none()
+    var global_load_1: OpDesc = OpDesc.none()
+    var entry_wait: OpDesc = OpDesc.none()
     """`wait_vm` op emitted at the start of the block (or `OpDesc.none()`)."""
-    var entry_wait_lgkm: OpDesc
+    var entry_wait_lgkm: OpDesc = OpDesc.none()
     """`wait_lgkm` op emitted at the start of the block (or `OpDesc.none()`)."""
-    var pre_sync: OpDesc
-    var fused_mma: OpDesc
-    var pre_mma_barrier: Bool
+    var pre_sync: OpDesc = OpDesc.none()
+    var fused_mma: OpDesc = OpDesc.none()
+    var pre_mma_barrier: Bool = True
     """Emit an `s_barrier` before the MMA op."""
-    var pre_mma_set_prio: Bool
+    var pre_mma_set_prio: Bool = True
     """Emit `s_setprio[1]` before the MMA op."""
-    var post_mma_barrier: Bool
+    var post_mma_barrier: Bool = True
     """Emit an `s_barrier` after the MMA op."""
-    var post_mma_set_prio: Bool
+    var post_mma_set_prio: Bool = True
     """Emit `s_setprio[0]` after the MMA op."""
-    var post_barrier_lgkm: Bool
-    var post_barrier_sched: Bool
-    var trailing_sched_barrier: Bool
-    var global_load_prefetch: Bool
-    var global_load_1_prefetch: Bool
-    var drain_lgkm_before_loads: Bool
+    var post_barrier_lgkm: Bool = True
+    var post_barrier_sched: Bool = False
+    var trailing_sched_barrier: Bool = False
+    var global_load_prefetch: Bool = False
+    var global_load_1_prefetch: Bool = False
+    var drain_lgkm_before_loads: Bool = False
     # Per-block emission-shape knobs (defaults preserve ping-pong layout).
     # `global_before_frag` swaps the in-block order of global loads and
     # fragment loads. `barrier_before_pre_ops` moves the pre_sync+barrier
@@ -75,63 +76,13 @@ struct MMABlockSpec(ImplicitlyCopyable, Movable):
     # `wrap_waits_with_sched_barrier` wraps each contiguous wait/barrier
     # group with `schedule_barrier` on both sides as an LLVM machine-
     # scheduler fence. See `ScheduleConfig` for rationale.
-    var global_before_frag: Bool
+    var global_before_frag: Bool = False
     """Swaps the in-block order of global loads and fragment loads."""
-    var barrier_before_pre_ops: Bool
+    var barrier_before_pre_ops: Bool = False
     """Moves the pre_sync + barrier section ahead of the frag/global section."""
-    var wrap_waits_with_sched_barrier: Bool
+    var wrap_waits_with_sched_barrier: Bool = False
     """Wraps each contiguous wait/barrier group with `schedule_barrier`
     on both sides as an LLVM machine-scheduler fence."""
-
-    @inline(.always)
-    def __init__(
-        out self,
-        *,
-        mma: OpDesc,
-        pre_op_0: OpDesc = OpDesc.none(),
-        pre_op_1: OpDesc = OpDesc.none(),
-        global_load: OpDesc = OpDesc.none(),
-        global_load_1: OpDesc = OpDesc.none(),
-        entry_wait: OpDesc = OpDesc.none(),
-        entry_wait_lgkm: OpDesc = OpDesc.none(),
-        pre_sync: OpDesc = OpDesc.none(),
-        fused_mma: OpDesc = OpDesc.none(),
-        pre_mma_barrier: Bool = True,
-        pre_mma_set_prio: Bool = True,
-        post_mma_barrier: Bool = True,
-        post_mma_set_prio: Bool = True,
-        post_barrier_lgkm: Bool = True,
-        post_barrier_sched: Bool = False,
-        trailing_sched_barrier: Bool = False,
-        global_load_prefetch: Bool = False,
-        global_load_1_prefetch: Bool = False,
-        drain_lgkm_before_loads: Bool = False,
-        global_before_frag: Bool = False,
-        barrier_before_pre_ops: Bool = False,
-        wrap_waits_with_sched_barrier: Bool = False,
-    ):
-        self.mma = mma
-        self.pre_op_0 = pre_op_0
-        self.pre_op_1 = pre_op_1
-        self.global_load = global_load
-        self.global_load_1 = global_load_1
-        self.entry_wait = entry_wait
-        self.entry_wait_lgkm = entry_wait_lgkm
-        self.pre_sync = pre_sync
-        self.fused_mma = fused_mma
-        self.pre_mma_barrier = pre_mma_barrier
-        self.pre_mma_set_prio = pre_mma_set_prio
-        self.post_mma_barrier = post_mma_barrier
-        self.post_mma_set_prio = post_mma_set_prio
-        self.post_barrier_lgkm = post_barrier_lgkm
-        self.post_barrier_sched = post_barrier_sched
-        self.trailing_sched_barrier = trailing_sched_barrier
-        self.global_load_prefetch = global_load_prefetch
-        self.global_load_1_prefetch = global_load_1_prefetch
-        self.drain_lgkm_before_loads = drain_lgkm_before_loads
-        self.global_before_frag = global_before_frag
-        self.barrier_before_pre_ops = barrier_before_pre_ops
-        self.wrap_waits_with_sched_barrier = wrap_waits_with_sched_barrier
 
     @inline(.always)
     def _has_entry_wait_group(self) -> Bool:

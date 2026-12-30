@@ -17,7 +17,6 @@ from max.gpu.host import DeviceContext
 from std.random import random_float64
 from std.math import abs
 from std.bit import log2_floor
-from std.memory.alloc import unsafe_alloc
 
 # ========================== CONFIGURATION ==========================
 comptime BLOCK_DIM = 256
@@ -25,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def convergent_sum_reduction_kernel(
-    input: MutPointer[Float32, MutUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Convergent sum reduction with less control divergence (loop unrolled).
 
@@ -42,11 +41,11 @@ def convergent_sum_reduction_kernel(
     comptime for s in range(NUM_ITERATIONS):
         comptime stride = BLOCK_DIM >> s
         if thread_idx.x < stride:
-            input[i] += input[i + stride]
+            input.unsafe_offset(i)[] += input.unsafe_offset(i + stride)[]
         barrier()
 
     if thread_idx.x == 0:
-        output[0] = input[0]
+        output[] = input[]
 
 
 # ========================== TEST CODE ==========================
@@ -64,8 +63,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:
@@ -73,9 +72,9 @@ def main() raises:
     comptime N = BLOCK_DIM * 2
 
     # Host memory allocation
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](1)
-    var h_ref = unsafe_alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
@@ -109,7 +108,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -128,8 +127,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()

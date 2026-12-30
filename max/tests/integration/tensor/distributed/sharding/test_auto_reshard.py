@@ -154,7 +154,9 @@ class TestRaiseMode:
         cheaper, chosen = [l for l in text.splitlines() if "x{P->" in l]
         assert "x{P->S0}" in cheaper and cheaper.endswith("not allowed")
         assert "x{P->R}" in chosen and chosen.endswith("chosen, reshards x")
-        assert "  x = transfer_to(x, DeviceMapping(mesh, (R,)))" in text
+        assert (
+            "  x = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))" in text
+        )
         assert '  with auto_reshard(mode="silent"):' in text
         assert 'with auto_reshard(ALL_TRANSITIONS, mode="silent")' in text
 

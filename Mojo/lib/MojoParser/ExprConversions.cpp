@@ -56,10 +56,10 @@ using namespace LIT;
 // differences and extracting the pointee types to compare.
 bool checkConventionsConvertible(ArgConvention expectedConv,
                                  ArgConvention actualConv) {
-  // DeinitMem is the same as OwnedMem, so we can convert between them.
-  if (expectedConv == ArgConvention::DeinitMem)
+  // The owned conventions differ in representation, not ownership.
+  if (isDeinitArgument(expectedConv) || expectedConv == ArgConvention::OwnedReg)
     expectedConv = ArgConvention::OwnedMem;
-  if (actualConv == ArgConvention::DeinitMem)
+  if (isDeinitArgument(actualConv) || actualConv == ArgConvention::OwnedReg)
     actualConv = ArgConvention::OwnedMem;
 
   // Check the argument convention, reconciling allowed differences and
@@ -105,6 +105,7 @@ bool checkConventionsConvertible(ArgConvention expectedConv,
       return false;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:
     llvm_unreachable("`byref_result` was already handled");
@@ -227,9 +228,7 @@ static FnMetadataAttr withoutCaptureOrigins(FnMetadataAttr metadata) {
   return metadata.getWithMetadata(FnOriginMetadataAttr::get(
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
-      originData.getIsUnsafeNestedOriginsReadOnly(),
-      originData.getIsEnforcedNestedOriginsReadOnly(),
-      originData.getAccessSets()));
+      originData.getNestedOriginAccess(), originData.getAccessSets()));
 }
 
 /// Return metadata with origin information that does not affect the runtime
@@ -243,8 +242,7 @@ withoutRepresentationOnlyOriginMetadata(FnMetadataAttr metadata) {
   return metadata.getWithMetadata(FnOriginMetadataAttr::get(
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
-      originData.getIsUnsafeNestedOriginsReadOnly(),
-      originData.getIsEnforcedNestedOriginsReadOnly(),
+      originData.getNestedOriginAccess(),
       /*accessSets=*/{}));
 }
 
@@ -480,7 +478,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       if (!getItemResult)
         return {};
       argForActual = getItemResult.getMlirValue();
-      convForActual = ArgConvention::ImmMem;
+      convForActual = thunkSignature.getVariadicConvention(*thunkPackIndex) ==
+                              ArgConvention::Mut
+                          ? ArgConvention::Mut
+                          : ArgConvention::ImmMem;
     } else {
       argForActual = thunk.getArgument(thunkArgIndex);
       convForActual = thunkSignature.getArgConvention(thunkArgIndex);
@@ -490,8 +491,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
     switch (convForActual) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
-      llvm_unreachable("not used by the mojo parser");
+      value = SRValue(argForActual);
+      break;
     case ArgConvention::ByRefResult:
     case ArgConvention::ByRefError:
       continue; // Ignore this, it will be assigned to later.
@@ -506,7 +509,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       value = MRValue(argForActual);
       break;
     case ArgConvention::ImmReg:
-      value = SRValue(argForActual);
+      value = SBValue(argForActual);
       break;
     case ArgConvention::ImmMem:
     case ArgConvention::PackImmMem:
@@ -541,9 +544,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
   // slot, if there is one, otherwise provide the expected rvalue type.
   ExprDest dest(EC_ConversionThunk);
   bool hasRegisterResult = false;
-  if (thunkSignature.isAsync()) {
-    // An async call returns a coroutine we have to await.
-  } else if (thunkSignature.hasMemoryOnlyResult()) {
+  if (thunkSignature.hasMemoryOnlyResult()) {
     dest = ExprDest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
   } else {
     hasRegisterResult = true;
@@ -606,15 +607,6 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
                  {callResult, &node}, ArgUnpackStyle::kKeyword);
     callResult = emitter.emitConstructorCall(callResult.getRValueType(),
                                              std::move(operands));
-  }
-
-  // If the callee is async, we got a coroutine. Now await it into the result.
-  if (thunkSignature.isAsync()) {
-    ExprDest dest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
-    if (!emitter.emitNamedMethodCall(
-            "__await__", CallOperands(CallSyntax::kMethodCall, &node,
-                                      std::move(dest), {{callResult, &node}})))
-      return {};
   }
 
   // Emit the function return. It's just a none return if the function has a
@@ -752,8 +744,7 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
       ctx, reducedExpected.getNumImplicitOriginDecls(),
       reducedExpected.getCaptureOrigins(),
       reducedExpected.getDefinesInteriorOrigins(),
-      reducedExpected.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
-      reducedExpected.getIsEnforcedNestedOriginsReadOnly(),
+      reducedExpected.getFnOriginMetadata().getNestedOriginAccess(),
       reducedExpected.getFnOriginMetadata().getAccessSets());
   auto thunkFuncType = sugarCast<FunctionType>(
       paramRefsReplacer.getReboundType(reducedExpected.getValues()));
@@ -1305,6 +1296,11 @@ canZeroCostConvertImpl(ASTType sugaredFromType, ASTType sugaredToType,
       sugarIsa<NonStructTypeType>(toType))
     return TriBool::yes();
 
+  // Any thin function, parametric or not, upcasts to `!kgen.any_fn_ptr`.
+  if (sugarIsa<AnyFnPtrType>(toType) &&
+      FnOrFnLiteralTypeGeneratorType::tryGet(fromType))
+    return TriBool::yes();
+
   // Check for param type conversions.
   if (auto fromParamType = sugarDynCast<ParamType>(fromType))
     if (auto toParamType = sugarDynCast<ParamType>(toType))
@@ -1801,8 +1797,12 @@ PValue IREmitter::emitZeroCostConvert(PValue value, ASTType toType,
     return TypeParamAttr::get(ASTType(value), toType);
 
   if (auto actual = sugarDynCast<FnLiteralTypeGeneratorType>(value.getType()))
-    if (auto expected = sugarDynCast<FnTypeGeneratorType>(toType))
-      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), expected);
+    if (sugarIsa<FnTypeGeneratorType, AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), toType);
+
+  if (auto actual = sugarDynCast<FnTypeGeneratorType>(value.getType()))
+    if (sugarIsa<AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(value, toType);
 
   // Shedding a generator body constraint requires BindParams discharge so the
   // value's own type drops the obligation. Instead of figuring out which subset
@@ -1906,6 +1906,18 @@ PValue IREmitter::bindNonStructTypeToTrait(ASTExprAnd<CValue> value,
   return TypeParamAttr::get(boundWrapper, mlirType, trait);
 }
 
+/// Returns whether a closure that conforms to `src` may be rebound to `tgt`.
+///
+/// TODO: implement trait hierarchy
+static bool canRebindClosureConvention(SharedState &shared, TraitSymbolAttr src,
+                                       TraitSymbolAttr tgt) {
+  std::optional<ArgConvention> srcConvention =
+      shared.getClosureTraitConvention(src);
+  std::optional<ArgConvention> tgtConvention =
+      shared.getClosureTraitConvention(tgt);
+  return srcConvention && tgtConvention && *srcConvention == *tgtConvention;
+}
+
 //===----------------------------------------------------------------------===//
 // Generalized Implicit Conversions
 //===----------------------------------------------------------------------===//
@@ -1914,7 +1926,7 @@ PValue IREmitter::bindNonStructTypeToTrait(ASTExprAnd<CValue> value,
 /// which rules out the conversion outright. Otherwise return a TraitType with
 /// the verified closure trait dropped.
 ///
-/// FIXME: this does not handle cond. conf. on closure trait.
+// FIXME: this does not handle cond. conf. on closure trait.
 static FailureOr<TraitType> verifyClosureTrait(SharedState &shared,
                                                ASTType concreteType,
                                                TraitType trait,
@@ -1932,6 +1944,8 @@ static FailureOr<TraitType> verifyClosureTrait(SharedState &shared,
       auto sourceTrait = concreteType.getProvidedTrait(shared);
       if (TraitSymbolAttr src = extractClosureSymbol(shared, sourceTrait);
           src && src != tgt) {
+        if (!canRebindClosureConvention(shared, src, tgt))
+          return failure();
         FnTypeGeneratorType srcSig = shared.getClosureFnSigWithoutSelf(src);
         FnTypeGeneratorType tgtSig = shared.getClosureFnSigWithoutSelf(tgt);
         SyntheticNode node(declScope->getLoc());
@@ -1971,6 +1985,11 @@ IREmitter::emitClosureTraitConversion(ASTExprAnd<CValue> typeVal,
     TraitType srcTrait = ASTType(srcTypeVal).getProvidedTrait(shared);
     if (TraitSymbolAttr src = extractClosureSymbol(shared, srcTrait);
         src && src != tgt) {
+      // NOTE: keep this in sync with `verifyClosureTrait`.
+      if (!canRebindClosureConvention(shared, src, tgt)) {
+        emitError(typeVal.expr->getLoc(), "can not convert");
+        return PValue();
+      }
       FnTypeGeneratorType srcSig = shared.getClosureFnSigWithoutSelf(src);
       FnTypeGeneratorType tgtSig = shared.getClosureFnSigWithoutSelf(tgt);
       if (canZeroCostConvertFnTypes(srcSig, tgtSig))

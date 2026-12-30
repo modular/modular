@@ -25,8 +25,7 @@ class LagunaRMSNorm(RMSNorm):
 
     The ModuleV3 loader requires a parameter's declared dtype to match the
     checkpoint's, and Laguna checkpoints do not all store their norms in the
-    activation dtype. The gamma is cast to the input dtype at use, as the graph
-    architecture's ``RMSNorm`` does.
+    activation dtype. The gamma is cast to the input dtype at use.
 
     Args:
         dim: Size of the normalized last dimension.

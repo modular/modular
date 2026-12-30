@@ -19,11 +19,10 @@ from std.testing import assert_equal, assert_true
 from std.utils.coord import Coord
 
 from layout import Idx, TileTensor, row_major
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceContext
 from nn.moe import single_group_router
 from nn.moe_indices_packed import (
     POISONS,
-    Out,
     PackedIndicesArgs,
     moe_indices_packed,
 )
@@ -82,14 +81,6 @@ def test_router_packed[
                 )
 
 
-def out[T: DType](b: DeviceBuffer[T]) -> Out[T]:
-    return (
-        b.unsafe_ptr()
-        .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
-    )
-
-
 def indices_mismatches[
     top_k: Int, local_experts: Int, poison: Int = 0
 ](
@@ -134,24 +125,22 @@ def indices_mismatches[
 
     moe_indices_packed[top_k, local_experts, poison](
         PackedIndicesArgs(
-            routing.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            out(order),
-            out(start),
-            out(restore),
-            out(eids),
-            out(usage),
-            out(so),
-            out(weights),
-            Int64(tokens),
-            Int64(expert_offset),
+            tokens=Int64(tokens),
+            expert_offset=Int64(expert_offset),
+            routing=routing.unsafe_ptr().unsafe_mut_cast[False](),
+            order=order.unsafe_ptr(),
+            start=start.unsafe_ptr(),
+            restore=restore.unsafe_ptr(),
+            expert_ids=eids.unsafe_ptr(),
+            usage=usage.unsafe_ptr(),
+            scales_offset=so.unsafe_ptr(),
+            weights=weights.unsafe_ptr(),
         ),
         ctx,
     )
     ctx.synchronize()
-    # The kernel reads `routing` only through the raw pointer in
-    # `PackedIndicesArgs`, so without a later use here Mojo's ASAP destruction
+    # The kernel reads `routing` only through `PackedIndicesArgs`, whose last
+    # use is the launch, so without a later use here Mojo's ASAP destruction
     # frees the buffer as soon as the launch is enqueued, before the kernel
     # runs. The caching allocator masks that use-after-free; the sanitizer's
     # 1:1 allocator (`--//:gpu_disable_memory_manager`) reports it as an OOB

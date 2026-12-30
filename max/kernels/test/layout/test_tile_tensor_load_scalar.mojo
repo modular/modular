@@ -49,9 +49,7 @@ def test_scalar_load_static_layout() raises:
 
 def test_scalar_load_dynamic_layout() raises:
     """Tests scalar loads with a dynamic runtime layout."""
-    var storage = Array[Float32, 12](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 12](fill_with=lambda i: Float32(i))
 
     var tensor = TileTensor[linear_idx_type=.int32](
         storage, row_major(Coord(Int32(3), Int32(4)))
@@ -70,9 +68,7 @@ def test_scalar_load_dynamic_layout() raises:
 
 def test_scalar_load_with_coord() raises:
     """Tests scalar loads using 32-bit coordinates."""
-    var storage = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 16](fill_with=lambda i: Float32(i))
 
     var tensor = TileTensor[linear_idx_type=.int32](
         storage, row_major(Coord(Int32(4), Int32(4)))
@@ -86,9 +82,7 @@ def test_scalar_load_with_coord() raises:
 def test_scalar_load_matches_getitem_lane0() raises:
     """Tests that scalar loads match the first lane of element indexing."""
     comptime layout = row_major[4, 4]()
-    var storage = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 16](fill_with=lambda i: Float32(i))
 
     var tensor = TileTensor(storage, layout)
 
@@ -108,9 +102,7 @@ def test_scalar_load_vectorized_element_size_gt_1() raises:
     """
     # Create an 8x8 tensor and vectorize it to have 4-element vectors
     comptime layout = row_major[8, 8]()
-    var storage = Array[Float32, 64](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 64](fill_with=lambda i: Float32(i))
 
     var tensor = TileTensor(storage, layout)
 

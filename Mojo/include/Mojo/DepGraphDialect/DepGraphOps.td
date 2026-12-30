@@ -32,9 +32,9 @@ def DepGraph_GraphOp
                  [NoRegionArguments] # GraphRegionNoTerminator.traits> {
   let summary = "container for a module import dependency graph";
   let description = [{
-    A `depgraph.graph` holds a flat graph region containing `depgraph.module`
-    nodes.  Each module lists its direct dependencies as SSA operands — the
-    use-def graph is the dependency graph.
+    A `depgraph.graph` holds a flat graph region containing only
+    `depgraph.module` nodes.  Each module lists its direct dependencies as SSA
+    operands — the use-def graph is the dependency graph.
 
     The region is a *graph region*: operations may reference SSA values defined
     anywhere in the same block, including later in the block.  This allows
@@ -102,8 +102,8 @@ def DepGraph_ModuleNodeOp : DepGraphOp<"module"> {
 
     ```mlir
     %std  = depgraph.module @std
-    %util = depgraph.module @util (%std) { path = "util.mojo" }
-    %main = depgraph.module @main (%util, %std) { path = "main.mojo" }
+    %util = depgraph.module @util (%std) <path = "util.mojo">
+    %main = depgraph.module @main (%util, %std) <path = "main.mojo">
     ```
   }];
 

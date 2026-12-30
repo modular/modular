@@ -62,6 +62,7 @@ from max.tensor.sharding import (
     DeviceMesh,
     NamedMapping,
     Partial,
+    Replicated,
     Sharded,
 )
 
@@ -168,6 +169,13 @@ class MiMoV2MLP(Module[[Tensor], Tensor]):
         self.gate_proj = _Fp8Weights(intermediate_dim, hidden_dim)
         self.up_proj = _Fp8Weights(intermediate_dim, hidden_dim)
         self.down_proj = _Fp8Weights(hidden_dim, intermediate_dim)
+
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """The dense DP weights can process local tokens; TP requires replication."""
+        return mapping.mesh.ndim == 1 and (
+            mapping.is_fully_replicated
+            or (self.data_parallel and mapping.placements == (Sharded(0),))
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         """Runs the feed-forward over ``x``."""
@@ -677,6 +685,10 @@ class MiMoV2MoE(Module[..., Tensor]):
             MEGAFFN_MIMO_K2,
         ) and int(gate_up.shape[0]) == self.num_experts
 
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """Each TP rank computes expert channels for the same tokens."""
+        return mapping.mesh.ndim == 1 and mapping.is_fully_replicated
+
     def forward(self, x: Tensor) -> Tensor:
         """Routes ``x`` through its experts and combines their outputs."""
         experts, weights = self.gate(x)
@@ -882,6 +894,11 @@ class MiMoV2ExpertParallelMoE(MiMoV2MoE):
                 estimated_total_m=total_m,
             )
         )
+
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """The peer exchange consumes token shards; the all-reduce consumes replicas."""
+        placement = Replicated() if self.ep_config.use_allreduce else Sharded(0)
+        return mapping.placements == (placement,)
 
     def forward(self, x: Tensor, ep: EPBuffers | None = None) -> Tensor:
         """Runs the expert-parallel forward pass.

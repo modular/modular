@@ -31,7 +31,6 @@ from std.math import ceildiv, exp, recip
 from max.gpu.host import DeviceContext
 from std.memory import alloc
 from std.memory.unsafe import bitcast
-from std.memory.alloc import unsafe_alloc
 
 from layout import Idx, TileTensor, row_major
 from linalg.fp4_utils import (
@@ -85,9 +84,16 @@ def _test_silu_mxfp8[
     var in_size = M * two_H
     var out_size = M * H
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](in_size)
-    var out_host_ptr = unsafe_alloc[Scalar[fp8_dtype]](out_size)
-    var out_ref_host_ptr = unsafe_alloc[Scalar[fp8_dtype]](out_size)
+    # Deterministic [-3.5, +3.5] LCG fill so silu(g)*u stays inside
+    # FP8-E4M3 range and exercises multiple E8M0 scale buckets.
+    def in_init(i: Int) -> Scalar[in_dtype]:
+        var v_i = (i * 1103515245 + 12345) % 16
+        var fv = Float32(Int(v_i) - 7) * 0.5
+        return fv.cast[in_dtype]()
+
+    var in_host_ptr = List(length=in_size, fill_with=in_init)
+    var out_host_ptr = List(length=out_size, fill=Scalar[fp8_dtype](0))
+    var out_ref_host_ptr = List(length=out_size, fill=Scalar[fp8_dtype](0))
 
     var in_device = ctx.enqueue_create_buffer[in_dtype](in_size)
     var in_tensor = TileTensor(in_device, in_shape)
@@ -95,8 +101,12 @@ def _test_silu_mxfp8[
     var out_tensor = TileTensor(out_device, out_shape)
 
     # ---- Per-expert offsets ----
-    var row_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var scales_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts)
+    var row_offsets_host_ptr = List(
+        length=num_active_experts + 1, fill=UInt32(0)
+    )
+    var scales_offsets_host_ptr = List(
+        length=num_active_experts, fill=UInt32(0)
+    )
 
     var row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         num_active_experts + 1
@@ -134,24 +144,17 @@ def _test_silu_mxfp8[
     )
     var scales_size = scales_shape.product()
 
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
-    var scales_ref_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
-    var scales_device = ctx.enqueue_create_buffer[scales_dtype](scales_size)
-    var scales_tensor = TileTensor(scales_device, scales_shape)
-
     # Zero-initialize scale tiles so the trailing zero-pad path is
     # observed (matches the kernel's pad-with-zero contract for the
     # rows in [expert_m, SF_MN_GROUP_SIZE)).
-    for i in range(scales_size):
-        scales_host_ptr[i] = Scalar[scales_dtype](0.0)
-        scales_ref_host_ptr[i] = Scalar[scales_dtype](0.0)
-
-    # Deterministic [-3.5, +3.5] LCG fill so silu(g)*u stays inside
-    # FP8-E4M3 range and exercises multiple E8M0 scale buckets.
-    for i in range(in_size):
-        var v_i = (i * 1103515245 + 12345) % 16
-        var fv = Float32(Int(v_i) - 7) * 0.5
-        in_host_ptr[i] = fv.cast[in_dtype]()
+    var scales_host_ptr = List(
+        length=scales_size, fill=Scalar[scales_dtype](0.0)
+    )
+    var scales_ref_host_ptr = List(
+        length=scales_size, fill=Scalar[scales_dtype](0.0)
+    )
+    var scales_device = ctx.enqueue_create_buffer[scales_dtype](scales_size)
+    var scales_tensor = TileTensor(scales_device, scales_shape)
 
     # Host reference: per-token, per-32-elt block compute silu(g)*u,
     # derive E8M0 scale = block_max/448, quantize each element to FP8.
@@ -268,6 +271,9 @@ def _test_silu_mxfp8[
         block_dim=hw_info.max_thread_block_size,
     )
     ctx.synchronize()
+    _ = in_host_ptr^
+    _ = row_offsets_host_ptr^
+    _ = scales_offsets_host_ptr^
 
     # ---- Copy device output back, byte-exact compare ----
     ctx.enqueue_copy(out_host_ptr, out_device)

@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 import pytest
 from max.pipelines.context.exceptions import InputError
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.router._image_resolution import (
     _ip_is_blocked,
     _validate_and_pin,
@@ -53,10 +53,7 @@ def _png_bytes(color: str = "red") -> bytes:
 
 
 def _resolver_settings(**overrides: Any) -> Settings:
-    kwargs: dict[str, Any] = dict(
-        api_types=[APIType.OPENAI],
-        use_heartbeat=False,
-    )
+    kwargs: dict[str, Any] = dict(use_heartbeat=False)
     kwargs.update(overrides)
     return Settings(**kwargs)
 

@@ -20,6 +20,7 @@ This module hosts helpers that are not architecture-specific so that neither
 
 from std.math import ceildiv, align_up
 from std.memory import (
+    MutOpaquePointer,
     bitcast,
 )
 from std.sys import align_of, size_of
@@ -67,6 +68,7 @@ from nn.attention.gpu.nvidia.mha_tile_scheduler import (
 # existing consumers (including the `sm90/attention` re-export layer) keep
 # resolving them through this module.
 from nn.attention.mha_utils import (
+    ImmutTileTensor1D,
     MHAPartitionScheme,
     NonNullPointer,
     NullPointer,
@@ -74,6 +76,7 @@ from nn.attention.mha_utils import (
     OptionallyStaticInt,
     _is_decoding,
     get_start_and_end_for_partitions,
+    immut_tile_tensor_1d,
 )
 
 from std.utils.static_tuple import StaticTuple
@@ -129,58 +132,6 @@ comptime _SharedMemTT[
     address_space=.shared,
 ]
 
-# TileTensor type alias for 1D row-major tensors with dynamic size, used for
-# kv_input_row_offsets and sink_weights dispatch params.
-comptime _1d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
-]
-comptime ImmutTileTensor1D[
-    dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
-] = TileTensor[dtype, _1d_row_major_tt_layout, ImmutAnyOrigin, Engine=Engine]
-
-
-def immut_tile_tensor_1d[
-    mut: Bool, dtype: DType, origin: Origin[mut=mut], //
-](ptr: Pointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[dtype]:
-    """Views `size` contiguous elements at `ptr` as an `ImmutTileTensor1D`.
-
-    Parameters:
-        mut: Mutability of `ptr`'s origin (inferred).
-        dtype: Element type of the viewed memory (inferred).
-        origin: Origin of `ptr` (inferred).
-
-    Args:
-        ptr: Pointer to the first element.
-        size: Number of elements.
-
-    Returns:
-        An immutable, untracked-origin 1-D view over the elements.
-    """
-    return ImmutTileTensor1D[dtype](
-        ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
-        _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
-    )
-
-
-def immut_tile_tensor_1d[
-    dtype: DType, //
-](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
-    dtype
-]:
-    """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
-
-    Parameters:
-        dtype: Element type of the tensor (inferred).
-
-    Args:
-        tensor: Tensor whose elements are viewed as one flat dimension.
-
-    Returns:
-        An immutable, untracked-origin 1-D view over the elements.
-    """
-    return immut_tile_tensor_1d(tensor.ptr, tensor.num_elements())
-
 
 struct Pack[
     MaskType: MHAMask,
@@ -190,7 +141,7 @@ struct Pack[
     KVRowOffsetsType: OptionalPointer,
     MaxSeqLenType: OptionallyStaticInt,
     PartitionType: MHAPartitionScheme,
-](Copyable, DevicePassable, TrivialRegisterPassable):
+](Copyable, DevicePassable, ImplicitlyCopyable, RegisterPassable):
     """Bundles MHA kernel parameters into a single device-passable struct.
 
     Parameters:
@@ -279,12 +230,8 @@ struct MHAPosition[
 
     comptime q_stride: Int = Self.depth if Self.decoding else Self.depth * Self.q_num_heads
     comptime q_output_gmem_layout = InternalLayout[
-        shape_types=Coord[
-            ComptimeInt[Self.BM], ComptimeInt[Self.depth]
-        ].element_types,
-        stride_types=Coord[
-            ComptimeInt[Self.q_stride], ComptimeInt[1]
-        ].element_types,
+        shape_types=Coord[ComptimeInt[Self.BM], ComptimeInt[Self.depth]].Ts,
+        stride_types=Coord[ComptimeInt[Self.q_stride], ComptimeInt[1]].Ts,
     ]
     comptime num_q_heads_per_thread: Int = min(
         2, ceildiv(Self.group, 8)
@@ -651,10 +598,10 @@ struct PositionSummary(TrivialRegisterPassable):
             else:
                 var kv_row_offsets = kv_input_row_offsets.value()
                 var kv_seq_start = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx)])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx))[])
                 )
                 var kv_seq_end = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx) + 1])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx) + 1)[])
                 )
                 var cur_kv_len = kv_seq_end - kv_seq_start
                 return cur_kv_len + start_pos
@@ -738,7 +685,7 @@ def q_smem_shape_prefill[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_smem_shape_fused[
@@ -782,7 +729,7 @@ def q_smem_shape_fused[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_prefill[
@@ -803,7 +750,7 @@ def q_gmem_shape_prefill[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_fused[
@@ -828,7 +775,7 @@ def q_gmem_shape_fused[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 comptime QTMATilePrefill[
@@ -1102,7 +1049,9 @@ def output_reg_to_smem_st_matrix[
                     st_matrix_args
                 )
             )
-            var offset = accum_smem_tile.ptr.unsafe_offset(accum_smem_idx)
+            var offset = accum_smem_tile.unsafe_ptr().unsafe_offset(
+                accum_smem_idx
+            )
             var output_frag = output_reg_tile.load[
                 width=8, alignment=align_of[accum_type]()
             ](Coord(Idx[m_mma], Idx[i * 8])).cast[output_type]()

@@ -347,10 +347,10 @@ def run_w4a8_block_scaled_matmul[
 def fill_w4a8_operands[
     N: Int, K: Int, realistic_data: Bool
 ](
-    a_host: HostBuffer[W4A8_A_DTYPE],
-    b_host: HostBuffer[W4A8_B_DTYPE],
-    sfa_host: HostBuffer[SF_DTYPE],
-    sfb_host: HostBuffer[SF_DTYPE],
+    mut a_host: HostBuffer[W4A8_A_DTYPE],
+    mut b_host: HostBuffer[W4A8_B_DTYPE],
+    mut sfa_host: HostBuffer[SF_DTYPE],
+    mut sfb_host: HostBuffer[SF_DTYPE],
     batch: Int,
     M: Int,
 ):

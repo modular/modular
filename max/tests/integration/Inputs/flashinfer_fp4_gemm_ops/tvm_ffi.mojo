@@ -67,7 +67,7 @@ comptime SafeFunction = def(
     args: Pointer[TVMFFIAny, MutAnyOrigin],
     nargs: Int32,
     result: Pointer[TVMFFIAny, MutAnyOrigin],
-) thin abi("C") -> Int32
+) thin abi(.c) -> Int32
 
 comptime TVMFFIByteArray = Span[Byte, MutAnyOrigin]
 
@@ -137,6 +137,6 @@ def take_latest_error() raises -> TVMFFIErrorCell:
     """Retrieves the last TVM FFI error message."""
     var error_ptr = Optional[Pointer[TVMFFIObject, MutAnyOrigin]]()
     _tvm_ffi_error_move_from_raised(error_ptr)
-    if case .Some(ptr) = error_ptr:
+    if case .some(ptr) = error_ptr:
         return ptr[][TVMFFIErrorCell]
     raise Error("TVM FFI: No error.")

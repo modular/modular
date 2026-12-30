@@ -15,8 +15,9 @@ from __future__ import annotations
 """
 Shared eval-runner library for smoke tests.
 
-Drives an lm_eval task against an OpenAI-compatible chat/completions endpoint
-and post-processes the results. The endpoint URL is supplied by the caller, so
+Drives an lm_eval task against an OpenAI-compatible chat/completions endpoint,
+or a decision model's cases against its /v1/decisions endpoint, and
+post-processes the results. The endpoint URL is supplied by the caller, so
 this module is agnostic to whether it's backed by a single max serve, a DI
 proxy, or anything else.
 
@@ -24,12 +25,15 @@ Also exposes a small set of utilities (HF token check, GPU detection,
 GitHub-output writer) that are shared between the smoke-test entrypoints.
 """
 
+import hashlib
 import json
 import logging
+import math
 import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
@@ -56,6 +60,43 @@ TEXT_PROMPT = {"role": "user", "content": "Say: 'hello world'"}
 
 TEXT_TASK = "gsm8k_cot_llama"
 VISION_TASK = "chartqa"
+DECISIONS_TASK = "decisions"
+
+_DECISION_QUESTIONS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "team",
+        "type": "choice",
+        "question": "Which team should handle this?",
+        "options": [
+            {"name": "billing"},
+            {"name": "technical"},
+            {"name": "sales"},
+        ],
+    },
+    {"id": "angry", "type": "yes_no", "question": "Is the customer angry?"},
+    {"id": "happy", "type": "yes_no", "question": "Is the customer happy?"},
+)
+
+# Support tickets and the option each question expects: answers clear enough
+# that any decision model gives them.
+_DECISION_CASES: tuple[tuple[str, Mapping[str, str]], ...] = (
+    (
+        "I was charged twice for order A-104 and I am furious. Refund one.",
+        {"team": "billing", "angry": "yes", "happy": "no"},
+    ),
+    (
+        "The app crashes every time I open settings on my phone. Please help.",
+        {"team": "technical", "happy": "no"},
+    ),
+    (
+        "Thanks so much, the new plan works great and support was lovely!",
+        {"angry": "no", "happy": "yes"},
+    ),
+    (
+        "We are a 300-person company and would like a demo before we buy.",
+        {"team": "sales", "angry": "no"},
+    ),
+)
 
 EvalResults = dict[str, Any]
 EvalSamples = list[dict[str, Any]]
@@ -68,10 +109,10 @@ _COMPLETION_TOKEN_METRICS = (
     "sglang:generation_tokens_total",  # sglang
 )
 
-# vllm and sglang expose no acceptance-length histogram; max and mach
-# engines both do, under the max name.
+# MAX Serve's Prometheus exporter appends the histogram's unit.
 _SPEC_DECODE_ACCEPTANCE_LENGTH_METRICS = (
     "max_spec_decode_avg_acceptance_length",
+    "max_spec_decode_avg_acceptance_length_tokens",
 )
 
 
@@ -161,6 +202,8 @@ def test_single_request(
         timeout=(connect_timeout, read_timeout),
         headers=headers,
     )
+    if not r.ok:
+        logger.error("Test single request failed: %s %s", r.status_code, r.text)
     r.raise_for_status()
     resp = r.json()["choices"][0]["message"]["content"]
     logger.info(f"Test single request OK. Response: {resp}")
@@ -178,13 +221,6 @@ def call_eval(
     metrics_delay_s: float = 0,
     lm_eval_metadata: str | None = None,
 ) -> tuple[EvalResults, EvalSamples]:
-    extra_gen_kwargs = ",max_gen_toks=4096"
-
-    # GPT-OSS sometimes gets stuck in a reasoning loop. To ensure consistency
-    # in CI, we add a repetition penalty which helps prevent the loop
-    if "gpt-oss" in model.casefold():
-        extra_gen_kwargs = extra_gen_kwargs + ",repetition_penalty=1.1"
-
     interpreter = sys.executable if _inside_bazel() else ".venv-eval/bin/python"
 
     model_args: dict[str, str] = {
@@ -198,7 +234,7 @@ def call_eval(
     include_path = str(Path(__file__).parent.resolve() / "tasks")
     with TemporaryDirectory() as tempdir:
         eval_cmd = [
-            "lm_eval",
+            str(Path(__file__).parent.resolve() / "lm_eval_wrapper.py"),
             f"--tasks={task}",
             "--model=local-chat-completions",
             "--log_samples",
@@ -207,7 +243,7 @@ def call_eval(
             f"--output_path={tempdir}",
             f"--limit={num_questions}",
             "--seed=42",
-            f"--gen_kwargs=seed=42,temperature=0{extra_gen_kwargs}",
+            "--gen_kwargs=seed=42,temperature=0,max_gen_toks=4096",
             f"--include_path={include_path}",
             "--fewshot_as_multiturn",
         ]
@@ -225,13 +261,9 @@ def call_eval(
         if lm_eval_metadata is not None:
             eval_cmd.append(f"--metadata={lm_eval_metadata}")
 
-        args = [interpreter, "-m", *eval_cmd]
+        args = [interpreter, *eval_cmd]
         logger.info(f"Running eval with:\n {' '.join(args)}")
-        eval_timeout = (
-            None
-            if disable_timeouts
-            else (1800 if model.casefold() == "moonshotai/kimi-k3" else 600)
-        )
+        eval_timeout = None if disable_timeouts else 600
         time.sleep(metrics_delay_s)
         tokens_before = (
             get_num_tokens_generated(metrics_url) if metrics_url else None
@@ -272,29 +304,101 @@ def call_eval(
         return results, samples
 
 
-def get_num_tokens_generated(metrics_url: str) -> int | None:
-    """Reads the generated-token count from Prometheus, or None if missing."""
+def call_decisions(
+    url: str, model: str, *, disable_timeouts: bool
+) -> tuple[EvalResults, EvalSamples]:
+    """Asks the decision cases and scores the answers they expect.
+
+    The cases go out at once, so the server batches questions with different
+    option counts. The accuracy is the share of expected answers that are the
+    most likely option.
+
+    Raises:
+        RuntimeError: If an answer's probabilities do not sum to one.
+    """
+    timeout = None if disable_timeouts else 300
+
+    def ask(ticket: str) -> dict[str, Any]:
+        r = requests.post(
+            url,
+            json={
+                "model": model,
+                "input": ticket,
+                "questions": _DECISION_QUESTIONS,
+            },
+            timeout=timeout,
+        )
+        if not r.ok:
+            logger.error(
+                "Decisions request failed: %s %s", r.status_code, r.text
+            )
+        r.raise_for_status()
+        return r.json()["answers"]
+
+    start = time.perf_counter()
+    with ThreadPoolExecutor(len(_DECISION_CASES)) as pool:
+        answers = list(pool.map(ask, [ticket for ticket, _ in _DECISION_CASES]))
+    elapsed = time.perf_counter() - start
+
+    samples: EvalSamples = []
+    for (ticket, expected), answered in zip(
+        _DECISION_CASES, answers, strict=True
+    ):
+        for question_id, target in expected.items():
+            answer = answered[question_id]
+            probabilities: dict[str, float] = answer["probabilities"]
+            total = sum(probabilities.values())
+            if not math.isclose(total, 1.0, abs_tol=1e-6):
+                raise RuntimeError(
+                    f"{question_id} probabilities sum to {total}: {answer}"
+                )
+            picked = max(probabilities, key=probabilities.__getitem__)
+            samples.append(
+                {
+                    "doc": {"question": f"{ticket} ({question_id})"},
+                    "target": target,
+                    "resps": [[json.dumps(answer)]],
+                    "filtered_resps": [picked],
+                    "exact_match": float(picked == target),
+                }
+            )
+    accuracy = sum(sample["exact_match"] for sample in samples) / len(samples)
+    stderr = math.sqrt(accuracy * (1 - accuracy) / (len(samples) - 1))
+    cases = json.dumps([_DECISION_QUESTIONS, _DECISION_CASES])
+    results: EvalResults = {
+        "results": {
+            DECISIONS_TASK: {"acc,none": accuracy, "acc_stderr,none": stderr}
+        },
+        "total_evaluation_time_seconds": str(elapsed),
+        "task_hashes": {
+            DECISIONS_TASK: hashlib.sha256(cases.encode()).hexdigest()
+        },
+    }
+    return results, samples
+
+
+def _metric_samples(metrics_url: str) -> list[tuple[str, str]] | None:
+    """Reads each sample's name and value from Prometheus, or None if down."""
     try:
         r = requests.get(metrics_url, timeout=(5, 30))
         r.raise_for_status()
     except requests.RequestException:
         return None
+    # A sample line is ``name{labels} value`` or ``name value``.
+    return [
+        (line.split("{", 1)[0].split(" ", 1)[0], line.rsplit(" ", 1)[1])
+        for line in r.text.splitlines()
+        if line and not line.startswith("#")
+    ]
 
+
+def get_num_tokens_generated(metrics_url: str) -> int | None:
+    """Reads the generated-token count from Prometheus, or None if missing."""
+    samples = _metric_samples(metrics_url)
     for metric in _COMPLETION_TOKEN_METRICS:
-        total = 0.0
-        found = False
-        for line in r.text.splitlines():
-            if not line or line.startswith("#"):
-                continue
-            # A sample line is ``name{labels} value`` or ``name value``.
-            name = line.split("{", 1)[0].split(" ", 1)[0]
-            if name != metric:
-                continue
-            total += float(line.rsplit(" ", 1)[1])
-            found = True
-        if found:
-            return int(total)
-
+        values = [float(v) for name, v in samples or () if name == metric]
+        if values:
+            return int(sum(values))
     return None
 
 
@@ -304,30 +408,16 @@ def get_spec_decode_acceptance_totals(
     """Reads the cumulative (sum, count) of the spec-decode acceptance-length
     histogram from Prometheus. The histogram observes accepted drafts per
     verification; callers add the bonus token."""
-    try:
-        r = requests.get(metrics_url, timeout=(5, 30))
-        r.raise_for_status()
-    except requests.RequestException:
+    samples = _metric_samples(metrics_url)
+    if samples is None:
         return None
-
     for metric in _SPEC_DECODE_ACCEPTANCE_LENGTH_METRICS:
-        total_sum = 0.0
-        total_count = 0.0
-        found = False
-        for line in r.text.splitlines():
-            if not line or line.startswith("#"):
-                continue
-            name = line.split("{", 1)[0].split(" ", 1)[0]
-            if not name.startswith(metric):
-                continue
-            if name.endswith("_sum"):
-                total_sum += float(line.rsplit(" ", 1)[1])
-                found = True
-            elif name.endswith("_count"):
-                total_count += float(line.rsplit(" ", 1)[1])
-                found = True
-        if found:
-            return total_sum, total_count
+        sums, counts = (
+            [float(v) for name, v in samples if name == metric + suffix]
+            for suffix in ("_sum", "_count")
+        )
+        if sums or counts:
+            return sum(sums), sum(counts)
     return 0.0, 0.0
 
 
@@ -375,6 +465,10 @@ class EvalSummary:
     task_hash: str
     num_tokens_generated: int | None = None
     spec_decode_acceptance_length: float | None = None
+    num_truncated: int | None = None
+    num_responses: int | None = None
+    eval_time_p90: float | None = None
+    eval_time_p100: float | None = None
 
 
 def build_eval_summary(
@@ -403,6 +497,10 @@ def build_eval_summary(
             accuracy = metrics["acc,none"]
             accuracy_stderr = metrics["acc_stderr,none"]
             task_type = "long-context"
+        elif task == DECISIONS_TASK:
+            accuracy = metrics["acc,none"]
+            accuracy_stderr = metrics["acc_stderr,none"]
+            task_type = "decisions"
         else:
             raise ValueError(f"Unknown task: {task}")
 
@@ -422,6 +520,10 @@ def build_eval_summary(
                 spec_decode_acceptance_length=result.get(
                     "spec_decode_acceptance_length"
                 ),
+                num_truncated=result.get("num_truncated"),
+                num_responses=result.get("num_responses"),
+                eval_time_p90=result.get("eval_time_p90"),
+                eval_time_p100=result.get("eval_time_p100"),
             )
         )
 

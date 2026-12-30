@@ -245,7 +245,7 @@ def multistage_mma[
     b_next_smem_layout: TensorLayout = b_smem_layout,
     next_op_b_iter_masked: Bool = False,
     k_group_size: Int = 1,
-    next_op_b_origin: ImmOrigin = ImmUntrackedOrigin,
+    next_op_b_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c: TileTensor[mut=True, c_type, c_layout, address_space=.local, ...],
     a_iter_arg: TileTensorIter[_, a_layout, ...],
@@ -352,7 +352,7 @@ def multistage_mma[
     def _b_valid_rows(
         iter_valid_rows: Int, rows_are_per_tile: Bool, k_tile: Int
     ) {imm num_b_rows} -> Int:
-        if case .Some(rows) = num_b_rows:
+        if case .some(rows) = num_b_rows:
             return rows if rows_are_per_tile else max(0, rows - k_tile * BK)
         return iter_valid_rows
 
@@ -659,7 +659,7 @@ def multistage_mma[
                                 b_next_smem_tile.origin,
                                 address_space=.shared,
                             ](
-                                ptr=b_next_smem_tile.ptr,
+                                ptr=b_next_smem_tile.unsafe_ptr(),
                                 layout=_static_tile_layout[
                                     b_next_smem_layout
                                 ](),
@@ -770,14 +770,14 @@ def multistage_gemm_kernel[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -832,14 +832,14 @@ def multistage_gemm_kernel_epilogue_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -924,14 +924,14 @@ def multistage_gemm_kernel_compute_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1016,14 +1016,14 @@ def _multistage_gemm_kernel_impl[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1363,7 +1363,8 @@ def _multistage_gemm_kernel_impl[
                 1, simd_size
             ]().distribute[warp_layout](Int(ln_id))
             var c_smem_frag_offset = (
-                Int(c_smem_frag.ptr) - Int(accum_smem_warp_tile.ptr)
+                Int(c_smem_frag.unsafe_ptr())
+                - Int(accum_smem_warp_tile.unsafe_ptr())
             ) // size_of[c_type]()
             var thread_row = warp_row + Int(ln_id) // thread_cols
             var thread_col = warp_col + (Int(ln_id) % thread_cols) * simd_size
@@ -1458,12 +1459,8 @@ def multistage_gemm_split_k_kernel[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
 ](
     c: TileTensor[c_type, CLT, MutAnyOrigin, linear_idx_type=c_linear_idx_type],
-    a: TileTensor[
-        a_type, ALT, ImmutAnyOrigin, linear_idx_type=a_linear_idx_type
-    ],
-    b: TileTensor[
-        b_type, BLT, ImmutAnyOrigin, linear_idx_type=b_linear_idx_type
-    ],
+    a: TileTensor[a_type, ALT, ImmAnyOrigin, linear_idx_type=a_linear_idx_type],
+    b: TileTensor[b_type, BLT, ImmAnyOrigin, linear_idx_type=b_linear_idx_type],
     work_space: TileTensor[
         work_space_type,
         WLT,

@@ -31,6 +31,7 @@ from max.pipelines.context import (
     StructuredOutputRegionDelimiters,
     TextGenerationContextType,
     TextGenerationOutput,
+    grammar_completed,
 )
 from max.pipelines.context.exceptions import InputError
 from max.pipelines.lib.pipeline_variants.structured_output_backend import (
@@ -46,7 +47,7 @@ from max.pipelines.modeling.types import RequestID
 from max.pipelines.sampling import DEFAULT_STRUCTURED_OUTPUT_BACKEND
 from max.profiler import Tracer, traced
 from max.support.math import ceildiv
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 if TYPE_CHECKING:
     from max.pipelines.modeling.types import PipelineTokenizer
@@ -300,7 +301,7 @@ def update_spec_decode_context_and_prepare_responses(
     return result
 
 
-def get_rope_theta(config: AutoConfig) -> float:
+def get_rope_theta(config: PreTrainedConfig) -> float:
     """Gets rope_theta from a HuggingFace config, compatible with transformers v4 and v5.
 
     Transformers v5 moved rope_theta into config.rope_parameters["rope_theta"].
@@ -844,10 +845,15 @@ class StructuredOutputHelper:
             was_enforced = ctx.grammar_enforced
             if ctx.update_enforcement_state(draft_token):
                 tokens = self._tokens_for_consume(draft_token, was_enforced)
-                if matcher_copy.try_consume_tokens(tokens) == len(tokens):
-                    consumed = True
-                else:
+                if matcher_copy.try_consume_tokens(tokens) != len(tokens):
                     break
+                # A completed grammar's EOS-only mask would force an extra EOS
+                # on a request that ignores EOS, so later slots stay
+                # unconstrained. See ``TextContext.update_enforcement_state``.
+                if grammar_completed(matcher_copy):
+                    ctx.grammar_enforced = False
+                    break
+                consumed = True
 
             if consumed or ctx.grammar_enforced:
                 self._fill_slot_unless_matcher_dead(
@@ -922,7 +928,7 @@ class StructuredOutputHelper:
         context_batch: list[TextGenerationContextType],
         accepted_draft_tokens: npt.NDArray[np.int64],
         num_accepted: npt.NDArray[np.int64],
-        bonus_tokens: npt.NDArray[np.int64],
+        bonus_tokens: npt.NDArray[np.int32],
         next_draft_tokens: npt.NDArray[np.int64],
         bitmask_out: npt.NDArray[np.int32],
         output_context_batch: list[TextGenerationContextType] | None = None,
@@ -1056,6 +1062,8 @@ class StructuredOutputHelper:
                     # M3's NS<tool_call>), not just the completing token.
                     tokens = self._tokens_for_consume(token, was_enforced)
                     if ctx.matcher.try_consume_tokens(tokens) == len(tokens):
+                        if grammar_completed(ctx.matcher):
+                            ctx.grammar_enforced = False
                         continue
                     # ``role`` distinguishes a rejection on the bonus
                     # token (sampled by target *with* bitmask, so a

@@ -51,7 +51,7 @@ def mojo(line, cell) -> None:  # noqa: ANN001
             from os import abort
 
             @export
-            def PyInit_mojo_module() abi("C") -> PythonObject:
+            def PyInit_mojo_module() abi(.c) -> PythonObject:
                 try:
                     var m = PythonModuleBuilder("thing")
                     m.def_function[hello]("hello", docstring="Hello!")

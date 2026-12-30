@@ -239,6 +239,7 @@ def _run(
         Buffer.from_numpy(np.array([layer_idx], dtype=np.uint32)),
         *tree.leaves(cache_inputs),
     )
+    cache_inputs.kv_blocks.device.synchronize()
     host = cache_inputs.kv_blocks.copy(device=CPU())
     return host.view(_UINT_DTYPES[cache_inputs.kv_blocks.dtype]).to_numpy()
 

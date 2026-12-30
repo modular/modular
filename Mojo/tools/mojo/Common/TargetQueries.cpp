@@ -164,10 +164,11 @@ int M::printSupportedAccelerators() {
 
   // Print one section per target, name-sorted.
   llvm::SmallVector<const TargetTraits *> targets;
-  for (const std::unique_ptr<TargetTraits> &traits :
-       TargetTraitsRegistry::get().targets())
+  for (const TargetTraits *traits :
+       TargetTraitsRegistry::get().resolvedTargets()) {
     if (!traits->acceleratorSectionTitle().empty())
-      targets.push_back(traits.get());
+      targets.push_back(traits);
+  }
   llvm::sort(targets, [](const TargetTraits *lhs, const TargetTraits *rhs) {
     return lhs->name() < rhs->name();
   });

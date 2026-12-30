@@ -28,10 +28,10 @@ from max.pipelines.weights.hf_utils import HuggingFaceRepo
 # answer, where Qwen3.5 writes ``</think>\n\n`` (Nemotron-3-Nano's writes
 # ``\n</think>\n``). That close is why it has its own FormatSpec document.
 # Importing the parser modules registers the parsers named below.
-from ..qwen3_5.reasoning import (
+from ..qwen3_5_modulev3.reasoning import (
     Qwen3_5ReasoningParser,  # noqa: F401
 )
-from ..qwen3_5.tool_parser import (
+from ..qwen3_5_modulev3.tool_parser import (
     Qwen3_5ToolParser,  # noqa: F401
 )
 from .model_config import NemotronHConfig

@@ -41,9 +41,11 @@ struct ParameterizedArray[T: Copyable & Deinitable](
 
     def __getitem__(self, i: Int) raises -> ref[self] Self.T:
         if i < self._size:
-            return self._data.unsafe_ptr().unsafe_origin_cast[
-                origin_of(self)
-            ]()[unsafe_offset=i]
+            return (
+                self._data.unsafe_ptr()
+                .unsafe_origin_cast[origin_of(self)]()
+                .unsafe_offset(i)[]
+            )
         else:
             raise Error("Out of bounds")
 
@@ -53,7 +55,7 @@ struct ParameterizedArray[T: Copyable & Deinitable](
         writer.write("[")
         var ptr = self._data.unsafe_ptr()
         for i in range(self._size):
-            writer.write(ptr[unsafe_offset=i])
+            writer.write(ptr.unsafe_offset(i)[])
             if i < self._size - 1:
                 writer.write(", ")
         writer.write("]")

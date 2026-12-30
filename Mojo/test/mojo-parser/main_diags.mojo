@@ -48,7 +48,7 @@ def main[input: Int]():
 
 # expected-error @below {{'main' can only be exported as 'main'}}
 @export("foo")
-def main() abi("Mojo"):
+def main() abi(.mojo):
     return
 
 
@@ -57,7 +57,7 @@ def main() abi("Mojo"):
 
 # expected-error @below {{only 'main' can be exported as 'main'}}
 @export("main")
-def fooMain() abi("Mojo"):
+def fooMain() abi(.mojo):
     return
 
 

@@ -21,13 +21,14 @@ serves the stages runs them on their own devices.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ..pipeline_stage import PipelineStage
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
     from ..arch_lookup import SupportedArchitecture
     from ..config import PipelineConfig
@@ -48,16 +49,39 @@ class PartitionSpec:
     """Layer ids no stage may start at, such as a layer that reads a cache an
     earlier layer writes."""
 
+    layer_kinds: tuple[str, ...] = ()
+    """Each decoder layer's KV cache kind, such as Gemma 4's sliding and full
+    attention, or empty when every layer holds the same caches. The stages
+    share one KV pool whose page proportions follow a stage's mix of kinds,
+    so every stage must hold the kinds in the model's proportion."""
+
+    draft_slots: int = 0
+    """Cache slots a speculating last stage holds past its layers for the
+    layers it drafts with inside the model's own caches, such as
+    GLM-5.3-Flash's MTP layer: the :attr:`PipelineStage.draft_slots` of a
+    speculating partition's stages."""
+
 
 @runtime_checkable
 class ArchConfigWithPartitionSpec(Protocol):
-    """An architecture config whose decoder may be cut into pipeline stages."""
+    """An architecture config whose decoder may be cut into pipeline stages.
+
+    :func:`partition_spec` checks an architecture's config class against
+    this protocol with :func:`issubclass`, which passes for any class that
+    defines :meth:`construct_partition_spec`.
+    """
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the checkpoint's decoder may be cut.
+
+        Args:
+            huggingface_config: The checkpoint's Hugging Face config.
+
+        Returns:
+            The decoder's layer count and the layers no stage may start at.
 
         Raises:
             ValueError: If the checkpoint cannot be split into pipeline
@@ -67,7 +91,7 @@ class ArchConfigWithPartitionSpec(Protocol):
 
 
 def partition_spec(
-    arch: SupportedArchitecture, huggingface_config: AutoConfig
+    arch: SupportedArchitecture, huggingface_config: PreTrainedConfig
 ) -> PartitionSpec:
     """Returns where the architecture allows the checkpoint to be cut.
 
@@ -139,7 +163,43 @@ def split_layers(
                 f"The pipeline partition {sizes} starts a stage at layer"
                 f" {start}, where the architecture forbids a cut."
             )
+    _check_layer_mix(spec, sizes)
     return list(sizes)
+
+
+def _check_layer_mix(spec: PartitionSpec, sizes: list[int]) -> None:
+    """Checks that every stage holds the model's mix of layer kinds.
+
+    Raises:
+        ValueError: If a stage's mix of :attr:`PartitionSpec.layer_kinds`
+            differs from the model's.
+    """
+    kinds = spec.layer_kinds
+    if not kinds:
+        return
+    if len(kinds) != spec.num_layers:
+        raise ValueError(
+            f"The architecture names {len(kinds)} layer kinds for"
+            f" {spec.num_layers} decoder layers."
+        )
+    model = Counter(kinds)
+
+    def mix(counts: Counter[str]) -> str:
+        return ", ".join(f"{counts[k]} {k}" for k in sorted(model))
+
+    start = 0
+    for index, size in enumerate(sizes):
+        stage = Counter(kinds[start : start + size])
+        start += size
+        if any(
+            stage[k] * spec.num_layers != n * size for k, n in model.items()
+        ):
+            raise ValueError(
+                f"The pipeline partition {sizes} gives stage {index}"
+                f" {mix(stage)} layers, but the model holds {mix(model)}. The"
+                " stages share one KV pool, so every stage must hold each"
+                " layer kind in the model's proportion."
+            )
 
 
 def _closest_cuts(spec: PartitionSpec, even: list[int]) -> list[int]:

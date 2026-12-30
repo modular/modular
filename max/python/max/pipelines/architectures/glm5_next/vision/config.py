@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from max.dtype import DType
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 __all__ = ["Glm5NextVisionConfig"]
@@ -77,7 +77,7 @@ class Glm5NextVisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, hf_vision_config: AutoConfig, *, dtype: DType
+        cls, hf_vision_config: PreTrainedConfig, *, dtype: DType
     ) -> Self:
         """Reads the tower's fields off the checkpoint's ``vision_config``."""
         return cls(

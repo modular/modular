@@ -17,9 +17,9 @@ from __future__ import annotations
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor
@@ -29,7 +29,7 @@ from .inkling2 import Inkling2
 from .model_config import Inkling2Config
 
 
-class Inkling2Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Inkling2Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs Inkling 2 from semantic tokens, row offsets and the KV tree."""
 
     consumes_vision = True
@@ -39,6 +39,7 @@ class Inkling2Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         "tokens",
         "input_row_offsets",
         "return_n_logits",
+        "logit_rows",
         "vision",
         "kv",
     )
@@ -65,12 +66,12 @@ class Inkling2Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs both attention and convolution state from the shared KV tree."""
         return self.model(
             inputs.tokens,
             inputs.input_row_offsets,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.vision,
             inputs.kv,
         )

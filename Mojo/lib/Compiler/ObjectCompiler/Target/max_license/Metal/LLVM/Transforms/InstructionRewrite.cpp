@@ -519,7 +519,7 @@ namespace M::KGEN {
 llvm::PreservedAnalyses
 InstructionRewritePass::run(llvm::Function &func,
                             llvm::FunctionAnalysisManager &am) {
-  llvm::InstructionWorklist worklist;
+  llvm::InstructionWorklist worklist(func);
   AnnotatingBuilder builder(func, worklist);
 
   InstructionRewrite rewrite(func, worklist, builder);

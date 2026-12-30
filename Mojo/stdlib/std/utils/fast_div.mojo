@@ -93,34 +93,22 @@ struct FastDiv[dtype: DType](TrivialRegisterPassable, Writable):
             self._sh2 = 0
 
     @inline(.always)
-    def __rdiv__(self, other: Scalar[Self.uint_type]) -> Scalar[Self.uint_type]:
-        """Divides the other scalar by the divisor.
-
-        Args:
-            other: The dividend.
-
-        Returns:
-            The result of the division.
-        """
-        return other / self
-
-    @inline(.always)
     def __rtruediv__(
-        self, other: Scalar[Self.uint_type]
+        self, lhs: Scalar[Self.uint_type]
     ) -> Scalar[Self.uint_type]:
         """Divides the other scalar by the divisor (true division).
 
         Uses the fast division algorithm, with optimized path for power-of-2 divisors.
 
         Args:
-            other: The dividend.
+            lhs: The dividend.
 
         Returns:
             The result of the division.
         """
         if self._is_pow2:
             # For power-of-2 divisors, just use bit shift
-            return other >> self._log2_shift.cast[Self.uint_type]()
+            return lhs >> self._log2_shift.cast[Self.uint_type]()
         else:
             # FastDiv algorithm for non-power-of-2 divisors.
             var t: Scalar[Self.uint_type]
@@ -128,44 +116,56 @@ struct FastDiv[dtype: DType](TrivialRegisterPassable, Writable):
             comptime if bit_width_of[Self.dtype]() <= 32:
                 t = mulhi(
                     self._mprime.cast[.uint32](),
-                    other.cast[.uint32](),
+                    lhs.cast[.uint32](),
                 ).cast[Self.uint_type]()
             else:
                 t = mulhi(
                     self._mprime.cast[.uint64](),
-                    other.cast[.uint64](),
+                    lhs.cast[.uint64](),
                 ).cast[Self.uint_type]()
             return (
-                t + ((other - t) >> self._sh1.cast[Self.uint_type]())
+                t + ((lhs - t) >> self._sh1.cast[Self.uint_type]())
             ) >> self._sh2.cast[Self.uint_type]()
 
     @inline(.always)
-    def __rmod__(self, other: Scalar[Self.uint_type]) -> Scalar[Self.uint_type]:
+    def __rmod__(self, lhs: Scalar[Self.uint_type]) -> Scalar[Self.uint_type]:
         """Computes the remainder of division.
 
         Args:
-            other: The dividend.
+            lhs: The dividend.
 
         Returns:
             The remainder.
         """
-        var q = other / self
-        return other - (q * self._div)
+        var q = lhs / self
+        return lhs - (q * self._div)
 
+    # TODO([OSSMDLR-3260](https://github.com/modular/modular/issues/7999)):
+    # Use std.math.divmod at call sites once it can dispatch to this method.
     @inline(.always)
-    def __divmod__(
-        self, other: Scalar[Self.uint_type]
+    def __rdivmod__(
+        self, lhs: Scalar[Self.uint_type]
     ) -> Tuple[Scalar[Self.uint_type], Scalar[Self.uint_type]]:
-        """Computes both quotient and remainder.
+        """Divides by the stored divisor and returns the quotient and remainder.
 
         Args:
-            other: The dividend.
+            lhs: The dividend.
 
         Returns:
             A tuple containing the quotient and remainder.
+
+        Examples:
+
+        ```mojo
+        from std.utils.fast_div import FastDiv
+
+        var divisor = FastDiv[.uint32](3)
+        comptime U = Scalar[FastDiv[.uint32].uint_type]
+        var quotient, remainder = divisor.__rdivmod__(U(11))
+        ```
         """
-        var q = other / self
-        return q, (other - (q * self._div))
+        var q = lhs / self
+        return q, (lhs - (q * self._div))
 
     @inline(.never)
     def write_to[W: Writer](self, mut writer: W):

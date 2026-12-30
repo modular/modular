@@ -296,8 +296,8 @@ def run_config[
         index_kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -310,8 +310,8 @@ def run_config[
         mla_kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -415,7 +415,7 @@ def run_config[
     var topk_lengths = TileTensor(
         ws.topk_lengths.unsafe_ptr(), row_major(tokens)
     )
-    var sink = Optional[Pointer[Float32, ImmutAnyOrigin]](
+    var sink = Optional[Pointer[Float32, ImmAnyOrigin]](
         ws.sink.unsafe_ptr().as_unsafe_any_origin()
     )
     var mla_args = MLADispatchScalarArgs[num_heads=h, is_fp8_kv=True](

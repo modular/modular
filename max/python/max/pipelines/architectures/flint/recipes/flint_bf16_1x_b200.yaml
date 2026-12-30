@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
-# Flint's ragged grouped matmul cannot run under device graph capture.
 model:
   model_path: RecursiveSI/flint
   device_specs: [0]
@@ -22,5 +21,3 @@ model:
 
 runtime:
   prefer_module_v3: true
-  device_graph_capture: false
-  enable_overlap_scheduler: false

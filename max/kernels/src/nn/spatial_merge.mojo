@@ -14,11 +14,7 @@
 
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     TensorLayout,
     TensorEngine,
@@ -167,7 +163,9 @@ def spatial_merge_kernel[
         )
 
         var input_tensor = TileTensor(
-            input.ptr.unsafe_offset(Int(offset_in * Int64(_hidden_size))),
+            input.unsafe_ptr().unsafe_offset(
+                Int(offset_in * Int64(_hidden_size))
+            ),
             input_tiled_layout,
         )
 
@@ -176,7 +174,7 @@ def spatial_merge_kernel[
         # we use 4D for semantic clarity - internally in memory it is handled correctly.
         var output_runtime_layout = row_major((T, H_out, W_out, C_out))
         var output_tensor = TileTensor(
-            output.ptr.unsafe_offset(Int(offset_out * Int64(C_out))),
+            output.unsafe_ptr().unsafe_offset(Int(offset_out * Int64(C_out))),
             output_runtime_layout,
         )
 
@@ -251,7 +249,9 @@ def spatial_merge[
         Int32(batch_size),
         Int32(hidden_size),
         Int32(merge_size),
-        grid_dim=(num_blocks, 1, 1),
-        block_dim=(threads_per_block, 1, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_blocks, 1, 1),
+            block_dim=(threads_per_block, 1, 1),
+            pdl_level=PDLLevel.ON,
+        ),
     )

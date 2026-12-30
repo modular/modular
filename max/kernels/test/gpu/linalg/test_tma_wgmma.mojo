@@ -46,7 +46,7 @@ from std.utils.numerics import get_accum_type
 comptime _ARegTile[dtype: DType, num_frags: Int, frag_size: Int] = TileTensor[
     dtype,
     type_of(row_major[num_frags, frag_size]()),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     address_space=.local,
 ]
 
@@ -246,21 +246,21 @@ def _tma_wgmma_body[
         alignment=8,
     ]()
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes))
+            mbar[].expect_bytes(Int32(expected_bytes))
             a_tma_op.async_copy(
                 a_smem_tile,
-                mbar[0],
+                mbar[],
                 (i * BK, block_idx.y * BM),
             )
             b_tma_op.async_copy(
                 b_smem_tile,
-                mbar[0],
+                mbar[],
                 (
                     i * BK,
                     block_idx.x * BN,
@@ -273,7 +273,7 @@ def _tma_wgmma_body[
         # Ensure all threads sees initialized mbarrier
         barrier()
 
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         warpgroup_fence(c_reg_tile)

@@ -20,11 +20,7 @@ from layout.coord import Coord, Idx
 from layout.layout import Layout as InternalLayout
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.warp as warp
 from nn.paged_store_utils import (
     dense_pointer,
@@ -62,11 +58,11 @@ comptime FP8_INDEX_RECORD_BYTES = FP8_INDEX_VALUE_BYTES + INDEX_KEY_SCALE_BYTES
 def _indexer_k_store[
     fp4: Bool, ratio: Int
 ](
-    keys: ImmPointer[SIMD[.bfloat16, 1], ImmutAnyOrigin],
-    positions: ImmPointer[Int64, ImmutAnyOrigin],
-    frequencies: ImmPointer[Float32, ImmutAnyOrigin],
-    weight: ImmPointer[SIMD[.bfloat16, 1], ImmutAnyOrigin],
-    slots: ImmPointer[Int64, ImmutAnyOrigin],
+    keys: ImmPointer[SIMD[.bfloat16, 1], ImmAnyOrigin],
+    positions: ImmPointer[Int64, ImmAnyOrigin],
+    frequencies: ImmPointer[Float32, ImmAnyOrigin],
+    weight: ImmPointer[SIMD[.bfloat16, 1], ImmAnyOrigin],
+    slots: ImmPointer[Int64, ImmAnyOrigin],
     cache: MutPointer[UInt8, MutAnyOrigin],
     count_arg: Int32,
     key_stride_arg: Int32,
@@ -84,8 +80,8 @@ def _indexer_k_store[
     with PDL():
         if row >= count:
             return
-        var slot = Int(slots[unsafe_offset=row])
-        var position = Int(positions[unsafe_offset=row])
+        var slot = Int(slots.unsafe_offset(row)[])
+        var position = Int(positions.unsafe_offset(row)[])
         if slot < 0 or (position + 1) % ratio != 0:
             return
         var lane = thread_idx.x % 16
@@ -126,20 +122,20 @@ def _indexer_k_store[
         )
         comptime if fp4:
             var packed, scale = mxfp4_quantize[lanes=4](values)
-            data.unsafe_offset(lane * 4).unsafe_bitcast[UInt32]()[
-                unsafe_offset=0
-            ] = packed[0]
+            data.unsafe_offset(lane * 4).unsafe_bitcast[UInt32]().unsafe_offset(
+                0
+            )[] = packed[0]
             if lane % 4 == 0:
-                scales[unsafe_offset=lane // 4] = bitcast[.uint8](scale)
+                scales.unsafe_offset(lane // 4)[] = bitcast[.uint8](scale)
         else:
             var quantized, scale = mxfp8_quantize[lanes=16](values)
             data.unsafe_store[width=8, alignment=4](
                 lane * 8, bitcast[.uint8, 8](quantized)
             )
             if lane == 0:
-                scales.unsafe_bitcast[Float32]()[unsafe_offset=0] = scale.cast[
-                    .float32
-                ]()
+                scales.unsafe_bitcast[Float32]().unsafe_offset(
+                    0
+                )[] = scale.cast[.float32]()
 
 
 def indexer_k_norm_rope_store[
@@ -209,7 +205,7 @@ def indexer_k_norm_rope_store[
     debug_assert(slots.num_elements() >= count)
     debug_assert(
         weight.num_elements() >= INDEX_KEY_CHANNELS
-        and Int(weight.ptr) % 16 == 0
+        and weight.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
     )
     debug_assert(page_size > 0)
     debug_assert(Int(cache.dim[1]()) >= page_size * record_bytes)
@@ -226,9 +222,11 @@ def indexer_k_norm_rope_store[
         Int32(page_size),
         Int32(page_stride),
         epsilon,
-        grid_dim=ceildiv(count, 8),
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(count, 8),
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -236,7 +234,7 @@ def index_key_layer_pages[
     record_bytes: Int
 ](
     blocks: TileTensor[.uint8, ...], page_stride: Int, layer: Int
-) raises -> Tuple[MutPointer[UInt8, MutUntrackedOrigin], Int]:
+) raises -> Tuple[MutPointer[UInt8, MutUnsafeUntrackedOrigin], Int]:
     """Locates one layer's pages in a multi-layer paged index-key leaf.
 
     The leaf is `[blocks, 1, layers, page_size, 1, record_bytes]`: each block
@@ -275,8 +273,9 @@ def index_key_layer_pages[
     if layer < 0 or layer >= Int(blocks.dim[2]()):
         raise Error("index-key layer out of range")
     var base = (
-        blocks.ptr.unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        blocks.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
     return (

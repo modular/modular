@@ -1043,10 +1043,10 @@ struct TensorCoreAsync[
         ]()
         var a_desc = WGMMADescriptor.create[
             a_sbo_lbo[0], a_sbo_lbo[1], Self.a_swizzle
-        ](a_smem_tile.ptr)
+        ](a_smem_tile.unsafe_ptr())
         var b_desc = WGMMADescriptor.create[
             b_sbo_lbo[0], b_sbo_lbo[1], Self.b_swizzle
-        ](b_smem_tile.ptr)
+        ](b_smem_tile.unsafe_ptr())
 
         comptime if num_warp_groups > 1:
             a_desc += a_m_stride * num_m_mmas * wg_idx
@@ -1202,7 +1202,7 @@ struct TensorCoreAsync[
         ]()
         var b_desc = WGMMADescriptor.create[
             b_sbo_lbo[0], b_sbo_lbo[1], Self.b_swizzle
-        ](b_smem_tile.ptr)
+        ](b_smem_tile.unsafe_ptr())
         comptime layout_b = "col" if Self.transpose_b else "row"
 
         comptime for k_mma in range(num_k_mmas):

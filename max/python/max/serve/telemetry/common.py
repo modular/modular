@@ -21,11 +21,12 @@ import logging.handlers
 import os
 import platform
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from time import time
 
 import requests
+from max._core import telemetry as _engine_telemetry
 from max.serve.config import Settings
 from max.serve.telemetry import _log_context
 
@@ -98,6 +99,21 @@ def _telemetry_disabled(settings: Settings) -> bool:
     return settings.disable_telemetry
 
 
+def disable_usage_telemetry() -> None:
+    """Turns usage telemetry off for this process and its children.
+
+    The MAX engine reads only ``MODULAR_TELEMETRY_ENABLED``, so MAX Serve calls
+    this when ``MAX_SERVE_DISABLE_TELEMETRY`` or ``OTEL_SDK_DISABLED`` turns its
+    own telemetry off. Crash reporting keeps the setting it had before the call.
+    """
+    # Crash reporting defaults to the usage telemetry switch, so pin it first.
+    # Overwriting is safe: the engine already honors a valid explicit value.
+    os.environ["MODULAR_CRASH_REPORTING_ENABLED"] = (
+        "true" if _engine_telemetry.is_crash_reporting_enabled() else "false"
+    )
+    os.environ["MODULAR_TELEMETRY_ENABLED"] = "false"
+
+
 def _getCloudProvider() -> str:
     providers = ["amazon", "google", "microsoft", "oracle"]
     path = "/sys/class/dmi/id/"
@@ -137,11 +153,11 @@ _LOGS_RESOURCE_ATTRS = {
 }
 logs_resource = Resource.create(_LOGS_RESOURCE_ATTRS)
 
-_METRICS_RESOURCE_ATTRS = {
+METRICS_RESOURCE_ATTRS = {
     "enduser.id": os.environ.get("MODULAR_USER_ID", ""),
     "deployment.id": os.environ.get("MAX_SERVE_DEPLOYMENT_ID", ""),
 }
-metrics_resource = Resource.create(_METRICS_RESOURCE_ATTRS)
+metrics_resource = Resource.create(METRICS_RESOURCE_ATTRS)
 
 
 HISTOGRAM_LATENCY_BUCKETS_MS: tuple[float, ...] = LATENCY_BUCKETS_MS
@@ -233,17 +249,8 @@ HISTOGRAM_BUCKETS_BY_METRIC: dict[str, tuple[float, ...]] = {
     "max.batch.creation_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.api_pre_tokenize": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.api_submit": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.mw_queue_wait": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_admission_queue_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_send_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.dispatch_rtt": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.prefill_span": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.reply_rtt": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.prefill_queue_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.ce_pool_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_postprocess_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.early_sync_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.handoff_to_first_token_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.structured_output.grammar_build_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.video.encoding_time_milliseconds": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.vision.image_admission_decode_time": HISTOGRAM_LATENCY_BUCKETS_MS,
@@ -290,6 +297,7 @@ HISTOGRAM_BUCKETS_BY_METRIC: dict[str, tuple[float, ...]] = {
     # Media items of one kind on a single request; the same ladder as batch
     # size, since both count per-request work items.
     "max.media.items_per_request": HISTOGRAM_BATCH_SIZE_BUCKETS,
+    "max.media.new_items_per_request": HISTOGRAM_BATCH_SIZE_BUCKETS,
     # Exact through 20 passes, where a cordon that costs a pass or two lives.
     "max.cache.connector_cordon_passes": HISTOGRAM_BATCH_SIZE_BUCKETS,
     "max.cache.connector_lookup_reasks_per_request": HISTOGRAM_RETRY_BUCKETS,
@@ -423,6 +431,7 @@ def configure_logging(
     components_to_log = [
         "root",
         "max._entrypoints",
+        "max.experimental.cascade",
         "max.pipelines",
         "max.serve",
         "uvicorn",
@@ -438,7 +447,8 @@ def configure_logging(
 
     def LogFilter(record: logging.LogRecord) -> bool:
         # Check if the logger name starts with any of the allowed component prefixes
-        # This handles hierarchical logger names like "max.pipelines.architectures.llama3"
+        # This handles hierarchical logger names like
+        # "max.pipelines.architectures.llama3_modulev3"
         return any(
             record.name == component or record.name.startswith(component + ".")
             for component in components_to_log
@@ -625,7 +635,7 @@ def _histogram_views(settings: Settings) -> list[View]:
 
 
 @contextmanager
-def _sdk_disable_masked() -> Iterator[None]:
+def _sdk_disable_masked() -> Generator[None]:
     """Hides ``OTEL_SDK_DISABLED`` from an SDK provider constructor.
 
     ``MeterProvider`` would otherwise return no-op instruments, emptying the
@@ -640,13 +650,38 @@ def _sdk_disable_masked() -> Iterator[None]:
             os.environ["OTEL_SDK_DISABLED"] = saved
 
 
+def _metrics_endpoint() -> str:
+    """Returns where metrics are pushed when egress is on.
+
+    Returns:
+        ``""`` when the ``OTEL_EXPORTER_OTLP_*`` variables name the endpoint,
+        or else Modular's collector.
+    """
+    if _operator_set_endpoint("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
+        return ""
+    return otelBaseUrl + "/v1/metrics"
+
+
 def _metric_exporter() -> OTLPMetricExporter:
     """Builds the metric exporter, falling back to Modular's collector."""
-    if _operator_set_endpoint("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
+    endpoint = _metrics_endpoint()
+    if not endpoint:
         return OTLPMetricExporter()
-    return OTLPMetricExporter(
-        endpoint=otelBaseUrl + "/v1/metrics", headers=_MODULAR_OTLP_HEADERS
-    )
+    return OTLPMetricExporter(endpoint=endpoint, headers=_MODULAR_OTLP_HEADERS)
+
+
+def engine_metrics_endpoint(settings: Settings) -> str | None:
+    """Returns where an in-process engine pushes its metrics over OTLP/HTTP.
+
+    The rule is the one :func:`configure_metrics` applies to this process.
+
+    Returns:
+        ``None`` when egress is off, ``""`` when the ``OTEL_EXPORTER_OTLP_*``
+        variables name the endpoint, or else Modular's collector.
+    """
+    if _telemetry_disabled(settings):
+        return None
+    return _metrics_endpoint()
 
 
 def configure_metrics(settings: Settings) -> None:
@@ -684,7 +719,7 @@ def configure_metrics(settings: Settings) -> None:
     if not egress_enabled:
         logger.info("OTLP metrics export disabled.")
     else:
-        logger.info("Metrics initialized.")
+        logger.debug("Metrics initialized.")
 
 
 def _string_attrs(pairs: Mapping[str, object]) -> list[dict[str, object]]:

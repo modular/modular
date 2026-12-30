@@ -47,7 +47,7 @@ from std.testing import assert_equal, assert_false, assert_true
 from std.sys import CompilationTarget
 
 from max.gpu import block_dim, thread_idx
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import B200, H100, MI355X
 
 # What a strided forward loop costs while it still tests for the wrap each trip:
 # the 7 an affine cursor compiles to, plus the test and the flag it sets. The
@@ -61,50 +61,50 @@ comptime REVERSED_BUDGET = 8
 
 def zero_based(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(count):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def two_arg(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(thread_idx.x, count):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride(data: Pointer[Float32, MutAnyOrigin], count: Int):
     """The spelling almost every kernel's outer loop has."""
     for i in range(thread_idx.x, count, block_dim.x):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_unsigned(data: Pointer[Float32, MutAnyOrigin], count: UInt):
     for i in range(UInt(thread_idx.x), count, UInt(block_dim.x)):
-        data[unsafe_offset=Int(i)] = data[unsafe_offset=Int(i)] + 1.0
+        data.unsafe_offset(Int(i))[] = data.unsafe_offset(Int(i))[] + 1.0
 
 
 def grid_stride_comptime_step(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(thread_idx.x, count, 128):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_descending(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(count - 1 - thread_idx.x, -1, -block_dim.x):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_reversed(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in reversed(range(thread_idx.x, count, block_dim.x)):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def _innermost_loop_body(asm: String) raises -> String:
     """Returns the instructions between a backward branch and its label."""
-    var lines = asm.split("\n")
+    var lines = List(asm.split("\n"))
     for i in range(len(lines)):
         var line = lines[i].strip()
-        guard case .Some(branch) = line.find("bra") else:
+        guard case .some(branch) = line.find("bra") else:
             continue
-        guard case .Some(label_start) = line.find("$", branch) else:
+        guard case .some(label_start) = line.find("$", branch) else:
             continue
-        guard case .Some(label_end) = line.find(";", label_start) else:
+        guard case .some(label_end) = line.find(";", label_start) else:
             continue
         var label = String(line[byte=label_start:label_end].strip(), ":")
         for j in range(i):
@@ -218,11 +218,11 @@ def test_signed_ranges_never_divide[target: CompilationTarget]() raises:
 
 
 def _amd_directive(asm: String, directive: String) raises -> Int:
-    guard case .Some(start) = asm.find(directive) else:
+    guard case .some(start) = asm.find(directive) else:
         raise Error(t"no `{directive}` in:\n{asm}")
     var line_end = asm.find("\n", start).or_else(asm.byte_length())
     var line = asm[byte=start:line_end]
-    guard case .Some(colon) = line.find(":") else:
+    guard case .some(colon) = line.find(":") else:
         raise Error(t"no value after `{directive}`")
     return Int(String(line[byte = colon + 1 :].strip()))
 
@@ -238,7 +238,7 @@ def test_amd_register_pressure() raises:
     exec-mask bookkeeping moves under scheduling, so counting its instructions
     needs a parser that can tell that apart from the loop's own arithmetic.
     """
-    var asm = compile_info[grid_stride, target=get_gpu_target["mi355x"]()]().asm
+    var asm = compile_info[grid_stride, target=MI355X]().asm
     assert_true(
         _amd_directive(asm, ".vgpr_count") <= 7,
         String("grid_stride: too many VGPRs\n", asm),
@@ -248,8 +248,8 @@ def test_amd_register_pressure() raises:
 
 
 def main() raises:
-    test_loops_stay_tight[get_gpu_target["sm_90"]()]()
-    test_loops_stay_tight[get_gpu_target["sm_100a"]()]()
-    test_signed_ranges_never_divide[get_gpu_target["sm_90"]()]()
-    test_signed_ranges_never_divide[get_gpu_target["sm_100a"]()]()
+    test_loops_stay_tight[H100]()
+    test_loops_stay_tight[B200]()
+    test_signed_ranges_never_divide[H100]()
+    test_signed_ranges_never_divide[B200]()
     test_amd_register_pressure()

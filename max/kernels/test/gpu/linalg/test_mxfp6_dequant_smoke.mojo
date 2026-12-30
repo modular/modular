@@ -49,13 +49,13 @@ def _code_at(
     """Reads element `col` from a packed FP6 row as a raw 6-bit code."""
     var bit_offset = col * 6
     var byte_index, shift = divmod(bit_offset, 8)
-    var low = UInt32(stream[unsafe_offset=row_base + byte_index]) >> UInt32(
+    var low = UInt32(stream.unsafe_offset(row_base + byte_index)[]) >> UInt32(
         shift
     )
     # A code straddles into the next byte only when it starts past bit 2.
     if shift > 2 and byte_index + 1 < row_bytes:
         low |= UInt32(
-            stream[unsafe_offset=row_base + byte_index + 1]
+            stream.unsafe_offset(row_base + byte_index + 1)[]
         ) << UInt32(8 - shift)
     return Int(low & UInt32(0x3F))
 
@@ -78,11 +78,11 @@ def _cpu_dequant_mxfp6[
         var row_base = row * row_bytes
         for col in range(num_cols):
             var code = _code_at(input_data, row_base, row_bytes, col)
-            var scale_byte = scales_data[
-                unsafe_offset=row * scale_cols + col // 32
-            ]
+            var scale_byte = scales_data.unsafe_offset(
+                row * scale_cols + col // 32
+            )[]
             var value = table[code] * _e8m0_to_float32(scale_byte)
-            expected[unsafe_offset=row * num_cols + col] = value.cast[
+            expected.unsafe_offset(row * num_cols + col)[] = value.cast[
                 out_dtype
             ]()
 

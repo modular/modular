@@ -40,8 +40,6 @@ MOTypeToKernelDeclOperand(Type type) {
     return KernelDeclTensorAdaptor{MOGG::IOSpec::MutableInputTensor};
   case MO::KernelOperandKind::Scalar:
     return KernelDeclScalarAdaptor{};
-  case MO::KernelOperandKind::Opaque:
-    return KernelDeclOpaqueAdaptor{iface.getKernelOperandOpaqueName()};
   }
   return std::nullopt;
 }
@@ -53,6 +51,14 @@ matchConvertedMOTypeToKernelDeclType(const KernelDeclOperandVariant &moType,
                                      bool allowMutToImmut) {
   if (moType == kernelType)
     return success();
+
+  if (const auto *unsupported =
+          std::get_if<KernelDeclUnsupportedAdaptor>(&kernelType)) {
+    if (unsupported->typeName)
+      return Error(llvm::formatv("unsupported kernel argument type '{}'",
+                                 unsupported->typeName.strref()));
+    return Error("unsupported kernel argument type");
+  }
 
   // Reading mutable storage as an immutable snapshot is sound (the converse
   // is not); see `allowMutToImmut`.
@@ -281,8 +287,22 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   auto moType = skipChainType(values.getTypes(), moOpIndex);
 
-  // A by-ref result of unrecognized type (KernelDeclUnsupported) is treated as
-  // absent. A by-value result has no entry in `values` to match.
+  // A kernel writes its results through its output arguments, so a function
+  // result of struct type has nowhere to go.
+  if (!resultLeavesByValue && adaptor.outputResult.has_value()) {
+    if (mlir::StringAttr typeName =
+            adaptor.outputResult->getUnsupportedTypeName()) {
+      blameArg(*adaptor.outputResult);
+      return Error(llvm::formatv(
+          "Op '{}': kernel returns unsupported type '{}'; a kernel must "
+          "write its results through output arguments",
+          opName, typeName.strref()));
+    }
+  }
+
+  // A by-ref result of another unrecognized type (e.g. the `None` of a
+  // raising function) is treated as absent. A by-value result has no entry in
+  // `values` to match.
   bool hasValidOutputResult =
       !resultLeavesByValue && adaptor.outputResult.has_value() &&
       !std::holds_alternative<KernelDeclUnsupportedAdaptor>(

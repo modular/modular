@@ -45,6 +45,37 @@ comptime MaxHardwareBarriers = 16
 """Maximum number of hardware barriers available per block."""
 
 
+@inline(.always)
+def _block_scope() -> StaticString:
+    comptime if is_nvidia_gpu():
+        return "block"
+    elif is_amd_gpu():
+        return "workgroup"
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation=__get_current_function_name()
+        ]()
+
+
+@inline(.always)
+def _device_scope() -> StaticString:
+    comptime if is_nvidia_gpu():
+        return "device"
+    elif is_amd_gpu():
+        return "agent"
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation=__get_current_function_name()
+        ]()
+
+
+comptime BLOCK_SCOPE = _block_scope()
+"""Atomic memory scope covering threads within a thread block or workgroup."""
+
+comptime DEVICE_SCOPE = _device_scope()
+"""Atomic memory scope covering all threads on the current GPU device."""
+
+
 @inline(.nodebug)
 def named_barrier[
     num_threads: Int32,
@@ -120,7 +151,7 @@ def barrier():
     memory operations before the barrier are visible to all threads after the barrier.
     """
 
-    comptime if case .Some(_barrier) = CurrentMaxPlugin.barrier_fn:
+    comptime if case .some(_barrier) = CurrentMaxPlugin.barrier_fn:
         _barrier()
     else:
         CompilationTarget.unsupported_target_error[
@@ -425,6 +456,54 @@ def s_waitcnt_barrier[
     ), "s_waitcnt_barrier is only supported on AMD CDNA GPUs"
     s_waitcnt[vmcnt=vmcnt, expcnt=expcnt, lgkmcnt=lgkmcnt]()
     llvm_intrinsic["llvm.amdgcn.s.barrier", NoneType]()
+
+
+# LLVM's `SIInsertWaitcnts` tracks this many marks; past it, a wait turns
+# conservative.
+comptime _MAX_ASYNC_MARKS = 16
+
+
+@inline(.always)
+def async_mark[stage_mask: Int32 = 0]():
+    """Closes the group of async LDS DMAs this wave issued since the previous
+    mark.
+
+    Pairs with `wait_async_mark`. Groups complete in issue order.
+    See https://llvm.org/docs/AMDGPUAsyncOperations.html.
+
+    Parameters:
+        stage_mask: Stages the mark belongs to; 0 is every stage, so all
+            marks form one sequence.
+    """
+    comptime assert _is_amd_cdna(), "async_mark is only supported on AMD CDNA"
+    llvm_intrinsic["llvm.amdgcn.asyncmark", NoneType, has_side_effect=True](
+        stage_mask
+    )
+
+
+@inline(.always)
+def wait_async_mark[in_flight: Int, stage_mask: Int32 = 0]():
+    """Waits until at most `in_flight` async DMA groups are outstanding.
+
+    LLVM lowers this to an `s_waitcnt` whose count includes every VMEM
+    operation issued after the awaited group. The wait is per wave: add a
+    workgroup barrier before other waves read the data.
+
+    Parameters:
+        in_flight: Number of most recent `async_mark` groups that may still be
+            in flight.
+        stage_mask: Stages whose marks are counted; must match the masks
+            passed to `async_mark`.
+    """
+    comptime assert (
+        _is_amd_cdna()
+    ), "wait_async_mark is only supported on AMD CDNA"
+    comptime assert (
+        0 <= in_flight < _MAX_ASYNC_MARKS
+    ), "LLVM tracks at most 16 async marks; a larger count waits conservatively"
+    llvm_intrinsic[
+        "llvm.amdgcn.wait.asyncmark", NoneType, has_side_effect=True
+    ](Int16(in_flight), stage_mask)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -737,7 +816,7 @@ def syncwarp(mask: Int = -1):
         - Threads not participating in the sync must still execute the instruction.
     """
 
-    comptime if case .Some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
+    comptime if case .some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
         _syncwarp(mask)
     else:
         CompilationTarget.unsupported_target_error[
@@ -764,11 +843,11 @@ def _mbarrier_impl[
     """
 
     comptime match address_space:
-        case .SHARED:
+        case .shared:
             llvm_intrinsic[
                 "llvm.nvvm.cp.async.mbarrier.arrive.shared", NoneType
             ](address)
-        case .GLOBAL | .GENERIC:
+        case .global | .generic:
             llvm_intrinsic["llvm.nvvm.cp.async.mbarrier.arrive", NoneType](
                 address.unsafe_address_space_cast[
                     .generic
@@ -843,7 +922,7 @@ def mbarrier_init[
     shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     num_threads: Int32,
 ):
-    """Initialize a shared memory barrier for synchronizing multiple threads.
+    """Initializes a shared memory barrier for synchronizing multiple threads.
 
     Sets up a memory barrier in shared memory that will be used to synchronize
     the specified number of threads. Only supported on NVIDIA GPUs.
@@ -872,7 +951,7 @@ def mbarrier_init[
 def mbarrier_arrive[
     type: AnyType
 ](shared_mem: Pointer[mut=True, type, _, address_space=.shared]) -> Int:
-    """Signal thread arrival at a shared memory barrier.
+    """Signals thread arrival at a shared memory barrier.
 
     Records that the calling thread has reached the barrier synchronization point.
     When the last expected thread arrives, the barrier completes its current
@@ -908,7 +987,7 @@ def mbarrier_test_wait[
     shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     state: Int,
 ) -> Bool:
-    """Test whether the barrier phase identified by a token has completed.
+    """Tests whether the barrier phase identified by a token has completed.
 
     Non-blocking check: it returns immediately, so call it in a loop to wait.
     The token must come from `mbarrier_arrive()` on the same barrier, during
@@ -943,7 +1022,7 @@ def mbarrier_test_wait[
 def mbarrier_arrive_expect_tx_shared[
     type: AnyType  # The type of the memory barrier
 ](addr: Pointer[mut=True, type, _, address_space=.shared], tx_count: Int32,):
-    """Configure a shared memory barrier to expect additional async transactions.
+    """Configures a shared memory barrier to expect additional async transactions.
 
     Updates the current phase of the memory barrier to track completion of
     additional asynchronous transactions. Only supported on NVIDIA GPUs.
@@ -979,7 +1058,7 @@ def mbarrier_arrive_expect_tx_relaxed[
     addr: Pointer[mut=True, type, _, address_space=.shared],
     tx_count: Int32,
 ) -> UInt64:
-    """Configure a shared memory barrier to expect additional async transactions.
+    """Configures a shared memory barrier to expect additional async transactions.
 
     Updates the current phase of the memory barrier to track completion of
     additional asynchronous transactions. Only supported on NVIDIA GPUs.
@@ -1042,7 +1121,7 @@ def mbarrier_try_wait_parity_shared[
     phase: Int32,
     ticks: Int32,
 ):
-    """Block until the barrier completes the phase with the given parity.
+    """Blocks until the barrier completes the phase with the given parity.
 
     Repeats `mbarrier.try_wait.parity` until the phase completes, so the call
     does not return early when `ticks` elapses. Only supported on NVIDIA GPUs.
@@ -1072,7 +1151,7 @@ def mbarrier_try_wait_parity_shared[
 def umma_arrive_leader_cta[
     type: AnyType
 ](mbar_ptr: Pointer[mut=True, type, _, address_space=.shared]):
-    """Signal arrival at the barrier to the leader CTA of the pair.
+    """Signals arrival at the barrier to the leader CTA of the pair.
 
     This function signals arrival at the barrier to the leader CTA of the pair.
     It is used in the context of pair MMA operations.
@@ -1090,33 +1169,6 @@ def umma_arrive_leader_cta[
         constraints="r",
         has_side_effect=True,
     ](Int32(Int(mbar_ptr)) & 0xFEFFFFFF)
-
-
-@inline(.nodebug)
-def umma_arrive_peer_cta[
-    type: AnyType
-](mbar_ptr: Pointer[mut=True, type, _, address_space=.shared]):
-    """Signal arrival at the barrier on the peer CTA of the pair.
-
-    This is the mirror of `umma_arrive_leader_cta`. Where the leader variant
-    clears bit 24 of the SMEM address to target the leader CTA's barrier,
-    this function sets bit 24 to target the peer CTA's barrier within the
-    same cluster. Used when the leader CTA needs to signal a CTA-private
-    barrier on its partner.
-
-    Parameters:
-        type: The type of the memory barrier.
-
-    Args:
-        mbar_ptr: Pointer to the shared memory barrier.
-    """
-
-    inlined_assembly[
-        "mbarrier.arrive.shared::cluster.b64 _, [$0];",
-        NoneType,
-        constraints="r",
-        has_side_effect=True,
-    ](Int32(Int(mbar_ptr)) | 0x01000000)
 
 
 @inline(.always)

@@ -22,19 +22,19 @@
 
 # expected-error @+2{{function instantiation failed}}
 @export
-def entry_method0() abi("Mojo"):
+def entry_method0() abi(.mojo):
     foo()  # expected-note {{call expansion failed}}
 
 
 # expected-error @+3{{function instantiation failed}}
 # expected-note @+2{{too many errors emitted, stopping now}}
 @export
-def entry_method1() abi("Mojo"):
+def entry_method1() abi(.mojo):
     bar()  # expected-note {{call expansion failed}}
 
 
 @export
-def entry_method2() abi("Mojo"):
+def entry_method2() abi(.mojo):
     baz()
 
 

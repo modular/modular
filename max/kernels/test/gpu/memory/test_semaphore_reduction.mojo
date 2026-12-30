@@ -16,8 +16,6 @@ from std.random import rand
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync.semaphore import Semaphore
-from std.memory import unsafe_memset_zero
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 
@@ -42,7 +40,7 @@ def semaphore_vector_reduce[
 
     sema.wait(block_idx)
 
-    c_ptr[tid] += a_ptr[block_idx * N + tid]
+    c_ptr.unsafe_offset(tid)[] += a_ptr.unsafe_offset(block_idx * N + tid)[]
     var lx: Int
     if num_parts == block_idx + 1:
         lx = 0
@@ -64,13 +62,11 @@ def run_vector_reduction[
     )
 
     comptime PN = N * num_parts
-    var a_host = unsafe_alloc[Scalar[dtype]](PN)
-    var c_host = unsafe_alloc[Scalar[dtype]](N)
-    var c_host_ref = unsafe_alloc[Scalar[dtype]](N)
+    var a_host = List(length=PN, fill=Scalar[dtype](0))
+    var c_host = List(length=N, fill=Scalar[dtype](0))
+    var c_host_ref = List(length=N, fill=Scalar[dtype](0))
 
-    rand[dtype](a_host, PN)
-    unsafe_memset_zero(c_host, N)
-    unsafe_memset_zero(c_host_ref, N)
+    rand(a_host)
 
     var a_device = ctx.enqueue_create_buffer[dtype](PN)
     var c_device = ctx.enqueue_create_buffer[dtype](N)
@@ -110,10 +106,6 @@ def run_vector_reduction[
     _ = c_device
     _ = lock_dev
 
-    a_host.unsafe_free()
-    c_host.unsafe_free()
-    c_host_ref.unsafe_free()
-
 
 def semaphore_matrix_reduce[
     dtype: DType,
@@ -137,9 +129,9 @@ def semaphore_matrix_reduce[
     sema.wait(block_idx)
     for x in range(tid, M * N, block_dim.x):
         var row, col = divmod(x, N)
-        c_ptr[row * N + col] += a_ptr[
+        c_ptr.unsafe_offset(row * N + col)[] += a_ptr.unsafe_offset(
             row * (N * num_parts) + (block_idx * num_parts + col)
-        ]
+        )[]
 
     var lx: Int
     if num_parts == block_idx + 1:
@@ -164,13 +156,11 @@ def run_matrix_reduction[
     )
 
     comptime PX = M * N * num_parts
-    var a_host = unsafe_alloc[Scalar[dtype]](PX)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var c_host_ref = unsafe_alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=PX, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var c_host_ref = List(length=M * N, fill=Scalar[dtype](0))
 
-    rand[dtype](a_host, PX)
-    unsafe_memset_zero(c_host, M * N)
-    unsafe_memset_zero(c_host_ref, M * N)
+    rand(a_host)
 
     var a_device = ctx.enqueue_create_buffer[dtype](PX)
     var c_device = ctx.enqueue_create_buffer[dtype](M * N)
@@ -215,10 +205,6 @@ def run_matrix_reduction[
     _ = a_device
     _ = c_device
     _ = lock_dev
-
-    a_host.unsafe_free()
-    c_host.unsafe_free()
-    c_host_ref.unsafe_free()
 
 
 def main() raises:

@@ -97,11 +97,11 @@ def _rel_rmse(actual: np.ndarray, desired: np.ndarray) -> float:
 def _assert_matches_oracle(
     actual: np.ndarray, desired: np.ndarray, what: str
 ) -> None:
-    """Asserts ``actual`` tracks the fp64 oracle on both error measures."""
+    """Asserts ``actual`` tracks the reference on both error measures."""
     rel_rmse = _rel_rmse(actual, desired)
     max_abs = float(np.abs(actual - desired).max())
     assert rel_rmse < _CHUNK_REL_RMSE_TOL, (
-        f"{what} diverges from the fp64 oracle: rel_rmse={rel_rmse:.3e} "
+        f"{what} diverges from the reference: rel_rmse={rel_rmse:.3e} "
         f"exceeds {_CHUNK_REL_RMSE_TOL:.0e}"
     )
     assert max_abs < _CHUNK_MAX_ABS_TOL, (
@@ -2132,8 +2132,10 @@ _MIXED_DRAFTS = 7
 _MIXED_RING_LEN = _MIXED_DRAFTS + 1
 
 
-def _mixed_ring_graph(batch: int, slots: int) -> Graph:
-    """``kda_verify_ring`` with ``chunk_long_rows`` over bf16 q/k/v."""
+def _mixed_ring_graph(
+    batch: int, slots: int, qkv_dtype: DType = DType.bfloat16
+) -> Graph:
+    """``kda_verify_ring`` with ``chunk_long_rows`` over ``qkv_dtype`` q/k/v."""
     gpu = DeviceRef.GPU()
     kd = 128
     h = _MIXED_HEADS
@@ -2141,9 +2143,9 @@ def _mixed_ring_graph(batch: int, slots: int) -> Graph:
     with Graph(
         "kda_verify_ring_mixed",
         input_types=[
-            TensorType(DType.bfloat16, ["total_t", h, kd], device=gpu),
-            TensorType(DType.bfloat16, ["total_t", h, kd], device=gpu),
-            TensorType(DType.bfloat16, ["total_t", h, kd], device=gpu),
+            TensorType(qkv_dtype, ["total_t", h, kd], device=gpu),
+            TensorType(qkv_dtype, ["total_t", h, kd], device=gpu),
+            TensorType(qkv_dtype, ["total_t", h, kd], device=gpu),
             TensorType(DType.float32, ["total_t", h, kd], device=gpu),
             TensorType(DType.float32, ["total_t", h], device=gpu),
             TensorType(DType.float32, [h], device=gpu),
@@ -2183,6 +2185,49 @@ def _mixed_ring_graph(batch: int, slots: int) -> Graph:
             )
         )
     return graph
+
+
+def _assert_long_rows_route_each_row(
+    real: list[int],
+    cu: np.ndarray,
+    state_idx: np.ndarray,
+    slots: int,
+    pool0: np.ndarray,
+    pool_after: np.ndarray,
+    ring0: np.ndarray,
+    ring_after: np.ndarray,
+    out: np.ndarray,
+) -> None:
+    """Asserts each row took its route, and left the other buffer alone.
+
+    A prompt row commits its pool slot, records nothing and zeroes its drafts;
+    a ring row records and leaves the pool. Slots no row names are untouched.
+    """
+    prompt_rows = [b for b in range(len(real)) if real[b] > 1]
+    for b in range(len(real)):
+        s = state_idx[b]
+        if b in prompt_rows:
+            np.testing.assert_array_equal(
+                ring_after[b], ring0[b], err_msg=f"prompt row {b} recorded"
+            )
+            assert not np.array_equal(pool_after[s], pool0[s]), (
+                f"prompt row {b} committed nothing"
+            )
+            np.testing.assert_array_equal(
+                out[cu[b] + real[b] : cu[b + 1]],
+                0.0,
+                err_msg=f"prompt row {b}'s drafts",
+            )
+        else:
+            assert not np.array_equal(ring_after[b], ring0[b]), (
+                f"ring row {b} recorded nothing"
+            )
+            np.testing.assert_array_equal(
+                pool_after[s], pool0[s], err_msg=f"ring row {b} committed"
+            )
+    for s in range(slots):
+        if s not in state_idx:
+            np.testing.assert_array_equal(pool_after[s], pool0[s])
 
 
 @pytest.mark.skipif(
@@ -2252,27 +2297,226 @@ def test_kda_verify_ring_mixed_routes_each_row(
     ring_after = torch.from_dlpack(ring).cpu().numpy()
 
     assert np.all(np.isfinite(out))
-    for b in range(batch):
-        s = state_idx[b]
-        if real[b] == 0:
-            assert not np.array_equal(ring_after[b], ring0[b]), (
-                f"decode row {b} recorded nothing"
-            )
-            np.testing.assert_array_equal(
-                pool_after[s], pool0[s], err_msg=f"decode row {b} committed"
-            )
-        else:
-            np.testing.assert_array_equal(
-                ring_after[b], ring0[b], err_msg=f"prompt row {b} recorded"
-            )
-            assert not np.array_equal(pool_after[s], pool0[s]), (
-                f"prompt row {b} committed nothing"
-            )
-            np.testing.assert_array_equal(
-                out[cu[b] + real[b] : cu[b + 1]],
-                0.0,
-                err_msg=f"prompt row {b}'s drafts",
-            )
-    for s in range(slots):
-        if s not in state_idx:
-            np.testing.assert_array_equal(pool_after[s], pool0[s])
+    _assert_long_rows_route_each_row(
+        real,
+        cu,
+        state_idx,
+        slots,
+        pool0,
+        pool_after,
+        ring0,
+        ring_after,
+        out,
+    )
+
+
+# kda_verify_ring's float32 long rows against kda_chunk (gfx950).
+
+
+@pytest.mark.skipif(
+    not _is_gfx950_gpu(), reason="a mixed verify's prompt rows are gfx950-only"
+)
+def test_kda_verify_ring_float32_long_rows_route_each_row(
+    session: InferenceSession,
+) -> None:
+    """Float32 q/k/v reach the gfx950 chunk pipeline, and each row its path.
+
+    The pipeline's numerics at both operand dtypes are the kernel test's
+    (``test_kda_amd_chunk_rows.mojo``); this checks the graph compiler takes
+    the float32 operand and that each row lands where its route says. The op
+    routes on length: row 0 fits the window, so it records into the ring and
+    leaves the pool. Row 1 is one token past the window and row 2 crosses a
+    64-token chunk; both are prompt rows, which commit their pool slots,
+    record nothing and zero their drafts.
+    """
+    kd = 128
+    h = _MIXED_HEADS
+    K = _MIXED_DRAFTS
+    window = K + 1
+    real = [0, 2, 70]
+    lens = [window if r == 0 else r + K for r in real]
+    batch = len(lens)
+    total_t = sum(lens)
+    slots = batch + 2
+    cu = np.concatenate([[0], np.cumsum(lens)]).astype(np.int32)
+    state_idx = np.array([3, 2, 1], dtype=np.int32)
+    stride = kda_ring_record_elements(kd, kd) + _RING_PADDING
+
+    rng = np.random.default_rng(20261216)
+    q_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    k_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    v_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    gate_np = (0.5 * rng.standard_normal((total_t, h, kd)) - 6.0).astype(
+        np.float32
+    )
+    beta_np = rng.standard_normal((total_t, h)).astype(np.float32)
+    a_log_np = (rng.standard_normal(h) * 0.5).astype(np.float32)
+    dt_bias_np = rng.standard_normal((h, kd)).astype(np.float32)
+    pool0 = (0.5 * rng.standard_normal((slots, h, kd, kd))).astype(np.float32)
+    ring0 = np.full((batch, h, window, stride), _RING_POISON, dtype=np.float32)
+
+    model = session.load(_mixed_ring_graph(batch, slots, DType.float32))
+    dev = model.input_devices[0]
+
+    def put(value: np.ndarray) -> md.Buffer:
+        return md.Buffer.from_numpy(np.ascontiguousarray(value)).to(dev)
+
+    pool = put(pool0.copy())
+    ring = put(ring0)
+    (out_buf,) = model.execute(
+        put(q_np),
+        put(k_np),
+        put(v_np),
+        put(gate_np),
+        put(beta_np),
+        put(a_log_np),
+        put(dt_bias_np),
+        put(cu),
+        pool,
+        put(state_idx),
+        ring,
+        put(np.arange(batch, dtype=np.int32)),
+    )
+    out = torch.from_dlpack(out_buf).cpu().numpy()
+    pool_after = torch.from_dlpack(pool).cpu().numpy()
+    ring_after = torch.from_dlpack(ring).cpu().numpy()
+
+    assert np.all(np.isfinite(out))
+    _assert_long_rows_route_each_row(
+        real,
+        cu,
+        state_idx,
+        slots,
+        pool0,
+        pool_after,
+        ring0,
+        ring_after,
+        out,
+    )
+
+
+@pytest.mark.skipif(
+    not _is_gfx950_gpu(), reason="a mixed verify's prompt rows are gfx950-only"
+)
+def test_kda_verify_ring_float32_long_rows_cross_the_segment_split(
+    session: InferenceSession,
+) -> None:
+    """A float32 prompt past the split threshold tracks the prefill.
+
+    The mixed step's table carries its decode row as an empty sequence, so the
+    launch averages 2063 tokens over two sequences and walks the prompt row as
+    one segment, where a standalone prefill's 2048 over one sequence split
+    into eight. The state accumulates in a different order, so the readout and
+    committed state compare at the prefill route's tolerance.
+    """
+    kd = 128
+    h = _MIXED_HEADS
+    K = _MIXED_DRAFTS
+    window = K + 1
+    real = [0, 2048]
+    lens = [window, real[1] + K]
+    batch = len(lens)
+    total_t = sum(lens)
+    slots = batch + 1
+    cu = np.concatenate([[0], np.cumsum(lens)]).astype(np.int32)
+    state_idx = np.array([2, 0], dtype=np.int32)
+
+    rng = np.random.default_rng(20261217)
+    q_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    k_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    v_np = rng.standard_normal((total_t, h, kd)).astype(np.float32)
+    gate_np = (0.5 * rng.standard_normal((total_t, h, kd)) - 6.0).astype(
+        np.float32
+    )
+    beta_np = rng.standard_normal((total_t, h)).astype(np.float32)
+    a_log_np = (rng.standard_normal(h) * 0.5).astype(np.float32)
+    dt_bias_np = rng.standard_normal((h, kd)).astype(np.float32)
+    pool0 = (0.5 * rng.standard_normal((slots, h, kd, kd))).astype(np.float32)
+    ring0 = np.full(
+        (batch, h, window, kda_ring_record_elements(kd, kd) + _RING_PADDING),
+        _RING_POISON,
+        dtype=np.float32,
+    )
+
+    model = session.load(_mixed_ring_graph(batch, slots, DType.float32))
+    # The prefill step runs the prompt row alone: one sequence, eight segments.
+    p = 1
+    oracle_model = session.load(
+        _kda_chunk_amd_graph(
+            "kda_chunk_f32_split",
+            heads=h,
+            total_t=real[p],
+            batch=1,
+            pool_dims=[slots, h, kd, kd],
+            state_layout="K_FIRST",
+        )
+    )
+    dev = model.input_devices[0]
+
+    def put(value: np.ndarray) -> md.Buffer:
+        return md.Buffer.from_numpy(np.ascontiguousarray(value)).to(dev)
+
+    def bf16_1(value: np.ndarray) -> md.Buffer:
+        return md.Buffer.from_dlpack(
+            torch.from_numpy(np.ascontiguousarray(value))
+            .to(torch.bfloat16)
+            .unsqueeze(0)
+        ).to(dev)
+
+    pool = put(pool0.copy())
+    ring = put(ring0)
+    (out_buf,) = model.execute(
+        put(q_np),
+        put(k_np),
+        put(v_np),
+        put(gate_np),
+        put(beta_np),
+        put(a_log_np),
+        put(dt_bias_np),
+        put(cu),
+        pool,
+        put(state_idx),
+        ring,
+        put(np.arange(batch, dtype=np.int32)),
+    )
+    out = torch.from_dlpack(out_buf).cpu().numpy()
+    pool_after = torch.from_dlpack(pool).cpu().numpy()
+    ring_after = torch.from_dlpack(ring).cpu().numpy()
+
+    assert np.all(np.isfinite(out))
+    _assert_long_rows_route_each_row(
+        real,
+        cu,
+        state_idx,
+        slots,
+        pool0,
+        pool_after,
+        ring0,
+        ring_after,
+        out,
+    )
+
+    gathered = np.arange(cu[p], cu[p] + real[p])
+    oracle_pool = put(pool0.copy())
+    (oracle_buf,) = oracle_model.execute(
+        bf16_1(q_np[gathered]),
+        bf16_1(k_np[gathered]),
+        bf16_1(v_np[gathered]),
+        put(gate_np[gathered].reshape(1, -1, h, kd)),
+        put(beta_np[gathered].reshape(1, -1, h)),
+        put(a_log_np),
+        put(dt_bias_np),
+        put(np.array([0, real[p]], dtype=np.int32)),
+        oracle_pool,
+        put(state_idx[p : p + 1]),
+    )
+    oracle_out = torch.from_dlpack(oracle_buf).cpu().float().numpy().squeeze(0)
+    oracle_pool_after = torch.from_dlpack(oracle_pool).cpu().numpy()
+    _assert_matches_oracle(
+        out[cu[p] : cu[p] + real[p]], oracle_out, "the prompt row's readout"
+    )
+    _assert_matches_oracle(
+        pool_after[state_idx[p]],
+        oracle_pool_after[state_idx[p]],
+        "the prompt row's committed state",
+    )

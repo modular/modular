@@ -3,3 +3,10 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["mblack-main.py"])
+
+# MiniMax-M3's tokenizer family is not in this tree, so a test that needs it
+# depends on this and is skipped.
+filegroup(
+    name = "minimax_m3_tokenizer",
+    target_compatible_with = ["@platforms//:incompatible"],
+)

@@ -13,7 +13,8 @@
 """Test for MixedLayout GPU memory codegen with runtime indices."""
 
 from max.gpu import thread_idx
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, MI300X
 from layout.layout import Layout
 from layout import Coord, Idx
 from std.testing import assert_true
@@ -33,15 +34,13 @@ def test_codegen_memory[
     """
 
     # Test AMD GPU codegen
-    var amd_asm = _compile_code[
-        func, target=get_gpu_target["amdgpu:gfx942"]()
-    ]().asm
+    var amd_asm = _compile_code[func, target=MI300X]().asm
 
     # Should not load from buffer for compile-time known values
     assert_true("ds_read" not in amd_asm and "ds_write" not in amd_asm)
 
     # Test NVIDIA GPU codegen
-    var nvidia_asm = _compile_code[func, target=get_gpu_target["sm_80"]()]().asm
+    var nvidia_asm = _compile_code[func, target=A100]().asm
 
     # Should not use local memory for compile-time known values
     assert_true("ld.local" not in nvidia_asm and "st.local" not in nvidia_asm)
@@ -52,18 +51,20 @@ def kernel_mixed_dimensions[
 ](x: Int, ptr: MutPointer[Int32, ptr_origin]):
     # Create layout with mixed compile-time and runtime dimensions
     var layout = Layout(shape=(Idx[8], x), stride=(x, Idx[1]))
-    ptr[0] = Int32(layout(Coord(Idx[0], x - 1)))
+    ptr[] = Int32(layout(Coord(Idx[0], x - 1)))
 
 
 def kernel_thread_idx[
     ptr_origin: MutOrigin
 ](ptr: MutPointer[Int32, ptr_origin]):
     comptime layout = Layout(shape=(Idx[8], Idx[2]), stride=(Idx[1], Idx[1]))
-    ptr[0] = Int32(layout(Coord(thread_idx.x, thread_idx.y)))
+    ptr[] = Int32(layout(Coord(thread_idx.x, thread_idx.y)))
 
 
 def main() raises:
     test_codegen_memory[
-        kernel_mixed_dimensions[ptr_origin=MutUntrackedOrigin]
+        kernel_mixed_dimensions[ptr_origin=MutUnsafeUntrackedOrigin]
     ]()
-    test_codegen_memory[kernel_thread_idx[ptr_origin=MutUntrackedOrigin]]()
+    test_codegen_memory[
+        kernel_thread_idx[ptr_origin=MutUnsafeUntrackedOrigin]
+    ]()

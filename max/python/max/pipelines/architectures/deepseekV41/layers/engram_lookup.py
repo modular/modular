@@ -28,6 +28,7 @@ import numpy.typing as npt
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, TensorType, TensorValue, ops
 from max.graph.dim import Dim
+from max.nn._graph_ops import dynamic_block_scaled_matmul
 
 from ..model_config import engram_host_gather_enabled
 from .engram_hash import EngramLayout, compute_hash_multipliers
@@ -52,6 +53,7 @@ _PRODUCTION_TABLE_ROWS = (384006168, 384016682)
 _SORT_MIN_TOKENS = 1024
 # Rows per interleaved block of the MXFP8 scales.
 _SF_ROWS = 128
+_SF_VECTOR_SIZE = 32
 
 
 # The device stream an overlapped lookup runs on. Models get two side streams
@@ -437,6 +439,61 @@ class EngramLookup:
             codes=tuple(out[:_LAYERS]),
             scales=tuple(out[_LAYERS:]),
         )
+
+    def full_and_project_on_side_stream(
+        self,
+        tokens: EngramTokens,
+        tables: Sequence[TensorValue],
+        weights: Sequence[TensorValue],
+        b_scales: Sequence[TensorValue],
+        device: DeviceRef,
+    ) -> tuple[TensorValue, TensorValue]:
+        """Runs ``hash_gather`` and both layers' ``wkv`` GEMMs on the side stream."""
+        self._check_full_tables(tables)
+        if len(weights) != _LAYERS or len(b_scales) != _LAYERS:
+            raise ValueError(
+                f"expected {_LAYERS} weight/scale pairs, got "
+                f"{len(weights)}/{len(b_scales)}"
+            )
+        constants = self._lookup_constants(device)
+        tok_vals = tokens.values()
+        n_tok = len(tok_vals)
+
+        def body(*values: TensorValue) -> list[TensorValue]:
+            codes, scales = self._lookup(
+                values[:n_tok], constants, tables, device
+            )
+            w0, bs0, w1, bs1 = values[n_tok:]
+            kv0 = dynamic_block_scaled_matmul(
+                codes[0],
+                w0,
+                scales[0],
+                bs0,
+                sf_vector_size=_SF_VECTOR_SIZE,
+                out_type=DType.bfloat16,
+            )
+            kv1 = dynamic_block_scaled_matmul(
+                codes[1],
+                w1,
+                scales[1],
+                bs1,
+                sf_vector_size=_SF_VECTOR_SIZE,
+                out_type=DType.bfloat16,
+            )
+            return [kv0, kv1]
+
+        t = tokens.ids.shape[0]
+        result_types = [
+            TensorType(DType.bfloat16, [t, weights[0].shape[0]], device),
+            TensorType(DType.bfloat16, [t, weights[1].shape[0]], device),
+        ]
+        out = ops.side_stream(
+            [*tok_vals, weights[0], b_scales[0], weights[1], b_scales[1]],
+            body,
+            result_types=result_types,
+            stream_id=_ENGRAM_STREAM_ID,
+        )
+        return out[0], out[1]
 
     def sharded(
         self,

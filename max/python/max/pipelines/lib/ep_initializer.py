@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Protocol
 
 from max.driver import Buffer
@@ -67,12 +67,6 @@ class EPInitializerLike(Protocol):
 
     def model_inputs(self) -> list[Buffer]:
         """Returns the buffers in the standard graph-input order."""
-        ...
-
-    def set_eplb_placement(
-        self, log2phy: Sequence[Buffer], logcnt: Sequence[Buffer]
-    ) -> None:
-        """Supplies the per-device EPLB tables :meth:`model_inputs` returns."""
         ...
 
 

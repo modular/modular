@@ -6,7 +6,7 @@ in the environment, in order to test things outside of bazel
 
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "env_for_available_tools")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "HAL_DRIVER_PLUGINS_ENV", "env_for_available_tools")  # buildifier: disable=bzl-visibility
 load(":mojo_collect_deps_aspect.bzl", "collect_transitive_mojoinfo")  # buildifier: disable=bzl-visibility
 load(":mojo_test_environment.bzl", "mojo_test_environment")  # buildifier: disable=bzl-visibility
 
@@ -144,6 +144,7 @@ def py_repl(
     extra_toolchains = []
     extra_data = []
     extra_env = {}
+    hal_env = {}
 
     if direct:
         transitive_mojo_deps = name + ".mojo_deps"
@@ -157,7 +158,9 @@ def py_repl(
         env_name = name + ".mojo_test_env"
         extra_toolchains.append(env_name)
         extra_data.append(env_name)
+        hal_env = HAL_DRIVER_PLUGINS_ENV
         extra_env |= {
+            "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
             "MODULAR_MOJO_MAX_IMPORT_PATH": "$(COMPUTED_IMPORT_PATH)",
@@ -181,8 +184,8 @@ def py_repl(
             "@//bazel/internal:bazel_sitecustomize",
         ],
         toolchains = toolchains + extra_toolchains,
-        env = extra_env | env,
+        env = extra_env | hal_env | env,
         testonly = True,
         tags = ["manual", ALLOW_UNUSED_TAG],
-        **kwargs
+        **kwargs,
     )

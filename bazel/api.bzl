@@ -3,6 +3,7 @@
 load("@rules_pkg//pkg:mappings.bzl", _pkg_filegroup = "pkg_filegroup", _pkg_files = "pkg_files", _strip_prefix = "strip_prefix")
 load("//bazel/internal:cc_transition.bzl", _tsan_variant = "tsan_variant")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:copy_files.bzl", _copy_files = "copy_files")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:default_mojo_copts.bzl", _DEFAULT_MOJO_COPTS = "DEFAULT_MOJO_COPTS", _DEFAULT_MOJO_PRECOMPILE_COPTS = "DEFAULT_MOJO_PRECOMPILE_COPTS")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:dialect_checksum.bzl", _dialect_checksum = "dialect_checksum")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:kgen.bzl", _kgen_kernel = "kgen_kernel")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:lit.bzl", _lit_tests = "lit_tests")  # buildifier: disable=bzl-visibility
@@ -25,13 +26,14 @@ load("//bazel/internal:modular_shared_library.bzl", _modular_shared_library = "m
 load("//bazel/internal:modular_sphinx_docs.bzl", _modular_sphinx_docs = "modular_sphinx_docs")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:modular_versioned_expand_template.bzl", _modular_versioned_expand_template = "modular_versioned_expand_template")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_binary.bzl", _mojo_binary = "mojo_binary")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:mojo_collect_deps_aspect.bzl", _collect_transitive_mojoinfo = "collect_transitive_mojoinfo")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_filecheck_test.bzl", _mojo_filecheck_test = "mojo_filecheck_test")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_library.bzl", _mojo_library = "mojo_library")  # buildifier: disable=bzl-visibility
-load("//bazel/internal:mojo_merged_precompile.bzl", _mojo_merged_precompile = "mojo_merged_precompile")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_package_group.bzl", _mojo_package_group = "mojo_package_group")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_shared_library.bzl", _mojo_shared_library = "mojo_shared_library")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test.bzl", _mojo_test = "mojo_test")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test_environment.bzl", _mojo_test_environment = "mojo_test_environment")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:mojo_toolchain.bzl", _mojo_toolchain = "mojo_toolchain")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_layer.bzl", _overlay_layer = "overlay_layer")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_srcs.bzl", _overlay_srcs = "overlay_srcs")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:py_repl.bzl", _py_repl = "py_repl")  # buildifier: disable=bzl-visibility
@@ -48,9 +50,12 @@ modular_run_binary_test = _modular_run_binary_test
 modular_sphinx_docs = _modular_sphinx_docs
 modular_versioned_expand_template = _modular_versioned_expand_template
 mojo_filecheck_test = _mojo_filecheck_test
-mojo_merged_precompile = _mojo_merged_precompile
 mojo_test = _mojo_test
 mojo_test_environment = _mojo_test_environment
+mojo_toolchain = _mojo_toolchain
+collect_transitive_mojoinfo = _collect_transitive_mojoinfo
+DEFAULT_MOJO_COPTS = _DEFAULT_MOJO_COPTS
+DEFAULT_MOJO_PRECOMPILE_COPTS = _DEFAULT_MOJO_PRECOMPILE_COPTS
 overlay_layer = _overlay_layer
 overlay_srcs = _overlay_srcs
 pkg_filegroup = _pkg_filegroup

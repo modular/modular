@@ -26,6 +26,5 @@ def main() raises:
 def test_debug_assert_compile_time() -> Int:
     debug_assert(True, "ok")
     debug_assert[assert_mode="safe"](True, "ok")
-    debug_assert[assert_mode="safe", cpu_only=True](True, "ok")
 
     return 33

@@ -30,19 +30,19 @@ SHAPES = [(1, 16), (4, 512), (37, 80), (130, 192), (256, 2880)]
 
 
 @pytest.mark.parametrize("out_dtype", OUT_DTYPES)
-@pytest.mark.parametrize("shape", SHAPES)
-def test_dequant_rank2_scales(shape: tuple[int, int], out_dtype: DType) -> None:
-    impl.check_dequant(Accelerator(), shape, out_dtype, tensor_sf=0.0123)
+def test_dequant_rank2_scales(out_dtype: DType) -> None:
+    device = Accelerator()
+    for shape in SHAPES:
+        impl.check_dequant(device, shape, out_dtype, tensor_sf=0.0123)
 
 
 @pytest.mark.parametrize("out_dtype", OUT_DTYPES)
-@pytest.mark.parametrize("shape", [*SHAPES, (200, 320)])
-def test_dequant_interleaved_scales(
-    shape: tuple[int, int], out_dtype: DType
-) -> None:
-    impl.check_dequant(
-        Accelerator(), shape, out_dtype, tensor_sf=0.0123, interleaved=True
-    )
+def test_dequant_interleaved_scales(out_dtype: DType) -> None:
+    device = Accelerator()
+    for shape in (*SHAPES, (200, 320)):
+        impl.check_dequant(
+            device, shape, out_dtype, tensor_sf=0.0123, interleaved=True
+        )
 
 
 @pytest.mark.parametrize("interleaved", [False, True])
@@ -54,9 +54,11 @@ def test_dequant_large(out_dtype: DType, interleaved: bool) -> None:
         out_dtype,
         tensor_sf=0.0123,
         interleaved=interleaved,
+        static_shape=True,
     )
 
 
-@pytest.mark.parametrize("shape", [(3, 8, 64), (2, 130, 48)])
-def test_dequant_rank3_weights(shape: tuple[int, int, int]) -> None:
-    impl.check_dequant(Accelerator(), shape, DType.float32, tensor_sf=0.5)
+def test_dequant_rank3_weights() -> None:
+    device = Accelerator()
+    for shape in ((3, 8, 64), (2, 130, 48)):
+        impl.check_dequant(device, shape, DType.float32, tensor_sf=0.5)

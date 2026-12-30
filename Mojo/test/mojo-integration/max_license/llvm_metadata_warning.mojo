@@ -42,6 +42,6 @@ def my_kernel_multiple_alias():
 
 
 @export
-def top() abi("Mojo"):
+def top() abi(.mojo):
     my_kernel_multiple()
     my_kernel_multiple_alias()

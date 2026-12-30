@@ -86,7 +86,6 @@ def test_olmo2_modulev3_kv_sizing_honors_max_length() -> None:
         available_cache_memory=ample_memory,
         max_batch_size=1,
         max_seq_len=_olmo2_max_seq_len(bounded_config),
-        is_di_enabled=False,
         model_name=bounded_config.model.model_name,
     )
     unbounded = kv_cache_memory_size(
@@ -96,7 +95,6 @@ def test_olmo2_modulev3_kv_sizing_honors_max_length() -> None:
         available_cache_memory=ample_memory,
         max_batch_size=1,
         max_seq_len=_olmo2_max_seq_len(unbounded_config),
-        is_di_enabled=False,
         model_name=unbounded_config.model.model_name,
     )
 

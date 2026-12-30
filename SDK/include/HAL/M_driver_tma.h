@@ -24,10 +24,14 @@ extern "C" {
 
 // Tensor Memory Accelerator (TMA) descriptor encoding. These mirror the CUDA
 // driver `cuTensorMapEncode*` entry points and are only meaningful on backends
-// with a TMA engine (NVIDIA Hopper and newer). Backends without one return
-// M_DRIVER_STATUS_INCOMPATIBLE. The enum arguments (`data_type`, `interleave`,
-// `swizzle`, `l2_promotion`, `oob_fill`) use the same integer encodings as the
-// `max.gpu.host` TMA enums, which the plugin maps to the vendor enums.
+// with a TMA engine (NVIDIA Hopper and newer).
+//
+// Optional extension (the `tensor_map` group of M_driver_hal_symbols.inc): a
+// plugin exports both encoders or neither, and a backend without a TMA engine
+// exports neither. The encoders fail on a device that lacks one. The enum
+// arguments (`data_type`, `interleave`, `swizzle`, `l2_promotion`, `oob_fill`)
+// use the same integer encodings as the `max.gpu.host` TMA enums, which the
+// plugin maps to the vendor enums.
 
 /**
  * Encode a tiled TMA descriptor into the 128-byte buffer at @p tensor_map.
@@ -49,8 +53,7 @@ extern "C" {
  * @param[in] swizzle Swizzle mode.
  * @param[in] l2_promotion L2 promotion mode.
  * @param[in] oob_fill Out-of-bounds fill mode.
- * @return Standard Status Protocol, or M_DRIVER_STATUS_INCOMPATIBLE if the
- *         backend has no TMA engine.
+ * @return Standard Status Protocol.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_tensor_map_encode_tiled(
@@ -73,8 +76,7 @@ typedef M_driver_status_t (*M_driver_tensor_map_encode_tiled_func_ptr_t)(
  * Parameters mirror M_driver_tensor_map_encode_tiled with the box replaced by
  * im2col pixel-box corners and channel/pixel counts.
  *
- * @return Standard Status Protocol, or M_DRIVER_STATUS_INCOMPATIBLE if the
- *         backend has no TMA engine.
+ * @return Standard Status Protocol.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_tensor_map_encode_im2col(

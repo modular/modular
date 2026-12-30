@@ -28,10 +28,11 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.profiler import traced
 
-# ModuleV2 imports only.
-from ...mistral3.text_encoder.mistral3 import Mistral3TextEncoderTransformer
-from ...mistral3.text_encoder.model_config import Mistral3TextEncoderConfig
 from ..arch import FLUX2_TEXT_SEQ_LEN
+
+# ModuleV2 imports only.
+from ..text_encoder.mistral3.mistral3 import Mistral3TextEncoderTransformer
+from ..text_encoder.mistral3.model_config import Mistral3TextEncoderConfig
 
 
 class TextEncoder(CompiledComponent):

@@ -1,0 +1,13 @@
+[workspace]
+name = "Mojo GPU tensor core examples"
+version = "0.1.0"
+description = "Examples of programming GPU tensor cores with Mojo"
+authors = ["Modular <hello@modular.com>"]
+channels = ["conda-forge", "https://conda.modular.com/max-nightly/"]
+platforms = ["linux-64", "linux-aarch64"]
+
+[dependencies]
+max = "*"
+
+[tasks]
+int4_matmul = "mojo run int4_matmul.mojo"

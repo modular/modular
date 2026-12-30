@@ -151,8 +151,8 @@ def execute_1q_sink_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -253,7 +253,7 @@ def execute_1q_sink_test[
     ctx.enqueue_copy(sinks_dev, sinks_host)
 
     # Device views. KV-cache collection requires `blocks` at MutAnyOrigin and
-    # `cache_lengths`/`lookup_table` at ImmutAnyOrigin; the ragged FA4 path
+    # `cache_lengths`/`lookup_table` at ImmAnyOrigin; the ragged FA4 path
     # wants `input_row_offsets` immutable. Bake the origins into the types.
     var input_row_offsets_tt = (
         TileTensor(

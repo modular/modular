@@ -35,7 +35,7 @@ from max.pipelines.weights.hf_utils import (
 from max.pipelines.weights.hf_utils import (
     generate_local_model_path as _real_generate_local_model_path,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 from typing_extensions import ParamSpec
 
 _P = ParamSpec("_P")
@@ -79,7 +79,7 @@ class DummyPipelineConfig(PipelineConfig):
         max_batch_total_tokens: int | None = None,
         device_graph_capture: bool | None = None,
         weight_path: list[Path] | None = None,
-        huggingface_config: PretrainedConfig | None = None,
+        huggingface_config: PreTrainedConfig | None = None,
         # TODO(AITLIB-328): These values do not belong in PipelineConfig,
         # but are somehow used by MockPipelineModel in pipeline_model.py.
         eos_prob: float | None = None,

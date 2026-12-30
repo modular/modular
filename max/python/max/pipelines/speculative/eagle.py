@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from max.graph import DimLike, TensorValue
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import configure_draft_outputs
+from max.nn.outputs import LogitRows, TapSpec
 
 from .draft_contracts import DraftPhase, EagleDraft, EagleDraftInputs
 from .driver import (
@@ -49,7 +50,7 @@ class EagleProposer:
     reuse: ReuseSpec | None = None
     split_prefix = "eagle"
     carry_dim_names = CarryDimNames()
-    step_hidden_mode = ReturnHiddenStates.LAST
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.LAST)
     uses_thinking_phase = False
     supports_zero_draft_rows = True
 
@@ -64,8 +65,9 @@ class EagleProposer:
         target_hidden: TensorValue,
     ) -> Proposed:
         """Proposes the first draft token from the target's hidden states."""
-        self.draft.return_hidden_states = ReturnHiddenStates.ALL
-        self.draft.return_logits = ReturnLogits.VARIABLE
+        configure_draft_outputs(
+            self.draft, prefill=True, step_hidden_tap=self.step_hidden_tap
+        )
         outputs = self.draft(
             tokens,
             batch.draft_kv_collections[0],
@@ -73,8 +75,9 @@ class EagleProposer:
             batch.query_offsets_per_dev[0],
             target_hidden,
         )
-        self.draft.return_hidden_states = self.step_hidden_mode
-        self.draft.return_logits = ReturnLogits.LAST_TOKEN
+        configure_draft_outputs(
+            self.draft, prefill=False, step_hidden_tap=self.step_hidden_tap
+        )
         return Proposed(
             logits=outputs.logits["logits"],
             hidden=list(outputs.hidden_states.tensors())[:1],

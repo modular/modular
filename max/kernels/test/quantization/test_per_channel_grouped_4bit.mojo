@@ -149,7 +149,7 @@ def _read_write_to_tensors[
     # Allocate and populate tensor to encode
     # Buffer with the original data
     var data_matrix_backing = Array[Float32, num_elements](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
+        fill_with=lambda i: Float32(i)
     )
     var data_matrix_ptr: MutPointer[
         Float32, origin_of(data_matrix_backing)
@@ -237,8 +237,8 @@ def test_q4_k_dequantize() raises:
     _fill_pattern(encoded)
     var blocks = encoded.unsafe_ptr().unsafe_bitcast[block_Q4_K]()
     for b in range(num_blocks):
-        blocks[b].base_scale = Float16(0.37 + 0.11 * Float32(b))
-        blocks[b].base_min = Float16(0.21 - 0.05 * Float32(b))
+        blocks.unsafe_offset(b)[].base_scale = Float16(0.37 + 0.11 * Float32(b))
+        blocks.unsafe_offset(b)[].base_min = Float16(0.21 - 0.05 * Float32(b))
 
     var out = List[Float32](length=num_blocks * 256, fill=-1)
     q4_k_dequantize_impl(
@@ -247,7 +247,7 @@ def test_q4_k_dequantize() raises:
     )
 
     for b in range(num_blocks):
-        var blk = blocks + b
+        var blk = blocks.unsafe_offset(b)
         var d = blk[].base_scale.cast[.float32]()
         var m = blk[].base_min.cast[.float32]()
         for g in range(8):
@@ -272,7 +272,9 @@ def test_q6_k_dequantize() raises:
     _fill_pattern(encoded)
     var blocks = encoded.unsafe_ptr().unsafe_bitcast[block_Q6_K]()
     for b in range(num_blocks):
-        blocks[b].base_scale = Float16(0.043 + 0.01 * Float32(b))
+        blocks.unsafe_offset(b)[].base_scale = Float16(
+            0.043 + 0.01 * Float32(b)
+        )
 
     var out = List[Float32](length=num_blocks * 256, fill=-1)
     q6_k_dequantize_impl(
@@ -282,7 +284,7 @@ def test_q6_k_dequantize() raises:
     )
 
     for b in range(num_blocks):
-        var blk = blocks + b
+        var blk = blocks.unsafe_offset(b)
         var d = blk[].base_scale.cast[.float32]()
         for half in range(2):
             for l in range(32):

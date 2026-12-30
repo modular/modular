@@ -19,7 +19,7 @@ comptime `❌`: Int32 = 0
 
 
 def kernel(value: Pointer[Scalar[.int32], MutAnyOrigin]):
-    value[unsafe_offset=0] = `✅`
+    value.unsafe_offset(0)[] = `✅`
 
 
 def main() raises:

@@ -17,7 +17,7 @@ only runs it on some of them. This cross-compiles it for the others so a
 codegen failure shows up here.
 """
 
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import get_gpu_target
 from max.gpu.host.compile import _compile_code
 from layout import TileTensor, row_major
 from state_space.mamba2_ssd_scan import (
@@ -32,13 +32,19 @@ def compile_split[
     entry_marker: StaticString,
     DSTATE_SPLIT: Int = 8,
     CH_PER_THREAD: Int = 1,
-](ctx: DeviceContext) raises:
-    # The shapes only fix the layout types; nothing is launched.
-    var x_d = ctx.enqueue_create_buffer[.bfloat16](1)
-    var i32_d = ctx.enqueue_create_buffer[.int32](1)
-    var bool_d = ctx.enqueue_create_buffer[.bool](1)
-    var u32_d = ctx.enqueue_create_buffer[.uint32](1)
-    var pool_d = ctx.enqueue_create_buffer[.float32](1)
+]() raises:
+    # The shapes only fix the layout types; nothing is launched, so host
+    # memory stands in for device buffers.
+    var x_h = List[BFloat16](length=1, fill=0)
+    var i32_h = List[Int32](length=1, fill=0)
+    var bool_h = List[Scalar[.bool]](length=1, fill=False)
+    var u32_h = List[UInt32](length=1, fill=0)
+    var pool_h = List[Float32](length=1, fill=0)
+    var x_d = Span(x_h)
+    var i32_d = Span(i32_h)
+    var bool_d = Span(bool_h)
+    var u32_d = Span(u32_h)
+    var pool_d = Span(pool_h)
     comptime T3 = type_of(TileTensor(x_d, row_major(1, 1, 1)))
     comptime T1 = type_of(TileTensor(x_d, row_major(1)))
     comptime Pool = type_of(TileTensor(pool_d, row_major(1, 1, 1, 1)))
@@ -99,20 +105,18 @@ def compile_split[
 
 
 def test_compile_split_nvidia() raises:
-    with DeviceContext() as ctx:
-        compile_split["sm_90a", ".entry"](ctx)
-        compile_split["sm_100a", ".entry"](ctx)
-        compile_split["sm_103a", ".entry"](ctx)
-        # The production dstate-128 tile on NVIDIA.
-        compile_split["sm_90a", ".entry", 16, 4](ctx)
-        compile_split["sm_100a", ".entry", 16, 4](ctx)
+    compile_split["sm_90a", ".entry"]()
+    compile_split["sm_100a", ".entry"]()
+    compile_split["sm_103a", ".entry"]()
+    # The production dstate-128 tile on NVIDIA.
+    compile_split["sm_90a", ".entry", 16, 4]()
+    compile_split["sm_100a", ".entry", 16, 4]()
 
 
 def test_compile_split_amd() raises:
-    with DeviceContext() as ctx:
-        compile_split["mi300x", ".amdhsa_kernel"](ctx)
-        compile_split["mi355x", ".amdhsa_kernel"](ctx)
-        compile_split["mi455x", ".amdhsa_kernel"](ctx)
+    compile_split["mi300x", ".amdhsa_kernel"]()
+    compile_split["mi355x", ".amdhsa_kernel"]()
+    compile_split["mi455x", ".amdhsa_kernel"]()
 
 
 def main() raises:

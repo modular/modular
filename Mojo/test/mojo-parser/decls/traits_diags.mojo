@@ -74,7 +74,7 @@ def different_trait_types[
     return x
 
 
-# expected-note @below {{trait 'SimpleTrait' declared here}}
+# expected-note @below @times(2) {{trait 'SimpleTrait' declared here}}
 trait SimpleTrait:
     # expected-note @below {{required function 'some_method' is not implemented}}
     # expected-note @below {{no 'some_method' candidates have type 'def(self: ParamDoesNotConform[x]) thin -> None'}}
@@ -126,9 +126,9 @@ def call_many_things_of_specified_trait(a: TraitStruct):
     ]()
 
 
-# expected-note@+1 {{trait 'TrivialTrait' declared here}}
+# expected-note@+1 @times(2) {{trait 'TrivialTrait' declared here}}
 trait TrivialTrait(TrivialRegisterPassable):
-    # expected-note@+1 {{required function 'doSomething' is not implemented}}
+    # expected-note@+1 @times(2) {{required function 'doSomething' is not implemented}}
     def doSomething(self):
         ...
 

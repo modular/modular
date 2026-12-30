@@ -20,10 +20,10 @@ from max.gpu.host import Attribute
 
 def test_function_attributes() raises:
     def kernel[x_origin: MutOrigin](x: MutPointer[Int, x_origin]):
-        x[0] = thread_idx.x
+        x[] = thread_idx.x
 
     with DeviceContext() as ctx:
-        var func = ctx.compile_function[kernel[MutUntrackedOrigin]]()
+        var func = ctx.compile_function[kernel[MutUnsafeUntrackedOrigin]]()
         assert_equal(func.get_attribute(Attribute.LOCAL_SIZE_BYTES), 0)
 
 

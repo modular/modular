@@ -73,8 +73,8 @@ def getenv(var name: String, default: String = "") -> String:
     Returns:
       The value of the environment variable.
     """
-    guard case .Some(ptr) = external_call[
-        "getenv", Optional[Pointer[UInt8, ImmUntrackedOrigin]]
+    guard case .some(ptr) = external_call[
+        "getenv", Optional[Pointer[UInt8, ImmUnsafeUntrackedOrigin]]
     ](name.as_c_string_span()) else:
         return default
     return String(unsafe_from_utf8_ptr=ptr)

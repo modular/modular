@@ -1,0 +1,40 @@
+[package]
+name = "bpe"
+version.workspace = true
+edition.workspace = true
+description = "Rediculously fast byte-pair encoding implementation."
+repository = "https://github.com/modular/modular"
+license-file = "../../../Licenses/MAX_LICENSE"
+keywords = ["tokenizer", "algorithm", "encoding", "bpe"]
+categories = ["algorithms", "data-structures", "encoding", "science"]
+
+[lib]
+bench = false
+
+[features]
+rand = ["dep:rand"]
+tiktoken = ["dep:base64"]
+# The artifact readers, which only a build script needs: a runtime build of
+# this crate has no JSON parser in it.
+artifact = ["tiktoken", "dep:serde_json"]
+
+[dependencies]
+aneubeck-daachorse = { workspace = true }
+base64 = { workspace = true, optional = true }
+itertools = { workspace = true }
+# Only for `sysctlbyname` on Apple platforms, where the cache hierarchy has no
+# other interface; Linux reads it from sysfs. Unconditional so the Bazel dep
+# list needs no platform select.
+libc = { workspace = true }
+# Maps a blob file in place, so a family's tables cost no copy at load.
+memmap2 = "0.9"
+rand = { workspace = true, optional = true }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"], optional = true }
+zerocopy = { workspace = true }
+
+[dev-dependencies]
+bpe = { path = ".", features = ["artifact"] }
+tiktoken-rs = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true

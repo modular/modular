@@ -30,6 +30,7 @@ Partitioning
    :toctree: generated
    :template: autosummary/class.rst
 
+   ArchConfigWithPartitionSpec
    PartitionSpec
    PipelineStage
 
@@ -43,3 +44,16 @@ Partitioning
    split_layers
    stage_layers
    stage_pipeline_config
+
+Stage graphs
+------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   raise_stage_traced
+   stage_graph
+   stage_input_types
+   stage_outputs

@@ -108,6 +108,23 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
 // -----
 
+// A bool global holds its memory type, `i8`.
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+  kgen.func @global_alloc_bool() -> !kgen.pointer<scalar<bool>> {
+    %0 = pop.global_alloc "bool_init" 1 x !kgen.scalar<bool> = <true>
+    hlcf.return %0 : !kgen.pointer<scalar<bool>>
+  }
+
+  // CHECK: llvm.mlir.global internal @bool_init() {{.*}} : !llvm.array<1 x i8> {
+  // CHECK-NEXT: %0 = llvm.mlir.constant(true) : i1
+  // CHECK-NEXT: %1 = llvm.zext %0 : i1 to i8
+  // CHECK-NEXT: %2 = llvm.mlir.undef : !llvm.array<1 x i8>
+  // CHECK-NEXT: %3 = llvm.insertvalue %1, %2[0] : !llvm.array<1 x i8>
+  // CHECK-NEXT: llvm.return %3 : !llvm.array<1 x i8>
+}
+
+// -----
+
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
   // CHECK-LABEL: @aligned_globals
   kgen.func @aligned_globals() {
@@ -124,6 +141,14 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
     // CHECK: llvm.mlir.addressof @global_constant_1
     %3 = pop.global_constant: simd<2, si32> = <<2, 5>> align 64
+
+    // An index has the KGEN alignment 8, but the LLVM alignment 4.
+    // CHECK: llvm.mlir.addressof @global_constant_2
+    %4 = pop.global_constant: index = <5>
+
+    // The alignment attribute is a minimum.
+    // CHECK: llvm.mlir.addressof @global_constant_3
+    %5 = pop.global_constant: index = <6> align 2
     hlcf.return
   }
 
@@ -135,6 +160,10 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
   // CHECK: llvm.mlir.global internal constant @global_constant_1() {addr_space = 0 : i32, alignment = 64 : i64} : vector<2xi32>
   // CHECK-NEXT: %{{.*}} = llvm.mlir.constant(#M.dense_array<2, 5> : vector<2xi32>) : vector<2xi32>
+
+  // CHECK: llvm.mlir.global internal constant @global_constant_2() {addr_space = 0 : i32, alignment = 8 : i64} : i64 {
+
+  // CHECK: llvm.mlir.global internal constant @global_constant_3() {addr_space = 0 : i32, alignment = 8 : i64} : i64 {
 }
 
 // -----

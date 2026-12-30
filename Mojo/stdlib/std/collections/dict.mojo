@@ -22,9 +22,9 @@ It uses a SwissTable implementation with SIMD group probing for fast lookups:
 - Insertion order is implicitly preserved. Iteration over keys, values, and
   items have a deterministic order based on insertion.
 
-- For more information on the Mojo `Dict` type, see the
-  [Mojo `Dict` manual](/docs/manual/types/#dict). To learn more about using
-  Python dictionaries from Mojo, see
+- For the full `Dict` API, see the
+  [`Dict` API reference](/docs/std/collections/dict/Dict/). To learn more about
+  using Python dictionaries from Mojo, see
   [Python types in Mojo](/docs/manual/python/types/#python-types-in-mojo).
 
 Key elements only need to be `Movable & Hashable & Equatable`. Methods that
@@ -41,15 +41,21 @@ See the `Dict` docs for more details.
 """
 
 from std.builtin.rebind import downcast
-from std.hash import Hasher, default_comp_time_hasher, default_hasher
+from std.hash import (
+    Hasher,
+    HasherBuilder,
+    DefaultHashBuilder,
+    DefaultComptimeHasher,
+    DefaultHasher,
+)
 import std.format._utils as fmt
 
 from std.memory import alloc, dealloc, unsafe_memset
 from std.memory.alloc import Layout
 
 from ._swisstable import (
-    CTRL_DELETED,
-    INITIAL_CAPACITY,
+    ctrl_deleted,
+    initial_capacity,
     SwissTable,
     SwissTableEntry,
     h2,
@@ -81,7 +87,7 @@ struct DictKeyError[K: KeyElement](ImplicitlyCopyable, Writable):
         pass
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the error and the key to the writer.
+        """Writes the error and the key to the writer.
 
         Args:
             writer: The writer to write to.
@@ -89,7 +95,7 @@ struct DictKeyError[K: KeyElement](ImplicitlyCopyable, Writable):
         self.write_repr_to(writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the error to the writer.
+        """Writes the error to the writer.
 
         Args:
             writer: The writer to write to.
@@ -104,7 +110,7 @@ struct EmptyDictError(ImplicitlyCopyable, Writable):
     """A custom error type for when a `Dict` is empty."""
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the error to the writer.
+        """Writes the error to the writer.
 
         Args:
             writer: The writer to write to.
@@ -112,7 +118,7 @@ struct EmptyDictError(ImplicitlyCopyable, Writable):
         self.write_repr_to(writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the error to the writer.
+        """Writes the error to the writer.
 
         Args:
             writer: The writer to write to.
@@ -143,17 +149,17 @@ struct _DictEntryIter[
     //,
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable DictEntry references.
 
     Parameters:
         mut: Whether the reference to the dictionary is mutable.
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
         origin: The origin of the Dict.
         forward: The iteration direction. `False` is backwards.
     """
@@ -161,17 +167,18 @@ struct _DictEntryIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
-    comptime Element = DictEntry[Self.K, Self.V, Self.H]
+    comptime IteratorOwnedType: Iterator = Self
+    comptime Element = DictEntry[Self.K, Self.V]
 
     var index: Int
     var seen: Int
-    var src: Pointer[Dict[Self.K, Self.V, Self.H], Self.origin]
+    var src: Pointer[Dict[Self.K, Self.V, Self.S], Self.origin]
 
     def __init__(
         out self,
         index: Int,
         seen: Int,
-        ref[Self.origin] dict: Dict[Self.K, Self.V, Self.H],
+        ref[Self.origin] dict: Dict[Self.K, Self.V, Self.S],
     ):
         self.index = index
         self.seen = seen
@@ -179,6 +186,9 @@ struct _DictEntryIter[
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -196,7 +206,7 @@ struct _DictEntryIter[
                 self.index -= 1
 
             var slot = Int(self.src[]._order[idx])
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 self.seen += 1
                 return (
                     (self.src[]._table._slots.unsafe_offset(slot))
@@ -219,33 +229,38 @@ struct _DictEntryIter[
 struct _TakeDictEntryIter[
     K: KeyElement & Deinitable,
     V: Movable & Deinitable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     origin: MutOrigin,
-](Copyable, Iterable, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over mutable DictEntry references that moves entries out of the dictionary.
 
     Parameters:
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
         origin: The mutable origin of the Dict
     """
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
-    comptime Element = DictEntry[Self.K, Self.V, Self.H]
+    comptime IteratorOwnedType: Iterator = Self
+    comptime Element = DictEntry[Self.K, Self.V]
 
     var index: Int
-    var src: Pointer[Dict[Self.K, Self.V, Self.H], Self.origin]
+    var src: Pointer[Dict[Self.K, Self.V, Self.S], Self.origin]
 
-    def __init__(out self, ref[Self.origin] dict: Dict[Self.K, Self.V, Self.H]):
+    def __init__(out self, ref[Self.origin] dict: Dict[Self.K, Self.V, Self.S]):
         self.index = 0
         self.src = Pointer(to=dict)
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -258,11 +273,11 @@ struct _TakeDictEntryIter[
             var slot = Int(self.src[]._order[self.index])
             self.index += 1
 
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self.src[]._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self.src[]._table.set_ctrl(slot, CTRL_DELETED)
+                self.src[]._table.set_ctrl(slot, ctrl_deleted)
                 self.src[]._table._len -= 1
                 return entry^
 
@@ -276,26 +291,21 @@ struct _TakeDictEntryIter[
 struct _DictEntryIterOwned[
     K: KeyElement & Deinitable,
     V: Movable & Deinitable,
-    H: Hasher & Defaultable & Deinitable,
-](IterableOwned, Iterator, Movable):
+    S: HasherBuilder & Movable & Deinitable,
+](Deinitable, IterableOwned, Iterator, Movable):
     """An owning iterator over DictEntry values that consumes the dictionary.
 
     Parameters:
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
     """
 
-    comptime Element = DictEntry[Self.K, Self.V, Self.H]
+    comptime Element = DictEntry[Self.K, Self.V]
     comptime IteratorOwnedType = Self
 
-    var _dict: Dict[Self.K, Self.V, Self.H]
+    var _dict: Dict[Self.K, Self.V, Self.S]
     var _index: Int
-
-    @inline(.always)
-    def __deinit__(deinit self):
-        # Dict.__deinit__ handles destroying remaining occupied slots.
-        pass
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
@@ -307,11 +317,11 @@ struct _DictEntryIterOwned[
             var slot = Int(self._dict._order[self._index])
             self._index += 1
 
-            if is_occupied(self._dict._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._dict._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._dict._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._dict._table.set_ctrl(slot, CTRL_DELETED)
+                self._dict._table.set_ctrl(slot, ctrl_deleted)
                 self._dict._table._len -= 1
                 return entry^
 
@@ -330,20 +340,20 @@ struct _DictEntryIterOwned[
 struct _DictKeyIterOwned[
     K: KeyElement & Deinitable,
     V: Movable & Deinitable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder & Movable & Deinitable,
 ](IterableOwned, Iterator, Movable):
     """An owning iterator over Dict keys that consumes the dictionary.
 
     Parameters:
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
     """
 
     comptime Element = Self.K
     comptime IteratorOwnedType = Self
 
-    var _inner: _DictEntryIterOwned[Self.K, Self.V, Self.H]
+    var _inner: _DictEntryIterOwned[Self.K, Self.V, Self.S]
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
@@ -364,17 +374,17 @@ struct _DictKeyIter[
     //,
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable Dict key references.
 
     Parameters:
         mut: Whether the reference to the dictionary is mutable.
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
         origin: The origin of the Dict.
         forward: The iteration direction. `False` is backwards.
     """
@@ -382,16 +392,21 @@ struct _DictKeyIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
-    comptime dict_entry_iter = _DictEntryIter[
-        Self.K, Self.V, Self.H, Self.origin, Self.forward
+    comptime IteratorOwnedType: Iterator = Self
+    comptime DictEntryIter = _DictEntryIter[
+        Self.K, Self.V, Self.S, Self.origin, Self.forward
     ]
     comptime Element = Self.K
 
-    var iter: Self.dict_entry_iter
+    var iter: Self.DictEntryIter
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -410,10 +425,10 @@ struct _DictValueIter[
     //,
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over Dict value references. These are mutable if the dict
     is mutable.
 
@@ -421,7 +436,7 @@ struct _DictValueIter[
         mut: Whether the reference to the dictionary is mutable.
         K: The key type of the elements in the dictionary.
         V: The value type of the elements in the dictionary.
-        H: The type of the hasher in the dictionary.
+        S: The type of the hasher state in the dictionary.
         origin: The origin of the Dict.
         forward: The iteration direction. `False` is backwards.
     """
@@ -429,18 +444,22 @@ struct _DictValueIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
-    var iter: _DictEntryIter[Self.K, Self.V, Self.H, Self.origin, Self.forward]
+    comptime IteratorOwnedType: Iterator = Self
+    var iter: _DictEntryIter[Self.K, Self.V, Self.S, Self.origin, Self.forward]
     comptime Element = Self.V
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
 
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
+
     def __reversed__(
         self,
-    ) -> _DictValueIter[Self.K, Self.V, Self.H, Self.origin, False]:
+    ) -> _DictValueIter[Self.K, Self.V, Self.S, Self.origin, False]:
         var src = self.iter.src
         return _DictValueIter(
-            _DictEntryIter[Self.K, Self.V, Self.H, Self.origin, False](
+            _DictEntryIter[Self.K, Self.V, Self.S, Self.origin, False](
                 len(src[]._order) - 1, 0, src
             )
         )
@@ -466,13 +485,19 @@ struct _DictValueIter[
 struct Dict[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
+    S: HasherBuilder = DefaultHashBuilder[DefaultHasher],
 ](
     Boolable,
-    Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
-    Defaultable,
+    Copyable where (
+        conforms_to(K, Copyable)
+        and conforms_to(V, Copyable)
+        and conforms_to(S, Copyable)
+    ),
+    Defaultable where conforms_to(S, Defaultable),
     Deinitable where (
-        conforms_to(K, Deinitable) and conforms_to(V, Deinitable)
+        conforms_to(K, Deinitable)
+        and conforms_to(V, Deinitable)
+        and conforms_to(S, Deinitable)
     ) else (
         "Use `deinit_with()` to explicitly destroy a `Dict` with"
         " non-`Deinitable` keys or values"
@@ -481,10 +506,12 @@ struct Dict[
     Hashable where conforms_to(K, Copyable) and conforms_to(V, Hashable),
     Iterable,
     # TODO(MOCO-4308): Remove redundant 'KeyElement' and 'Movable' constraints
-    IterableOwned where conforms_to(K, KeyElement & Deinitable) and conforms_to(
-        V, Movable & Deinitable
+    IterableOwned where (
+        conforms_to(K, KeyElement & Deinitable)
+        and conforms_to(V, Movable & Deinitable)
+        and conforms_to(S, HasherBuilder & Movable & Deinitable)
     ),
-    Movable,
+    Movable where conforms_to(S, Movable),
     Sized,
     Writable where (
         conforms_to(K, Copyable)
@@ -556,7 +583,7 @@ struct Dict[
 
       This is different from Python, where assignment creates a reference to
       the same dictionary. For more information, read about [value
-      semantics](/docs/manual/values/value-semantics).
+      semantics](/docs/manual/values/).
 
     - **Iteration uses immutable references**: When iterating over keys, values,
       or items, you get immutable references unless you specify `ref` or `var`:
@@ -581,7 +608,7 @@ struct Dict[
 
       Note that indexing into a `Dict` with a key that's a reference to the
       key owned by the `Dict` produces a confusing error related to
-      [argument exclusivity](/docs/manual/values/ownership/#argument-exclusivity).
+      [argument exclusivity](/docs/manual/values/#mutable-argument-exclusivity).
       Using `var key` in the previous example creates an owned copy of the key,
       avoiding the error.
 
@@ -660,7 +687,7 @@ struct Dict[
     Parameters:
         K: The type of keys stored in the dictionary.
         V: The type of values stored in the dictionary.
-        H: The type of hasher used to hash the keys.
+        S: The type of hasher state used to hash the keys.
     """
 
     # Implementation:
@@ -683,7 +710,7 @@ struct Dict[
     ]: Iterator = _DictKeyIter[
         downcast[Self.K, KeyElement & Copyable],
         downcast[Self.V, Copyable],
-        Self.H,
+        Self.S,
         iterable_origin,
     ]
     """The iterator type for this dictionary.
@@ -694,12 +721,14 @@ struct Dict[
     """
 
     # TODO(MOCO-4308): Remove redundant 'KeyElement' and 'Movable' constraints
-    comptime IteratorOwnedType: Iterator where conforms_to(
-        Self.K, KeyElement & Deinitable
-    ) and conforms_to(Self.V, Movable & Deinitable) = _DictKeyIterOwned[
+    comptime IteratorOwnedType: Iterator where (
+        conforms_to(Self.K, KeyElement & Deinitable)
+        and conforms_to(Self.V, Movable & Deinitable)
+        and conforms_to(Self.S, Movable & Deinitable)
+    ) = _DictKeyIterOwned[
         Self.K,
         Self.V,
-        Self.H,
+        Self.S,
     ]
     """The owned iterator type for this dictionary."""
 
@@ -707,7 +736,9 @@ struct Dict[
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _table: SwissTable[Self.K, Self.V, Self.H]
+    var _hash_builder: Self.S
+
+    var _table: SwissTable[Self.K, Self.V]
     """The underlying SwissTable managing ctrl bytes, slots, and probing."""
 
     var _order: List[Int32]
@@ -720,14 +751,35 @@ struct Dict[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __init__(out self):
-        """Initialize an empty dictionary."""
-        self._table = SwissTable[Self.K, Self.V, Self.H]()
+    def __init__(out self) where conforms_to(Self.S, Defaultable):
+        """Initializes an empty dictionary."""
+        self._hash_builder = Self.S()
+        self._table = SwissTable[Self.K, Self.V]()
+        self._order = List[Int32]()
+
+    def __init__(
+        out self, *, var state: Self.S
+    ) where conforms_to(Self.S, Movable):
+        """Initializes an empty dictionary that hashes keys with the given
+        hasher state.
+
+        Use this initializer when the hasher needs runtime state, such as a
+        seed, or when `S` does not conform to `Defaultable`. The dictionary
+        builds a new hasher from `state` for each key it hashes, and copies
+        `state` when the dictionary is copied.
+
+        Args:
+            state: The hasher state used to build a hasher for each key.
+        """
+        self._hash_builder = state^
+        self._table = SwissTable[Self.K, Self.V]()
         self._order = List[Int32]()
 
     @inline(.always)
-    def __init__(out self, *, capacity: Int):
-        """Initialize an empty dictionary with a pre-reserved capacity.
+    def __init__(
+        out self, *, capacity: Int
+    ) where conforms_to(Self.S, Defaultable):
+        """Initializes an empty dictionary with a pre-reserved capacity.
 
         The capacity is defined by `next_power_of_two(ceildiv(capacity * 8, 7))`
         (minimum 16) to satisfy internal layout requirements. The usable
@@ -743,7 +795,8 @@ struct Dict[
         # Actual capacity is 2048; can hold 1792 entries without resizing.
         ```
         """
-        self._table = SwissTable[Self.K, Self.V, Self.H](capacity=capacity)
+        self._hash_builder = Self.S()
+        self._table = SwissTable[Self.K, Self.V](capacity=capacity)
         self._order = List[Int32](capacity=self._table._capacity * 7 // 8)
 
     @inline(.always)
@@ -752,8 +805,10 @@ struct Dict[
         var keys: List[Self.K],
         var values: List[Self.V],
         __dict_literal__: NoneType,
-    ) where conforms_to(Self.K, Copyable & Deinitable) and conforms_to(
-        Self.V, Copyable & Deinitable
+    ) where (
+        conforms_to(Self.K, Copyable & Deinitable)
+        and conforms_to(Self.V, Copyable & Deinitable)
+        and conforms_to(Self.S, Defaultable)
     ):
         """Constructs a dictionary from the given keys and values.
 
@@ -783,12 +838,13 @@ struct Dict[
     @staticmethod
     def fromkeys[
         Keys: Iterable
-    ](ref keys: Keys, value: Self.V) -> Self where (
+    ](ref keys: Keys, value: Self.V, out result: Self) where (
         Keys.IteratorType[origin_of(keys)].Element == Self.K
         and conforms_to(Self.K, Deinitable)
         and conforms_to(Self.V, Copyable & Deinitable)
+        and conforms_to(Self.S, Defaultable)
     ):
-        """Create a new dictionary with keys from a borrowed iterable and values
+        """Creates a new dictionary with keys from a borrowed iterable and values
         set to value.
 
         Selected when the iterable is passed by reference, leaving the source
@@ -812,23 +868,23 @@ struct Dict[
         print(dict)  # => {"a": 0, "b": 0, "c": 0}
         ```
         """
-        var my_dict = Self()
+        result = Self()
         for var key in keys:
             # TODO(MOCO-4355): Drop `rebind_var` once the `where` clause's
             # `Element == Self.K` equality is applied when checking the body.
             var k = rebind_var[Self.K](key^)
-            my_dict[k^] = value.copy()
-        return my_dict^
+            result[k^] = value.copy()
 
     @staticmethod
     def fromkeys[
         Keys: IterableOwned
-    ](var keys: Keys, value: Self.V) -> Self where (
+    ](var keys: Keys, value: Self.V, out result: Self) where (
         Keys.IteratorOwnedType.Element == Self.K
         and conforms_to(Self.K, Deinitable)
         and conforms_to(Self.V, Copyable & Deinitable)
+        and conforms_to(Self.S, Defaultable)
     ):
-        """Create a new dictionary with keys from an owned iterable and values
+        """Creates a new dictionary with keys from an owned iterable and values
         set to value.
 
         Selected when the iterable is transferred with `keys^`.
@@ -851,29 +907,33 @@ struct Dict[
         print(dict)  # => {"a": 0, "b": 0, "c": 0}
         ```
         """
-        var my_dict = Self()
+        result = Self()
         for var key in keys^:
             # TODO(MOCO-4355): Drop `rebind_var` once the `where` clause's
             # `Element == Self.K` equality is applied when checking the body.
             var k = rebind_var[Self.K](key^)
-            my_dict[k^] = value.copy()
-        return my_dict^
+            result[k^] = value.copy()
 
     def __init__(
         out self, *, copy: Self
-    ) where conforms_to(Self.K, Copyable) and conforms_to(Self.V, Copyable):
-        """Copy an existing dictionary.
+    ) where (
+        conforms_to(Self.K, Copyable)
+        and conforms_to(Self.V, Copyable)
+        and conforms_to(Self.S, Copyable)
+    ):
+        """Copies an existing dictionary.
 
         Args:
             copy: The existing dict.
         """
-        self._table = SwissTable[Self.K, Self.V, Self.H](copy=copy._table)
+        self._hash_builder = copy._hash_builder.copy()
+        self._table = SwissTable[Self.K, Self.V](copy=copy._table)
         self._order = copy._order.copy()
 
     def deinit_with(
         deinit self, deinit_func: Some[def(var Self.K, var Self.V)], /
-    ):
-        """Consume the dictionary, deinitializing each key/value pair with a closure.
+    ) where conforms_to(Self.S, Deinitable):
+        """Consumes the dictionary, deinitializing each key/value pair with a closure.
 
         Use this to tear down a `Dict` whose keys or values are not
         `Deinitable`.
@@ -893,7 +953,7 @@ struct Dict[
     ) raises DictKeyError[Self.K] -> ref[
         origin_of(self)._get_owned_interior["value"]
     ] Self.V:
-        """Retrieve a value out of the dictionary.
+        """Retrieves a value out of the dictionary.
 
         Args:
             key: The key to retrieve.
@@ -906,12 +966,12 @@ struct Dict[
         """
         return self._find_ref(key)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(
         mut self, var key: Self.K, var value: Self.V
     ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
-        """Set a value in the dictionary by key.
+        """Sets a value in the dictionary by key.
 
         Constraints:
             Both `K` and `V` must be `Deinitable`. Assigning to an
@@ -923,11 +983,11 @@ struct Dict[
         """
         self._insert(key^, value^)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def insert(
         mut self, var key: Self.K, var value: Self.V
-    ) -> Optional[DictEntry[Self.K, Self.V, Self.H]]:
-        """Insert a key/value pair, returning the displaced entry if the key
+    ) -> Optional[DictEntry[Self.K, Self.V]]:
+        """Inserts a key/value pair, returning the displaced entry if the key
         was already present.
 
         Unlike `__setitem__`, the displaced key and value are moved out and
@@ -944,7 +1004,7 @@ struct Dict[
             empty `Optional`.
         """
         self._ensure_capacity()
-        var entry = DictEntry[Self.K, Self.V, Self.H](key^, value^)
+        var entry = DictEntry[Self.K, Self.V](key^, value^, self._hash_builder)
         var found, slot_idx = self._table.find_slot(entry._hash, entry.key)
 
         if found:
@@ -962,7 +1022,7 @@ struct Dict[
 
     @inline(.always)
     def __contains__(self, key: Self.K) -> Bool:
-        """Check if a given key is in the dictionary or not.
+        """Checks if a given key is in the dictionary or not.
 
         Args:
             key: The key to check.
@@ -970,15 +1030,17 @@ struct Dict[
         Returns:
             True if the key exists in the dictionary, False otherwise.
         """
-        var found, _ = self._table.find_slot(hash[Self.H](key), key)
+        var found, _ = self._table.find_slot(self._hash_builder.hash(key), key)
         return found
 
     # TODO(MOCO-4308): Remove redundant 'KeyElement' and 'Movable' constraints
     def __iter__(
         var self,
-    ) -> Self.IteratorOwnedType where conforms_to(
-        Self.K, KeyElement & Deinitable
-    ) and conforms_to(Self.V, Movable & Deinitable):
+    ) -> Self.IteratorOwnedType where (
+        conforms_to(Self.K, KeyElement & Deinitable)
+        and conforms_to(Self.V, Movable & Deinitable)
+        and conforms_to(Self.S, HasherBuilder & Deinitable & Movable)
+    ):
         """Consume the dictionary and iterate over its keys.
 
         Returns:
@@ -987,7 +1049,7 @@ struct Dict[
         return {_DictEntryIterOwned(self^, 0)}
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the dict's keys as immutable references.
+        """Iterates over the dict's keys as immutable references.
 
         Returns:
             An iterator of immutable references to the dictionary keys.
@@ -999,7 +1061,7 @@ struct Dict[
         comptime DictCopyable = Dict[
             downcast[Self.K, KeyElement & Copyable],
             downcast[Self.V, Copyable],
-            Self.H,
+            Self.S,
         ]
         return _DictKeyIter(
             _DictEntryIter(
@@ -1018,13 +1080,13 @@ struct Dict[
     ) -> _DictKeyIter[
         Self.K,
         Self.V,
-        Self.H,
+        Self.S,
         origin_of(self),
         False,
     ] where conforms_to(Self.K, KeyElement & Copyable) and conforms_to(
         Self.V, Copyable
     ):
-        """Iterate backwards over the dict keys, returning immutable references.
+        """Iterates backwards over the dict keys, returning immutable references.
 
         Returns:
             A reversed iterator of immutable references to the dict keys.
@@ -1038,33 +1100,35 @@ struct Dict[
         )
 
     def __or__(
-        self, other: Self
-    ) -> Self where conforms_to(Self.K, Copyable & Deinitable) and conforms_to(
-        Self.V, Copyable & Deinitable
+        self, rhs: Self
+    ) -> Self where (
+        conforms_to(Self.K, Copyable & Deinitable)
+        and conforms_to(Self.V, Copyable & Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """Merge self with other and return the result as a new dict.
 
         Args:
-            other: The dictionary to merge with.
+            rhs: The dictionary to merge with.
 
         Returns:
             The result of the merge.
         """
         var result = self.copy()
-        result.update(other)
+        result.update(rhs)
         return result^
 
     def __ior__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.K, Copyable & Deinitable) and conforms_to(
         Self.V, Copyable & Deinitable
     ):
-        """Merge self with other in place.
+        """Merges self with other in place.
 
         Args:
-            other: The dictionary to merge with.
+            rhs: The dictionary to merge with.
         """
-        self.update(other)
+        self.update(rhs)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -1079,7 +1143,7 @@ struct Dict[
         return self._table._len
 
     def __bool__(self) -> Bool:
-        """Check if the dictionary is empty or not.
+        """Checks if the dictionary is empty or not.
 
         Returns:
             `False` if the dictionary is empty, `True` if there is at least one
@@ -1113,7 +1177,10 @@ struct Dict[
             var found, slot_idx = other._table.find_slot(entry._hash, entry.key)
             if not found:
                 return False
-            if entry.value != other._table._slots[unsafe_offset=slot_idx].value:
+            if (
+                entry.value
+                != other._table._slots.unsafe_offset(slot_idx)[].value
+            ):
                 return False
 
         return True
@@ -1139,7 +1206,7 @@ struct Dict[
         # entries with similar hashes don't cancel under XOR.
         var combined = UInt64(0)
         for entry in self.items():
-            var entry_hasher = Self.H()
+            var entry_hasher = self._hash_builder.build_hasher()
             entry.key.__hash__(entry_hasher)
             entry.value.__hash__(entry_hasher)
             var h = entry_hasher.finish()
@@ -1177,7 +1244,7 @@ struct Dict[
         and conforms_to(Self.K, Writable)
         and conforms_to(Self.V, Writable)
     ):
-        """Write this `Dict` to the writer.
+        """Writes this `Dict` to the writer.
 
         Args:
             writer: The value to write to.
@@ -1195,7 +1262,7 @@ struct Dict[
         and conforms_to(Self.K, Writable)
         and conforms_to(Self.V, Writable)
     ):
-        """Write this `Dict`'s representation to the writer.
+        """Writes this `Dict`'s representation to the writer.
 
         Args:
             writer: The value to write to.
@@ -1220,7 +1287,7 @@ struct Dict[
     def find(
         self, key: Self.K
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
-        """Find a value in the dictionary by key.
+        """Finds a value in the dictionary by key.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1244,7 +1311,9 @@ struct Dict[
         # Probes the table directly rather than catching `_find_ref`'s
         # `DictKeyError`: a `try` region around the copy fences the optimizer
         # and the raising path costs an extra copy of the value.
-        var found, slot_idx = self._table.find_slot(hash[Self.H](key), key)
+        var found, slot_idx = self._table.find_slot(
+            self._hash_builder.hash(key), key
+        )
         if not found:
             return Optional[Self.V](None)
         return (self._table._slots.unsafe_offset(slot_idx))[].value.copy()
@@ -1254,7 +1323,7 @@ struct Dict[
     ) raises DictKeyError[Self.K] -> ref[
         origin_of(self)._get_owned_interior["value"]
     ] Self.V:
-        """Find a value in the dictionary by key.
+        """Finds a value in the dictionary by key.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1263,12 +1332,12 @@ struct Dict[
             An optional value containing a reference to the value if it is
             present, otherwise an empty Optional.
         """
-        var h = hash[Self.H](key)
+        var h = self._hash_builder.hash(key)
         var found, slot_idx = self._table.find_slot(h, key)
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             return Pointer(
                 to=(self._table._slots.unsafe_offset(slot_idx))[].value
@@ -1281,14 +1350,14 @@ struct Dict[
     ) raises DictKeyError[Self.K] -> ref[
         origin_of(self)._get_owned_interior["value"]
     ] Self.V:
-        """Find a value by a key predicate and a precomputed hash.
+        """Finds a value by a key predicate and a precomputed hash.
 
         Like `_find_ref`, but probes with `key_matches` instead of a concrete
         `Self.K`, so callers can look up a heterogeneous key (such as a
         `StringSpan` against a `String` key) without building a `Self.K`.
 
         Args:
-            hash: The hash of the lookup key, from `Self.H`. Any key that
+            hash: The hash of the lookup key, from `Self.S`. Any key that
                 `key_matches` accepts must hash to this value.
             key_matches: Returns `True` when a stored key equals the lookup key.
 
@@ -1301,7 +1370,7 @@ struct Dict[
         var found, slot_idx = self._table.find_slot_matching(hash, key_matches)
 
         if found:
-            assert is_occupied(self._table._ctrl[unsafe_offset=slot_idx]), (
+            assert is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]), (
                 "find_slot_matching returned found=True but ctrl byte is not"
                 " occupied"
             )
@@ -1313,9 +1382,9 @@ struct Dict[
 
     @inline(.always)
     def get(
-        self, key: Self.K
+        self, key: Self.K, /
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
-        """Get a value from the dictionary by key.
+        """Gets a value from the dictionary by key.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1344,9 +1413,9 @@ struct Dict[
 
     @inline(.always)
     def get(
-        self, key: Self.K, var default: Self.V
+        self, key: Self.K, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.V, Copyable & Deinitable):
-        """Get a value from the dictionary by key.
+        """Gets a value from the dictionary by key.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1373,17 +1442,19 @@ struct Dict[
         """
         # Probes the table directly instead of going through `find`, which
         # would build an `Optional` only for `or_else` to unwrap it again.
-        var found, slot_idx = self._table.find_slot(hash[Self.H](key), key)
+        var found, slot_idx = self._table.find_slot(
+            self._hash_builder.hash(key), key
+        )
         if not found:
             return default^
         return (self._table._slots.unsafe_offset(slot_idx))[].value.copy()
 
     def pop(
-        mut self, key: Self.K, var default: Self.V
+        mut self, key: Self.K, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
     ):
-        """Remove a value from the dictionary by key.
+        """Removes a value from the dictionary by key.
 
         Constraints:
             Both `K` and `V` must be `Deinitable`. Removing an entry
@@ -1414,25 +1485,27 @@ struct Dict[
         """
         # Probes the table directly rather than catching the raising `pop`'s
         # `DictKeyError`, which fences the optimizer around the whole removal.
-        var found, slot_idx = self._table.find_slot(hash[Self.H](key), key)
+        var found, slot_idx = self._table.find_slot(
+            self._hash_builder.hash(key), key
+        )
         if not found:
             return default^
         assert is_occupied(
-            self._table._ctrl[unsafe_offset=slot_idx]
+            self._table._ctrl.unsafe_offset(slot_idx)[]
         ), "find_slot returned found=True but ctrl byte is not occupied"
         var entry = (
             self._table._slots.unsafe_offset(slot_idx)
         ).unsafe_take_pointee()
-        self._table.set_ctrl(slot_idx, CTRL_DELETED)
+        self._table.set_ctrl(slot_idx, ctrl_deleted)
         self._table._len -= 1
         return entry^.reap_value()
 
     def pop(
-        mut self, ref key: Self.K
+        mut self, ref key: Self.K, /
     ) raises DictKeyError[Self.K] -> Self.V where conforms_to(
         Self.K, Deinitable
     ):
-        """Remove a value from the dictionary by key.
+        """Removes a value from the dictionary by key.
 
         Constraints:
             `K` must be `Deinitable`. Removing an entry discards its
@@ -1460,24 +1533,24 @@ struct Dict[
         print(missing_value)  # => 99
         ```
         """
-        var h = hash[Self.H](key)
+        var h = self._hash_builder.hash(key)
         var found, slot_idx = self._table.find_slot(h, key)
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             var entry = (
                 self._table._slots.unsafe_offset(slot_idx)
             ).unsafe_take_pointee()
-            self._table.set_ctrl(slot_idx, CTRL_DELETED)
+            self._table.set_ctrl(slot_idx, ctrl_deleted)
             self._table._len -= 1
             return entry^.reap_value()
         raise DictKeyError[Self.K]()
 
     def popitem(
         mut self,
-    ) raises EmptyDictError -> DictEntry[Self.K, Self.V, Self.H]:
+    ) raises EmptyDictError -> DictEntry[Self.K, Self.V]:
         """Remove and return a (key, value) pair from the dictionary.
 
         Returns:
@@ -1509,11 +1582,11 @@ struct Dict[
         var i = len(self._order) - 1
         while i >= 0:
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._table.set_ctrl(slot, CTRL_DELETED)
+                self._table.set_ctrl(slot, ctrl_deleted)
                 self._table._len -= 1
                 # Every `_order` entry from `i` up refers to a slot that is now
                 # unoccupied, so drop them. Without this a destructive drain
@@ -1531,10 +1604,10 @@ struct Dict[
     ) -> _DictKeyIter[
         downcast[Self.K, KeyElement & Copyable],
         downcast[Self.V, Copyable],
-        Self.H,
+        Self.S,
         origin_of(self),
     ]:
-        """Iterate over the dict's keys as immutable references.
+        """Iterates over the dict's keys as immutable references.
 
         Returns:
             An iterator of immutable references to the dictionary keys.
@@ -1559,12 +1632,12 @@ struct Dict[
     ) -> _DictValueIter[
         Self.K,
         Self.V,
-        Self.H,
+        Self.S,
         origin_of(self),
     ] where conforms_to(Self.K, KeyElement & Copyable) and conforms_to(
         Self.V, Copyable
     ):
-        """Iterate over the dict's values as references.
+        """Iterates over the dict's values as references.
 
         Returns:
             An iterator of references to the dictionary values.
@@ -1587,10 +1660,10 @@ struct Dict[
     ) -> _DictEntryIter[
         downcast[Self.K, KeyElement & Copyable],
         downcast[Self.V, Copyable],
-        Self.H,
+        Self.S,
         origin_of(self),
     ]:
-        """Iterate over the dict's entries as immutable references.
+        """Iterates over the dict's entries as immutable references.
 
         Returns:
             An iterator of immutable references to the dictionary entries.
@@ -1618,7 +1691,7 @@ struct Dict[
         comptime DictCopyable = Dict[
             downcast[Self.K, KeyElement & Copyable],
             downcast[Self.V, Copyable],
-            Self.H,
+            Self.S,
         ]
         return _DictEntryIter(
             0,
@@ -1631,7 +1704,7 @@ struct Dict[
     ) -> _TakeDictEntryIter[
         Self.K,
         Self.V,
-        Self.H,
+        Self.S,
         origin_of(self),
     ] where conforms_to(Self.K, KeyElement & Deinitable) and conforms_to(
         Self.V, Movable & Deinitable
@@ -1665,7 +1738,7 @@ struct Dict[
     ) where conforms_to(Self.K, Copyable & Deinitable) and conforms_to(
         Self.V, Copyable & Deinitable
     ):
-        """Update the dictionary with the key/value pairs from other,
+        """Updates the dictionary with the key/value pairs from other,
         overwriting existing keys.
 
         Args:
@@ -1691,7 +1764,7 @@ struct Dict[
         # instead of letting `__setitem__` recompute it.
         for entry in other.items():
             self._insert(
-                DictEntry[Self.K, Self.V, Self.H](
+                DictEntry[Self.K, Self.V](
                     entry.key.copy(),
                     entry.value.copy(),
                     unsafe_hash=entry._hash,
@@ -1701,7 +1774,7 @@ struct Dict[
     def clear(
         mut self,
     ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
-        """Remove all elements from the dictionary.
+        """Removes all elements from the dictionary.
 
         Constraints:
             Both `K` and `V` must be `Deinitable`, since every entry is
@@ -1724,7 +1797,7 @@ struct Dict[
     def clear_with(
         mut self, destroy_func: Some[def(var Self.K, var Self.V)], /
     ):
-        """Remove all elements, disposing each entry with a closure.
+        """Removes all elements, disposing each entry with a closure.
 
         The closure counterpart of `clear`: instead of destroying each entry in
         place, it hands the key and value to `destroy_func`. Use this to clear a
@@ -1756,7 +1829,59 @@ struct Dict[
         self._table.clear_with(destroy_func)
         self._order.clear()
 
-    @__nested_origins_read_only
+    def hasher(self) -> ref[self._hash_builder] Self.S:
+        """Gets a reference to the dict's hash state.
+
+        Returns:
+            A reference to the dict's hash state.
+        """
+        return self._hash_builder
+
+    def keep_if(
+        mut self, predicate: Some[def(Self.K, mut Self.V) -> Bool], /
+    ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
+        """Removes every entry for which `predicate` returns `False`.
+
+        Visits each entry once. The predicate gets the key and a mutable
+        reference to the value, so it can update the entries it keeps. Kept
+        entries stay in their original order.
+
+        Constraints:
+            Both `K` and `V` must be `Deinitable`, since removed entries are
+            destroyed in place.
+
+        Args:
+            predicate: A closure that returns `True` to keep an entry.
+
+        Example:
+
+        ```mojo
+        var my_dict = {"a": 1, "b": 2, "c": 3, "d": 4}
+
+        def keep_even(key: String, mut value: Int) -> Bool:
+            value *= 10
+            return value % 20 == 0
+
+        my_dict.keep_if(keep_even)
+        print(my_dict)  # => {"b": 20, "d": 40}
+        ```
+        """
+        var kept = 0
+        for i in range(len(self._order)):
+            var slot_idx = Int(self._order.unsafe_get(i))
+            if not is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]):
+                continue
+            var slot = self._table._slots.unsafe_offset(slot_idx)
+            if predicate(slot[].key, slot[].value):
+                self._order.unsafe_get(kept) = Int32(slot_idx)
+                kept += 1
+            else:
+                slot.unsafe_deinit_pointee()
+                self._table.set_ctrl(slot_idx, ctrl_deleted)
+                self._table._len -= 1
+        self._order.shrink(kept)
+
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def setdefault(
         mut self, var key: Self.K, var default: Self.V
@@ -1791,12 +1916,10 @@ struct Dict[
         ```
         """
         self._ensure_capacity()
-        var h = hash[Self.H](key)
+        var h = self._hash_builder.hash(key)
         var found, slot_idx = self._table.find_slot(h, key)
         if not found:
-            var entry = DictEntry[Self.K, Self.V, Self.H](
-                key^, default^, unsafe_hash=h
-            )
+            var entry = DictEntry[Self.K, Self.V](key^, default^, unsafe_hash=h)
             self._table.set_ctrl(slot_idx, h2(h))
             (self._table._slots.unsafe_offset(slot_idx)).unsafe_write(entry^)
             self._order.append(Int32(slot_idx))
@@ -1804,7 +1927,7 @@ struct Dict[
             self._table._growth_left -= 1
         else:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
         return Pointer(
             to=(self._table._slots.unsafe_offset(slot_idx))[].value
@@ -1816,7 +1939,7 @@ struct Dict[
 
     @inline(.always)
     def _find_slot(self, hash: UInt64, key: Self.K) -> Tuple[Bool, Int]:
-        """Find a slot matching the given key, or an empty slot for insertion.
+        """Finds a slot matching the given key, or an empty slot for insertion.
 
         This is a forwarding method to the underlying SwissTable for
         backwards compatibility with internal callers.
@@ -1832,9 +1955,9 @@ struct Dict[
 
     @inline(.always)
     def _place_new_entry(
-        mut self, slot_idx: Int, var entry: DictEntry[Self.K, Self.V, Self.H]
+        mut self, slot_idx: Int, var entry: DictEntry[Self.K, Self.V]
     ):
-        """Write a new entry into a known-empty slot.
+        """Writes a new entry into a known-empty slot.
 
         The caller must have located `slot_idx` via `find_slot` and confirmed
         the key is absent, so no existing entry is displaced or destroyed. This
@@ -1858,12 +1981,14 @@ struct Dict[
     def _insert(
         mut self, var key: Self.K, var value: Self.V
     ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
-        self._insert(DictEntry[Self.K, Self.V, Self.H](key^, value^))
+        self._insert(
+            DictEntry[Self.K, Self.V](key^, value^, self._hash_builder)
+        )
 
     @inline(.always)
     def _insert[
         safe_context: Bool = False
-    ](mut self, var entry: DictEntry[Self.K, Self.V, Self.H]) where conforms_to(
+    ](mut self, var entry: DictEntry[Self.K, Self.V]) where conforms_to(
         Self.K, Deinitable
     ) and conforms_to(Self.V, Deinitable):
         comptime if not safe_context:
@@ -1883,7 +2008,7 @@ struct Dict[
         """Ensures the table has room for one more insertion.
 
         Handles three cases:
-        - Lazy state (`_capacity == 0`): allocates `INITIAL_CAPACITY` slots
+        - Lazy state (`_capacity == 0`): allocates `initial_capacity` slots
           and initializes `_order`.
         - Sparse occupancy with exhausted growth: rehashes in-place to
           reclaim tombstones without growing the buffer.
@@ -1911,10 +2036,10 @@ struct Dict[
     def _grow_slow(mut self):
         """Grows or rehashes the table. See `_ensure_capacity`."""
         # First allocation from the lazy empty state: no entries to rehash and
-        # no `_order` to rebuild. Allocate INITIAL_CAPACITY directly.
+        # no `_order` to rebuild. Allocate initial_capacity directly.
         if self._table._capacity == 0:
             # `resize` returns the relocations list; empty here since _len == 0.
-            _ = self._table.resize(INITIAL_CAPACITY)
+            _ = self._table.resize(initial_capacity)
             self._order = List[Int32](capacity=self._table._capacity * 7 // 8)
             return
 
@@ -1959,13 +2084,13 @@ struct Dict[
 
     @inline(.never)
     def _rehash_in_place(mut self):
-        """Rehash the table in place without changing capacity."""
+        """Rehashes the table in place without changing capacity."""
         # Compact _order to remove stale entries before we lose
         # track of which slots are occupied vs deleted.
         var compacted = List[Int32](capacity=self._table._len)
         for j in range(len(self._order)):
             var slot = Int(self._order[j])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 compacted.append(self._order[j])
         self._order = compacted^
 
@@ -1975,7 +2100,7 @@ struct Dict[
 
         # Update _order with new slot indices
         for j in range(len(self._order)):
-            self._order[j] = slot_map[unsafe_offset=Int(self._order[j])]
+            self._order[j] = slot_map.unsafe_offset(Int(self._order[j]))[]
 
         assert (
             len(self._order) == self._table._len
@@ -1984,13 +2109,13 @@ struct Dict[
         dealloc(slot_map_alloc^)
 
     def _maybe_compact_order(mut self):
-        """Compact the order array if it has too many stale entries."""
+        """Compacts the order array if it has too many stale entries."""
         if len(self._order) <= 2 * self._table._len:
             return
         var new_order = List[Int32](capacity=self._table._len)
         for i in range(len(self._order)):
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 new_order.append(self._order[i])
         self._order = new_order^
 
@@ -2017,15 +2142,20 @@ struct StringDict[V: Movable](
     """
 
     # Fields
-    comptime key_type = String
+    comptime KeyType = String
     """The key type for this dictionary (always String)."""
+
+    @doc_hidden
+    @deprecated(use=KeyType)
+    comptime key_type = Self.KeyType
+    """Alias for `KeyType`."""
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = _DictKeyIter[
-        Self.key_type,
+        Self.KeyType,
         downcast[Self.V, Copyable],
-        default_comp_time_hasher,
+        DefaultHashBuilder[DefaultComptimeHasher],
         iterable_origin,
     ]
     """The iterator type for this dictionary.
@@ -2035,20 +2165,24 @@ struct StringDict[V: Movable](
         iterable_origin: The origin of the iterable.
     """
 
-    var _dict: Dict[Self.key_type, Self.V, default_comp_time_hasher]
+    var _dict: Dict[
+        Self.KeyType, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
+    ]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self):
-        """Initialize an empty keyword dictionary."""
-        self._dict = Dict[Self.key_type, Self.V, default_comp_time_hasher]()
+        """Initializes an empty keyword dictionary."""
+        self._dict = Dict[
+            Self.KeyType, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
+        ]()
 
     def deinit_with(
         deinit self, deinit_func: Some[def(var String, var Self.V)], /
     ):
-        """Consume the dictionary, deinitializing each key/value pair with a closure.
+        """Consumes the dictionary, deinitializing each key/value pair with a closure.
 
         Use this to tear down a keyword dictionary whose values are not
         `Deinitable`.
@@ -2066,9 +2200,9 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def __getitem__(
-        ref self, ref key: Self.key_type
-    ) raises DictKeyError[Self.key_type] -> ref[self._dict[key]] Self.V:
-        """Retrieve a value out of the keyword dictionary.
+        ref self, ref key: Self.KeyType
+    ) raises DictKeyError[Self.KeyType] -> ref[self._dict[key]] Self.V:
+        """Retrieves a value out of the keyword dictionary.
 
         Args:
             key: The key to retrieve.
@@ -2084,10 +2218,10 @@ struct StringDict[V: Movable](
     @inline(.always)
     def __getitem__(
         ref self, key: StringSpan
-    ) raises DictKeyError[Self.key_type] -> ref[
+    ) raises DictKeyError[Self.KeyType] -> ref[
         origin_of(self._dict)._get_owned_interior["value"]
     ] Self.V:
-        """Retrieve a value by string view, without allocating a `String`.
+        """Retrieves a value by string view, without allocating a `String`.
 
         Args:
             key: The key to retrieve, as a string view.
@@ -2100,18 +2234,16 @@ struct StringDict[V: Movable](
         """
 
         return self._dict._find_ref_matching(
-            hash[default_comp_time_hasher](key),
-            lambda (stored_key: Self.key_type) {imm key} -> Bool: (
-                stored_key == key
-            ),
+            hash[DefaultComptimeHasher](key),
+            lambda stored_key {imm key}: (stored_key == key),
         )
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(
-        mut self, key: Self.key_type, var value: Self.V
+        mut self, key: Self.KeyType, var value: Self.V
     ) where conforms_to(Self.V, Deinitable):
-        """Set a value in the keyword dictionary by key.
+        """Sets a value in the keyword dictionary by key.
 
         Constraints:
             `V` must be `Deinitable`, since assigning to an existing key
@@ -2129,8 +2261,8 @@ struct StringDict[V: Movable](
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __contains__(self, key: Self.key_type) -> Bool:
-        """Check if a given key is in the keyword dictionary or not.
+    def __contains__(self, key: Self.KeyType) -> Bool:
+        """Checks if a given key is in the keyword dictionary or not.
 
         Args:
             key: The key to check.
@@ -2154,7 +2286,7 @@ struct StringDict[V: Movable](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.V, Writable):
-        """Write this `StringDict` to the writer.
+        """Writes this `StringDict` to the writer.
 
         Args:
             writer: The value to write to.
@@ -2165,7 +2297,7 @@ struct StringDict[V: Movable](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.V, Writable):
-        """Write this `StringDict`'s representation to the writer.
+        """Writes this `StringDict`'s representation to the writer.
 
         Args:
             writer: The value to write to.
@@ -2175,7 +2307,7 @@ struct StringDict[V: Movable](
 
         def write_fields(mut w: Some[Writer]) {self_ptr}:
             self_ptr[]._dict._write_dict_body[
-                f_key=fmt.write_repr_to[Self.key_type],
+                f_key=fmt.write_repr_to[Self.KeyType],
                 f_val=fmt.write_repr_to[Self.V],
             ](w)
 
@@ -2189,9 +2321,9 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def find(
-        self, key: Self.key_type
+        self, key: Self.KeyType
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
-        """Find a value in the keyword dictionary by key.
+        """Finds a value in the keyword dictionary by key.
 
         Args:
             key: The key to search for in the dictionary.
@@ -2202,12 +2334,12 @@ struct StringDict[V: Movable](
         """
         return self._dict.find(key)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(
-        mut self, var key: Self.key_type, var value: Self.V
-    ) -> Optional[DictEntry[Self.key_type, Self.V, default_comp_time_hasher]]:
-        """Insert a key/value pair, returning the displaced entry if the key was
+        mut self, var key: Self.KeyType, var value: Self.V
+    ) -> Optional[DictEntry[Self.KeyType, Self.V]]:
+        """Inserts a key/value pair, returning the displaced entry if the key was
         already present.
 
         Unlike `__setitem__`, the displaced entry is moved out and returned
@@ -2228,9 +2360,7 @@ struct StringDict[V: Movable](
     @inline(.always)
     def popitem(
         mut self,
-    ) raises EmptyDictError -> DictEntry[
-        Self.key_type, Self.V, default_comp_time_hasher
-    ]:
+    ) raises EmptyDictError -> DictEntry[Self.KeyType, Self.V]:
         """Remove and return a (key, value) pair from the dictionary.
 
         The entry is moved out whole (nothing is destroyed in place), so this
@@ -2247,9 +2377,9 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, key: self.key_type, var default: Self.V
+        mut self, key: Self.KeyType, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.V, Deinitable):
-        """Remove a value from the dictionary by key.
+        """Removes a value from the dictionary by key.
 
         Constraints:
             `V` must be `Deinitable`, since the unused `default` is
@@ -2269,9 +2399,9 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, ref key: self.key_type
-    ) raises DictKeyError[Self.key_type] -> Self.V:
-        """Remove a value from the dictionary by key.
+        mut self, ref key: Self.KeyType, /
+    ) raises DictKeyError[Self.KeyType] -> Self.V:
+        """Removes a value from the dictionary by key.
 
         Args:
             key: The key to remove from the dictionary.
@@ -2288,22 +2418,22 @@ struct StringDict[V: Movable](
     def __iter__(
         ref self,
     ) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the keyword dict's keys as immutable references.
+        """Iterates over the keyword dict's keys as immutable references.
 
         Returns:
             An iterator of immutable references to the dictionary keys.
         """
-        return rebind[Self.IteratorType[origin_of(self)]](self._dict.keys())
+        return rebind_var[Self.IteratorType[origin_of(self)]](self._dict.keys())
 
     def keys(
         ref self,
     ) -> _DictKeyIter[
-        Self.key_type,
+        Self.KeyType,
         downcast[Self.V, Copyable],
-        default_comp_time_hasher,
+        DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
     ]:
-        """Iterate over the keyword dict's keys as immutable references.
+        """Iterates over the keyword dict's keys as immutable references.
 
         Returns:
             An iterator of immutable references to the dictionary keys.
@@ -2313,12 +2443,12 @@ struct StringDict[V: Movable](
     def values(
         ref self,
     ) -> _DictValueIter[
-        Self.key_type,
+        Self.KeyType,
         Self.V,
-        default_comp_time_hasher,
+        DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
     ] where conforms_to(Self.V, Copyable):
-        """Iterate over the keyword dict's values as references.
+        """Iterates over the keyword dict's values as references.
 
         Returns:
             An iterator of references to the dictionary values.
@@ -2328,12 +2458,12 @@ struct StringDict[V: Movable](
     def items(
         ref self,
     ) -> _DictEntryIter[
-        Self.key_type,
+        Self.KeyType,
         Self.V,
-        default_comp_time_hasher,
+        DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
     ] where conforms_to(Self.V, Copyable):
-        """Iterate over the keyword dictionary's entries as immutable
+        """Iterates over the keyword dictionary's entries as immutable
         references.
 
         Returns:
@@ -2361,7 +2491,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def _insert(
-        mut self, var key: Self.key_type, var value: Self.V
+        mut self, var key: Self.KeyType, var value: Self.V
     ) where conforms_to(Self.V, Deinitable):
         self._dict._insert(key^, value^)
 

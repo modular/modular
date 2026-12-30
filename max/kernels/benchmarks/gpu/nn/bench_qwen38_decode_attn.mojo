@@ -128,8 +128,8 @@ def execute_kv_cache_ragged_flash_attention[
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

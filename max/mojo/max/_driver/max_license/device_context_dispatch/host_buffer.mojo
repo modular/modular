@@ -15,11 +15,11 @@
 from std.format import Writer
 from std.memory import ArcPointer, Pointer
 from std.sys import is_gpu, size_of
+from std.utils._serialize import _serialize_elements
 
-from max._driver.max_license.hal import Buffer, Context, get_device_spec
+from max._driver.max_license.hal import Buffer
 from max.gpu.host._legacy.device_context import LegacyHostBuffer
 from .device_context import use_legacy_backend
-from max.gpu.host.info import default_accelerator
 from .host_types import Device
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -30,34 +30,66 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
 )
 
 
+# Buffers of this many elements or more are written in the compact form.
+comptime _COMPACT_WRITE_SIZE = 1000
+
+
+def _write_elements[
+    dtype: DType
+](buf: HostBuffer[dtype], mut writer: Some[Writer]):
+    """Writes the elements of a buffer as a bracketed, comma-separated list.
+
+    A buffer of `_COMPACT_WRITE_SIZE` elements or more is written as its
+    first and last three elements around an ellipsis.
+
+    Parameters:
+        dtype: The element data type.
+
+    Args:
+        buf: The buffer to write the elements of.
+        writer: The writer to output the formatted elements to.
+    """
+
+    def serialize[T: Writable](val: T) {mut writer}:
+        writer.write(val)
+
+    var size = len(buf)
+    if size < _COMPACT_WRITE_SIZE:
+        writer.write("[")
+        _serialize_elements(buf.unsafe_ptr(), size, serialize)
+        writer.write("]")
+    else:
+        _serialize_elements[compact=True](buf.unsafe_ptr(), size, serialize)
+
+
 @fieldwise_init
 struct _HostBufferInner(Movable):
     """Refcountable wrapper around a pinned-host HAL `Buffer`.
 
-    Owns the pinned `Buffer` and the parent `Context` so destruction can
+    Owns the pinned `Buffer`, which holds its `Context`, so destruction can
     call `Context.free_host_pinned`. Caches the host pointer up front so
     `unsafe_ptr` / `__getitem__` / `__setitem__` are non-raising.
     """
 
-    var _buffer: Buffer[get_device_spec[0]()]
-    var _context: ArcPointer[Context[get_device_spec[0]()]]
-    var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+    var _buffer: Buffer.Unknown
+    var _host_ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's
     # pinned memory, so it is released with `free_sync`, not freed.
-    var _parent: List[ArcPointer[_HostBufferInner]]
+    var _parent: Optional[ArcPointer[_HostBufferInner]]
 
     def __deinit__(deinit self):
+        var context = self._buffer._context
         if self._parent:
             try:
-                self._context[].free_sync(self._buffer^)
+                context[].free_sync(self._buffer^)
             except e:
                 print("warning: free_sync failed:", e)
             # Release the parent only after the view's wrapper is freed.
             _ = self._parent^
             return
         try:
-            self._context[].free_host_pinned(self._buffer^)
+            context[].free_host_pinned(self._buffer^)
         except e:
             print("warning: free_host_pinned failed:", e)
 
@@ -114,20 +146,19 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var buffer = ctx._impl._context[].alloc_host_pinned(byte_size)
-        var addr = UInt64(0)
-        var host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+        # `Pointer` is non-nullable, so an empty buffer gets a dangling
+        # address, as an empty `DeviceBuffer` does.
+        # SAFETY: Nothing reads or writes through the pointer of an empty
+        # buffer.
+        var host_ptr = Self._HostPtr.unsafe_dangling().unsafe_bitcast[UInt8]()
         if byte_size > 0:
             host_ptr = ctx._impl._context[].memory_get_host_address[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](buffer)
-        else:
-            host_ptr = Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=Int(addr)
-            )
         self._impl = Self._HAL(
-            ctx.into_unknown_target(),
+            ctx.copy().into_unknown_target(),
             ArcPointer(
-                _HostBufferInner(buffer^, ctx._impl._context, host_ptr, [])
+                _HostBufferInner(buffer^.into_unknown_target(), host_ptr, None)
             ),
         )
 
@@ -171,7 +202,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches
@@ -223,10 +254,10 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         comptime guard not use_legacy_backend() else:
             return self._impl[idx]
 
-        return self.unsafe_ptr()[unsafe_offset=idx]
+        return self._untracked_ptr().unsafe_offset(idx)[]
 
     @inline(.always)
-    def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
+    def __setitem__(mut self, idx: Int, val: Scalar[Self.dtype]):
         """Sets the element at the specified index in the host buffer.
 
         This operator allows direct modification of individual elements in the
@@ -240,7 +271,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             self._impl[idx] = val
             return
 
-        self.unsafe_ptr()[unsafe_offset=idx] = val
+        self._untracked_ptr().unsafe_offset(idx)[] = val
 
     def __len__(self) -> Int:
         """Returns the number of elements in this buffer.
@@ -255,21 +286,21 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             return len(self._impl)
 
         return (
-            Int(self._impl._inner[]._buffer.byte_size) // size_of[Self.dtype]()
+            Int(self._impl._inner[]._buffer._core.byte_size)
+            // size_of[Self.dtype]()
         )
 
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    def unsafe_ptr(self) -> Self._HostPtr:
-        """Returns the raw host pointer without transferring ownership.
+    def _untracked_ptr(self) -> Self._HostPtr:
+        """Returns the raw host pointer with an untracked origin.
 
-        This method provides direct access to the underlying host pointer for
-        advanced use cases. The buffer retains ownership of the pointer.
+        The pointer does not keep the buffer alive.
 
         Returns:
-            The raw host pointer owned by this buffer.
+            The raw host pointer that this buffer owns.
         """
         comptime guard not use_legacy_backend() else:
             return rebind[Self._HostPtr](self._impl.unsafe_ptr())
@@ -277,6 +308,31 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         return self._impl._inner[]._host_ptr.unsafe_bitcast[
             Scalar[Self.dtype]
         ]()
+
+    def unsafe_ptr[
+        mut: Bool, //, origin: Origin[mut=mut]
+    ](ref[origin] self) -> Pointer[Scalar[Self.dtype], origin]:
+        """Returns the raw host pointer without transferring ownership.
+
+        The pointer carries the origin of this buffer, so the compiler does
+        not destroy the buffer before the last use of the pointer. A copy of
+        the address that the compiler cannot follow, such as `Int(ptr)`, a
+        pointer cast to an untracked origin, or a kernel argument, does not
+        keep the buffer alive. A new value assigned to the buffer's variable
+        destroys the old buffer even while a pointer to it is in use.
+
+        Parameters:
+            mut: Whether the returned pointer is mutable.
+            origin: The origin of the buffer reference.
+
+        Returns:
+            The raw host pointer that this buffer owns.
+        """
+        return (
+            self._untracked_ptr()
+            .unsafe_mut_cast[mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     def as_span[
         origin: Origin, //
@@ -301,7 +357,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
                 Scalar[Self.dtype],
                 origin_of(self)._get_owned_interior["buffer"],
             ](
-                to=self.unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                to=self._untracked_ptr()._get_ref_with_unsafe_interior_origin[
                     "buffer", origin_of(self)
                 ]()
             ),
@@ -322,6 +378,25 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         return rebind_var[DeviceContext[]](self._impl._ctx)
 
+    def context_unknown(self) raises -> DeviceContext.Unknown:
+        """Returns the device context associated with this buffer, with its
+        static target erased.
+
+        A `HostBuffer` carries no target, so its context has none to give.
+
+        Returns:
+            The device context that owns this buffer.
+
+        Raises:
+            If the query fails.
+        """
+        comptime guard not use_legacy_backend() else:
+            return rebind_var[DeviceContext.Unknown](
+                DeviceContext[](_impl=self._impl.context())
+            )
+
+        return rebind_var[DeviceContext.Unknown](self._impl._ctx)
+
     def create_sub_buffer[
         view_type: DType
     ](self, offset: Int, size: Int) raises -> HostBuffer[view_type]:
@@ -331,7 +406,8 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             view_type: Element dtype of the sub-buffer.
 
         Args:
-            offset: Offset in bytes from the start of this buffer.
+            offset: Offset from the start of this buffer, in elements of
+                `view_type`.
             size: Size of the sub-buffer in elements of `view_type`.
 
         Returns:
@@ -350,28 +426,27 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             offset,
             size,
             size_of[view_type](),
-            self._impl._inner[]._buffer.byte_size,
+            self._impl._inner[]._buffer._core.byte_size,
         )
         var byte_size = byte_range[1]
         var host_ptr = self._impl._inner[]._host_ptr.unsafe_offset(
             byte_range[0]
         )
-        var addr = UInt64(Int(host_ptr))
         # The view's buffer is a non-owning wrapper over the parent's pinned
-        # memory. The plugin rejects wrapping a null address, so an empty
-        # parent's view uses a zero-byte allocation instead, as `DeviceBuffer`
-        # does; both are released with `free_sync`.
-        var context = self._impl._inner[]._context
+        # memory. An empty view has no memory to wrap, so it takes a zero-byte
+        # allocation instead, as `DeviceBuffer` does; both are released with
+        # `free_sync`.
+        var context = self._impl._inner[]._buffer._context
         var buffer = context[].alloc_sync(
             0
-        ) if addr == 0 else context[].wrap_memory(addr, UInt64(byte_size))
+        ) if byte_size == 0 else context[].wrap_memory(
+            UInt64(Int(host_ptr)), UInt64(byte_size)
+        )
         return HostBuffer[view_type](
             _impl=_HALHostBuffer[view_type](
                 self._impl._ctx,
                 ArcPointer(
-                    _HostBufferInner(
-                        buffer^, context, host_ptr, [self._impl._inner]
-                    )
+                    _HostBufferInner(buffer^, host_ptr, self._impl._inner)
                 ),
             )
         )
@@ -391,7 +466,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         # The HAL host buffer copies through spans; it has no direct
         # host-to-host overload.
-        self.context().enqueue_copy(dst, self.as_span())
+        self.context_unknown().enqueue_copy(dst, self.as_span())
 
     def enqueue_copy_to(self, dst: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to a device buffer.
@@ -407,7 +482,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        dst.context().enqueue_copy(dst, self)
+        dst.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_copy_to(
         self, dst_ptr: Pointer[mut=True, Scalar[Self.dtype], _]
@@ -420,7 +495,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst_ptr, self)
+        self.context_unknown().enqueue_copy(dst_ptr, self)
 
     def enqueue_copy_from(self, src: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from another host buffer.
@@ -437,7 +512,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         # The HAL host buffer copies through spans; it has no direct
         # host-to-host overload.
-        self.context().enqueue_copy(self, src.as_span())
+        self.context_unknown().enqueue_copy(self, src.as_span())
 
     def enqueue_copy_from(self, src: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from a device buffer to this buffer.
@@ -452,7 +527,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_from(
         self, src_ptr: Pointer[mut=False, Scalar[Self.dtype], _]
@@ -465,7 +540,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src_ptr)
+        self.context_unknown().enqueue_copy(self, src_ptr)
 
     def enqueue_copy_from(
         self, src: Span[mut=False, Scalar[Self.dtype], _]
@@ -478,7 +553,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_to(
         self, dst: Span[mut=True, Scalar[Self.dtype], _]
@@ -491,7 +566,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst, self)
+        self.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_fill(self, val: Scalar[Self.dtype]) raises:
         """Enqueues an operation to fill this buffer with a specified value.
@@ -502,7 +577,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_memset(self, val)
+        self.context_unknown().enqueue_memset(self, val)
 
     def take_ptr(deinit self) -> Self._HostPtr:
         """Takes ownership of the host pointer from this buffer.
@@ -518,12 +593,17 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
 
-        Only the legacy backend prints buffer contents.
+        A large buffer is written in a compact form: its first and last
+        three elements around an ellipsis.
 
         Args:
             writer: The writer to output the formatted string to.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "write_to is only available on the legacy DeviceContext"
-        self._impl.write_to(writer)
+        comptime guard not use_legacy_backend() else:
+            self._impl.write_to(writer)
+            return
+
+        comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
+        writer.write("HostBuffer(")
+        _write_elements(self, writer)
+        writer.write(")")

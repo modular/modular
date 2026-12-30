@@ -12,21 +12,24 @@
 # ===----------------------------------------------------------------------=== #
 
 import pytest
-from max.pipelines.architectures.deepseekV3.tool_parser import (
+from max.pipelines.architectures.deepseekV3_modulev3.tool_parser import (
     DeepseekV3_1ToolParser,
     DeepseekV3ToolParser,
 )
-from max.pipelines.architectures.deepseekV4.tool_parser import (
+from max.pipelines.architectures.deepseekV4_modulev3.tool_parser import (
     DeepseekV4ToolParser,
 )
-from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
-from max.pipelines.architectures.glm5_1.tool_parser import GlmToolParser
-from max.pipelines.architectures.inkling_modulev3.tool_parser import (
+from max.pipelines.architectures.gemma4_modulev3.tool_parser import (
+    Gemma4ToolParser,
+)
+from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
+    GlmToolParser,
+)
+from max.pipelines.architectures.inkling.tool_parser import (
     InklingToolParser,
 )
-from max.pipelines.architectures.kimik2_5.tool_parser import KimiToolParser
-from max.pipelines.architectures.minimax_m2.tool_parser import (
-    MinimaxM2ToolParser,
+from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
+    KimiToolParser,
 )
 from max.pipelines.lib.tool_parsing import (
     _TOOL_PARSERS,
@@ -42,10 +45,6 @@ def test_create_returns_registered_llama_parser() -> None:
 
 def test_create_returns_registered_kimi_parser() -> None:
     assert isinstance(create("kimik2_5"), KimiToolParser)
-
-
-def test_create_returns_registered_minimax_parser() -> None:
-    assert isinstance(create("minimax_m2"), MinimaxM2ToolParser)
 
 
 def test_create_unknown_parser_raises() -> None:
@@ -80,7 +79,6 @@ def test_llama_parser_parse_complete_smoke() -> None:
 
 STRUCTURAL_PARSERS: list[type[StructuralTagToolParser]] = [
     KimiToolParser,
-    MinimaxM2ToolParser,
     DeepseekV3ToolParser,
     DeepseekV3_1ToolParser,
     DeepseekV4ToolParser,

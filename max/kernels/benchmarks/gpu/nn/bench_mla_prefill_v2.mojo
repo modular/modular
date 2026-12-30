@@ -78,7 +78,6 @@ from std.sys import (
     get_defined_bool,
     get_defined_dtype,
     get_defined_int,
-    get_defined_string,
     size_of,
 )
 
@@ -91,7 +90,7 @@ from std.benchmark import (
     ThroughputMeasure,
 )
 from max.gpu import *
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 
 from internal_utils import CacheBustingBuffer, arg_parse
 from internal_utils._utils import InitializationType
@@ -289,11 +288,9 @@ def run_mla_prefill_v2[
             _o0.Engine,
             ragged=False,
         ]
-        comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
+        dump_kernel[_kernel_run, compile_options=_PREFILL_IGLP_OPTS]()
         var compiled = ctx.compile_function[
-            _kernel_run,
-            compile_options=_PREFILL_IGLP_OPTS,
-            dump_asm=_DUMP_ASM,
+            _kernel_run, compile_options=_PREFILL_IGLP_OPTS
         ]()
         # The representative operands existed only to form `kernel_run`;
         # discard their runtime values (their TYPES were used at comptime).

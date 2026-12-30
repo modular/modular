@@ -45,12 +45,12 @@ struct AVOption(Movable, Writable):
 
 @fieldwise_init
 struct AVClass(Movable, Writable):
-    var option: Pointer[AVOption, ImmUntrackedOrigin]
+    var option: Pointer[AVOption, ImmUnsafeUntrackedOrigin]
 
 
-def sws_get_class() -> Pointer[AVClass, ImmUntrackedOrigin]:
+def sws_get_class() -> Pointer[AVClass, ImmUnsafeUntrackedOrigin]:
     return external_call[
-        "sws_get_class", Pointer[AVClass, ImmUntrackedOrigin]
+        "sws_get_class", Pointer[AVClass, ImmUnsafeUntrackedOrigin]
     ]()
 
 

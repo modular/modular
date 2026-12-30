@@ -18,7 +18,6 @@ from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 comptime BLOCK_SIZE = 64
@@ -44,13 +43,13 @@ def _callee_fill_and_reduce(
         alignment=4,
         name="callee_ext",
     ]()
-    smem[local_idx] = Float32(local_idx)
+    smem.unsafe_offset(local_idx)[] = Float32(local_idx)
     barrier()
     if local_idx == 0:
         var s = Float32(0)
         for i in range(BLOCK_SIZE):
-            s += smem[i]
-        data[blk_idx] = s
+            s += smem.unsafe_offset(i)[]
+        data.unsafe_offset(blk_idx)[] = s
 
 
 def test_external_memory_in_callee(ctx: DeviceContext) raises:
@@ -63,11 +62,8 @@ def test_external_memory_in_callee(ctx: DeviceContext) raises:
         # Kernel itself does NOT call external_memory; the callee does.
         _callee_fill_and_reduce(data, thread_idx.x, block_idx.x)
 
-    var host_buf = unsafe_alloc[Float32](NUM_BLOCKS)
+    var host_buf = List(length=NUM_BLOCKS, fill=Float32(-1.0))
     var dev_buf = ctx.enqueue_create_buffer[.float32](NUM_BLOCKS)
-
-    for i in range(NUM_BLOCKS):
-        host_buf[i] = -1.0
 
     ctx.enqueue_copy(dev_buf, host_buf)
 
@@ -86,7 +82,6 @@ def test_external_memory_in_callee(ctx: DeviceContext) raises:
         assert_equal(host_buf[i], Float32(EXPECTED_SUM))
 
     _ = dev_buf
-    host_buf.unsafe_free()
 
 
 # ── Pattern 2: external_memory used 2 levels below the kernel ─────────────────
@@ -104,13 +99,13 @@ def _deep_baz(data: MutPointer[Float32, _], local_idx: Int, blk_idx: Int):
         alignment=4,
         name="deep_ext",
     ]()
-    smem[local_idx] = Float32(local_idx)
+    smem.unsafe_offset(local_idx)[] = Float32(local_idx)
     barrier()
     if local_idx == 0:
         var s = Float32(0)
         for i in range(BLOCK_SIZE):
-            s += smem[i]
-        data[blk_idx] = s
+            s += smem.unsafe_offset(i)[]
+        data.unsafe_offset(blk_idx)[] = s
 
 
 @inline(.never)
@@ -129,11 +124,8 @@ def test_external_memory_deep_callgraph(ctx: DeviceContext) raises:
         # Kernel calls _deep_bar which calls _deep_baz (the only ext_memory user).
         _deep_bar(data, thread_idx.x, block_idx.x)
 
-    var host_buf = unsafe_alloc[Float32](NUM_BLOCKS)
+    var host_buf = List(length=NUM_BLOCKS, fill=Float32(-1.0))
     var dev_buf = ctx.enqueue_create_buffer[.float32](NUM_BLOCKS)
-
-    for i in range(NUM_BLOCKS):
-        host_buf[i] = -1.0
 
     ctx.enqueue_copy(dev_buf, host_buf)
 
@@ -152,7 +144,6 @@ def test_external_memory_deep_callgraph(ctx: DeviceContext) raises:
         assert_equal(host_buf[i], Float32(EXPECTED_SUM))
 
     _ = dev_buf
-    host_buf.unsafe_free()
 
 
 def main() raises:

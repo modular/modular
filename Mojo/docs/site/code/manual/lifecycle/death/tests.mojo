@@ -79,11 +79,11 @@ from std.memory import Allocation, Layout, alloc, dealloc
 
 # --- Recording helper: an origin-erased handle to a list of events ---
 
-comptime Recorder = Pointer[List[String], MutUntrackedOrigin]
+comptime Recorder = Pointer[List[String], MutUnsafeUntrackedOrigin]
 
 
 def recorder(mut events: List[String]) -> Recorder:
-    return Pointer(to=events).unsafe_origin_cast[MutUntrackedOrigin]()
+    return Pointer(to=events).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def record(into: Recorder, var event: String):
@@ -372,7 +372,9 @@ def test_origin_erased_pointer_needs_extension() raises:
     # the origin removes that protection, and the discard is what keeps the
     # storage valid for the read.
     var o = Owner()
-    var p = o.storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var p = o.storage.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     assert_equal(p[], 7)
     _ = o  # without this, the read above is a use-after-free
 
@@ -401,7 +403,9 @@ def use_ptr[o: ImmOrigin](p: Pointer[Int, o], log: Recorder) -> Int:
     return p[]
 
 
-def read_untracked(p: Pointer[Int, MutUntrackedOrigin], log: Recorder) -> Int:
+def read_untracked(
+    p: Pointer[Int, MutUnsafeUntrackedOrigin], log: Recorder
+) -> Int:
     record(log, "inside read_untracked")
     return p[]
 
@@ -436,7 +440,7 @@ def test_severed_origin_needs_guard() raises:
     var log = recorder(events)
 
     var b = Buf(7, log)
-    var p = Pointer(to=b.v).unsafe_origin_cast[MutUntrackedOrigin]()
+    var p = Pointer(to=b.v).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     record(log, "midpoint")
     var got = read_untracked(p, log)
     _ = b  # without this, the read above is a use-after-free

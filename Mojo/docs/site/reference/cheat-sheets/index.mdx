@@ -4,8 +4,28 @@ sidebar_label: Cheat sheets
 description: Quick reference cards for Mojo essentials.
 ---
 
+import ListingCard from '@site/src/components/Listing/ListingCard';
+import ListingCards from '@site/src/components/Listing/ListingCards';
+
 Quick-reference cards for Mojo syntax and types.
 
-import DocCardList from '@theme/DocCardList';
-
-<DocCardList />
+<ListingCards>
+  <ListingCard title="Basics"
+    url="/docs/reference/cheat-sheets/basics"
+    description="Syntax essentials: the core you reach for first." />
+  <ListingCard title="Compile-time"
+    url="/docs/reference/cheat-sheets/compile-time"
+    description="Reasoning and optimization. What the compiler knows and does with facts." />
+  <ListingCard title="Traits"
+    url="/docs/reference/cheat-sheets/traits"
+    description="What each standard library trait does, when you need it, and where it bites." />
+  <ListingCard title="Ownership"
+    url="/docs/reference/cheat-sheets/ownership"
+    description="Who owns a value, and how it passes between functions." />
+  <ListingCard title="Types and literals"
+    url="/docs/reference/cheat-sheets/types-and-literals"
+    description="Numbers, SIMD, conversions, and how to write values." />
+  <ListingCard title="Conversions"
+    url="/docs/reference/cheat-sheets/conversions"
+    description="Make one, convert one, access one. Remember to cast." />
+</ListingCards>

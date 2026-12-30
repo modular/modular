@@ -36,8 +36,9 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
-#include <limits>
+#include <cstdlib>
 #include <numeric>
+#include <optional>
 #if defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -277,9 +278,8 @@ struct DecomposeSmallReduceAddPattern
           op, "reduce.add result does not feed an rms_norm");
 
     auto inputType = dyn_cast<MO::TensorType>(input.getType());
-    if (!inputType || !inputType.hasRank())
-      return rewriter.notifyMatchFailure(op,
-                                         "reduce input not statically ranked");
+    if (!inputType)
+      return rewriter.notifyMatchFailure(op, "reduce input is not a tensor");
 
     std::optional<int64_t> axisOr = op.getReductionAxis();
     if (!axisOr)
@@ -301,29 +301,15 @@ struct DecomposeSmallReduceAddPattern
     Type sliceType = op.getResult().getType();
 
     SmallVector<int64_t> step(rank, 1);
-    Value stepVal = rewriter.createHostConstant(loc, step);
 
     Value acc;
     for (int64_t k = 0; k < extent; ++k) {
       SmallVector<int64_t> start(rank, 0);
-      SmallVector<int64_t> stop;
-      stop.reserve(rank);
-      // A dynamic dim uses INT64_MAX, which slice's numpy semantics clamp to
-      // the runtime size.
-      for (int64_t i = 0; i < rank; ++i) {
-        int64_t dim = inputType.getIntDim(i);
-        stop.push_back(mlir::ShapedType::isDynamic(dim)
-                           ? std::numeric_limits<int64_t>::max()
-                           : dim);
-      }
       start[axis] = k;
-      stop[axis] = k + 1;
-      Value startVal = rewriter.createHostConstant(loc, start);
-      Value stopVal = rewriter.createHostConstant(loc, stop);
-      Value slice = rewriter
-                        .create<MO::SliceOp>(loc, sliceType, input, startVal,
-                                             stopVal, stepVal)
-                        .getResult();
+      Value slice =
+          rewriter
+              .create<MO::Static::SliceOp>(loc, sliceType, input, start, step)
+              .getResult();
       acc = k == 0 ? slice
                    : rewriter.create<MO::AddOp>(loc, sliceType, acc, slice)
                          .getResult();
@@ -333,6 +319,13 @@ struct DecomposeSmallReduceAddPattern
     return mlir::success();
   }
 };
+
+static std::string noKernelMessage(StringRef name, DeviceRefAttr device) {
+  std::string msg;
+  llvm::raw_string_ostream os(msg);
+  os << "no kernel for '" << name << "' resolves on " << device;
+  return msg;
+}
 
 static LogicalResult validate2DTranspose(Value perm) {
   std::optional<SmallVector<int64_t>> maybePerm =
@@ -360,10 +353,11 @@ struct MatmulConstBPattern
   deviceAwareMatchAndRewrite(MO::MatmulOp op,
                              MO::DeviceAwareRewriter &rewriter) const override {
     DeviceRefAttr device = getTargetDevice(op, targetDevice);
-    // TODO: CUDA does not support pre-packing yet
-    if (device && device.getLabel() == M::kGPULabel)
-      return rewriter.notifyMatchFailure(op,
-                                         "CUDA does not support prepacking.");
+    // Prepacking makes layouts for the host's matmul and conv kernels.
+    // TODO(#25114): Support outside of host.
+    if (device && !isHostPlaced(device))
+      return rewriter.notifyMatchFailure(
+          op, "packing is only supported on the host device");
 
     Value input = op.getInputA();
     Value weight, perm;
@@ -380,6 +374,8 @@ struct MatmulConstBPattern
 
     MO::TensorType weightsType = cast<MO::TensorType>(weight.getType());
     MO::LayoutAttr weightsLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightsLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightsLayout.getFormat() == "KNkni")
       return rewriter.notifyMatchFailure(op, "Matmul is already packed");
 
@@ -443,10 +439,14 @@ private:
 };
 
 // Detects a matmul with a `mo.matmul(A, transpose(B))` pattern and replaces it
-// with a single operation `mo.matmul(A, B, transpose_B=true)`.
+// with a single operation `mo.matmul(A, B, transpose_B=true)`. A constant `B`
+// on an accelerator that turns `k_major_matmul_weights` off keeps its
+// transpose, so the weight is stored as `[K, N]`.
 struct MatmulTranspBPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MatmulOp> {
-  MatmulTranspBPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 2) {}
+  DeviceRefAttr targetDevice;
+  MatmulTranspBPattern(MLIRContext *ctx, DeviceRefAttr targetDevice)
+      : DeviceAwareRewritePattern(ctx, 2), targetDevice(targetDevice) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::MatmulOp op,
@@ -468,6 +468,8 @@ struct MatmulTranspBPattern
       return rewriter.notifyMatchFailure(op, "invalid transpose");
 
     MO::LayoutAttr weightLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightLayout.getFormat() == "NK")
       return rewriter.notifyMatchFailure(op, "Matmul is already transposed");
 
@@ -475,18 +477,22 @@ struct MatmulTranspBPattern
       return rewriter.notifyMatchFailure(
           op, "The packed optimization has been run already");
 
+    // A constant `B`'s transpose is lifted into the init block and runs once.
+    // A computed `B` would be transposed on every execution, so it folds on
+    // every device.
+    DeviceRefAttr device = getTargetDevice(op, targetDevice);
+    if (Operation *weightDefOp = weight.getDefiningOp();
+        device && !isHostPlaced(device) && weightDefOp &&
+        !MO::DeviceInfoMapping(op->getParentOfType<ModuleOp>())
+             .get(device)
+             .getKMajorMatmulWeights() &&
+        dataflowGraphFoldsToConstants<MO::ConstantLike, MO::ChainCreateOp>(
+            weightDefOp))
+      return rewriter.notifyMatchFailure(
+          op, "the device keeps constant weights as [K, N]");
+
     MO::TensorType weightType = cast<MO::TensorType>(weight.getType());
     auto preTranspWeightLayout = rewriter.getAttr<MO::LayoutAttr>("NK");
-    // TODO This is to prevent breaking type system, e.g., if `weight` came from
-    // a `mo.mul`. Once we have layout inference across transpose op, we can
-    // remove the check.
-    if (auto weightDefOp = weight.getDefiningOp();
-        weightDefOp &&
-        !dataflowGraphFoldsToConstants<MO::ConstantLike, MO::ChainCreateOp>(
-            weightDefOp)) {
-      return rewriter.notifyMatchFailure(
-          op, "can't update layout for non-constant");
-    }
 
     if (!rewriter.addOps()) {
       return rewriter.notifyMatchFailure(
@@ -506,10 +512,11 @@ struct MatmulTranspBPattern
   }
 };
 
-// Rewrites `matmul(A, B)` with constant B on GPU into
+// Rewrites `matmul(A, B)` with constant B into
 // `matmul(A, transpose(B), transpose_b=true)`, expecting constant-folding to
 // materialize transpose(B). Unlike `MatmulTranspBPattern`, this forces regular
-// matmuls into the transposed form, which is faster on GPU.
+// matmuls into the transposed form. It fires only where every user runs on an
+// accelerator whose `#M.device_info` keeps `k_major_matmul_weights` on.
 struct ForceMatmulTransposeBForGPU
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MatmulOp> {
   DeviceRefAttr targetDevice;
@@ -523,10 +530,9 @@ struct ForceMatmulTransposeBForGPU
     Operation *weightProducer = weights.getDefiningOp();
 
     DeviceRefAttr defaultDevice = getTargetDevice(matmul, targetDevice);
-    bool defaultDeviceIsCuda =
-        defaultDevice && defaultDevice.getLabel() == M::kGPULabel;
 
-    if (weights.getType().getLayoutAttr().getFormat() != "KN")
+    MO::LayoutAttr weightsLayout = weights.getType().getLayoutAttr();
+    if (!weightsLayout || weightsLayout.getFormat() != "KN")
       return rewriter.notifyMatchFailure(
           matmul, "Matmul use of weights is not annotated with the "
                   "expected default layout.");
@@ -535,6 +541,7 @@ struct ForceMatmulTransposeBForGPU
       return rewriter.notifyMatchFailure(
           matmul, "Weights do not only depend on constants");
 
+    MO::DeviceInfoMapping deviceInfos(matmul->getParentOfType<ModuleOp>());
     // Check all uses are as weights in the matmuls
     for (Operation *user : weights.getUsers()) {
       auto matmulUser = dyn_cast<MatmulOp>(user);
@@ -548,14 +555,13 @@ struct ForceMatmulTransposeBForGPU
             matmulUser,
             "Matmul user does not exclusively use weight as `B` tensor.");
 
-      bool matmulIsUnset = !matmulUser.getExecutionDevice();
-      bool matmulIsSetToCuda =
-          matmulIsUnset
-              ? false
-              : matmulUser.getExecutionDevice().getLabel() == M::kGPULabel;
-      if (!matmulIsSetToCuda && !(matmulIsUnset && defaultDeviceIsCuda))
+      DeviceRefAttr device = matmulUser.getExecutionDevice();
+      if (!device)
+        device = defaultDevice;
+      if (!device || isHostPlaced(device) ||
+          !deviceInfos.get(device).getKMajorMatmulWeights())
         return rewriter.notifyMatchFailure(
-            matmulUser, "Found matmul user with incorrect devices");
+            matmulUser, "the device does not take K-major constant weights");
     }
 
     rewriter.setInsertionPointAfter(weightProducer);
@@ -716,16 +722,19 @@ struct ConvConstFilterPattern
     DeviceRefAttr device = op.getInput().getType().getDeviceRef();
     if (!device)
       device = getTargetDevice(op, targetDevice);
-    // TODO: CUDA does not support pre-packing yet
-    if (device && device.getLabel() == M::kGPULabel)
-      return rewriter.notifyMatchFailure(op,
-                                         "CUDA does not support prepacking.");
+    // Prepacking makes layouts for the host's matmul and conv kernels.
+    // TODO(#25114): Support outside of host.
+    if (device && !isHostPlaced(device))
+      return rewriter.notifyMatchFailure(
+          op, "packing is only supported on the host device");
 
     MLIRContext *ctx = op.getContext();
     Location loc = op.getLoc();
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
@@ -893,6 +902,8 @@ struct ConvTransposeConstFilterPattern
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
@@ -990,173 +1001,6 @@ struct SplitZeroAxisPattern
   }
 };
 
-struct LayerNormPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::AddOp> {
-  LayerNormPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 6) {}
-
-  LogicalResult
-  deviceAwareMatchAndRewrite(MO::AddOp op,
-                             MO::DeviceAwareRewriter &rewriter) const override {
-    auto po = [&rewriter]() { return rewriter.pushOp(); };
-
-    // x = input
-    // layernorm = gamma * (x - mean(x)) / sqrt(var(x) + eps) + beta
-    Value gamma, beta, eps;
-    auto gam = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&gamma));
-    auto bet = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&beta));
-    auto ep = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&eps));
-
-    // A mean is a sum divided by the reduced extent. The sums and divisors
-    // are captured and checked after the match.
-    mlir::Operation *meanOp = nullptr;
-    mlir::Operation *varOp = nullptr;
-    Value meanDivisor, varDivisor, meanScale, varScale;
-    // TODO: Current capture system can't distinguish multiple uses of the same
-    // value in the pattern, need to fix, this might be slightly risky
-    Value input;
-    auto x = m_Ranked(3, m_Any(&input));
-    // Symbolic optimization may turn the divide into a multiply by 1 / N.
-    auto meanSum = m_Op<MO::ReduceAddOp>(&meanOp, x);
-    auto mean = m_Op<MO::Static::BroadcastToOp>(
-        po(), m_Optional(m_Op<MO::DivOp>(po(), meanSum, m_Any(&meanDivisor)),
-                         m_BinaryCommutativeOp<MO::MulOp>(po(), meanSum,
-                                                          m_Any(&meanScale))));
-    auto diff = m_Op<MO::SubOp>(po(), x, mean);
-    auto square = m_Optional(
-        m_Op<MO::MulOp>(po(), diff, diff),
-        m_Op<MO::PowOp>(
-            po(), diff,
-            m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                2)));
-    auto varSum = m_Op<MO::ReduceAddOp>(&varOp, square);
-    auto var = m_Optional(
-        m_Op<MO::DivOp>(po(), varSum, m_Any(&varDivisor)),
-        m_BinaryCommutativeOp<MO::MulOp>(po(), varSum, m_Any(&varScale)));
-    // pytorch specific pattern
-    auto pRatioDiv = m_Op<MO::DivOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::SqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatioMul = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatio = m_Optional(pRatioDiv, pRatioMul);
-    auto pLayernorm = m_BinaryCommutativeOp<MO::AddOp>(
-        po(), m_BinaryCommutativeOp<MO::MulOp>(po(), gam, pRatio), bet);
-
-    // TF specific Pattern
-    auto tRDenom = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), gam,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto tTerm1 = m_BinaryCommutativeOp<MO::MulOp>(po(), x, tRDenom);
-    auto tTerm2 = m_BinaryCommutativeOp<MO::MulOp>(po(), mean, tRDenom);
-    auto tTerm3 = m_Op<MO::SubOp>(po(), bet, tTerm2);
-    auto tLayernorm = m_BinaryCommutativeOp<MO::AddOp>(po(), tTerm1, tTerm3);
-
-    if (!tLayernorm.match(op.getResult()) && !pLayernorm.match(op.getResult()))
-      return rewriter.notifyMatchFailure(op, "failed to match pattern");
-
-    if (!input || !beta || !gamma || !eps)
-      return rewriter.notifyMatchFailure(op, "null input value");
-
-    // Both means must reduce the last axis (the layer-norm axis), dividing by
-    // its static extent.
-    auto isLastAxisMean = [&](mlir::Operation *sumOp, Value divisor,
-                              Value scale) {
-      auto sum = cast<MO::ReduceAddOp>(sumOp);
-      TensorType inputTy = sum.getInput().getType();
-      int64_t rank = inputTy.getRank();
-      if (sum.getReductionAxis() != rank - 1)
-        return false;
-      int64_t extent = inputTy.getIntDim(rank - 1);
-      if (mlir::ShapedType::isDynamic(extent))
-        return false;
-      auto isExtent =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              extent);
-      auto isOne =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(1);
-      if (divisor)
-        return isExtent.match(divisor);
-      if (!scale)
-        return false;
-      // The reciprocal, before or after constant folding. A folded one is
-      // rounded to the scale's dtype.
-      llvm::APFloat inverse(1.0 / static_cast<double>(extent));
-      if (const llvm::fltSemantics *semantics =
-              cast<TensorType>(scale.getType())
-                  .getDtype()
-                  .getFloatSemantics()) {
-        bool losesInfo;
-        inverse.convert(*semantics, llvm::APFloat::rmNearestTiesToEven,
-                        &losesInfo);
-        inverse.convert(llvm::APFloat::IEEEdouble(),
-                        llvm::APFloat::rmNearestTiesToEven, &losesInfo);
-      }
-      auto isInverse =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              inverse.convertToDouble());
-      Operation *scaleOp = scale.getDefiningOp();
-      return isInverse.match(scale) ||
-             (scaleOp && m_Op<MO::Static::BroadcastToOp>(
-                             po(), m_Op<MO::DivOp>(po(), isOne, isExtent))
-                             .match(scaleOp));
-    };
-    if (!meanOp || !varOp || !isLastAxisMean(meanOp, meanDivisor, meanScale) ||
-        !isLastAxisMean(varOp, varDivisor, varScale))
-      return rewriter.notifyMatchFailure(op,
-                                         "reductions aren't last-axis means");
-
-    if (!rewriter.addOps()) {
-      return rewriter.notifyMatchFailure(
-          op, "matched ops have inconsistent devices");
-    }
-
-    // TODO(#27337): remove when gpu kernel exists
-    if (!rewriter.deviceAnnots.isConsistentWith(getHostDevice(op))) {
-      return rewriter.notifyMatchFailure(op,
-                                         "Layer norm only implemented on cpu");
-    }
-
-    // Handle Scalar beta and gamma
-    auto betaType = llvm::cast<MO::TensorType>(beta.getType());
-    if (betaType && betaType.getRank() == 0) {
-      beta = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              betaType.getElementType()),
-          beta);
-    }
-
-    auto gammaType = llvm::cast<MO::TensorType>(gamma.getType());
-    if (gammaType && gammaType.getRank() == 0) {
-      gamma = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              gammaType.getElementType()),
-          beta);
-    }
-
-    MO::LayerNormOp::Properties properties;
-    MO::LayerNormOp::populateDefaultProperties(
-        mlir::OperationName(MO::LayerNormOp::getOperationName(),
-                            op.getContext()),
-        properties);
-
-    rewriter.replaceOpWithNewOp<MO::LayerNormOp>(
-        op,
-        /*outputTypes=*/op->getResultTypes(),
-        /*inputOperands=*/
-        SmallVector<Value>{input, gamma, beta, eps}, properties);
-    return mlir::success();
-  }
-};
-
 // Fuses the pre-norm boundary `rms_norm(add(a, b))` into one
 // `mo.composite.rms_norm_residual_add`, emitting both the normalized output and
 // the `a + b` intermediate so the carried residual needs no separate add. The
@@ -1209,8 +1053,7 @@ struct RMSNormResidualAddPattern
     //   output       = rms_norm(intermediate, gamma, eps, weight_offset)
     auto fusedOp = rewriter.create<MO::Composite::RMSNormResidualAddOp>(
         op.getLoc(), op.getResult().getType(), addOp.getResult().getType(), lhs,
-        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue(),
-        op.getOutputParamDecls());
+        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue());
 
     // The add's other consumers (the carried residual) take the intermediate.
     rewriter.replaceOp(op, fusedOp.getOutput());
@@ -1223,18 +1066,12 @@ struct RMSNormResidualAddPattern
 struct RMSNormFusedQuantizeDynamicScaledFP8Pattern
     : public MO::DeviceAwareRewritePattern<
           OpRewritePattern, MO::Composite::QuantizeDynamicScaledFP8Op> {
-  DeviceRefAttr targetDevice;
-  RMSNormFusedQuantizeDynamicScaledFP8Pattern(MLIRContext *ctx,
-                                              DeviceRefAttr targetDevice)
-      : DeviceAwareRewritePattern(ctx, 3), targetDevice(targetDevice) {}
+  RMSNormFusedQuantizeDynamicScaledFP8Pattern(MLIRContext *ctx)
+      : DeviceAwareRewritePattern(ctx, 3) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::Composite::QuantizeDynamicScaledFP8Op op,
                              MO::DeviceAwareRewriter &rewriter) const override {
-    DeviceRefAttr device = getTargetDevice(op, targetDevice);
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(op, "fused op requires GPU");
-
     TensorValue input = cast<TensorValue>(op.getInput());
     if (!input.hasOneUse())
       return rewriter.notifyMatchFailure(op, "input has multiple uses");
@@ -1321,23 +1158,24 @@ matchQuantizeOp(Value val,
 static bool normMatchesInputDtype(MO::Composite::ReduceRMSNormOp rmsNormOp,
                                   TensorType inputTy) {
   auto normTy = dyn_cast<TensorType>(rmsNormOp.getResult().getType());
-  return normTy && normTy.hasRank() && normTy.getDtype() == inputTy.getDtype();
+  return normTy && normTy.getDtype() == inputTy.getDtype();
 }
 
 /// Validates the fused `allreduce + add + rms_norm [+ quantize_fp8]` chain.
 /// `inputTy` is the tensor type entering the add op (the allreduce output on
 /// the relevant device); a null `quantizeOp` is the chain that stops at the
-/// norm, which the kernel serves in the input dtype.
+/// norm, which the kernel serves in the input dtype. `compositeName` is the op
+/// the chain fuses into, which needs a kernel on the chain's device.
 static bool
 verifyFusedAllReducePath(TensorType inputTy, MO::AddOp residualOp,
                          MO::Composite::ReduceRMSNormOp rmsNormOp,
-                         MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp) {
-  if (!inputTy.hasRank())
-    return false;
-  // The fused kernel needs P2P between the peers and flattens to [rows, cols].
+                         MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp,
+                         const MOGG::MojoRegistry &registry,
+                         StringRef compositeName) {
   DeviceRefAttr device = inputTy.getDeviceRef();
-  if (!device || device.getLabel() != M::kGPULabel)
+  if (!device || !registry.resolvesKernel(compositeName, device))
     return false;
+  // The fused kernel flattens to [rows, cols].
   size_t rank = inputTy.getRank();
   if (rank < 2)
     return false;
@@ -1390,7 +1228,7 @@ static Value getBroadcastScalarSource(Value v) {
     v = next;
   }
   auto ty = dyn_cast<MO::TensorType>(v.getType());
-  if (!ty || !ty.hasRank())
+  if (!ty)
     return nullptr;
   int64_t elems = 1;
   for (int64_t d : ty.getIntDims()) {
@@ -1449,22 +1287,25 @@ static std::optional<float> toFloat(std::optional<APFloat> value) {
 struct FuseAllReduceRMSNormFusedResidualAddMatcher {
 public:
   FuseAllReduceRMSNormFusedResidualAddMatcher(
-      MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry)
-      : allReduceOp(allReduceOp), registry(registry),
-        builder(allReduceOp->getContext()) {}
+      MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry,
+      mlir::RewriterBase &rewriter)
+      : allReduceOp(allReduceOp), registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  /// Whether matching moved a producer above the collective.
+  bool movedProducers() const { return moved; }
+
+  bool apply() {
     unsigned devicesCount = allReduceOp.getOutputs().size();
     if (devicesCount == 0)
-      return;
+      return false;
     // The composite has no group concept, so a grouped allreduce must not
     // fuse.
     int64_t groupSize = allReduceOp.getGroupSizeAttr().getInt();
     if (groupSize != 0 && groupSize != static_cast<int64_t>(devicesCount))
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs())
       if (!cast<TensorValue>(out).getType().getDeviceRef())
-        return;
+        return false;
     // Matching can move operands above the collective, so it runs only where
     // a kernel for one of the two composites resolves.
     bool unscaledResolves = resolvesOnEveryDevice(
@@ -1473,16 +1314,16 @@ public:
         MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::
             getOperationName());
     if (!unscaledResolves && !scaledResolves)
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs())
       if (!matchBoundary(cast<TensorValue>(out)))
-        return;
+        return false;
     if (outerNormOps.size() != devicesCount)
-      return;
+      return false;
     if (!(scaled ? scaledResolves : unscaledResolves))
-      return;
+      return false;
 
-    builder.setInsertionPointAfter(allReduceOp);
+    rewriter.setInsertionPointAfter(allReduceOp);
 
     llvm::SmallVector<Type> outputTypes, outResidualTypes;
     llvm::SmallVector<Value> residualOperands, gamma1Operands, gamma2Operands,
@@ -1504,12 +1345,13 @@ public:
     // `outChain`, so the rewiring is shared.
     auto rewireAndErase = [&](Value outChain, ValueRange outResidual,
                               ValueRange output) {
-      allReduceOp.getOutChain().replaceAllUsesWith(outChain);
+      rewriter.replaceAllUsesWith(allReduceOp.getOutChain(), outChain);
       for (auto [i, out] : llvm::enumerate(allReduceOp.getOutputs())) {
         DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
-        getPreOuter(device).replaceAllUsesExcept(outResidual[i],
-                                                 outerNormOps.at(device));
-        outerNormOps.at(device).getResult().replaceAllUsesWith(output[i]);
+        rewriter.replaceAllUsesExcept(getPreOuter(device), outResidual[i],
+                                      outerNormOps.at(device));
+        rewriter.replaceAllUsesWith(outerNormOps.at(device).getResult(),
+                                    output[i]);
       }
 
       // The collective writes its signal buffers, so DCE would keep it and
@@ -1517,19 +1359,19 @@ public:
       // when it goes.
       for (Value out : allReduceOp.getOutputs()) {
         DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
-        outerNormOps.at(device).erase();
+        rewriter.eraseOp(outerNormOps.at(device));
         if (scaled)
-          mulOps.at(device).erase();
-        addOps.at(device).erase();
-        innerNormOps.at(device).erase();
+          rewriter.eraseOp(mulOps.at(device));
+        rewriter.eraseOp(addOps.at(device));
+        rewriter.eraseOp(innerNormOps.at(device));
       }
-      allReduceOp.erase();
+      rewriter.eraseOp(allReduceOp);
     };
 
     if (scaled) {
       auto fusedOp =
           MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::create(
-              builder, allReduceOp.getLoc(),
+              rewriter, allReduceOp.getLoc(),
               /*output=*/outputTypes,
               /*outResidual=*/outResidualTypes,
               /*outChain=*/allReduceOp.getOutChain().getType(),
@@ -1539,18 +1381,19 @@ public:
               /*gamma1=*/gamma1Operands,
               /*gamma2=*/gamma2Operands,
               /*scale=*/scaleOperands,
-              /*epsilon=*/builder.getF32FloatAttr(epsilon),
-              /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+              /*epsilon1=*/rewriter.getF32FloatAttr(epsilon1),
+              /*epsilon2=*/rewriter.getF32FloatAttr(epsilon2),
+              /*weight_offset=*/rewriter.getF32FloatAttr(weightOffset),
               /*multiply_before_cast=*/
               outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
               /*inChain=*/allReduceOp.getInChain());
       rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
                      fusedOp.getOutput());
-      return;
+      return true;
     }
 
     auto fusedOp = MO::Composite::AllReduceRMSNormFusedResidualAddOp::create(
-        builder, allReduceOp.getLoc(),
+        rewriter, allReduceOp.getLoc(),
         /*output=*/outputTypes,
         /*outResidual=*/outResidualTypes,
         /*outChain=*/allReduceOp.getOutChain().getType(),
@@ -1559,13 +1402,15 @@ public:
         /*residual=*/residualOperands,
         /*gamma1=*/gamma1Operands,
         /*gamma2=*/gamma2Operands,
-        /*epsilon=*/builder.getF32FloatAttr(epsilon),
-        /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+        /*epsilon1=*/rewriter.getF32FloatAttr(epsilon1),
+        /*epsilon2=*/rewriter.getF32FloatAttr(epsilon2),
+        /*weight_offset=*/rewriter.getF32FloatAttr(weightOffset),
         /*multiply_before_cast=*/
         outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
         /*inChain=*/allReduceOp.getInChain());
     rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
                    fusedOp.getOutput());
+    return true;
   }
 
 private:
@@ -1622,7 +1467,9 @@ private:
       if (candidate.getMultiplyBeforeCast() !=
           innerNorm.getMultiplyBeforeCast())
         continue;
-      if (!dominatesAllReduce(candidate.getWeight()))
+      // A weight's transfer can sit after the collective
+      // without reading its result, so it moves above the collective.
+      if (!makeAvailableBeforeAllReduce(candidate.getWeight()))
         continue;
       if (!outerNorm || candidate->isBeforeInBlock(outerNorm))
         outerNorm = candidate;
@@ -1630,8 +1477,8 @@ private:
     if (!outerNorm)
       return false;
 
-    // The op has one epsilon and one weight_offset for both norms on every
-    // device, so all of them have to be equal constants.
+    // The op has an epsilon per norm and one weight_offset for both, shared
+    // by every device, so all of them have to be constants that agree.
     std::optional<float> e1 =
         toFloat(getConstantScalarFloat(innerNorm.getEpsilon()));
     std::optional<float> e2 =
@@ -1640,11 +1487,13 @@ private:
         toFloat(getConstantScalarFloat(innerNorm.getWeightOffset()));
     std::optional<float> w2 =
         toFloat(getConstantScalarFloat(outerNorm.getWeightOffset()));
-    if (!e1 || !e2 || !w1 || !w2 || *e1 != *e2 || *w1 != *w2)
+    if (!e1 || !e2 || !w1 || !w2 || *w1 != *w2)
       return false;
-    if (scalarsSeen && (*e1 != epsilon || *w1 != weightOffset))
+    if (scalarsSeen &&
+        (*e1 != epsilon1 || *e2 != epsilon2 || *w1 != weightOffset))
       return false;
-    epsilon = *e1;
+    epsilon1 = *e1;
+    epsilon2 = *e2;
     weightOffset = *w1;
     scalarsSeen = true;
 
@@ -1668,46 +1517,51 @@ private:
     return true;
   }
 
-  bool dominatesAllReduce(Value v) const {
-    Operation *def = v.getDefiningOp();
-    if (!def)
-      return true;
-    return def->getBlock() == allReduceOp->getBlock() &&
-           def->isBeforeInBlock(allReduceOp);
-  }
-
   // Makes `v` available before the collective, moving its producer and the
   // effect-free ops that producer reads above the collective when needed.
   // Fails when `v` reads the collective's result, or when a producer has
-  // effects or sits in another block. Moving such a producer earlier doesn't
-  // change what it computes, so a later failed match can leave it moved.
+  // effects or sits in a block that neither holds nor encloses the collective.
+  // Moving such a producer earlier doesn't change what it computes, so a later
+  // failed match can leave it moved.
   bool makeAvailableBeforeAllReduce(Value v) {
     Operation *def = v.getDefiningOp();
     if (!def)
       return true;
     if (def->getBlock() != allReduceOp->getBlock())
-      return false;
+      return isBeforeEnclosingOp(def);
     if (def->isBeforeInBlock(allReduceOp))
       return true;
-    if (def == allReduceOp || !mlir::isMemoryEffectFree(def))
+    // A region can capture values the operand walk below doesn't see.
+    if (def == allReduceOp || def->getNumRegions() != 0 ||
+        !mlir::isMemoryEffectFree(def))
       return false;
     for (Value operand : def->getOperands())
       if (!makeAvailableBeforeAllReduce(operand))
         return false;
-    def->moveBefore(allReduceOp);
+    rewriter.moveOpBefore(def, allReduceOp);
+    moved = true;
     return true;
+  }
+
+  // Whether `def` sits in a block that encloses the collective, ahead of the op
+  // there that holds it. Its value is then available at the collective.
+  bool isBeforeEnclosingOp(Operation *def) const {
+    Operation *enclosing = def->getBlock()->findAncestorOpInBlock(*allReduceOp);
+    return enclosing && def->isBeforeInBlock(enclosing);
   }
 
   MO::AllReduceSumOp allReduceOp;
   const MOGG::MojoRegistry &registry;
-  OpBuilder builder;
+  mlir::RewriterBase &rewriter;
+  bool moved = false;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> innerNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> outerNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::MulOp> mulOps;
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> addOps;
   llvm::DenseMap<DeviceRefAttr, Value> residualValues;
   llvm::DenseMap<DeviceRefAttr, Value> scaleValues;
-  float epsilon = 0.0f;
+  float epsilon1 = 0.0f;
+  float epsilon2 = 0.0f;
   float weightOffset = 0.0f;
   bool scalarsSeen = false;
   // Set by the first device's match. A later device that disagrees fails the
@@ -1717,28 +1571,29 @@ private:
 
 struct FuseAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
-  FuseAllReduceAddRMSNormQuantFP8PatternMatcher(MO::AllReduceSumOp allReduceOp,
-                                                DeviceRefAttr targetDevice)
+  FuseAllReduceAddRMSNormQuantFP8PatternMatcher(
+      MO::AllReduceSumOp allReduceOp, DeviceRefAttr targetDevice,
+      const MOGG::MojoRegistry &registry, mlir::RewriterBase &rewriter)
       : allReduceOp(allReduceOp), targetDevice(targetDevice),
-        builder(allReduceOp->getContext()) {}
+        registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  bool apply() {
     unsigned devicesCount = allReduceOp.getOutputs().size();
     // The fused composite op has no group concept; a grouped allreduce
     // (independent subgroups, e.g. TP groups under DP) must not fuse.
     int64_t groupSize = allReduceOp.getGroupSizeAttr().getInt();
     if (groupSize != 0 && groupSize != static_cast<int64_t>(devicesCount))
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs()) {
       if (!matchFusedAllReducePath(cast<TensorValue>(out)))
-        return;
+        return false;
     }
     if (residualOps.size() != devicesCount)
-      return;
+      return false;
     // A mix of quantizing and plain chains has no composite to lower to.
     quantizes = !quantizeOps.empty();
     if (quantizes && quantizeOps.size() != devicesCount)
-      return;
+      return false;
     // The composite carries one epsilon, weight_offset and cast order for
     // every device.
     MO::Composite::ReduceRMSNormOp firstNorm = rmsNormOps.begin()->second;
@@ -1747,7 +1602,7 @@ public:
           rmsNormOp.getWeightOffsetAttr() != firstNorm.getWeightOffsetAttr() ||
           rmsNormOp.getMultiplyBeforeCast() !=
               firstNorm.getMultiplyBeforeCast())
-        return;
+        return false;
     // Whether the quantize folds in at all. The folded epilogue makes the
     // composite's output the quantized rows, so it replaces the norm's result:
     // a chain whose norm is read by anything other than the quantize keeps the
@@ -1755,14 +1610,14 @@ public:
     // without the rows it asked for.
     foldsQuantize = quantizes && normFeedsOnlyTheQuantize();
 
-    builder.setInsertionPointAfter(allReduceOp);
+    rewriter.setInsertionPointAfter(allReduceOp);
     // The stand-in for `scale_ub` is the compiler's own value, not something
     // the graph wrote, so it keeps the allreduce's location rather than joining
     // the composite's fused one.
     Location fusedLoc = fusedSourceLoc();
     if (!foldsQuantize)
       unreadScaleUb =
-          MO::ConstantOp::create(builder, allReduceOp.getLoc(), 1.0f)
+          MO::ConstantOp::create(rewriter, allReduceOp.getLoc(), 1.0f)
               .getResult();
 
     llvm::SmallVector<Type> outputTypes;
@@ -1784,7 +1639,7 @@ public:
 
     auto allReduceFusedOp =
         MO::Composite::AllReduceAddRMSNormQuantFP8Op::create(
-            builder, fusedLoc,
+            rewriter, fusedLoc,
             /*output=*/outputTypes,
             /*outScale=*/outScaleTypes,
             /*outResidual=*/outResidualTypes,
@@ -1799,31 +1654,45 @@ public:
             /*weight_offset=*/firstNorm.getWeightOffsetAttr(),
             /*multiply_before_cast=*/firstNorm.getMultiplyBeforeCastAttr());
 
-    allReduceOp.getOutChain().replaceAllUsesWith(
-        allReduceFusedOp.getOutChain());
+    rewriter.replaceAllUsesWith(allReduceOp.getOutChain(),
+                                allReduceFusedOp.getOutChain());
 
     for (auto [i, out] : llvm::enumerate(allReduceOp.getOutputs())) {
       DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
       MO::AddOp residualOp = residualOps.at(device);
       MO::Composite::ReduceRMSNormOp rmsNormOp = rmsNormOps.at(device);
       // Replace the intermediate result.
-      residualOp.getResult().replaceAllUsesExcept(
-          allReduceFusedOp.getOutResidual()[i], rmsNormOp);
+      rewriter.replaceAllUsesExcept(residualOp.getResult(),
+                                    allReduceFusedOp.getOutResidual()[i],
+                                    rmsNormOp);
 
-      normedResultFor(device).replaceAllUsesWith(
-          allReduceFusedOp.getOutput()[i]);
+      rewriter.replaceAllUsesWith(normedResultFor(device),
+                                  allReduceFusedOp.getOutput()[i]);
       // Unfolded, the quantize is that replacement's only user: it now reads
       // the fused norm and writes the scales itself.
       if (foldsQuantize)
-        quantizeOps.at(device).getResult(1).replaceAllUsesWith(
-            allReduceFusedOp.getOutScale()[i]);
+        rewriter.replaceAllUsesWith(quantizeOps.at(device).getResult(1),
+                                    allReduceFusedOp.getOutScale()[i]);
     }
+
+    for (Value out : allReduceOp.getOutputs()) {
+      DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
+      if (foldsQuantize)
+        rewriter.eraseOp(quantizeOps.at(device));
+      rewriter.eraseOp(rmsNormOps.at(device));
+      if (residualOps.at(device)->use_empty())
+        rewriter.eraseOp(residualOps.at(device));
+    }
+    if (allReduceOp->use_empty())
+      rewriter.eraseOp(allReduceOp);
+    return true;
   }
 
 private:
   MO::AllReduceSumOp allReduceOp;
   DeviceRefAttr targetDevice;
-  OpBuilder builder;
+  const MOGG::MojoRegistry &registry;
+  mlir::RewriterBase &rewriter;
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> residualOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> rmsNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::QuantizeDynamicScaledFP8Op>
@@ -1852,7 +1721,7 @@ private:
       if (foldsQuantize)
         locations.push_back(quantizeOps.at(device).getLoc());
     }
-    return FusedLoc::get(builder.getContext(), locations);
+    return FusedLoc::get(rewriter.getContext(), locations);
   }
 
   /// Whether every device's norm is read by nothing but its quantize.
@@ -1905,8 +1774,9 @@ private:
     // Optional; a null quantizeOp selects the kernel's no-quantize path.
     matchQuantizeOp(rmsNormOp.getResult(), quantizeOp);
 
-    if (!verifyFusedAllReducePath(allReduceOut.getType(), residualOp, rmsNormOp,
-                                  quantizeOp))
+    if (!verifyFusedAllReducePath(
+            allReduceOut.getType(), residualOp, rmsNormOp, quantizeOp, registry,
+            MO::Composite::AllReduceAddRMSNormQuantFP8Op::getOperationName()))
       return false;
 
     residualOps[device] = residualOp;
@@ -1971,20 +1841,23 @@ static bool opsMatchModuloDevice(Operation *a, Operation *b) {
 
 struct FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
-  explicit FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      MO::BundledAllReduceSumOp allReduceOp)
-      : allReduceOp(allReduceOp), builder(allReduceOp->getContext()) {}
+  FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
+      MO::BundledAllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry,
+      mlir::RewriterBase &rewriter)
+      : allReduceOp(allReduceOp), registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  bool apply() {
     if (!matchAll())
-      return;
+      return false;
     rewrite();
+    return true;
   }
 
 private:
   // Inputs.
   MO::BundledAllReduceSumOp allReduceOp;
-  OpBuilder builder;
+  const MOGG::MojoRegistry &registry;
+  mlir::RewriterBase &rewriter;
 
   // Captured during matching.
   MO::ParallelOp parallelOp;
@@ -2073,7 +1946,10 @@ private:
       auto launchTy = dyn_cast<TensorType>(launchAllredOut.getType());
       if (!launchTy)
         return false;
-      if (!verifyFusedAllReducePath(launchTy, addOp, rmsNormOp, quantizeOp))
+      if (!verifyFusedAllReducePath(
+              launchTy, addOp, rmsNormOp, quantizeOp, registry,
+              MO::Composite::BundledAllReduceAddRMSNormQuantFP8Op::
+                  getOperationName()))
         return false;
       if (!claimedAdds.insert(addOp.getOperation()).second ||
           !claimedNorms.insert(rmsNormOp.getOperation()).second ||
@@ -2123,12 +1999,12 @@ private:
   }
 
   void rewrite() {
-    auto *ctx = builder.getContext();
+    auto *ctx = rewriter.getContext();
     Location loc = parallelOp.getLoc();
     size_t numLaunches = unbundleOp.getNumResults();
 
     // 1. Build residual and gamma bundles immediately before the parallel.
-    builder.setInsertionPoint(parallelOp);
+    rewriter.setInsertionPoint(parallelOp);
     SmallVector<Type> residualElemTypes, gammaElemTypes;
     residualElemTypes.reserve(numLaunches);
     gammaElemTypes.reserve(numLaunches);
@@ -2139,9 +2015,9 @@ private:
     auto residualBundleTy = MO::BundleType::get(ctx, residualElemTypes);
     auto gammaBundleTy = MO::BundleType::get(ctx, gammaElemTypes);
     auto residualBundle = MO::TensorBundleOp::create(
-        builder, loc, residualBundleTy, residualValues);
+        rewriter, loc, residualBundleTy, residualValues);
     auto gammaBundle =
-        MO::TensorBundleOp::create(builder, loc, gammaBundleTy, gammaValues);
+        MO::TensorBundleOp::create(rewriter, loc, gammaBundleTy, gammaValues);
 
     // 2. Plan the new parallel's inputs and result types.
     SmallVector<Value> newInputs(parallelOp.getInputs().begin(),
@@ -2179,9 +2055,9 @@ private:
       newResultTypes.push_back(MO::ChainType::get(ctx));
     }
 
-    auto newParallel =
-        MO::ParallelOp::create(builder, loc, newInputs, parallelOp.getBuffers(),
-                               parallelOp.getInChain(), newResultTypes);
+    auto newParallel = MO::ParallelOp::create(
+        rewriter, loc, newInputs, parallelOp.getBuffers(),
+        parallelOp.getInChain(), newResultTypes);
 
     // 3. Splice the body via IRMapping. Clone every op in the old body
     //    except the seed (which we replace with the fused op).
@@ -2198,12 +2074,12 @@ private:
     if (parallelOp.hasChain())
       mapping.map(oldBody.getArguments().back(), newBody.getArguments().back());
 
-    OpBuilder bodyBuilder(ctx);
-    bodyBuilder.setInsertionPointToEnd(&newBody);
+    OpBuilder::InsertionGuard bodyGuard(rewriter);
+    rewriter.setInsertionPointToEnd(&newBody);
     for (Operation &op : oldBody.without_terminator()) {
       if (&op == allReduceOp.getOperation())
         continue;
-      bodyBuilder.clone(op, mapping);
+      rewriter.clone(op, mapping);
     }
 
     // Build the fused op in place of the seed. Peer inputs and the
@@ -2221,7 +2097,7 @@ private:
     Value fusedChain = mapping.lookupOrDefault(allReduceOp.getInChain());
 
     auto fusedOp = MO::Composite::BundledAllReduceAddRMSNormQuantFP8Op::create(
-        bodyBuilder, allReduceOp.getLoc(),
+        rewriter, allReduceOp.getLoc(),
         /*output=*/quantizeOps[0].getResult(0).getType(),
         /*outScale=*/quantizeOps[0].getResult(1).getType(),
         /*outResidual=*/addOps[0].getResult().getType(),
@@ -2233,7 +2109,11 @@ private:
         /*scaleUb=*/scaleUbValue,
         /*inChain=*/fusedChain,
         /*epsilon=*/rmsNormOps[0].getEpsilonAttr(),
-        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr());
+        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr(),
+        /*multiply_before_cast=*/rmsNormOps[0].getMultiplyBeforeCastAttr(),
+        // The parallel body has no rank of its own, so the kernel reads it
+        // from the device id.
+        /*peer_rank=*/nullptr);
 
     // The body yields the seed's out-chain (chained parallels); route it to the
     // fused op, which subsumes the seed.
@@ -2252,53 +2132,54 @@ private:
         newYieldOperands.push_back(mapping.lookupOrDefault(v));
       }
     }
-    MO::YieldOp::create(bodyBuilder, yieldOp.getLoc(), newYieldOperands);
+    MO::YieldOp::create(rewriter, yieldOp.getLoc(), newYieldOperands);
 
     // 4. Unbundle each new bundle result and rewrite the per-device users.
     //    The post-add residual may have non-rms_norm consumers;
     //    replaceAllUsesExcept skips the rms_norm we're about to erase.
-    builder.setInsertionPointAfter(newParallel);
+    rewriter.setInsertionPointAfter(newParallel);
     size_t newOutIdx = *oldResultToNewIdx[yieldOperandIdx];
     Value outBundle = newParallel.getResult(newOutIdx);
     Value scaleBundle = newParallel.getResult(newOutIdx + 1);
     Value residualBundleOut = newParallel.getResult(newOutIdx + 2);
     auto outUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(outBundle.getType()).getElementTypes(), outBundle);
     auto scaleUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(scaleBundle.getType()).getElementTypes(),
         scaleBundle);
     auto residualUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(residualBundleOut.getType()).getElementTypes(),
         residualBundleOut);
 
     for (size_t i = 0; i < numLaunches; ++i) {
-      quantizeOps[i].getResult(0).replaceAllUsesWith(outUnbundle.getResult(i));
-      quantizeOps[i].getResult(1).replaceAllUsesWith(
-          scaleUnbundle.getResult(i));
-      addOps[i].getResult().replaceAllUsesExcept(residualUnbundle.getResult(i),
-                                                 rmsNormOps[i]);
+      rewriter.replaceAllUsesWith(quantizeOps[i].getResult(0),
+                                  outUnbundle.getResult(i));
+      rewriter.replaceAllUsesWith(quantizeOps[i].getResult(1),
+                                  scaleUnbundle.getResult(i));
+      rewriter.replaceAllUsesExcept(
+          addOps[i].getResult(), residualUnbundle.getResult(i), rmsNormOps[i]);
     }
 
     // Route any non-seed bundle results and the chain to the new parallel.
     for (size_t i = 0; i < parallelOp.getNumResults(); ++i) {
       if (i == yieldOperandIdx)
         continue; // seed bundle is already routed via the new unbundles
-      parallelOp.getResult(i).replaceAllUsesWith(
-          newParallel.getResult(*oldResultToNewIdx[i]));
+      rewriter.replaceAllUsesWith(parallelOp.getResult(i),
+                                  newParallel.getResult(*oldResultToNewIdx[i]));
     }
 
     // 5. Erase the now-dead per-device chain ops, the old unbundle, and
     //    the old parallel.
     for (size_t i = 0; i < numLaunches; ++i) {
-      quantizeOps[i].erase();
-      rmsNormOps[i].erase();
-      addOps[i].erase();
+      rewriter.eraseOp(quantizeOps[i]);
+      rewriter.eraseOp(rmsNormOps[i]);
+      rewriter.eraseOp(addOps[i]);
     }
-    unbundleOp.erase();
-    parallelOp.erase();
+    rewriter.eraseOp(unbundleOp);
+    rewriter.eraseOp(parallelOp);
   }
 };
 
@@ -2340,7 +2221,7 @@ static bool insertsSingletonAtAxis1(MO::TensorType inTy, MO::TensorType outTy) {
 }
 
 /// True if `slice`'s result differs from its input only along the last axis.
-static bool sliceOnlyNarrowsLastAxis(MO::SliceOp slice) {
+static bool sliceOnlyNarrowsLastAxis(MO::Static::SliceOp slice) {
   auto inTy = cast<MO::TensorType>(slice.getInput().getType());
   auto outTy = cast<MO::TensorType>(slice.getResult().getType());
   if (inTy.getRank() != outTy.getRank())
@@ -2352,32 +2233,14 @@ static bool sliceOnlyNarrowsLastAxis(MO::SliceOp slice) {
   return true;
 }
 
-/// Reads the constant scalar at `index` in the rank-1 integer tensor `v`, if
-/// `v` is produced by an MO::ConstantOp; otherwise returns nullopt.
-static std::optional<int64_t> getConstantIndexElement(Value v, int64_t index) {
-  auto constOp = v.getDefiningOp<MO::ConstantOp>();
-  if (!constOp)
-    return std::nullopt;
-  ElementsAttr elements = constOp.getValue();
-  if (index < 0 || index >= elements.getNumElements())
-    return std::nullopt;
-  // M::ArrayElementsAttr only supports element-wise iteration as `Attribute`
-  // (see MAttrs.td's `NonContiguousIterableTypesT = tuple<Attribute>`), not
-  // as `APInt`/`int64_t` directly.
-  auto values = elements.getValues<Attribute>();
-  auto intAttr = dyn_cast<IntegerAttr>(values[static_cast<size_t>(index)]);
-  if (!intAttr)
-    return std::nullopt;
-  return intAttr.getValue().getSExtValue();
-}
-
 struct ReduceLayerNormRopeRaggedPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::LayerNormOp> {
+    : public MO::DeviceAwareRewritePattern<OpRewritePattern,
+                                           MO::Composite::ReduceLayerNormOp> {
   ReduceLayerNormRopeRaggedPattern(MLIRContext *ctx)
       : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(MO::LayerNormOp layerNormOp,
+  deviceAwareMatchAndRewrite(MO::Composite::ReduceLayerNormOp layerNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     Value normed = layerNormOp.getResult();
     auto normedTy = cast<MO::TensorType>(normed.getType());
@@ -2406,7 +2269,7 @@ struct ReduceLayerNormRopeRaggedPattern
     // (last-axis prefix) -> mo.composite.rope.ragged. The unsqueeze is a
     // `mo.static.reshape` inserting a singleton dim at axis 1.
     MO::Static::ReshapeOp unsqueezeOp = nullptr;
-    MO::SliceOp ropedSliceOp = nullptr;
+    MO::Static::SliceOp ropedSliceOp = nullptr;
     MO::Composite::RopeRaggedOp ropeOp = nullptr;
     for (Operation *user : ropeRoot.getUsers()) {
       auto reshape = dyn_cast<MO::Static::ReshapeOp>(user);
@@ -2417,8 +2280,8 @@ struct ReduceLayerNormRopeRaggedPattern
       if (!insertsSingletonAtAxis1(inTy, outTy) ||
           !reshape.getResult().hasOneUse())
         continue;
-      auto slice =
-          dyn_cast<MO::SliceOp>(*reshape.getResult().getUsers().begin());
+      auto slice = dyn_cast<MO::Static::SliceOp>(
+          *reshape.getResult().getUsers().begin());
       if (!slice || !sliceOnlyNarrowsLastAxis(slice) ||
           !slice.getResult().hasOneUse())
         continue;
@@ -2451,11 +2314,11 @@ struct ReduceLayerNormRopeRaggedPattern
 
     // ---- 2. Find the passthrough branch: a direct last-axis slice on ----
     // ropeRoot itself (not through the unsqueeze).
-    MO::SliceOp passthroughSliceOp = nullptr;
+    MO::Static::SliceOp passthroughSliceOp = nullptr;
     for (Operation *user : ropeRoot.getUsers()) {
       if (user == unsqueezeOp.getOperation())
         continue;
-      auto slice = dyn_cast<MO::SliceOp>(user);
+      auto slice = dyn_cast<MO::Static::SliceOp>(user);
       if (!slice || !sliceOnlyNarrowsLastAxis(slice))
         continue;
       passthroughSliceOp = slice;
@@ -2468,8 +2331,8 @@ struct ReduceLayerNormRopeRaggedPattern
     }
 
     // ---- 3. Verify roped/passthrough are complementary, contiguous, ------
-    // roped-first partitions of ropeRoot's last axis. mo.slice has no axis
-    // attr, so check each slice's constant last-axis start.
+    // roped-first partitions of ropeRoot's last axis. mo.static.slice has no
+    // axis attr, so check each slice's last-axis start.
     auto ropedTy = cast<MO::TensorType>(ropedSliceOp.getResult().getType());
     auto passthroughTy =
         cast<MO::TensorType>(passthroughSliceOp.getResult().getType());
@@ -2482,15 +2345,12 @@ struct ReduceLayerNormRopeRaggedPattern
       return rewriter.notifyMatchFailure(
           layerNormOp, "roped/passthrough widths are not complementary");
     }
-    auto ropedStart =
-        getConstantIndexElement(ropedSliceOp.getStart(), ropedTy.getRank() - 1);
-    if (!ropedStart || *ropedStart != 0) {
+    if (ropedSliceOp.getStarts()[ropedTy.getRank() - 1] != 0) {
       return rewriter.notifyMatchFailure(layerNormOp,
                                          "roped slice does not start at 0");
     }
-    auto passthroughStart = getConstantIndexElement(
-        passthroughSliceOp.getStart(), passthroughTy.getRank() - 1);
-    if (!passthroughStart || *passthroughStart != ropedWidth) {
+    if (passthroughSliceOp.getStarts()[passthroughTy.getRank() - 1] !=
+        ropedWidth) {
       return rewriter.notifyMatchFailure(
           layerNormOp,
           "passthrough slice does not start where the roped slice ends");
@@ -2554,7 +2414,7 @@ struct ReduceLayerNormRopeRaggedPattern
         layerNormOp.getLoc(), outputTy, layerNormOp.getInput(),
         layerNormOp.getGamma(), layerNormOp.getBeta(), layerNormOp.getEpsilon(),
         ropeOp.getInputRowOffsets(), ropeOp.getStartPos(), ropeOp.getFreqsCis(),
-        ropeOp.getInterleaved(), layerNormOp.getOutputParamDecls());
+        ropeOp.getInterleaved());
 
     rewriter.replaceAllUsesWith(concatOp.getResult(), fusedOp.getResult());
 
@@ -2808,12 +2668,11 @@ static MO::MatmulOp matchMatmulThroughAdd(Value val,
 }
 struct MatmulAddPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::AddOp> {
-  MatmulAddPattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MatmulAddPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
   static bool wouldBlockPrologueFusion(Value value) {
     Operation *op = value.getDefiningOp();
@@ -2877,16 +2736,12 @@ private:
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto resultTy = cast<MO::TensorType>(addOp.getResult().getType());
     DeviceRefAttr device = resultTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel) {
+    if (!device)
+      return rewriter.notifyMatchFailure(addOp, "no device");
+    StringRef fusedName = MO::Composite::FusedMatmulAddOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
       return rewriter.notifyMatchFailure(addOp,
-                                         "matmul+add fusion only on GPU");
-    }
-
-    DeviceInfoAttr deviceInfo = _deviceInfoMapping.get(device);
-    if (deviceInfo.getArch() != "sm_100a") {
-      return rewriter.notifyMatchFailure(
-          addOp, "matmul+add fusion only applies to NVIDIA sm_100a");
-    }
+                                         noKernelMessage(fusedName, device));
 
     if (wouldBlockEpilogueFusion(addOp.getResult())) {
       return rewriter.notifyMatchFailure(
@@ -2993,25 +2848,24 @@ private:
 //   %out   = mo.mul(%s, %u)                           ; [M, H]
 //
 // into `mo.composite.matmul_swiglu`, or `mo.composite.matmul_swiglu_bias`
-// when a `[2H]` bias is added to the matmul result before the split. The SM100
-// epilogue pairs output columns (2i, 2i + 1) as (silu operand, multiplier), so
-// the pattern permutes the weight's half-rows into adjacent rows; those ops
-// depend only on the weight, so the constant pipeline folds them or lifts them
-// to the init phase rather than running them per invocation.
+// when a `[2H]` bias is added to the matmul result before the split. The
+// kernel's epilogue pairs output columns (2i, 2i + 1) as (silu operand,
+// multiplier), so the pattern permutes the weight's half-rows into adjacent
+// rows; those ops depend only on the weight, so the constant pipeline folds
+// them or lifts them to the init phase rather than running them per
+// invocation.
 //
-// Only fires on sm_100a GPUs on BF16, and only for a constant-built weight:
-// permuting a runtime weight would cost a kernel per invocation. A block that
-// keeps its activations at rank N (the [batch, tokens, hidden] layout) wraps
-// the matmul in a reshape; the pattern peels it and re-applies it to the fused
+// Only fires where a kernel is registered for the device. A block that keeps
+// its activations at rank N (the [batch, tokens, hidden] layout) wraps the
+// matmul in a reshape; the pattern peels it and re-applies it to the fused
 // [M, H] result.
 struct MatmulSwiGLUPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MulOp> {
-  MatmulSwiGLUPattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MatmulSwiGLUPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
   /// The fused kernel reads B as `[N, K]` rows, which `transpose_b` says
   /// directly or the `NK` layout the canonicalizer rederives implies. Packed
@@ -3087,10 +2941,8 @@ private:
 
     auto resultType = cast<MO::TensorType>(mulOp.getResult().getType());
     DeviceRefAttr device = resultType.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel ||
-        _deviceInfoMapping.get(device).getArch() != "sm_100a")
-      return rewriter.notifyMatchFailure(
-          mulOp, "swiglu fusion only applies to NVIDIA sm_100a GPUs");
+    if (!device)
+      return rewriter.notifyMatchFailure(mulOp, "no device");
     if (!resultType.getElementType().isBF16())
       return rewriter.notifyMatchFailure(mulOp, "swiglu requires bfloat16");
 
@@ -3176,6 +3028,13 @@ private:
             mulOp, "bias must be a rank-1 [2H] constant");
     }
 
+    StringRef fusedName =
+        biasFold.add ? MO::Composite::MatmulSwiGLUBiasOp::getOperationName()
+                     : MO::Composite::MatmulSwiGLUOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(mulOp,
+                                         noKernelMessage(fusedName, device));
+
     if (!rewriter.addOps({matmulOp, splitOp, biasFold.add}))
       return rewriter.notifyMatchFailure(
           mulOp, "matched ops have inconsistent devices");
@@ -3224,11 +3083,11 @@ private:
 // into a single `mo.composite.mega_ffn_nvfp4`, anchored on L2. The
 // intermediate (`down_in`, `silu_scales`) is consumed only by L2 and dropped.
 //
-// SM100 only, and behind the `mega-ffn-enable` pass option. The kernel's host
-// invariants (front-packed active experts, ids[e] >= 0 => tokens > 0,
-// device-only routing buffers) are upstream EP-gate guarantees the pattern
-// cannot prove statically; it only fires on the gate-up composite producer,
-// which satisfies them.
+// Fires only where a kernel is registered for the device, and behind the
+// `mega-ffn-enable` pass option. The kernel's host invariants (front-packed
+// active experts, ids[e] >= 0 => tokens > 0, device-only routing buffers) are
+// upstream EP-gate guarantees the pattern cannot prove statically; it only
+// fires on the gate-up composite producer, which satisfies them.
 struct MegaFFNNvfp4Pattern
     : public MO::DeviceAwareRewritePattern<
           OpRewritePattern, MO::Composite::GroupedMatmulBlockScaledOp> {
@@ -3237,12 +3096,11 @@ struct MegaFFNNvfp4Pattern
   // MegaFFN kernels and the EP frontend are exercised only up to 128 experts.
   static constexpr int64_t kMaxNumExperts = 128;
 
-  MegaFFNNvfp4Pattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MegaFFNNvfp4Pattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
 public:
   LogicalResult
@@ -3250,13 +3108,12 @@ public:
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto resultTy = cast<MO::TensorType>(downOp.getOutput().getType());
     DeviceRefAttr device = resultTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(downOp, "mega_ffn fusion only on GPU");
-
-    DeviceInfoAttr deviceInfo = _deviceInfoMapping.get(device);
-    if (deviceInfo.getArch() != "sm_100a")
-      return rewriter.notifyMatchFailure(
-          downOp, "mega_ffn fusion only applies to NVIDIA sm_100a");
+    if (!device)
+      return rewriter.notifyMatchFailure(downOp, "no device");
+    StringRef fusedName = MO::Composite::MegaFFNNvfp4Op::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(downOp,
+                                         noKernelMessage(fusedName, device));
 
     // The down op's activations must come from a gate-up SwiGLU+quant op (L1).
     auto l1 = downOp.getHiddenStates()
@@ -3402,6 +3259,185 @@ public:
 };
 
 //===----------------------------------------------------------------------===//
+// Moka MegaFFN NVFP4 Fusion Pattern
+//===----------------------------------------------------------------------===//
+//
+// Matches the chain MegaFFNNvfp4Pattern matches, with a copy of its checks
+// kept in step with it, and rewrites it to `moka.mega_ffn_nvfp4` with the
+// recipe `selectMegaFFNRecipe` names. Behind MODULAR_MOKA_FUSE_MEGAFFN=1, and
+// only where a kernel for `moka.mega_ffn_nvfp4` resolves on the device.
+static std::optional<StringRef>
+selectMegaFFNRecipe(DType tokens, DType weights, DType scales,
+                    int64_t numExperts, int64_t n1, int64_t k1Bytes, int64_t n2,
+                    int64_t k2Bytes, bool rowScales) {
+  if (rowScales)
+    return std::nullopt;
+  if (tokens != DType::ui8 || weights != DType::ui8 ||
+      scales != DType::f8e4m3fn)
+    return std::nullopt;
+  if (numExperts < 1 || numExperts > MegaFFNNvfp4Pattern::kMaxNumExperts)
+    return std::nullopt;
+  if (n1 % 128 != 0 || n2 % 128 != 0 || k1Bytes % 256 != 0 ||
+      k2Bytes % 256 != 0)
+    return std::nullopt;
+  return StringRef("megaffn_nvfp4_decode");
+}
+
+static void replaceWithMokaRecipe(MO::DeviceAwareRewriter &rewriter,
+                                  Operation *op, StringRef kernel,
+                                  StringRef recipe, TypeRange resultTypes,
+                                  ValueRange operands, DeviceRefAttr device,
+                                  ArrayRef<NamedAttribute> parameters) {
+  MLIRContext *ctx = op->getContext();
+  SmallVector<NamedAttribute> params = {NamedAttribute(
+      StringAttr::get(ctx, "recipe"), StringAttr::get(ctx, recipe))};
+  params.append(parameters.begin(), parameters.end());
+  auto custom = rewriter.create<MO::CustomOp>(
+      op->getLoc(), resultTypes, operands, StringAttr::get(ctx, kernel), device,
+      DictionaryAttr::get(ctx, params));
+  rewriter.replaceOp(op, custom->getResults().take_front(op->getNumResults()));
+}
+
+struct MokaMegaFFNPattern
+    : public MO::DeviceAwareRewritePattern<
+          OpRewritePattern, MO::Composite::GroupedMatmulBlockScaledOp> {
+  static constexpr StringLiteral kSymbol = "moka.mega_ffn_nvfp4";
+
+  MokaMegaFFNPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 3), registry(registry) {}
+
+  static bool enabled() {
+    const char *v = std::getenv("MODULAR_MOKA_FUSE_MEGAFFN");
+    return v && StringRef(v) == "1";
+  }
+
+private:
+  const MOGG::MojoRegistry &registry;
+
+public:
+  LogicalResult
+  deviceAwareMatchAndRewrite(MO::Composite::GroupedMatmulBlockScaledOp downOp,
+                             MO::DeviceAwareRewriter &rewriter) const override {
+    if (!enabled())
+      return rewriter.notifyMatchFailure(downOp, "moka megaffn not enabled");
+    auto resultTy = cast<MO::TensorType>(downOp.getOutput().getType());
+    DeviceRefAttr device = resultTy.getDeviceRef();
+    if (!device)
+      return rewriter.notifyMatchFailure(downOp, "no device");
+    if (!registry.resolvesKernel(kSymbol, device))
+      return rewriter.notifyMatchFailure(downOp,
+                                         noKernelMessage(kSymbol, device));
+
+    auto l1 = downOp.getHiddenStates()
+                  .getDefiningOp<MO::Composite::GroupedMatmulSwigluNvfp4Op>();
+    if (!l1)
+      return rewriter.notifyMatchFailure(
+          downOp, "down activations not from grouped_matmul_swiglu_nvfp4");
+    if (downOp.getHiddenStates() != l1.getCPacked())
+      return rewriter.notifyMatchFailure(
+          downOp, "down activations are not L1's packed output");
+    if (downOp.getAScales() != l1.getCSwigluScales())
+      return rewriter.notifyMatchFailure(
+          downOp, "down a_scales are not L1's SwiGLU scale output");
+    if (!l1.getCPacked().hasOneUse() || !l1.getCSwigluScales().hasOneUse())
+      return rewriter.notifyMatchFailure(
+          downOp, "L1 intermediate has more than one use");
+    if (downOp.getExpertStartIndices() != l1.getExpertStartIndices() ||
+        downOp.getExpertIds() != l1.getExpertIds() ||
+        downOp.getAScaleOffsets() != l1.getAScaleOffsets() ||
+        downOp.getEstimatedTotalM() != l1.getEstimatedTotalM())
+      return rewriter.notifyMatchFailure(
+          downOp, "L1 and L2 are driven by different routing tensors");
+    if (downOp.getHasARowScales())
+      return rewriter.notifyMatchFailure(
+          downOp, "mega_ffn does not take down-leg row scales");
+    int64_t numExperts =
+        cast<MO::TensorType>(downOp.getWeight().getType()).getIntDim(0);
+    if (numExperts != mlir::ShapedType::kDynamic &&
+        numExperts > MegaFFNNvfp4Pattern::kMaxNumExperts)
+      return rewriter.notifyMatchFailure(downOp, "num_experts exceeds 128");
+    if (!resultTy.getElementType().isBF16())
+      return rewriter.notifyMatchFailure(downOp,
+                                         "mega_ffn output must be bfloat16");
+    int64_t m =
+        cast<MO::TensorType>(l1.getHiddenStates().getType()).getIntDim(0);
+    if (m == mlir::ShapedType::kDynamic && l1.getMaxTotalM() > 0)
+      m = l1.getMaxTotalM();
+    if (m == mlir::ShapedType::kDynamic ||
+        numExperts == mlir::ShapedType::kDynamic)
+      return rewriter.notifyMatchFailure(
+          downOp, "mega_ffn needs a static token count (or max_total_m) and "
+                  "num_experts to size the arrival_count buffer");
+
+    auto tokensTy = cast<MO::TensorType>(l1.getHiddenStates().getType());
+    auto w13Ty = cast<MO::TensorType>(l1.getWeight().getType());
+    auto w2Ty = cast<MO::TensorType>(downOp.getWeight().getType());
+    auto scalesTy = cast<MO::TensorType>(l1.getAScales().getType());
+    if (tokensTy.getRank() != 2 || w13Ty.getRank() != 3 || w2Ty.getRank() != 3)
+      return rewriter.notifyMatchFailure(downOp, "unexpected operand ranks");
+    std::optional<StringRef> recipe = selectMegaFFNRecipe(
+        tokensTy.getDtype(), w13Ty.getDtype(), scalesTy.getDtype(), numExperts,
+        w13Ty.getIntDim(1), tokensTy.getIntDim(1), w2Ty.getIntDim(1),
+        w2Ty.getIntDim(2), l1.getHasARowScales());
+    if (!recipe)
+      return rewriter.notifyMatchFailure(downOp,
+                                         "no moka recipe for these facts");
+
+    if (!rewriter.addOps({l1, downOp}))
+      return rewriter.notifyMatchFailure(
+          downOp, "matched ops have inconsistent devices");
+
+    Location loc = downOp.getLoc();
+    MLIRContext *ctx = downOp.getContext();
+    constexpr int64_t kAtomicPad = 32;
+    constexpr int64_t kMinTokenBlock = 8;
+    // `moka.mega_ffn_nvfp4` takes two sets of counters, one per kernel it may
+    // launch.
+    int64_t arrivalCountSize =
+        2 * ((m + kMinTokenBlock - 1) / kMinTokenBlock + numExperts + 1) *
+        kAtomicPad;
+    DType u32 = cast<MO::TensorType>(downOp.getExpertStartIndices().getType())
+                    .getDtype();
+    auto arrivalTy = MO::BufferType::get(
+        MO::TensorType::get(ctx, {arrivalCountSize}, u32, device));
+    Value arrivalBuf = rewriter.create<MO::BufferCreateOp>(
+        loc, arrivalTy,
+        /*initValue=*/
+        mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 32), 0));
+    Value inChain = rewriter.create<MO::ChainCreateOp>(loc, ValueRange{});
+
+    SmallVector<Value> operands = {l1.getHiddenStates(),
+                                   l1.getWeight(),
+                                   l1.getAScales(),
+                                   l1.getBScales(),
+                                   downOp.getWeight(),
+                                   downOp.getBScales(),
+                                   downOp.getExpertStartIndices(),
+                                   downOp.getExpertIds(),
+                                   downOp.getAScaleOffsets(),
+                                   l1.getExpertScales(),
+                                   downOp.getExpertScales(),
+                                   l1.getCInputScales(),
+                                   downOp.getEstimatedTotalM(),
+                                   l1.getNumActiveExperts(),
+                                   arrivalBuf,
+                                   inChain};
+    SmallVector<NamedAttribute> params = {
+        NamedAttribute(l1.getActivationAttrName(),
+                       StringAttr::get(ctx, l1.getActivation())),
+        NamedAttribute(l1.getSwigluAlphaAttrName(), l1.getSwigluAlpha()),
+        NamedAttribute(l1.getSwigluLimitAttrName(), l1.getSwigluLimit()),
+        NamedAttribute(l1.getPrefillDynamicClaimAttrName(),
+                       BoolAttr::get(ctx, l1.getPrefillDynamicClaim()))};
+    replaceWithMokaRecipe(rewriter, downOp, kSymbol, *recipe,
+                          TypeRange{resultTy, MO::ChainType::get(ctx)},
+                          operands, device, params);
+    rewriter.eraseOp(l1);
+    return mlir::success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // GEMV + Partial RMS Norm Fusion Pattern
 //===----------------------------------------------------------------------===//
 //
@@ -3424,18 +3460,23 @@ public:
 struct MatmulFusedPartialRMSNormPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern,
                                            MO::Composite::ReduceRMSNormOp> {
-  MatmulFusedPartialRMSNormPattern(MLIRContext *ctx)
-      : DeviceAwareRewritePattern(ctx, 2) {}
+  const MOGG::MojoRegistry &registry;
+  MatmulFusedPartialRMSNormPattern(MLIRContext *ctx,
+                                   const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::Composite::ReduceRMSNormOp rmsNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto normedOutputTy = cast<MO::TensorType>(rmsNormOp.getResult().getType());
     DeviceRefAttr device = normedOutputTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "GEMV+partial RMS norm fusion only supported on GPU");
-    }
+    if (!device)
+      return rewriter.notifyMatchFailure(rmsNormOp, "no device");
+    StringRef fusedName =
+        MO::Composite::MatmulFusedPartialRMSNormOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(rmsNormOp,
+                                         noKernelMessage(fusedName, device));
 
     Value rmsInput = rmsNormOp.getInput();
     auto rmsInputSplitOp = rmsInput.getDefiningOp<MO::SplitOp>();
@@ -3535,15 +3576,17 @@ struct MatmulFusedPartialRMSNormPattern
 // KimiK2.5 TP+EP pattern). The kernel hardcodes `transpose_b=true` and expects
 // each B in [N, K].
 //
-// GPU-only. The kernel exists only for SM100, but only non-GPU targets are
-// refused; ideally this would filter by arch.
+// Fuses only where a kernel for the composite is registered for the device.
 struct FuseMatmulReduceScatterPattern
     : public OpRewritePattern<MO::ReduceScatterSumOp> {
   DeviceRefAttr targetDevice;
-  FuseMatmulReduceScatterPattern(MLIRContext *ctx, DeviceRefAttr targetDevice)
+  const MOGG::MojoRegistry &registry;
+  FuseMatmulReduceScatterPattern(MLIRContext *ctx, DeviceRefAttr targetDevice,
+                                 const MOGG::MojoRegistry &registry)
       // This could inherit from DeviceAwareRewritePattern but it trips a
       // single-device assert
-      : OpRewritePattern(ctx, 2), targetDevice(targetDevice) {}
+      : OpRewritePattern(ctx, 2), targetDevice(targetDevice),
+        registry(registry) {}
 
   LogicalResult matchAndRewrite(MO::ReduceScatterSumOp rsOp,
                                 PatternRewriter &rewriter) const override {
@@ -3552,8 +3595,13 @@ struct FuseMatmulReduceScatterPattern
       device = cast<TensorValue>(rsOp.getInputs()[0]).getType().getDeviceRef();
     if (!device)
       device = targetDevice;
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(rsOp, "fused op requires GPU");
+    if (!device)
+      return rewriter.notifyMatchFailure(rsOp, "no device");
+    StringRef fusedName =
+        MO::Composite::DistributedMatmulReduceScatterSumOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(rsOp,
+                                         noKernelMessage(fusedName, device));
 
     unsigned numDevices = rsOp.getInputs().size();
     if (numDevices == 0)
@@ -3679,59 +3727,86 @@ private:
   }
 };
 
+// Fuses an all-reduce with the add, rms_norm and optional quantize after it,
+// or with the sandwich-norm boundary after it.
+struct FuseAllReduceSumPattern : public OpRewritePattern<MO::AllReduceSumOp> {
+  FuseAllReduceSumPattern(MLIRContext *ctx, DeviceRefAttr targetDeviceRef,
+                          const MOGG::MojoRegistry &registry)
+      : OpRewritePattern(ctx), targetDeviceRef(targetDeviceRef),
+        registry(registry) {}
+
+  LogicalResult matchAndRewrite(MO::AllReduceSumOp op,
+                                PatternRewriter &rewriter) const override {
+    if (FuseAllReduceAddRMSNormQuantFP8PatternMatcher(op, targetDeviceRef,
+                                                      registry, rewriter)
+            .apply())
+      return success();
+    FuseAllReduceRMSNormFusedResidualAddMatcher matcher(op, registry, rewriter);
+    return success(matcher.apply() || matcher.movedProducers());
+  }
+
+private:
+  DeviceRefAttr targetDeviceRef;
+  const MOGG::MojoRegistry &registry;
+};
+
+// Fuses `mo.parallel { mo.bundled.allreduce.sum }` with the per-device add,
+// rms_norm and quantize chains after it.
+struct FuseBundledAllReduceSumPattern
+    : public OpRewritePattern<MO::BundledAllReduceSumOp> {
+  FuseBundledAllReduceSumPattern(MLIRContext *ctx,
+                                 const MOGG::MojoRegistry &registry)
+      : OpRewritePattern(ctx), registry(registry) {}
+
+  LogicalResult matchAndRewrite(MO::BundledAllReduceSumOp op,
+                                PatternRewriter &rewriter) const override {
+    return success(FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
+                       op, registry, rewriter)
+                       .apply());
+  }
+
+private:
+  const MOGG::MojoRegistry &registry;
+};
+
 } // namespace
-
-void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
-                                          M::DeviceRefAttr targetDeviceRef) {
-  FuseAllReduceAddRMSNormQuantFP8PatternMatcher fuser(allReduceOp,
-                                                      targetDeviceRef);
-  fuser.apply();
-}
-
-void applyFuseAllReduceRMSNormFusedResidualAdd(
-    MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry) {
-  FuseAllReduceRMSNormFusedResidualAddMatcher(allReduceOp, registry).apply();
-}
-
-void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
-    MO::BundledAllReduceSumOp bundledAllReduceOp) {
-  FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      bundledAllReduceOp)
-      .apply();
-}
 
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
-                            const DeviceInfoMapping &deviceInfoMapping,
                             const MOGG::MojoRegistry &registry) {
   mlir::MLIRContext *ctx = patterns.getContext();
 
+  patterns.add<FuseAllReduceSumPattern>(ctx, targetDeviceRef, registry);
+  patterns.add<FuseBundledAllReduceSumPattern>(ctx, registry);
+  // The RoPE and SwiGLU fusions match splits built from sibling slices.
+  patterns.add<SliceToSplitPattern>(ctx);
+
   patterns.add<MatmulConstBPattern>(ctx, cache, targetDeviceRef);
   patterns.add<ConvConstFilterPattern>(ctx, targetDeviceRef);
-  patterns.add<MatmulSwiGLUPattern>(ctx, deviceInfoMapping);
+  patterns.add<MatmulSwiGLUPattern>(ctx, registry);
 
   patterns.add<GatherSumPattern, DecomposeSmallReduceAddPattern,
-               MatmulTranspBPattern, ConcatZeroAxisPattern,
-               ConvTransposeConstFilterPattern, SplitZeroAxisPattern,
-               LayerNormPattern>(ctx);
+               ConcatZeroAxisPattern, ConvTransposeConstFilterPattern,
+               SplitZeroAxisPattern>(ctx);
   patterns.add<RMSNormResidualAddPattern>(ctx, registry);
+  patterns.add<MatmulFusedPartialRMSNormPattern>(ctx, registry);
   patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
-               MatmulFusedPartialRMSNormPattern, BatchMatmulAdjBPattern>(ctx);
+               BatchMatmulAdjBPattern>(ctx);
 
-  patterns.add<ForceMatmulTransposeBForGPU,
-               RMSNormFusedQuantizeDynamicScaledFP8Pattern,
-               FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef);
+  patterns.add<MatmulTranspBPattern, ForceMatmulTransposeBForGPU>(
+      ctx, targetDeviceRef);
+  patterns.add<RMSNormFusedQuantizeDynamicScaledFP8Pattern>(ctx);
+  patterns.add<FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef, registry);
 }
 
-void populateFusionMatmulAddPatterns(const DeviceInfoMapping &deviceInfoMapping,
-                                     mlir::RewritePatternSet &patterns) {
-  patterns.add<MatmulAddPattern>(patterns.getContext(), deviceInfoMapping);
-}
-
-void populateFusionMegaFFNPatterns(const DeviceInfoMapping &deviceInfoMapping,
-                                   mlir::RewritePatternSet &patterns) {
-  patterns.add<MegaFFNNvfp4Pattern>(patterns.getContext(), deviceInfoMapping);
+void populateLateFusionPatterns(mlir::RewritePatternSet &patterns,
+                                const MOGG::MojoRegistry &registry,
+                                bool enableMegaFFN) {
+  mlir::MLIRContext *ctx = patterns.getContext();
+  patterns.add<MatmulAddPattern>(ctx, registry);
+  if (enableMegaFFN)
+    patterns.add<MegaFFNNvfp4Pattern, MokaMegaFFNPattern>(ctx, registry);
 }
 
 } // namespace M::MO

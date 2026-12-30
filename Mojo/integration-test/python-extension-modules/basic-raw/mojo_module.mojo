@@ -19,8 +19,8 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
-    """Create a Python module with a function binding for `mojo_count_args`."""
+def PyInit_mojo_module() abi(.c) -> PythonObject:
+    """Creates a Python module with a function binding for `mojo_count_args`."""
 
     try:
         var b = PythonModuleBuilder("mojo_module")
@@ -29,12 +29,14 @@ def PyInit_mojo_module() abi("C") -> PythonObject:
         b.def_py_c_function(
             mojo_count_args,
             "mojo_count_args",
-            docstring="Count the provided arguments",
+            docstring=StaticString("Count the provided arguments"),
         )
         b.def_py_c_function(
             mojo_count_args_with_kwargs,
             "mojo_count_args_with_kwargs",
-            docstring="Count the provided arguments and keyword arguments",
+            docstring=StaticString(
+                "Count the provided arguments and keyword arguments"
+            ),
         )
 
         # Test def_py_c_method
@@ -44,22 +46,26 @@ def PyInit_mojo_module() abi("C") -> PythonObject:
             .def_py_c_method(
                 counter_count_args,
                 "count_args",
-                docstring="Count the provided arguments",
+                docstring=StaticString("Count the provided arguments"),
             )
             .def_py_c_method(
                 counter_count_args_with_kwargs,
                 "count_args_with_kwargs",
-                docstring="Count the provided arguments and keyword arguments",
+                docstring=StaticString(
+                    "Count the provided arguments and keyword arguments"
+                ),
             )
             .def_py_c_method[static_method=True](
                 counter_static_count_args,
                 "static_count_args",
-                docstring="Count the provided arguments",
+                docstring=StaticString("Count the provided arguments"),
             )
             .def_py_c_method[static_method=True](
                 counter_static_count_args_with_kwargs,
                 "static_count_args_with_kwargs",
-                docstring="Count the provided arguments and keyword arguments",
+                docstring=StaticString(
+                    "Count the provided arguments and keyword arguments"
+                ),
             )
         )
 
@@ -71,8 +77,8 @@ def PyInit_mojo_module() abi("C") -> PythonObject:
 @export
 def mojo_count_args(
     py_self: PyObjectPtr, args: PyObjectPtr
-) abi("C") -> PyObjectPtr:
-    """Count the provided arguments.
+) abi(.c) -> PyObjectPtr:
+    """Counts the provided arguments.
 
     Return value: New reference.
     """
@@ -82,8 +88,8 @@ def mojo_count_args(
 @export
 def mojo_count_args_with_kwargs(
     py_self: PyObjectPtr, args: PyObjectPtr, kwargs: PyObjectPtr
-) abi("C") -> PyObjectPtr:
-    """Count the provided arguments and keyword arguments.
+) abi(.c) -> PyObjectPtr:
+    """Counts the provided arguments and keyword arguments.
 
     Return value: New reference.
     """
@@ -104,7 +110,7 @@ struct TestCounter(Defaultable, ImplicitlyCopyable, Writable):
 @export
 def counter_count_args(
     py_self: PyObjectPtr, args: PyObjectPtr
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     """PyCFunction method to count arguments."""
     return mojo_count_args(py_self, args)
 
@@ -112,19 +118,19 @@ def counter_count_args(
 @export
 def counter_count_args_with_kwargs(
     py_self: PyObjectPtr, args: PyObjectPtr, kwargs: PyObjectPtr
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     return mojo_count_args_with_kwargs(py_self, args, kwargs)
 
 
 @export
 def counter_static_count_args(
     py_self: PyObjectPtr, args: PyObjectPtr
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     return mojo_count_args(py_self, args)
 
 
 @export
 def counter_static_count_args_with_kwargs(
     py_self: PyObjectPtr, args: PyObjectPtr, kwargs: PyObjectPtr
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     return mojo_count_args_with_kwargs(py_self, args, kwargs)

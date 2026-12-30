@@ -15,6 +15,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "KGENToLLVM/Target/max_license/NVPTX/NVPTXLowering.h"
+
 #include "Target/TargetLowering.h"
 #include "Target/max_license/NVPTX/NVPTXTraits.h"
 
@@ -65,7 +67,8 @@ bool isNVPTX(TargetInfoAttr target,
 
 /// Returns whether `target` is NVPTX Hopper (sm_90) or above.
 bool isHopperAndAbove(TargetInfoAttr target) {
-  return isNVPTX(target, {"sm_90", "sm_100", "sm_101", "sm_103", "sm_120"});
+  return isNVPTX(target,
+                 {"sm_90", "sm_100", "sm_101", "sm_103", "sm_107", "sm_120"});
 }
 
 /// Returns whether `target` converts fp8 with a native `cvt`. sm_120 reaches
@@ -417,7 +420,7 @@ private:
 
 class NVPTXLowering final : public TargetLowering {
 public:
-  const TargetTraits *traits() const override { return &NVPTXTraits::get(); }
+  const TargetTraits *traits() const override { return &getNVPTXTraits(); }
 
   mlir::Type lowerKernelArgToMemory(mlir::Type type) const override {
     return lowerAggregateArgToMemory(type);
@@ -545,4 +548,10 @@ RegisterTargetLowering<NVPTXLowering> registerNVPTXLowering;
 #pragma GCC diagnostic pop
 
 } // namespace
+
+const TargetLowering &getNVPTXLowering() {
+  static const NVPTXLowering lowering;
+  return lowering;
+}
+
 } // namespace M::KGEN

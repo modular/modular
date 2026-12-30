@@ -18,17 +18,18 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
-from max.driver import CPU, Accelerator, Buffer, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    accelerator_count,
+    float32_array_to_buffer,
+)
+from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.gemma3_modulev3 import (
-    gemma3_multimodal_modulev3_arch,
-)
-from max.pipelines.architectures.gemma3multimodal.model import (
-    Gemma3_MultiModalModel,
-)
-from max.pipelines.architectures.internvl.model import InternVLModel
+from max.nn.outputs import LogitRows
+from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
 from max.pipelines.context import LogProbabilities
 from max.pipelines.lib import ModelInputs, ModelOutputs
 from max.pipelines.lib.log_probabilities import (
@@ -74,9 +75,53 @@ def cpu_session(cpu_device: CPU) -> InferenceSession:
 @pytest.fixture(scope="module")
 def cpu_model(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
     graph = log_probabilities_ragged_graph(
-        DeviceRef.from_device(cpu_device), levels=3
+        DeviceRef.from_device(cpu_device), logits_dtype=DType.float32, levels=3
     )
     return cpu_session.load(graph)
+
+
+@pytest.fixture(scope="module")
+def cpu_model_bf16(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
+    graph = log_probabilities_ragged_graph(
+        DeviceRef.from_device(cpu_device), logits_dtype=DType.bfloat16, levels=3
+    )
+    return cpu_session.load(graph)
+
+
+def test_bfloat16_logits_score_as_their_float32_copies(
+    cpu_device: CPU, cpu_model: Model, cpu_model_bf16: Model
+) -> None:
+    """The kernel widens each bfloat16 logit to float32, so bfloat16 logits
+    score exactly as their float32 copies do."""
+    rng = np.random.default_rng(0)
+    # Multiples of 1/8 below 8 in magnitude, which bfloat16 holds exactly.
+    batch_logits = np.clip(
+        np.round(rng.standard_normal((3, 16)) * 16) / 8, -7.875, 7.875
+    ).astype(np.float32)
+    input_row_offsets = np.array([0, 3], dtype=np.uint32)
+    batch_tokens = np.array([2, 7, 11, 5])
+
+    def score(model: Model, dtype: DType) -> list[LogProbabilities | None]:
+        def rows(values: np.ndarray) -> Buffer:
+            return float32_array_to_buffer(
+                values, dtype=dtype, device=cpu_device
+            )
+
+        return compute_log_probabilities_ragged(
+            cpu_device,
+            model,
+            input_row_offsets=input_row_offsets,
+            logits=rows(batch_logits),
+            next_token_logits=rows(batch_logits[-1:]),
+            tokens=batch_tokens[:-1],
+            sampled_tokens=batch_tokens[-1:],
+            batch_top_n=[5],
+            batch_echo=[True],
+        )
+
+    assert score(cpu_model_bf16, DType.bfloat16) == score(
+        cpu_model, DType.float32
+    )
 
 
 def test_compute_log_probabilities(cpu_device: CPU, cpu_model: Model) -> None:
@@ -555,7 +600,7 @@ def gpu_session(gpu_device: Accelerator) -> InferenceSession:
 @pytest.fixture(scope="module")
 def gpu_model(gpu_device: Accelerator, gpu_session: InferenceSession) -> Model:
     graph = log_probabilities_ragged_graph(
-        DeviceRef.from_device(gpu_device), levels=3
+        DeviceRef.from_device(gpu_device), logits_dtype=DType.float32, levels=3
     )
     return gpu_session.load(graph)
 
@@ -674,6 +719,75 @@ def test_compute_log_probabilities_without_full_logits(
     assert 2 in output[1].top_log_probabilities[0]
 
 
+@pytest.fixture(scope="module")
+def static_model(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
+    return cpu_session.load(
+        log_probabilities_ragged_graph(
+            DeviceRef.from_device(cpu_device),
+            logits_dtype=DType.float32,
+            levels=3,
+            static_shape=(4, 6),
+        )
+    )
+
+
+def _run_static_step(
+    device: CPU,
+    model: Model,
+    row_lengths: Sequence[int],
+    *,
+    with_logits: bool,
+) -> tuple[list[LogProbabilities | None], np.ndarray, np.ndarray]:
+    """Runs one step on a static graph with random logits per row."""
+    rng = np.random.default_rng(len(row_lengths))
+    offsets = np.concatenate([[0], np.cumsum(row_lengths)]).astype(np.uint32)
+    logits = rng.normal(size=(offsets[-1], 6)).astype(np.float32)
+    next_token_logits = logits[offsets[1:] - 1]
+    sampled = rng.integers(0, 6, size=len(row_lengths)).astype(np.int32)
+    output = compute_log_probabilities_ragged(
+        device,
+        model,
+        input_row_offsets=offsets,
+        logits=Buffer.from_numpy(logits) if with_logits else None,
+        next_token_logits=Buffer.from_numpy(next_token_logits),
+        tokens=np.zeros(offsets[-1], dtype=np.int32),
+        sampled_tokens=sampled,
+        batch_top_n=[1] * len(row_lengths),
+        batch_echo=[False] * len(row_lengths),
+    )
+    return output, next_token_logits, sampled
+
+
+@pytest.mark.parametrize("with_logits", [False, True])
+@pytest.mark.parametrize("row_lengths", [(3, 2), (1, 2, 3, 1)])
+def test_compute_log_probabilities_static_batch(
+    cpu_device: CPU,
+    static_model: Model,
+    row_lengths: tuple[int, ...],
+    with_logits: bool,
+) -> None:
+    """A static-batch graph scores the next-token rows, padding a short step."""
+    output, next_token_logits, sampled = _run_static_step(
+        cpu_device, static_model, row_lengths, with_logits=with_logits
+    )
+    log_probs = log_softmax(next_token_logits, axis=-1)
+    assert [o.sampled_token_ids for o in output if o] == [
+        [t] for t in sampled.tolist()
+    ]
+    np.testing.assert_allclose(
+        [o.token_log_probabilities[0] for o in output if o],
+        log_probs[np.arange(len(sampled)), sampled],
+        rtol=1e-5,
+    )
+
+
+def test_compute_log_probabilities_static_batch_rejects_large_batch(
+    cpu_device: CPU, static_model: Model
+) -> None:
+    with pytest.raises(ValueError, match=r"batch of 5 exceeds .* batch of 4"):
+        _run_static_step(cpu_device, static_model, (1,) * 5, with_logits=False)
+
+
 def test_compute_log_probabilities_mixed_echo_without_logits_fails(
     cpu_device: CPU, cpu_model: Model
 ) -> None:
@@ -775,17 +889,15 @@ class _MixinState:
 
     _logprobs_device: CPU
     _logprobs_model: Model
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    logit_row_kind: LogitRows = LogitRows.LAST
 
 
 @pytest.mark.parametrize(
     "model_cls",
     [
-        InternVLModel,
-        Gemma3_MultiModalModel,
         pytest.param(
-            gemma3_multimodal_modulev3_arch.pipeline_model,
-            id="Gemma3ModuleV3",
+            gemma4_modulev3_arch.pipeline_model,
+            id="Gemma4ModuleV3",
         ),
     ],
 )
@@ -799,17 +911,18 @@ def test_vision_models_use_the_mixin(model_cls: type) -> None:
 
 
 @pytest.mark.parametrize(
-    ("return_logits", "batch_echo"),
+    ("logit_row_kind", "batch_echo"),
     [
-        (ReturnLogits.LAST_TOKEN, [False, False]),
-        (ReturnLogits.ALL, [True, False]),
+        (LogitRows.LAST, [False, False]),
+        (LogitRows.ALL, [True, False]),
+        (LogitRows.VERIFY, [False, False]),
     ],
 )
 def test_mixin_reads_per_device_row_offsets(
     cpu_device: CPU,
     cpu_session: InferenceSession,
     cpu_model: Model,
-    return_logits: ReturnLogits,
+    logit_row_kind: LogitRows,
     batch_echo: list[bool],
 ) -> None:
     """Reads row offsets given as one buffer per device."""
@@ -817,7 +930,7 @@ def test_mixin_reads_per_device_row_offsets(
         LogProbabilitiesMixin.compute_log_probabilities
     )
 
-    full_logits = return_logits == ReturnLogits.ALL
+    full_logits = logit_row_kind is LogitRows.ALL
     rng = np.random.default_rng(0)
     items = []
     for seq_len, echo in zip([3, 2], batch_echo, strict=True):
@@ -840,9 +953,24 @@ def test_mixin_reads_per_device_row_offsets(
         if packed.logits is None
         else Buffer.from_numpy(packed.logits)
     )
+    if logit_row_kind is LogitRows.VERIFY:
+        # Two rows per request; a zero filler ahead of the sampled row.
+        logits = Buffer.from_numpy(
+            np.concatenate(
+                [
+                    np.stack(
+                        [
+                            np.zeros_like(i.next_token_logits),
+                            i.next_token_logits,
+                        ]
+                    )
+                    for i in items
+                ]
+            )
+        )
 
     output = compute(
-        _MixinState(cpu_device, cpu_model, return_logits),
+        _MixinState(cpu_device, cpu_model, logit_row_kind),
         cpu_session,
         _PerDeviceOffsetsInputs(
             tokens=Buffer.from_numpy(packed.tokens.astype(np.uint32)),

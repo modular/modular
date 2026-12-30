@@ -29,53 +29,59 @@ from std.collections import Span
 
 
 def _uppercase_mapping_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping or -1 if no mapping is given."""
+    """Returns index for upper case mapping or -1 if no mapping is given."""
     return _to_index(Span(global_constant[has_uppercase_mapping]()), rune)
 
 
 def _uppercase_mapping2_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping converting the rune to 2 runes, or -1 if no mapping is given.
+    """Returns index for upper case mapping converting the rune to 2 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_uppercase_mapping2]()), rune)
 
 
 def _uppercase_mapping3_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping converting the rune to 3 runes, or -1 if no mapping is given.
+    """Returns index for upper case mapping converting the rune to 3 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_uppercase_mapping3]()), rune)
 
 
 def _lowercase_mapping_index(rune: Codepoint) -> Int:
-    """Return index for lower case mapping or -1 if no mapping is given."""
+    """Returns index for lower case mapping or -1 if no mapping is given."""
     return _to_index(Span(global_constant[has_lowercase_mapping]()), rune)
 
 
 def _lowercase_mapping2_index(rune: Codepoint) -> Int:
-    """Return index for lower case mapping converting the rune to 2 runes, or -1 if no mapping is given.
+    """Returns index for lower case mapping converting the rune to 2 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_lowercase_mapping2]()), rune)
 
 
 def _to_index(lookup: Span[UInt32, ImmStaticOrigin], rune: Codepoint) -> Int:
-    """Find index of rune in lookup with binary search.
+    """Finds index of rune in lookup with binary search.
     Returns -1 if not found."""
 
     var result = lookup._binary_search_index(rune.to_u32())
 
-    if case .Some(result) = result:
+    if case .some(result) = result:
         return Int(result)
     else:
         return -1
 
 
-__union _CaseMapping(Copyable, Equatable, Writable):
+union _CaseMapping(Copyable, Equatable, Writable):
     """The full case mapping of a codepoint, which is 1 to 3 codepoints."""
 
     case single(Array[Codepoint, 1])
     case pair(Array[Codepoint, 2])
     case triple(Array[Codepoint, 3])
 
-    def codepoints(self) -> Span[Codepoint, origin_of(self)]:
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "untagged_union"
+    ]
+
+    def codepoints(
+        self,
+    ) -> Span[Codepoint, Self._InteriorOrigin[origin_of(self)]]:
         match self:
             case .single(array):
                 return array

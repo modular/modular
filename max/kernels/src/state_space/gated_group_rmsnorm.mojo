@@ -71,7 +71,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.algorithm import vectorize
 from std.math import ceildiv, rsqrt
@@ -108,9 +108,9 @@ def gated_group_rmsnorm_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=OutEngine],
-    y: TileTensor[dtype, YLayout, ImmutAnyOrigin, Engine=YEngine],
+    y: TileTensor[dtype, YLayout, ImmAnyOrigin, Engine=YEngine],
     weight: TileTensor[
-        .float32, WeightLayout, ImmutAnyOrigin, Engine=WeightEngine
+        .float32, WeightLayout, ImmAnyOrigin, Engine=WeightEngine
     ],
     n_rows_dev: Int32,
     num_groups_dev: Int32,
@@ -208,9 +208,9 @@ def gated_group_rmsnorm_vec_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=OutEngine],
-    y: TileTensor[dtype, YLayout, ImmutAnyOrigin, Engine=YEngine],
+    y: TileTensor[dtype, YLayout, ImmAnyOrigin, Engine=YEngine],
     weight: TileTensor[
-        .float32, WeightLayout, ImmutAnyOrigin, Engine=WeightEngine
+        .float32, WeightLayout, ImmAnyOrigin, Engine=WeightEngine
     ],
     n_rows_dev: Int32,
     num_groups_dev: Int32,
@@ -291,7 +291,7 @@ def _is_vec_ok(t: TileTensor) -> Bool:
     comptime if rank > 1:
         row_ok = Int(t.dynamic_stride(0)) * size_of[t.dtype]() % 16 == 0
     return (
-        Int(t.unsafe_ptr()) % 16 == 0
+        t.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         and Int(t.dynamic_stride(rank - 1)) == 1
         and row_ok
     )
@@ -370,10 +370,12 @@ def gated_group_rmsnorm_gpu[
                 Int32(n_rows),
                 Int32(num_groups),
                 eps,
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(total_warps * warp_size, VEC_BLK),
+                    block_dim=VEC_BLK,
+                    pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+                ),
                 host_args=(gate_fn,),
-                grid_dim=ceildiv(total_warps * warp_size, VEC_BLK),
-                block_dim=VEC_BLK,
-                attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
             )
             return
 
@@ -403,10 +405,12 @@ def gated_group_rmsnorm_gpu[
         Int32(num_groups),
         Int32(group_size),
         eps,
+        execution_config=pdl_launch_config(
+            grid_dim=grid,
+            block_dim=BLK,
+            pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+        ),
         host_args=(gate_fn,),
-        grid_dim=grid,
-        block_dim=BLK,
-        attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
     )
 
 

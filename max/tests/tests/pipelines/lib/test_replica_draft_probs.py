@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """The overlap pipeline keeps per-replica draft distributions in their slots.
 
-Under ``draft_probs_layout="replica"`` each data-parallel replica's proposal
-distributions live in its own persistent buffer. Every step clears the rows
-it binds, then carries each request's previous distribution into its new
+Under data parallelism a block draft keeps each replica's proposal
+distributions in that replica's own persistent buffer. Every step clears the
+rows it binds, then carries each request's previous distribution into its new
 slot, so a slot reused by a preempted, resumed or new request never reads a
 stale distribution.
 """
@@ -30,6 +30,7 @@ from max._artifact.value_types import treedef_to_json
 from max.driver import Buffer
 from max.dtype import DType
 from max.graph import (
+    BufferType,
     BufferValue,
     DeviceRef,
     Graph,
@@ -38,12 +39,14 @@ from max.graph import (
     ops,
 )
 from max.nn import ModuleList
+from max.nn._graph_group import add_debug_output
+from max.nn._request_pools import REQUEST_POOL_ROWS, RequestRow
+from max.nn.kv_cache import MHAKVCacheParams
 from max.pipelines.lib import OverlapTextGenerationPipeline
 from max.pipelines.lib.interfaces.pipeline_model import UnifiedEagleOutputs
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _OOB_IDX,
     _carry_replica_draft_probs,
-    _sampled_draft_vocab_size,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
@@ -54,7 +57,14 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.spec_input_types import (
     SpecDecodeInputTypeSpec,
+    build_spec_decode_input_types,
+    declared_spec_decode_inputs,
+    decode_spec_decode_input_values,
+    draft_probs_rows_name,
+    spec_decode_input_tree,
     spec_decode_outputs,
+    with_request_pool,
+    with_sampled_draft,
 )
 
 K = 3
@@ -142,43 +152,6 @@ def test_score_on_buffers_do_not_populate_the_distributions() -> None:
     )
     assert score_on.next_draft_probs_full is None
     assert score_on.next_draft_probs_replicas == dists
-
-
-@pytest.mark.parametrize(
-    ("layout", "distributions", "accepted"),
-    [
-        ("device0", 1, True),
-        ("replica", 2, True),
-        ("replica", 1, False),
-        ("device0", 2, False),
-    ],
-)
-def test_the_layout_must_match_the_graphs_distributions(
-    layout: str, distributions: int, accepted: bool
-) -> None:
-    model = object.__new__(SpecDecodePipelineModel)
-    model.model = cast(
-        Any,
-        SimpleNamespace(
-            output_metadata=[SimpleNamespace(shape=[1])] * 3
-            + [SimpleNamespace(shape=[1, K, VOCAB])] * distributions
-        ),
-    )
-    speculative = SpeculativeConfig.model_validate(
-        {
-            "speculative_method": "dspark",
-            "num_speculative_tokens": K,
-            "draft_proposal": "sampled",
-            "draft_head_parallelism": "replica",
-            "draft_probs_layout": layout,
-        }
-    )
-    model.pipeline_config = cast(Any, SimpleNamespace(speculative=speculative))
-    if accepted:
-        assert _sampled_draft_vocab_size(model, speculative) == VOCAB
-    else:
-        with pytest.raises(ValueError, match="draft_probs_layout"):
-            _sampled_draft_vocab_size(model, speculative)
 
 
 @pytest.mark.parametrize(
@@ -289,19 +262,26 @@ class _StubDriver:
 
 @dataclass(frozen=True)
 class _StubCall(_DriverCall):
-    """Returns ``count`` copies of the graph's input as the driver's outputs."""
+    """Returns ``count`` copies of the graph's input as the driver's outputs,
+    and adds one more as a debug output."""
 
     count: int = 3
+    debug: bool = False
 
     def __call__(
         self,
         graph_inputs: Any,
         signal_buffers: Sequence[BufferValue] | None = None,
     ) -> Sequence[TensorValue]:
+        if self.debug:
+            add_debug_output("trace", graph_inputs[0])
         return [graph_inputs[0]] * self.count
 
 
-def _module_output_keys(per_row: bool, count: int) -> list[str]:
+def _module_output_keys(
+    per_row: bool, count: int, *, debug: bool = False
+) -> dict[str, list[str]]:
+    """The names in each group the fused module returns, in order."""
     call = _StubCall(
         driver=cast("Any", _StubDriver(per_row)),
         target_arch="",
@@ -311,19 +291,19 @@ def _module_output_keys(per_row: bool, count: int) -> list[str]:
         primary="",
         penalties=(),
         input_types=(),
-        boundary_count=0,
-        export_contract=None,
+        boundary_types=(),
         count=count,
+        debug=debug,
     )
     module = _SpecDecodeModule(
         ModuleList(), ModuleList(), lambda target, draft: call
     )
     staged = module.trace(TensorType(DType.int64, [2], DeviceRef.CPU()))
-    children = treedef_to_json(staged.out_tree)["children"]
-    assert isinstance(children, list)
-    (spec,) = children
-    assert isinstance(spec, dict)
-    return list(spec["keys"])
+    groups: Any = treedef_to_json(staged.out_tree)
+    return {
+        name: group["keys"]
+        for name, group in zip(groups["keys"], groups["children"], strict=True)
+    }
 
 
 @pytest.mark.parametrize(
@@ -341,9 +321,103 @@ def test_the_fused_module_names_the_per_row_verify_outputs(
     """The ModuleV3 fused module names the scores and verify lengths as the
     graph API's fused graph does, so an export never reads them as draft
     distributions."""
-    assert _module_output_keys(per_row, count) == [
-        "num_accepted",
-        "next_tokens",
-        "next_draft_tokens",
-        *keys,
-    ]
+    assert _module_output_keys(per_row, count) == {
+        "spec": ["num_accepted", "next_tokens", "next_draft_tokens", *keys]
+    }
+
+
+def test_debug_outputs_follow_the_step_outputs() -> None:
+    plain = _module_output_keys(False, 4)
+    traced = _module_output_keys(False, 4, debug=True)
+    assert list(traced.items()) == [*plain.items(), ("debug", ["trace"])]
+
+
+def test_an_export_keeps_request_state_in_the_engines_pools() -> None:
+    """In place of the step's distributions, an export's graph takes the pools
+    of each state a request carries and each step row's row in them.
+
+    A state needs a name and the shape of its row, and has a pool on the first
+    device of each data-parallel replica, or on all of them.
+    """
+    devices = [DeviceRef.GPU(i) for i in range(4)]
+    spec = with_request_pool(
+        with_sampled_draft(
+            SpecDecodeInputTypeSpec(
+                devices=devices,
+                distributed=True,
+                data_parallel_degree=2,
+                draft_probs_replicas=2,
+                request_pools={},
+            ),
+            K,
+            VOCAB,
+        ),
+        "history",
+        RequestRow(DType.int32, (5,), every_device=True),
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=1,
+        devices=devices,
+        n_kv_heads=8,
+        data_parallel_degree=2,
+    )
+    named = spec_decode_input_tree(
+        spec, declared_spec_decode_inputs(spec, kv_params=kv)
+    )
+    assert "draft_probs_full" not in named["spec"]
+    rows = [draft_probs_rows_name(replica) for replica in range(2)]
+    assert dict(named["request_pools"]) == {
+        "rows": (
+            TensorType(DType.uint32, [rows[0]], devices[0]),
+            TensorType(DType.uint32, [rows[1]], devices[2]),
+        ),
+        "draft_probs": tuple(
+            BufferType(DType.float32, [REQUEST_POOL_ROWS, K, VOCAB], device)
+            for device in (devices[0], devices[2])
+        ),
+        "history": tuple(
+            BufferType(DType.int32, [REQUEST_POOL_ROWS, 5], device)
+            for device in devices
+        ),
+    }
+    with Graph(
+        "request_pools",
+        input_types=build_spec_decode_input_types(spec, kv_params=kv),
+    ) as graph:
+        decoded = decode_spec_decode_input_values(
+            graph.inputs, spec, kv_params=kv
+        )
+        assert decoded.draft_probs_replicas is None
+        state = decoded.request_pools
+        assert state is not None
+        for name, homes in (("draft_probs", [0, 2]), ("history", [0, 1, 2, 3])):
+            pools = state.pools(name)
+            assert [pool.buffer.device for pool in pools] == [
+                devices[home] for home in homes
+            ]
+            # Each pool comes with its replica's rows, on its own device.
+            assert [pool.rows.type for pool in pools] == [
+                TensorType(DType.int64, [rows[home // 2]], devices[home])
+                for home in homes
+            ]
+        graph.output()
+
+
+def test_an_export_cannot_skip_its_draft() -> None:
+    spec = SpecDecodeInputTypeSpec(
+        devices=[DeviceRef.GPU(0)],
+        distributed=False,
+        include_skippable_draft=True,
+        request_pools={},
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=1,
+        devices=[DeviceRef.GPU(0)],
+        n_kv_heads=8,
+    )
+    with pytest.raises(ValueError, match="verify_width_schedule"):
+        declared_spec_decode_inputs(spec, kv_params=kv)

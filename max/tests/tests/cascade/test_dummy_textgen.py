@@ -53,9 +53,11 @@ async def test_textgen_pipeline(runtime: LocalRuntime) -> None:
 
     assert len(chunks) == 5
     # One token per character in the dummy pipeline, carried end to end.
-    assert all(
-        chunk == GenAITextChunk(text="A", num_tokens=1) for chunk in chunks
-    )
+    assert [
+        (chunk.text, chunk.num_tokens)
+        for chunk in chunks
+        if isinstance(chunk, GenAITextChunk)
+    ] == [("A", 1)] * 5
 
 
 @pytest.mark.asyncio

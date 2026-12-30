@@ -20,7 +20,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_nested_plain_function() abi("C") -> PythonObject:
+def PyInit_nested_plain_function() abi(.c) -> PythonObject:
     def shifted(x: PythonObject) raises {} -> PythonObject:
         return Int(py=x) + 1
 

@@ -548,74 +548,174 @@ class TreeDef:
         ]
 
 
-@_std_dataclass
-class _RefTracker:
-    """The ``shared`` knob's memory, for one traversal."""
+def _aliasable(value: Any) -> bool:
+    """Returns whether ``shared=True`` tracks ``value`` by identity.
 
-    shared: bool
-    #: ``id(value) -> (slot, first path, the value pinning the id)``.
-    first_visits: dict[int, tuple[int, str, Any]] = field(default_factory=dict)
-    #: The ids being descended into right now, which is how a cycle is caught.
-    descending: set[int] = field(default_factory=set)
-    #: How many slots were claimed so far, numbering every position.
-    slots_claimed: int = 0
+    A tracked value reached by two paths flattens to one leaf (or one node)
+    plus a ``"ref"`` to it, so :func:`unflatten` rebuilds one object that both
+    paths point to, as in the input.
+    """
+    if hasattr(type(value), "__tree_flatten__"):
+        return True
+    # CPython can reuse one object for equal small ints, strings and constant
+    # tuples (interning, constant folding), so their identity means nothing.
+    return not isinstance(value, (*_INTERNED_ATOMS, tuple))
 
-    def claim_slot(self) -> int:
-        """Numbers this position, so a ``"ref"`` can name it."""
-        # Mode-independent, so unflatten replays the numbering from structure.
-        self.slots_claimed += 1
-        return self.slots_claimed - 1
 
-    def tracks_identity_of(self, value: Any) -> bool:
-        """Returns whether this walk consults ``value``'s identity."""
-        if not self.shared:
-            return False
-        if hasattr(type(value), "__tree_flatten__"):
-            return True
-        # Interned atoms and folded tuple literals alias at CPython's whim.
-        return not isinstance(value, (*_INTERNED_ATOMS, tuple))
+def _cycle_error(path: str, shared_aliases: bool) -> ValueError:
+    if not shared_aliases:
+        return ValueError(
+            f"cycle at {_path_or_root(path)}: the value contains itself, "
+            "and shared=False has no way to represent a cycle. Pass "
+            "shared=True to keep the cycle as a reference."
+        )
+    return ValueError(
+        f"cycle at {_path_or_root(path)}: the cycle closes through a tuple. "
+        "unflatten builds a tuple from its finished children, so no child "
+        "can refer back to it. Route the cycle through a list, a dict, or a "
+        "node with __tree_empty__."
+    )
 
-    def recall_first_visit(self, value: Any) -> int | None:
-        """The slot ``value`` first appeared in, or ``None`` if it is new."""
-        if not self.tracks_identity_of(value):
+
+# Every leaf slot has this structure, so one immutable instance serves all.
+_LEAF = TreeDef("leaf")
+
+
+class _CyclicRefError(Exception):
+    """Raised when the tree contains an unsupported cycle.
+
+    - With ``shared=False``, every cycle is unsupported.
+    - With ``shared=True``, the walk records a reference back to a container
+      it is already inside (a :class:`TreeDef` of kind ``"ref"``) instead of
+      walking into it again. That fails only for a tuple, because
+      :func:`unflatten` builds a tuple after all its children, so a child
+      cannot point back to it.
+
+    As the error propagates up through the recursive calls, each call adds
+    the key of the child it was visiting, so the walk builds a path only when
+    it needs one for the message.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Keys from the cycle up to the root.
+        self.keys: list[Any] = []
+
+
+def _not_a_node(value: Any) -> bool:
+    return _node_kind(value) is None
+
+
+def _walk(
+    tree: Any,
+    leaf: Selector | None,
+    shared_aliases: bool,
+    build_treedef: bool,
+    on_value: Callable[[Any, str], None] | None = None,
+) -> tuple[list[Any], TreeDef | None]:
+    """Collects ``tree``'s leaves, and its structure if ``build_treedef``.
+
+    The one traversal behind :func:`flatten`, :func:`leaves` and
+    :func:`nodes`. If given, ``on_value`` sees every value the walk reaches,
+    with its path. Without it, the walk builds no paths.
+
+    Raises:
+        ValueError: If ``tree`` holds a cycle this walk cannot express.
+    """
+    is_leaf = None if leaf is None else as_predicate(leaf, _not_a_node)
+    leaves: list[Any] = []
+    # Number of slots claimed so far. Every leaf, static and node claims one,
+    # and a ``"ref"`` points at its target by slot number.
+    num_slots = 0
+    # Maps the id of each aliasable value seen to its slot, so a repeat becomes
+    # a ``"ref"``. Holding the value stops Python from reusing its id.
+    first_slots: dict[int, tuple[int, Any]] = {}
+    # Ids of the containers between the root and the current value. Meeting
+    # one of them again means the tree has a cycle.
+    ancestors: set[int] = set()
+    # Path of each value from the root to the current one. The walk keeps it
+    # only when ``on_value`` is given.
+    path_stack: list[str] = [""]
+
+    def claim_slot(value: Any) -> TreeDef | None:
+        """Returns a ``"ref"`` for a repeat, or claims a slot for a new value."""
+        nonlocal num_slots
+        aliasable = _aliasable(value)
+        if aliasable and (first := first_slots.get(id(value))) is not None:
+            return TreeDef("ref", meta=first[0])
+        if aliasable:
+            first_slots[id(value)] = (num_slots, value)
+        num_slots += 1
+        return None
+
+    def visit(value: Any) -> TreeDef | None:
+        nonlocal num_slots
+        if on_value is not None:
+            on_value(value, path_stack[-1])
+        if is_leaf is None:
+            kind = _node_kind(value)
+            value_is_leaf = kind is None
+        else:
+            value_is_leaf = is_leaf(value)
+            kind = None if value_is_leaf else _node_kind(value)
+        if kind is None and not value_is_leaf:
+            # Rejected by the selector and has no children, so the structure
+            # keeps it as a constant.
+            num_slots += 1
+            return TreeDef("static", meta=value) if build_treedef else None
+        if shared_aliases and (ref := claim_slot(value)) is not None:
+            return ref
+        if value_is_leaf:
+            leaves.append(value)
+            return _LEAF
+        if id(value) in ancestors:
+            # With shared=False every cycle is an error. With shared=True only a
+            # cycle through a tuple is, since the other containers become a ref.
+            raise _CyclicRefError
+        ancestors.add(id(value))
+        if kind in ("list", "tuple"):
+            children, keys, meta = value, (), None
+        else:
+            children, keys, meta = flatten_one_level(value)
+        child_defs: list[TreeDef | None] = []
+        try:
+            if on_value is None:
+                for child in children:
+                    child_defs.append(visit(child))
+            else:
+                path = path_stack[-1]
+                for index, child in enumerate(children):
+                    path_stack.append(
+                        extend_path(path, keys[index] if keys else index)
+                    )
+                    child_defs.append(visit(child))
+                    path_stack.pop()
+        except _CyclicRefError as e:
+            e.keys.append(keys[len(child_defs)] if keys else len(child_defs))
+            raise
+        finally:
+            ancestors.discard(id(value))
+        if not build_treedef:
             return None
-        if (first := self.first_visits.get(id(value))) is None:
-            return None
-        return first[0]
+        assert kind is not None
+        return TreeDef(
+            kind,
+            tuple(d for d in child_defs if d is not None),
+            keys,
+            (type(value), meta) if kind == "node" else meta,
+        )
 
-    def record_first_visit(self, value: Any, path: str, slot: int) -> None:
-        """Records where ``value`` was first found."""
-        if self.tracks_identity_of(value):
-            # Holding the value pins its id against recycling.
-            self.first_visits[id(value)] = (slot, path, value)
-
-    def begin_descent(self, value: Any, path: str) -> None:
-        """Marks a descent, so a cycle is an error and not a stack overflow.
-
-        Raises:
-            ValueError: If the walk is already inside ``value`` and cannot
-                express the cycle it just found.
-        """
-        if id(value) in self.descending:
-            if not self.shared:
-                raise ValueError(
-                    f"cycle at {_path_or_root(path)}: the value contains "
-                    "itself, which this walk cannot spell. Pass shared=True to "
-                    "keep the cycle as a reference."
-                )
-            if not self.tracks_identity_of(value):
-                # Rebuilding would close the cycle on a copy: a rewired tree.
-                raise ValueError(
-                    f"cycle at {_path_or_root(path)}: the cycle closes "
-                    "through a tuple, which is rebuilt whole rather than "
-                    "filled, so no reference can reach it. Route the cycle "
-                    "through a list, a dict, or a node with __tree_empty__."
-                )
-        self.descending.add(id(value))
-
-    def end_descent(self, value: Any) -> None:
-        """Unmarks a descent, for a ``finally``."""
-        self.descending.discard(id(value))
+    try:
+        return leaves, visit(tree)
+    except _CyclicRefError as e:
+        path = ""
+        for key in reversed(e.keys):
+            path = extend_path(path, key)
+        raise _cycle_error(path, shared_aliases) from None
+    finally:
+        # ``visit`` refers to itself through its closure and holds ``leaves``.
+        # Without this, that cycle keeps every leaf alive until a gc pass.
+        del visit
 
 
 def flatten(
@@ -636,50 +736,9 @@ def flatten(
             sortable.
         ValueError: If ``tree`` holds a cycle this walk cannot express.
     """
-    is_leaf = as_predicate(leaf, lambda value: not is_node(value))
-    tracker = _RefTracker(shared)
-    flat: list[Any] = []
-
-    def walk(value: Any, path: str) -> TreeDef:
-        if is_leaf(value):
-            if (slot := tracker.recall_first_visit(value)) is not None:
-                return TreeDef("ref", meta=slot)
-            tracker.record_first_visit(value, path, tracker.claim_slot())
-            flat.append(value)
-            return TreeDef("leaf")
-
-        if (kind := _node_kind(value)) is None:
-            # Neither leaf nor node: carried as the same object, untouched.
-            tracker.claim_slot()
-            return TreeDef("static", meta=value)
-
-        if (slot := tracker.recall_first_visit(value)) is not None:
-            return TreeDef("ref", meta=slot)
-        tracker.record_first_visit(value, path, tracker.claim_slot())
-        tracker.begin_descent(value, path)
-        try:
-            children, keys, meta = flatten_one_level(value)
-            return TreeDef(
-                kind,
-                tuple(
-                    walk(child, extend_path(path, key))
-                    for key, child in zip(
-                        keys or range(len(children)), children, strict=True
-                    )
-                ),
-                keys,
-                (type(value), meta) if kind == "node" else meta,
-            )
-        finally:
-            tracker.end_descent(value)
-
-    try:
-        return flat, walk(tree, "")
-    finally:
-        # ``walk`` recurses through its own closure cell and closes over
-        # ``flat``, so without this the cycle pins every leaf until a gc
-        # pass; a leaf backed by device memory cannot wait for one.
-        del walk
+    flat, treedef = _walk(tree, leaf, shared, build_treedef=True)
+    assert treedef is not None
+    return flat, treedef
 
 
 def unflatten(
@@ -850,7 +909,7 @@ def leaves(
         leaf: Where the walk stops.
         shared: Whether an aliased value is one leaf or one per path.
     """
-    return flatten(tree, leaf=leaf, shared=shared)[0]
+    return _walk(tree, leaf, shared, build_treedef=False)[0]
 
 
 def paths(
@@ -904,34 +963,22 @@ def nodes(
     Returns:
         ``{path: node}`` in the order the walk found them.
     """
-    is_leaf = as_predicate(leaf, lambda value: not is_node(value))
-    tracker = _RefTracker(shared)
+    # Aliasable values already reported, by id. Holding the value stops
+    # Python from reusing its id.
+    seen: dict[int, Any] = {}
     found: dict[str, _T] = {}
 
-    def visit(value: Any, path: str) -> None:
-        if tracker.recall_first_visit(value) is not None:
+    def report(value: Any, path: str) -> None:
+        if not isinstance(value, node_type):
             return
-        tracker.record_first_visit(value, path, tracker.claim_slot())
-        if isinstance(value, node_type):
-            found[path] = value
-        if is_leaf(value) or not is_node(value):
-            return
-        tracker.begin_descent(value, path)
-        try:
-            children, keys, _ = flatten_one_level(value)
-            for key, child in zip(
-                keys or range(len(children)), children, strict=True
-            ):
-                visit(child, extend_path(path, key))
-        finally:
-            tracker.end_descent(value)
+        if shared and _aliasable(value):
+            if id(value) in seen:
+                return
+            seen[id(value)] = value
+        found[path] = value
 
-    try:
-        visit(tree, "")
-        return found
-    finally:
-        # Same self-referencing closure as ``flatten``'s walk.
-        del visit
+    _walk(tree, leaf, shared, build_treedef=False, on_value=report)
+    return found
 
 
 # ─── transform ──────────────────────────────────────────────────────────────

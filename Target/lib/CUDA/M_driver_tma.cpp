@@ -16,7 +16,10 @@
 #include "Error.h"
 #include "HAL/M_driver_api.h"
 
+#include "Target/lib/Support/Validate.h"
 #include <cuda.h>
+
+using M::Target::checkArgs;
 
 using M::Target::CUDA::cudaErrorStatus;
 
@@ -89,8 +92,8 @@ M_driver_status_t M_driver_tensor_map_encode_tiled(
     const uint64_t *global_strides, const uint32_t *box_dim,
     const uint32_t *element_strides, int32_t interleave, int32_t swizzle,
     int32_t l2_promotion, int32_t oob_fill) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   return context->tensorMapEncodeTiled(
       tensor_map, data_type, rank, global_device_address, global_dim,
       global_strides, box_dim, element_strides, interleave, swizzle,
@@ -105,8 +108,8 @@ M_driver_status_t M_driver_tensor_map_encode_im2col(
     int32_t pixels_per_column, const uint32_t *element_strides,
     int32_t interleave, int32_t swizzle, int32_t l2_promotion,
     int32_t oob_fill) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   return context->tensorMapEncodeIm2col(
       tensor_map, data_type, rank, global_device_address, global_dim,
       global_strides, pixel_box_lower_corner, pixel_box_upper_corner,

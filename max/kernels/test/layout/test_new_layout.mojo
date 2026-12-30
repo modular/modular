@@ -26,7 +26,10 @@ from layout.layout import (
     UpcastLayout,
     WeaklyCompatible,
     blocked_product,
+    col_major_nested,
+    row_major_nested,
     upcast,
+    zipped_divide,
 )
 from test_utils import check_write_to
 from std.testing import assert_equal, assert_true, TestSuite
@@ -115,7 +118,7 @@ def test_zipped_divide_layout() raises:
     # and stride_types = (ComptimeInt[16], ComptimeInt[1])
     comptime a = row_major[8, 16]()
     comptime b = Coord(Idx[2], Idx[4])
-    comptime layout = ZippedDivideLayout[type_of(a), b.element_types]
+    comptime layout = ZippedDivideLayout[type_of(a), b.Ts]
     assert_equal(layout._shape_types[0].ParamListType[0].static_value, 2)
     assert_equal(layout._shape_types[0].ParamListType[1].static_value, 4)
     assert_equal(layout._shape_types[1].ParamListType[0].static_value, 4)
@@ -637,7 +640,7 @@ def test_tile_tensor_flat_rank() raises:
     """
     # Non-nested layout: flat_rank == rank
     comptime tensor1 = TileTensor[
-        .float32, type_of(row_major[3, 4]()), MutUntrackedOrigin
+        .float32, type_of(row_major[3, 4]()), MutUnsafeUntrackedOrigin
     ]
     comptime assert tensor1.rank == 2
     comptime assert tensor1.flat_rank == 2
@@ -648,7 +651,7 @@ def test_tile_tensor_flat_rank() raises:
     comptime blocked_layout = blocked_product(block, tiler)
 
     comptime tensor2 = TileTensor[
-        .float32, type_of(blocked_layout), MutUntrackedOrigin
+        .float32, type_of(blocked_layout), MutUnsafeUntrackedOrigin
     ]
     comptime assert tensor2.rank == 2  # Two top-level Coords
     comptime assert tensor2.flat_rank == 4  # Four scalar dimensions
@@ -1253,7 +1256,7 @@ def test_zipped_divide_layout_type_level() raises:
     - outer stride: (32, 4)   = (16*2, 1*4)
     """
     comptime RM = type_of(row_major[8, 16]())
-    comptime Tile = Coord(Idx[2], Idx[4]).element_types
+    comptime Tile = Coord(Idx[2], Idx[4]).Ts
     comptime ZD = ZippedDivideLayout[RM, Tile]
 
     # inner_shape = tile
@@ -1295,7 +1298,7 @@ def test_upcast_then_zipped_divide_type_level() raises:
     comptime assert Up.static_stride[0] == 4
     comptime assert Up.static_stride[1] == 1
 
-    comptime Tile = Coord(Idx[2], Idx[2]).element_types
+    comptime Tile = Coord(Idx[2], Idx[2]).Ts
     comptime ZD = ZippedDivideLayout[Up, Tile]
 
     # inner shape = tile = (2, 2)
@@ -1398,11 +1401,11 @@ def test_weakly_compatible_scalar_coord() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[5], ComptimeInt[7]].element_types,
+        Coord[ComptimeInt[5], ComptimeInt[7]].Ts,
     ]
     comptime assert WeaklyCompatible[
         L,
-        Coord[Int32, Int32].element_types,
+        Coord[Int32, Int32].Ts,
     ]
 
 
@@ -1411,7 +1414,7 @@ def test_weakly_compatible_flat_match() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[2], ComptimeInt[3]].element_types,
+        Coord[ComptimeInt[2], ComptimeInt[3]].Ts,
     ]
 
 
@@ -1420,17 +1423,17 @@ def test_weakly_compatible_flat_mismatch() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert not WeaklyCompatible[
         L,
-        Coord[ComptimeInt[1], ComptimeInt[2], ComptimeInt[3]].element_types,
+        Coord[ComptimeInt[1], ComptimeInt[2], ComptimeInt[3]].Ts,
     ]
 
 
 def test_weakly_compatible_1d_layout() raises:
     """1D layout vs 1-element and 2-element coord types."""
     comptime L = type_of(row_major[8]())
-    comptime assert WeaklyCompatible[L, Coord[ComptimeInt[4]].element_types]
+    comptime assert WeaklyCompatible[L, Coord[ComptimeInt[4]].Ts]
     comptime assert not WeaklyCompatible[
         L,
-        Coord[ComptimeInt[2], ComptimeInt[4]].element_types,
+        Coord[ComptimeInt[2], ComptimeInt[4]].Ts,
     ]
 
 
@@ -1447,7 +1450,7 @@ def test_weakly_compatible_nested_depth2() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             Coord[ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
     # Wrong inner rank in first mode: ((_, _, _), (_, _))
@@ -1460,7 +1463,7 @@ def test_weakly_compatible_nested_depth2() raises:
                 ComptimeInt[1],
             ],
             Coord[ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1474,7 +1477,7 @@ def test_weakly_compatible_mixed_scalar_and_tuple() raises:
     # Outer rank matches (2 modes), but sub-coords are scalar — compatible.
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[5], ComptimeInt[7]].element_types,
+        Coord[ComptimeInt[5], ComptimeInt[7]].Ts,
     ]
 
 
@@ -1490,7 +1493,7 @@ def test_weakly_compatible_nested_inner_mismatch() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1506,7 +1509,7 @@ def test_weakly_compatible_coord_tuple_vs_layout_scalar() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[2]],
             ComptimeInt[3],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1529,11 +1532,203 @@ def test_weakly_compatible_not_symmetric() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
 
     # Flat coord vs nested layout — compatible (scalars match anything).
     comptime assert WeaklyCompatible[
         nested_L,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]
+
+
+def test_weakly_compatible_deep_nesting() raises:
+    """Nesting deeper than four levels is checked all the way down."""
+    comptime I = ComptimeInt[1]
+    comptime S = Coord[I, Coord[I, Coord[I, Coord[I, Coord[I, I]]]]]
+    comptime L = Layout[S.Ts, S.Ts]
+
+    comptime assert WeaklyCompatible[L, S.Ts]
+    comptime assert WeaklyCompatible[
+        L, Coord[I, Coord[I, Coord[I, Coord[I, I]]]].Ts
+    ]
+    comptime assert not WeaklyCompatible[
+        L, Coord[I, Coord[I, Coord[I, Coord[I, Coord[I, I, I]]]]].Ts
+    ]
+
+
+def test_row_major_nested_depth3() raises:
+    """Strides for `((2, (3, 4)), 5)` are `((60, (20, 5)), 1)`."""
+    var layout = row_major_nested(
+        Coord(Coord(Idx[2], Coord(Idx[3], Idx[4])), Idx[5])
+    )
+    comptime Strides = type_of(layout)._stride_types
+    comptime assert Strides[0].ParamListType[0].static_value == 60
+    comptime assert (
+        Strides[0].ParamListType[1].ParamListType[0].static_value == 20
+    )
+    comptime assert (
+        Strides[0].ParamListType[1].ParamListType[1].static_value == 5
+    )
+    comptime assert Strides[1].static_value == 1
+    assert_equal(layout(Coord(Idx[1], Idx[2], Idx[3], Idx[4])), 119)
+
+
+def test_col_major_nested_depth3() raises:
+    """Strides for `((2, (3, 4)), 5)` are `((1, (2, 6)), 24)`."""
+    var layout = col_major_nested(
+        Coord(Coord(Idx[2], Coord(Idx[3], Idx[4])), Idx[5])
+    )
+    comptime Strides = type_of(layout)._stride_types
+    comptime assert Strides[0].ParamListType[0].static_value == 1
+    comptime assert (
+        Strides[0].ParamListType[1].ParamListType[0].static_value == 2
+    )
+    comptime assert (
+        Strides[0].ParamListType[1].ParamListType[1].static_value == 6
+    )
+    comptime assert Strides[1].static_value == 24
+    assert_equal(layout(Coord(Idx[1], Idx[2], Idx[3], Idx[4])), 119)
+
+
+def _assert_leaves(c: Coord, expected: List[Int]) raises:
+    var flat = c.copy().flatten()
+    comptime n = type_of(flat).rank
+    assert_equal(n, len(expected))
+    comptime for i in range(n):
+        assert_equal(Int(flat[i].value()), expected[i])
+
+
+def test_coord_flat_rank_depth5() raises:
+    """Flattening has no depth limit."""
+    comptime I = ComptimeInt[1]
+    comptime C = Coord[I, Coord[I, Coord[I, Coord[I, Coord[I, I]]]]]
+    comptime assert C.flat_rank == 6
+    _assert_leaves(C(), [1, 1, 1, 1, 1, 1])
+
+
+def test_idx2crd_depth3() raises:
+    """`idx2crd` keeps nesting below the first level."""
+    var layout = row_major_nested(
+        Coord(Coord(Idx[2], Coord(Idx[3], Idx[4])), Idx[5])
+    )
+    var crd = layout.idx2crd(119)
+    comptime T = type_of(crd)
+    comptime assert T.Ts[0].ParamListType[1].is_tuple
+    _assert_leaves(crd, [1, 2, 3, 4])
+
+
+def test_make_dynamic_nested() raises:
+    """`make_dynamic` keeps nesting and converts every leaf."""
+    var layout = row_major_nested(
+        Coord(Coord(Idx[2], Coord(Idx[3], Idx[4])), Idx[5])
+    ).make_dynamic[DType.int32]()
+    comptime T = type_of(layout)
+    comptime assert T._shape_types[0].ParamListType[1].is_tuple
+    comptime assert not T._shape_types[0].ParamListType[0].is_static_value
+    _assert_leaves(layout.shape_coord(), [2, 3, 4, 5])
+    _assert_leaves(layout.stride_coord(), [60, 20, 5, 1])
+
+
+def test_row_major_nested_runtime() raises:
+    """Runtime leaves get runtime strides."""
+    var layout = row_major_nested(Coord(Coord(Idx[2], 3), Idx[5]))
+    _assert_leaves(layout.stride_coord(), [15, 5, 1])
+    var col = col_major_nested(Coord(Coord(Idx[2], 3), Idx[5]))
+    _assert_leaves(col.stride_coord(), [1, 2, 6])
+
+
+def test_upcast_nested() raises:
+    """`upcast` acts on every leaf and keeps the nesting."""
+    var layout = row_major_nested(Coord(Coord(Idx[2], Idx[4]), Idx[8]))
+    var up = upcast[factor=2](layout)
+    comptime T = type_of(up)
+    comptime assert T._shape_types[0].is_tuple
+    _assert_leaves(up.shape_coord(), [2, 4, 4])
+    _assert_leaves(up.stride_coord(), [16, 4, 1])
+
+
+def test_zipped_divide_nested() raises:
+    """A nested mode splits on its leaves, first leaf first."""
+    var layout = row_major_nested(Coord(Coord(Idx[4], Idx[8]), Idx[6]))
+    var div = zipped_divide[Coord(Idx[8], Idx[3])](layout)
+    # Inner ((4, 2), 3):((48, 6), 1); outer (4, 2):(12, 3).
+    comptime T = type_of(div)
+    comptime assert T._shape_types[0].ParamListType[0].is_tuple
+    comptime assert not T._shape_types[1].ParamListType[0].is_tuple
+    _assert_leaves(div.shape_coord(), [4, 2, 3, 4, 2])
+    _assert_leaves(div.stride_coord(), [48, 6, 1, 12, 3])
+
+    # A tile that covers whole leaves leaves no cut leaf behind.
+    var exact = zipped_divide[Coord(Idx[4], Idx[6])](layout)
+    _assert_leaves(exact.shape_coord(), [4, 6, 8, 1])
+    _assert_leaves(exact.stride_coord(), [48, 1, 6, 6])
+
+
+def test_zipped_divide_flat_unchanged() raises:
+    """A flat layout divides as before, runtime dims included."""
+    var layout = row_major(Coord(Idx[8], 12))
+    var div = zipped_divide[Coord(Idx[2], Idx[4])](layout)
+    _assert_leaves(div.shape_coord(), [2, 4, 4, 3])
+    _assert_leaves(div.stride_coord(), [12, 1, 24, 4])
+
+
+def test_blocked_product_nested_tiler() raises:
+    """The outer stride scales every leaf of a nested tiler mode."""
+    var block = row_major[2, 3]()
+    var tiler = row_major_nested(Coord(Coord(Idx[2], Idx[2]), Idx[3]))
+    var blocked = blocked_product(block, tiler)
+    comptime T = type_of(blocked)
+    comptime assert T._shape_types[0].ParamListType[1].is_tuple
+    comptime assert T.all_dims_known
+    _assert_leaves(blocked.shape_coord(), [2, 2, 2, 3, 3])
+    _assert_leaves(blocked.stride_coord(), [3, 36, 18, 1, 6])
+    comptime C = type_of(blocked_product[coalesce_output=True](block, tiler))
+    comptime assert C._shape_types[0].ParamListType[1].is_tuple
+
+
+def test_blocked_product_runtime_block() raises:
+    """A runtime block size gives runtime outer strides, even over a static
+    tiler."""
+    var block = row_major(Coord(Idx[2], 3))
+    var tiler = row_major[2, 2]()
+    var blocked = blocked_product(block, tiler)
+    comptime T = type_of(blocked)
+    comptime assert not T._stride_types[0].ParamListType[1].is_static_value
+    _assert_leaves(blocked.shape_coord(), [2, 2, 3, 2])
+    _assert_leaves(blocked.stride_coord(), [3, 12, 1, 6])
+
+
+def test_get() raises:
+    """`get` splits a divided layout into the tile and the grid."""
+    var layout = row_major_nested(Coord(Coord(Idx[4], Idx[8]), Idx[6]))
+    var div = zipped_divide[Coord(Idx[8], Idx[3])](layout)
+    var tile = div.get[0]()
+    var grid = div.get[1]()
+    comptime assert type_of(tile).rank == 2
+    comptime assert type_of(tile)._shape_types[0].is_tuple
+    _assert_leaves(tile.shape_coord(), [4, 2, 3])
+    _assert_leaves(tile.stride_coord(), [48, 6, 1])
+    _assert_leaves(grid.shape_coord(), [4, 2])
+    _assert_leaves(grid.stride_coord(), [12, 3])
+    # A scalar mode becomes a rank-1 layout.
+    var flat = row_major[3, 4]().get[1]()
+    comptime assert type_of(flat).rank == 1
+    _assert_leaves(flat.stride_coord(), [1])
+
+
+def test_zipped_divide_short_tile() raises:
+    """A tile shorter than the layout divides its first modes, and the rest
+    join the grid undivided."""
+    var layout = row_major[4, 6, 5]()
+    var div = zipped_divide[Coord(Idx[2], Idx[3])](layout)
+    comptime assert type_of(div.get[0]()).rank == 2
+    comptime assert type_of(div.get[1]()).rank == 3
+    _assert_leaves(div.shape_coord(), [2, 3, 2, 2, 5])
+    _assert_leaves(div.stride_coord(), [30, 5, 60, 15, 1])
+
+    # Runtime extents in the undivided modes keep their values.
+    var dynamic = row_major(Coord(Idx[4], Idx[6], 5))
+    var dyn_div = zipped_divide[Coord(Idx[2], Idx[3])](dynamic)
+    _assert_leaves(dyn_div.shape_coord(), [2, 3, 2, 2, 5])
+    _assert_leaves(dyn_div.stride_coord(), [30, 5, 60, 15, 1])

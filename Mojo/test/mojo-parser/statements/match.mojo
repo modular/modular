@@ -444,13 +444,13 @@ def match_bool(x: Bool):
 
 
 # Enum Color with inferred-member patterns (e.g. `case .red`).
-__enum Color(ImplicitlyCopyable):
+enum Color(ImplicitlyCopyable):
     case red
     case green
     case blue
 
 
-__enum OpenColor(ImplicitlyCopyable):
+enum OpenColor(ImplicitlyCopyable):
     case red
     case green
     comptime _enum_is_exhaustive = False
@@ -525,12 +525,13 @@ def match_color(c: Color):
 # CHECK-LABEL: lit.fn @"match_color_complex
 # One discriminant for `tc[0]`. Same Color tags are pulled together so `red`
 # is tested once; its Int residuals (0 and 4) share a nested elif.
-# CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:       lit.ref.store %tc,
+# CHECK:       lit.call {{.*}}@"__getitem_param__
 # CHECK:       [[DISC:%.*]] = lit.call {{.*}}@"_get_enum_discriminant{{.*}}
 # CHECK:       [[TAG0:%.*]] = kgen.rebind [[DISC]]
 # CHECK:       lit.call {{.*}}@"__eq__({{.*}}([[TAG0]],
 # CHECK:       hlcf.if %{{.*}} {
-# CHECK:         lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:         lit.call {{.*}}@"__getitem_param__
 # CHECK:         lit.call {{.*}}@"__eq__(
 # CHECK:         hlcf.if %{{.*}} {
 # CHECK:           lit.call {{.*}}@"case_callee{{.*}}<index> 0
@@ -551,7 +552,7 @@ def match_color(c: Color):
 # CHECK:         hlcf.if.elifcond.yield
 # CHECK:       } then {
 # CHECK:         hlcf.match {
-# CHECK:           lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:           lit.call {{.*}}@"__getitem_param__
 # CHECK:           lit.call {{.*}}@"__eq__(
 # CHECK:           hlcf.if %{{.*}} {
 # CHECK:             hlcf.yield
@@ -573,7 +574,7 @@ def match_color(c: Color):
 # CHECK:         hlcf.yield
 # CHECK:       }
 def match_color_complex(tc: Tuple[Color, Int]):
-    # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
+    # expected-warning @+1 {{'match' is not exhaustive; missing cases for 'red, _' and 'green, _'}}
     match tc:
     case (Color.red, 0):
         case_callee[0]()
@@ -679,13 +680,16 @@ def match_as_pattern(value: String):
     # `as` can be combined with a guard. The guard itself can use the binding.
     # CHECK:       [[S:%.*]] = lit.var.decl "s" ref
     # CHECK:       lit.ref.store %value, [[S]]
+    # CHECK:       [[GUARD:%.*]] = lit.access.scope readonly
     # CHECK:       [[R:%.*]] = lit.ref.load [[S]]
     # CHECK:       [[L0:%.*]] = lit.call {{.*}}@"byte_length({{.*}}([[R]])
     # CHECK:       [[L1:%.*]] = kgen.rebind [[L0]]
     # CHECK:       [[Z0:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
     # CHECK:       [[NE0:%.*]] = lit.call {{.*}}@"__ne__({{.*}}([[L1]], [[Z0]])
     # CHECK:       [[B0:%.*]] = lit.call {{.*}}@"__mlir_bool__(::Bool)"([[NE0]])
-    # CHECK:       hlcf.if [[B0]] {
+    # CHECK-NEXT:  lit.access.yield [[B0]]
+    # CHECK-NEXT:  }
+    # CHECK-NEXT:  hlcf.if [[GUARD]] {
     # CHECK:       lit.call {{.*}}@"byte_length(
     # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
     match value:
@@ -846,7 +850,7 @@ def test_or_MOCO_4953(var a: Optional[Int]):
     # CHECK:       lit.ref.store {{.*}}, [[X]] : <!lit.ref<!Int, [[COMMON_ORIGIN]]>, mut
     # CHECK:       lit.var.decl "x" ref
     match (a, a):
-    case (.Some(x), .None) | (.None, .Some(x)):
+    case (.some(x), .none) | (.none, .some(x)):
         _ = x
     case _:
         pass
@@ -858,7 +862,7 @@ def match_optional_product_concluding(
     a: Tuple[Optional[Int], Optional[Int]]
 ) -> Int:
     # Covering every constructor pair makes each residual match conclusive.
-    # Each dimension only tests Some; None is its exclusive complement.
+    # Each dimension only tests `some`; `none` is its exclusive complement.
     # CHECK:       _get_enum_discriminant
     # CHECK:       @"__eq__(::SIMD
     # CHECK:       _get_enum_discriminant
@@ -873,13 +877,13 @@ def match_optional_product_concluding(
     # CHECK-NOT:   @"__eq__(::SIMD
     # CHECK:       lit.end_fn
     match a:
-    case (.Some(x), .Some(y)):
+    case (.some(x), .some(y)):
         return 1
-    case (.Some(x), .None):
+    case (.some(x), .none):
         return 2
-    case (.None, .Some(y)):
+    case (.none, .some(y)):
         return 3
-    case (.None, .None):
+    case (.none, .none):
         return 4
 
 
@@ -953,9 +957,174 @@ def match_starred_list(values: List[Int]):
         case_callee[1]()
 
 
+@fieldwise_init
+struct ListElement(Copyable):
+    var f0: Int
+    var f1: Int
+
+
+# Subpatterns of a list pattern match against the type `__getitem__` returns.
+# CHECK-LABEL: lit.fn @"match_list_structured_elements
+def match_list_structured_elements(values: List[ListElement]):
+    # CHECK:       [[ZERO:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
+    # CHECK:       [[ELT:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%values, [[ZERO]])
+    # CHECK:       lit.ref.struct.ger [[ELT]][f0]
+    # CHECK:       lit.ref.struct.ger [[ELT]][f1]
+    match values:
+    case [{f0 = 1, f1 = x}]:
+        _ = x
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"match_starred_list_structured_elements
+def match_starred_list_structured_elements(
+    values: List[Tuple[Int, Int]], nested: List[List[Int]]
+):
+    # CHECK:       lit.call {{.*}}@List::@"__len__
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__
+    match values:
+    case [(a, _), *_, (_, b)]:
+        _ = a + b
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@"list_length_matches
+    match nested:
+    case [[x, y], *_]:
+        _ = x + y
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# A list pattern nested in a tuple pattern matches the element of the tuple.
+# CHECK-LABEL: lit.fn @"match_list_in_tuple
+def match_list_in_tuple(value: Tuple[List[Int], Int]):
+    # CHECK:       [[LIST:%.*]] = lit.call {{.*}}@Tuple::@"__getitem_param__{{.*}}(%value)
+    # CHECK:       lit.call {{.*}}@"list_length_matches{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@Tuple::@"__getitem_param__{{.*}}(%value)
+    match value:
+    case ([a, b], c):
+        _ = a + b + c
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 2
+
+
+# Wildcard elements are never read, so the subject needs no `__getitem__`.
+# CHECK-LABEL: lit.fn @"match_list_wildcards_without_getitem
+def match_list_wildcards_without_getitem(value: LengthOnly):
+    # CHECK:       lit.call {{.*}}@"list_length_matches
+    # CHECK-NOT:   __getitem__
+    # CHECK:       lit.end_fn
+    match value:
+    case [_, _]:
+        case_callee[0]()
+    case [_, *_]:
+        case_callee[1]()
+    case _:
+        case_callee[2]()
+
+
+@fieldwise_init
+struct CustomElement(Copyable):
+    var value: Int
+
+
+@fieldwise_init
+struct CustomSlice(Copyable):
+    var start: Int
+    var end: Int
+
+
+struct CustomCollection(Sized):
+    def __len__(self) -> Int:
+        return 3
+
+    def __getitem__(self, index: Int) -> CustomElement:
+        return CustomElement(index)
+
+    def __getitem__(self, slice: ContiguousSlice) -> CustomSlice:
+        return CustomSlice(0, 0)
+
+
+# Element and slice subpatterns match the types the collection's own
+# `__getitem__` overloads return.
+# CHECK-LABEL: lit.fn @"match_custom_collection_projections
+def match_custom_collection_projections(value: CustomCollection):
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::SIMD{{.*}}"[imm *"value`", mut *"[[FIRST:__call_result_tmp__`[0-9]+]]"]
+    # CHECK:       lit.ref.struct.ger %{{.*}}[value] : <!CustomElement, mut *"[[FIRST]]">
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::ContiguousSlice)"[imm *"value`", mut *"[[SLICE:__call_result_tmp__`[0-9]+]]"]
+    # CHECK:       lit.ref.struct.ger %{{.*}}[start] : <!CustomSlice, mut *"[[SLICE]]">
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__len__
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::SIMD
+    match value:
+    case [CustomElement(value=0), *CustomSlice(start=s, end=_), CustomElement(value=e)]:
+        _ = s + e
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"match_nested_list_bindings
+def match_nested_list_bindings(mut nested: List[List[String]]):
+    # CHECK:       [[INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@"list_length_matches{{.*}}"[muttoimm *"nested`"["element"]]
+    # CHECK:       [[FIRST:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[INNER]],
+    # CHECK:       [[SECOND:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[INNER]],
+    # CHECK:       %first = lit.var.decl "first" ref : !lit.ref<!lit.ref<!String, mut *"nested`"["element"]["element"]>
+    # CHECK:       lit.ref.store [[FIRST]], %first
+    # CHECK:       %second = lit.var.decl "second" var : !lit.ref<!String
+    # CHECK:       [[SECOND_IMM:%.*]] = lit.ref.immut [[SECOND]]
+    # CHECK:       lit.call @std::@builtin::@stubs::@String::@"__init__(copy:::String)"{{.*}}([[SECOND_IMM]], %second)
+    match nested:
+    case [[ref first, var second], *_]:
+        first = second
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"list_patterns_in_statements
+def list_patterns_in_statements(
+    nested: List[List[Int]], values: List[ListElement]
+) -> Int:
+    # CHECK:       [[IF_INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[IF_INNER]],
+    # CHECK:       %x = lit.var.decl "x" ref
+    # CHECK:       lit.loop {
+    # CHECK:       [[WHILE_ELT:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%values,
+    # CHECK:       lit.ref.struct.ger [[WHILE_ELT]][f0]
+    # CHECK:       lit.ref.struct.ger [[WHILE_ELT]][f1]
+    # CHECK:       %z = lit.var.decl "z" ref
+    # CHECK:       [[GUARD_INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       [[Z:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[GUARD_INNER]],
+    # CHECK:       [[Z_REF:%.*]] = kgen.rebind [[Z]]
+    # CHECK:       lit.ref.store [[Z_REF]], %z
+    if case [[x, _], *_] = nested:
+        _ = x
+    while case [{f0 = 1, f1 = y}, *_] = values:
+        _ = y
+        break
+    guard case [_, [z]] = nested else:
+        return 0
+    return z
+
+
 # CHECK-LABEL: lit.fn @"match_optional_refined_payload
 def match_optional_refined_payload(opt: Optional[Int]):
-    # `Some(0)` only covers one payload value; the following `Some(n)` remains
+    # `some(0)` only covers one payload value; the following `some(n)` remains
     # reachable and covers the rest of the constructor.
     # CHECK-NEXT:  [[DISC:%.*]] = lit.call {{.*}}@"_get_enum_discriminant{{.*}}(%opt)
     # CHECK-NEXT:  [[TAG:%.*]] = kgen.rebind [[DISC]]
@@ -965,9 +1134,7 @@ def match_optional_refined_payload(opt: Optional[Int]):
     # CHECK-NEXT:  hlcf.if [[SOME_COND]] {
     # CHECK-NEXT:    [[PAYLOAD_TUPLE:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}(%opt)
     # CHECK-NEXT:    [[STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-    # CHECK-NEXT:    [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
-    # CHECK-NEXT:    [[ELEMENT_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
-    # CHECK-NEXT:    [[PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[ELEMENT_PTR]] : <!Int> -> <!Int,
+    # CHECK-NEXT:    [[PAYLOAD:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 0] : {{.*}} -> <!Int,
     # CHECK-NEXT:    [[VALUE:%.*]] = lit.ref.load [[PAYLOAD]]
     # CHECK-NEXT:    [[ZERO:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
     # CHECK-NEXT:    [[IS_ZERO:%.*]] = lit.call {{.*}}@"__eq__({{.*}}([[VALUE]], [[ZERO]])
@@ -987,11 +1154,11 @@ def match_optional_refined_payload(opt: Optional[Int]):
     # CHECK-NEXT:    hlcf.yield
     # CHECK-NEXT:  }
     match opt:
-    case .Some(0):
+    case .some(0):
         case_callee[0]()
-    case .Some(n):
+    case .some(n):
         case_callee[1]()
-    case .None:
+    case .none:
         case_callee[2]()
 
 
@@ -1018,14 +1185,15 @@ def make_linear_tuple() -> Tuple[SomeLinearType, SomeLinearType]:
 
 
 # CHECK-LABEL: lit.fn @"match_rvalue_tuple_var_binding
-# CHECK:          lit.ref.to_pointer
-# CHECK:          [[X:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
-# CHECK:          lit.ref.to_pointer
-# CHECK:          [[UNBOUND:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[STORAGE:%.*]] = lit.ref.struct.ger {{.*}}[_mlir_value]
+# CHECK-NEXT:     [[X_SOURCE:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 0]
+# CHECK:          [[X:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:          {{.*}}@"__init__(move{{.*}}([[X_SOURCE]], [[X]]
+# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 1]
+# CHECK:          [[UNBOUND:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND_SOURCE]], [[UNBOUND]]
 # CHECK:          lit.ownership.mark_destroyed
-# CHECK:          lit.var.decl "anonymous*" synth
 # CHECK-NOT:      lit.var.decl "x" var
-# CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND]]
 # CHECK:          lit.ownership.use [[X]]
 # CHECK:          {{.*}}@"consume{{.*}}([[X]])
 # CHECK-NOT:      lit.memcpy
@@ -1033,6 +1201,61 @@ def match_rvalue_tuple_var_binding():
     match make_linear_tuple():
     case (var x, _):
         x^.consume()
+
+
+def make_nested_linear_tuple() -> Tuple[
+    Tuple[SomeLinearType, SomeLinearType], SomeLinearType
+]:
+    return (
+        (SomeLinearType(), SomeLinearType()),
+        SomeLinearType(),
+    )
+
+
+def match_rvalue_nested_tuple_var_binding():
+    match make_nested_linear_tuple():
+    case ((var x, _), _):
+        x^.consume()
+
+
+def match_rvalue_nested_tuple_after_failed_case(a: SomeLinearType):
+    match make_nested_linear_tuple():
+    case ((== a, _), _):
+        use(a)
+    case ((_, var x), var y):
+        x^.consume()
+        y^.consume()
+
+
+def match_rvalue_nested_register_tuple(
+    var value: Tuple[Tuple[Int, Int], SomeLinearType],
+) -> Int:
+    match value^:
+    case ((var x, _), _):
+        return x
+
+
+@fieldwise_init
+struct LinearFieldPair(Movable):
+    var first: SomeLinearType
+    var second: SomeLinearType
+
+
+def match_rvalue_struct_field(var pair: LinearFieldPair):
+    match pair^:
+    case LinearFieldPair(first=var x):
+        x^.consume()
+
+
+union LinearUnion(Movable):
+    case pair(SomeLinearType, SomeLinearType)
+
+
+def match_rvalue_union_payload(var value: LinearUnion):
+    match value^:
+    case .pair(var a, var b):
+        a^.consume()
+        b^.consume()
 
 
 # A final `var` binding can take an rvalue match subject. Earlier immutable
@@ -1074,16 +1297,14 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      [[PAYLOAD_REF:%.*]] = lit.ref.immut [[SUBJECT]]
 # CHECK-NEXT:      [[PAYLOAD_TUPLE:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}([[PAYLOAD_REF]])
 # CHECK-NEXT:      [[STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-# CHECK-NEXT:      [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
-# CHECK-NEXT:      [[ELEMENT_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
-# CHECK-NEXT:      [[PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[ELEMENT_PTR]]
+# CHECK-NEXT:      {{%.*}} = lit.ref.struct.ger [[STORAGE]][idx 0]
 # CHECK-NEXT:      [[CONSUMING_STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-# CHECK-NEXT:      [[CONSUMING_STORAGE_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_STORAGE]]
-# CHECK-NEXT:      [[CONSUMING_ELEMENT_PTR:%.*]] = kgen.struct.gep [[CONSUMING_STORAGE_PTR]][0]
-# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[CONSUMING_ELEMENT_PTR]]
-# CHECK-NEXT:      [[TRANSFER_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_PAYLOAD]]
-# CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.ref.from_pointer [[TRANSFER_PTR]] "(pattern child)" end_uninit
-# CHECK-NEXT:      lit.ownership.mark_destroyed [[SUBJECT]]
+# CHECK-NEXT:      [[CONSUMING_ELEMENT:%.*]] = lit.ref.struct.ger [[CONSUMING_STORAGE]][idx 0]
+# CHECK-NEXT:      [[CONSUMING_ELEMENT_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_ELEMENT]]
+# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_pointer [[CONSUMING_ELEMENT_PTR]] "(pattern child)" end_uninit : {{.*}}"pattern_child`
+# CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK-NEXT:      {{.*}} = lit.call {{.*}}__init__{{.*}}[[CONSUMING_PAYLOAD]], [[OWNED_PAYLOAD]]
+# CHECK-NEXT:      lit.ownership.mark_consumed [[SUBJECT]]
 # CHECK-NEXT:      lit.ownership.use [[OWNED_PAYLOAD]]
 # CHECK-NEXT:      {{.*}}@"consume{{.*}}([[OWNED_PAYLOAD]])
 # CHECK-NEXT:      hlcf.match.complete
@@ -1095,16 +1316,31 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      hlcf.yield
 # CHECK-NEXT:    }
 def if_case_rvalue_optional_var_binding():
-    if case .Some(var x) = make_linear_optional():
+    if case .some(var x) = make_linear_optional():
         x^.consume()
     else:
         pass
 
 
+# CHECK-LABEL: lit.fn @"return_rvalue_optional_payload
+# CHECK:      [[SUBJECT:%.*]] = lit.var.decl "__call_result_tmp__" synth
+# CHECK:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:      {{.*}}@"__init__(move{{.*}}, [[OWNED_PAYLOAD]]
+# CHECK:      lit.ownership.mark_consumed [[SUBJECT]]
+# CHECK-NOT:  lit.ownership.mark_destroyed [[SUBJECT]]
+# CHECK:      {{.*}}@"__init__(move{{.*}}([[OWNED_PAYLOAD]]
+def return_rvalue_optional_payload() -> SomeLinearType:
+    match make_linear_optional():
+    case .some(var payload):
+        return payload^
+    case .none:
+        return SomeLinearType()
+
+
 # CHECK-LABEL: lit.fn @"match_optional
 def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
-    # Immutable Optional: Some is tested and None is its exclusive complement.
-    # Some's then-region projects the payload.
+    # Immutable Optional: `some` is tested and `none` is its exclusive
+    # complement. `some`'s then-region projects the payload.
     # CHECK:       lit.call {{.*}}@"_get_enum_discriminant{{.*}}[imm *"opt`
     # CHECK:       lit.call {{.*}}@"__eq__(
     # CHECK:       hlcf.if %{{.*}} {
@@ -1116,10 +1352,10 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 1
     # CHECK:       }
     match opt:
-    case Optional.Some(ref elt):
+    case Optional.some(ref elt):
         _ = elt
         case_callee[0]()
-    case Optional.None:
+    case Optional.none:
         case_callee[1]()
 
     # Mutable Optional: discriminant is read immutably (muttoimm); payload
@@ -1136,20 +1372,20 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 3
     # CHECK:       }
     match mut_opt:
-    case Optional.Some(ref elt):
+    case Optional.some(ref elt):
         _ = elt
         case_callee[2]()
-    case Optional.None:
+    case Optional.none:
         case_callee[3]()
 
     # Matching with inferred base also work.
     match opt:
-    case .Some(ref elt):
+    case .some(ref elt):
         case_callee[0]()
-    case ((.None)):  # Extra parens are fine of course.
+    case ((.none)):  # Extra parens are fine of course.
         case_callee[1]()
     # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
-    case .Some:  # just check the tag, don't bind the value.
+    case .some:  # just check the tag, don't bind the value.
         case_callee[2]()
 
 
@@ -1158,7 +1394,8 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
 # CHECK-LABEL: lit.fn @"testLValueMutableMatch
 def testLValueMutableMatch(var a: Optional[Int]):
     # Discriminant is read immutably; payload projection stays mut on `"a`.
-    # CHECK:       lit.ref.immut %a
+    # CHECK:       [[A:%.*]] = lit.var.decl "a" arg
+    # CHECK:       lit.ref.immut [[A]]
     # CHECK:       lit.call {{.*}}@"_get_enum_discriminant{{.*}}[muttoimm *"a`
     # CHECK:       lit.call {{.*}}@"__eq__(
     # CHECK:       hlcf.if %{{.*}} {
@@ -1166,12 +1403,12 @@ def testLValueMutableMatch(var a: Optional[Int]):
     # CHECK:       } else {
     # CHECK:         hlcf.match.next
     # CHECK:       }
-    # CHECK:       lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}(%a)
+    # CHECK:       lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}([[A]])
     # CHECK:       [[VALUE:%.*]] = lit.var.decl "value" ref
     # CHECK:       lit.ref.store {{.*}}, [[VALUE]]
     # CHECK:       lit.call {{.*}}@"__iadd__{{.*}}[mut *"a`
-    match a: # expected-warning {{'match' is not exhaustive; missing case for 'None'}}
-    case .Some(ref value):
+    match a: # expected-warning {{'match' is not exhaustive; missing case for 'none'}}
+    case .some(ref value):
         value += 1
 
 # Bool ladder is one `hlcf.if` (no enclosing match: nothing follows it).
@@ -1194,14 +1431,15 @@ def testMatchLadder(x: Bool, y: Tuple[Bool, Int]):
 
     # `(True, _)` is decided by y[0]; `(_, y_elt)` is the exclusive else.
     # The catch-all is concluding, so the nested match else is unreachable.
-    # CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%y)
+    # CHECK:       lit.ref.store %y,
+    # CHECK:       lit.call {{.*}}@"__getitem_param__
     # CHECK:       lit.call {{.*}}@"__eq__(::Bool,::Bool)"(
     # CHECK:       hlcf.if %{{.*}} {
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:         hlcf.yield
     # CHECK:       } else {
     # CHECK-NOT:     hlcf.match {
-    # CHECK:         lit.call {{.*}}@"__getitem_param__{{.*}}(%y)
+    # CHECK:         lit.call {{.*}}@"__getitem_param__
     # CHECK:         [[Y_ELT:%.*]] = lit.var.decl "y_elt" ref
     # CHECK:         lit.ref.store {{.*}}, [[Y_ELT]]
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 1
@@ -1273,7 +1511,8 @@ def match_explicit_values(
         case_callee[1]()
 
     # It composes with structural patterns.
-    # CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%pair)
+    # CHECK:       lit.ref.store %pair,
+    # CHECK:       lit.call {{.*}}@"__getitem_param__
     # CHECK:       lit.call {{.*}}@"__eq__(::SIMD
     match pair:
     case (_, == expected):
@@ -1354,8 +1593,8 @@ def comptime_match_bool_unreachable_wildcard[flag: Bool]():
 
 # CHECK-LABEL: lit.fn @"comptime_match_or
 def comptime_match_or[x: Int]():
-    # Or-pattern lowers to cond(eq0, eq0, eq1) — same as comptime `or`.
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}1{{.*}}) {
+    # An or-pattern must preserve the order of its alternatives.
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<or, [{{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}1{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {
@@ -1372,9 +1611,9 @@ def comptime_match_or[x: Int]():
 # CHECK-LABEL: lit.fn @"comptime_match_or_binding
 def comptime_match_or_binding[x: Tuple[Int, Int]]():
     # Binding values are Cond-selected with the same cond as the or:
-    #   or(c0, c1) = cond(c0, c0, c1)
+    #   or(c0, c1) = prop_chain<or, [c0, c1]>
     #   y          = cond(c0, y0, y1)  (different paths → Cond does not fold)
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}1{{.*}}) {
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<or, [{{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}1{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}cond(
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {
@@ -1418,7 +1657,7 @@ def comptime_match_binding_guard[x: Int]():
 # CHECK-LABEL: lit.fn @"comptime_match_literal_guard
 def comptime_match_literal_guard[x: Int, flag: Bool]():
     # Value test AND guard.
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}flag{{.*}}, {{.*}}identical{{.*}}x{{.*}}0{{.*}}) {
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<and, [{{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}flag{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {
@@ -1447,3 +1686,40 @@ def comptime_match_literal_binding[x: Int]():
         case_callee[y]()
     case _:
         case_callee[1]()
+
+
+# Related to MOCO-5563
+# CHECK-LABEL: lit.fn @"match_redundant_case
+def match_redundant_case(a: Int) -> Int:
+    # CHECK:      hlcf.match {
+    # CHECK:        hlcf.if
+    # CHECK-NEXT:     hlcf.yield
+    # CHECK-NEXT:   } else {
+    # CHECK-NEXT:     hlcf.match.next
+    # CHECK-NEXT:   }
+    # CHECK:        hlcf.match.complete
+    # CHECK-NEXT: }
+    # CHECK-NEXT: case {
+    # CHECK-NEXT:   hlcf.match.next
+    # CHECK-NEXT: }
+    # CHECK-NEXT: case {
+    # CHECK:        hlcf.if
+    # CHECK-NEXT:     hlcf.yield
+    # CHECK-NEXT:   } else {
+    # CHECK-NEXT:     hlcf.match.next
+    # CHECK-NEXT:   }
+    # CHECK:        hlcf.match.complete
+    # CHECK-NEXT: } else {
+    # CHECK-NEXT:   hlcf.yield
+    # CHECK-NEXT: }
+    var t = 0
+    # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
+    match a:
+    case -1:
+        t = 1
+    # expected-warning @+1 {{case is unreachable; '-1' is already covered by a previous case}}
+    case -1:
+        t = 2
+    case 3:
+        t = 3
+    return t

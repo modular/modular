@@ -38,8 +38,8 @@
 # RUN:   --target-accelerator amdgpu:gfx942 \
 # RUN:   -o %t/gfx942.s %s 2>&1 | FileCheck %s --check-prefix=CHECK-ATTRIBUTES
 
-# CHECK-CLUSTER: {{this target does not support thread block cluster launch|cluster launch is not supported on this device}}
-# CHECK-ATTRIBUTES: this target does not support launch attributes
+# CHECK-CLUSTER: the destination launch configuration does not support cluster dimensions
+# CHECK-ATTRIBUTES: the destination launch configuration does not support launch attributes
 
 from std.sys import get_defined_bool
 

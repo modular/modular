@@ -190,8 +190,8 @@ def bulk_mma_pair_cta_kernel[
     barrier()
 
     if elect_one_warp and elect_one_thread:
-        tma_mbar[0].init()
-        mma_mbar[0].init(
+        tma_mbar[].init()
+        mma_mbar[].init(
             Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
         )
 
@@ -200,7 +200,7 @@ def bulk_mma_pair_cta_kernel[
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # Build descriptors for the accumulator (MMASmemDescriptorPair). The typed
     # tile layout is ((8, MN/8), (sw, K/sw)) for K-major and its transpose for
@@ -245,18 +245,16 @@ def bulk_mma_pair_cta_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -280,7 +278,7 @@ def bulk_mma_pair_cta_kernel[
     for i in range(num_iters):
         if elect_one_warp and elect_one_thread:
             if elect_one_cta:
-                tma_mbar[0].expect_bytes(Int32(expected_bytes))
+                tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             var a_gmem_slice_coord = (
                 peer_cta_coord[2] * a_tma_rows + block_idx.x * BM
@@ -294,28 +292,28 @@ def bulk_mma_pair_cta_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
             a_tma_op.async_multicast_load[cta_group](
                 a_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (i * BK, a_gmem_slice_coord),
                 a_multicast_mask,
             )
 
             b_tma_op.async_multicast_load[cta_group](
                 b_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (i * BK, b_gmem_slice_coord) if transpose_b else (
                     b_gmem_slice_coord,
                     i * BK,
@@ -324,7 +322,7 @@ def bulk_mma_pair_cta_kernel[
             )
 
         if elect_one_cta:
-            tma_mbar[0].wait(tma_phase)
+            tma_mbar[].wait(tma_phase)
             tma_phase ^= 1
 
             if elect_one_warp:
@@ -339,7 +337,7 @@ def bulk_mma_pair_cta_kernel[
 
                 if elect_one_thread:
                     mma_arrive_multicast[cta_group](mma_mbar, c_mma_mask)
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     # Read results from TMEM to global memory
@@ -510,8 +508,8 @@ def bulk_mma_pair_cta_ts_kernel[
     barrier()
 
     if elect_one_warp and elect_one_thread:
-        tma_mbar[0].init()
-        mma_mbar[0].init(
+        tma_mbar[].init()
+        mma_mbar[].init(
             Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
         )
 
@@ -520,7 +518,7 @@ def bulk_mma_pair_cta_ts_kernel[
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # A in TMEM: BK//2 u32 columns (each u32 = 2 packed bf16).
     comptime A_TMEM_COLS = BK // 2
@@ -555,18 +553,16 @@ def bulk_mma_pair_cta_ts_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -590,7 +586,7 @@ def bulk_mma_pair_cta_ts_kernel[
     for i in range(num_iters):
         if elect_one_warp and elect_one_thread:
             if elect_one_cta:
-                tma_mbar[0].expect_bytes(Int32(expected_bytes))
+                tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             var a_gmem_slice_coord = (
                 peer_cta_coord[2] * a_tma_rows + block_idx.x * BM
@@ -604,28 +600,28 @@ def bulk_mma_pair_cta_ts_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
             a_tma_op.async_multicast_load[cta_group](
                 a_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (i * BK, a_gmem_slice_coord),
                 a_multicast_mask,
             )
 
             b_tma_op.async_multicast_load[cta_group](
                 b_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (i * BK, b_gmem_slice_coord) if transpose_b else (
                     b_gmem_slice_coord,
                     i * BK,
@@ -634,7 +630,7 @@ def bulk_mma_pair_cta_ts_kernel[
             )
 
         if elect_one_cta:
-            tma_mbar[0].wait(tma_phase)
+            tma_mbar[].wait(tma_phase)
             tma_phase ^= 1
 
         # cluster_sync ensures CTA 1 sees TMA data in its SMEM before
@@ -661,7 +657,7 @@ def bulk_mma_pair_cta_ts_kernel[
 
         def a_data_at[j: Int]() {imm} -> Float32:
             var base = m_offset + (j % sw_K) + (j // sw_K) * outer_k_stride
-            return a_smem[sw(base)].cast[.float32]()
+            return a_smem.unsafe_offset(sw(base))[].cast[.float32]()
 
         var a_data = Array[_, BK](fill_with_unrolled=a_data_at)
 
@@ -710,7 +706,7 @@ def bulk_mma_pair_cta_ts_kernel[
 
                 if elect_one_thread:
                     mma_arrive_multicast[cta_group](mma_mbar, c_mma_mask)
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     tcgen05_fence_after()

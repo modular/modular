@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def lfm3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Keeps the text checkpoint's names and tensor storage unchanged."""
     del huggingface_config

@@ -34,25 +34,23 @@ struct Reflected[T: AnyType]:
 
     @staticmethod
     def name[*, qualified_builtins: Bool = False]() -> StaticString:
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_type_name<`,
-                Self.T,
-                `, `,
-                qualified_builtins._mlir_value,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime res = __mlir_attr[
+            `#kgen.get_type_name<`,
+            Self.T,
+            `, `,
+            qualified_builtins._mlir_value,
+            `> : !kgen.string`,
+        ]
+        return StaticString(StringLiteral[res]())
 
     @staticmethod
     def base_name() -> StaticString:
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_base_type_name<`,
-                Self.T,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime res = __mlir_attr[
+            `#kgen.get_base_type_name<`,
+            Self.T,
+            `> : !kgen.string`,
+        ]
+        return StaticString(StringLiteral[res]())
 
     @staticmethod
     @always_inline("builtin")
@@ -88,6 +86,31 @@ struct Reflected[T: AnyType]:
     ]
 
     comptime field_at[idx: Int] = Reflected[_field_types_of[Self.T]()[idx]]
+
+    comptime _has_field_default[idx: Int]: Bool = __mlir_attr[
+        `#kgen.struct_field_has_default<`,
+        Self.T,
+        `, `,
+        idx.__mlir_index__(),
+        `> : i1`,
+    ]
+
+    comptime _field_default_value[idx: Int]: Self.field_at[idx].T = __mlir_attr[
+        `#kgen.struct_field_default<`,
+        Self.T,
+        `, `,
+        idx.__mlir_index__(),
+        `> : `,
+        +Self.field_at[idx].T,
+    ]
+
+    # Guard the value query: `var x: Int` has no initializer to read.
+    # Materialize into the Optional in place so a default need not be movable.
+    comptime field_default[idx: Int]: Optional[Self.field_at[idx].T] = (
+        Optional[Self.field_at[idx].T](
+            init_with=materialize[Self._field_default_value[idx]]
+        ) if Self._has_field_default[idx] else Optional[Self.field_at[idx].T]()
+    )
 
     @staticmethod
     @always_inline("nodebug")

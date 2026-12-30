@@ -29,6 +29,7 @@
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/ScopedHashTable.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TypeName.h"
@@ -45,16 +46,13 @@ struct KernelDeclAdaptor;
 class PrimitiveDeclOp;
 class ShapeFunctionDeclOp;
 
-/// A fused load/store receiver's `ManagedTensorSlice` decomposed into a bare
-/// pointer, runtime shape/strides, and comptime `StaticTensorSpec`, all
-/// device-passable, so fusion lanes capture these instead of the slice and
+/// A fused load/store receiver: its `TileTensor`, which fusion lanes capture,
+/// and its comptime static alignment.
 /// `TensorLoadOp`/`TensorStoreOp::emitMojo` go through
-/// `simd_{load_from,store_into}_tensor_pointer`.
+/// `simd_{load_from,store_into}_tile` on these.
 struct FusedTensorArg {
-  MojoValue ptr;
-  MojoValue shape;
-  MojoValue strides;
-  MojoValue spec;
+  MojoValue tile;
+  MojoValue alignment;
 };
 
 /// State for lowering MOGG operations to Mojo text.
@@ -97,6 +95,18 @@ struct EmitMojoState {
 
   MojoRegistry &registry;
 
+  /// The Mojo function that names each device's default accelerator target,
+  /// keyed by device label, for the devices whose driver plugin names one.
+  /// Filled once per module, before any op is lowered.
+  llvm::StringMap<std::string> deviceMojoTargets;
+
+  /// Returns the Mojo function that names `device`'s target, or "" when its
+  /// driver plugin names none.
+  llvm::StringRef getMojoTargetFor(DeviceRefAttr device) const {
+    auto it = deviceMojoTargets.find(device.getLabel());
+    return it == deviceMojoTargets.end() ? llvm::StringRef() : it->second;
+  }
+
   /// Looks up the functions backing call-like operations, so a walk over a
   /// whole body shares one table.
   mlir::SymbolTable &moduleSymbolTable;
@@ -107,11 +117,8 @@ struct EmitMojoState {
 
   /// Emitted Mojo names per TaskHandle, from CallAsyncOp to AsyncJoinOp.
   struct TaskHandleInfo {
-    MojoValue task;  // The Task variable from create_task()
+    MojoValue task;  // The Fork variable that runs the call
     MojoValue error; // The Optional[Error] variable
-    // The task's coroutine points into this closure, so it must outlive the
-    // task's wait.
-    MojoValue wrapper;
   };
   llvm::DenseMap<Value, TaskHandleInfo> taskHandleInfos;
 
@@ -173,9 +180,13 @@ private:
   llvm::ScopedHashTableScope<Value, MojoValue> outermostValueScope{
       mlirValueToMojoValue};
 
-  /// The decomposed `ManagedTensorSlice` components of a fused load/store
-  /// receiver (see `setFusedTensorArgFor`).
+  /// The tile and alignment of a fused load/store receiver (see
+  /// `setFusedTensorArgFor`).
   mlir::DenseMap<Value, FusedTensorArg> fusedTensorArgs;
+
+  /// The comptime `StaticTensorSpec` of each tensor a `TensorCreateInterface`
+  /// op creates (see `setTensorSpecFor`).
+  mlir::DenseMap<Value, MojoValue> tensorSpecs;
 
   /// Emit comments naming the IR op being processed.
   bool enableOpTraceComments;
@@ -216,6 +227,18 @@ public:
     return it->second;
   }
 
+  /// Record the comptime `StaticTensorSpec` of the tensor `val`.
+  void setTensorSpecFor(Value val, MojoValue spec) {
+    tensorSpecs[val] = std::move(spec);
+  }
+
+  const MojoValue &getTensorSpecFor(Value val) const {
+    auto it = tensorSpecs.find(val);
+    ASSERT_STREAM(it != tensorSpecs.end(),
+                  << "tensor value has no recorded spec");
+    return it->second;
+  }
+
   /// Generates `_ = value` at the end of the function.
   void markAsKeepAlive(MojoValue value) { keepAliveValues.push_back(value); }
 
@@ -228,8 +251,7 @@ public:
   /// Lower `op` to Mojo using the EmitMojoInterface.
   LogicalResult lowerOpToMojo(Operation *op);
 
-  /// Convert an mlir::Type to Mojo text. Parameterized opaque types become
-  /// LegacyOpaquePointer; see mlirOpaqueTypeToMojoType.
+  /// Convert an mlir::Type to Mojo text.
   static MojoValue mlirTypeToMojoType(Type mlirType) {
     if (isa<MGP::DeviceBufferType>(mlirType)) {
       // Every `!mgp.buffer` value lowers to the storage-carrying composite;
@@ -261,8 +283,8 @@ public:
     } else if (isa<MGP::DeviceContextType, ContextType>(mlirType)) {
       return kStructDeviceContext;
     } else if (isa<PointerType>(mlirType)) {
-      // A raw data pointer at the MOGG-ABI stub boundary.
-      return kComptimeOpaquePointer;
+      // A tensor's bytes at the MOGG-ABI stub boundary.
+      return kComptimeMutByteBuffer;
     } else if (isa<DimType>(mlirType)) {
       // A runtime dynamic dimension is passed as a plain `Int`.
       return kStructInt;
@@ -305,7 +327,7 @@ public:
       MOGG::MojoValue rankParam = shapeResultType.getRank();
       return MOGG::kAliasDynamicCoord[{
           MOGG::kStructDType.get(MOGG::kEnumDTypeInt), rankParam}];
-    } else if (isa<MGP::OpaqueType, MO::OpaqueType>(mlirType)) {
+    } else if (isa<MGP::WeightsRegistryType, MGP::StringType>(mlirType)) {
       return kComptimeOpaquePointer;
     } else {
       ASSERT_STREAM(false, << "Unsupported mlir type " << mlirType);
@@ -313,47 +335,14 @@ public:
     }
   }
 
-  /// Convert an MO::OpaqueType to its qualified Mojo name without parameters,
-  /// e.g. !mo.opaque<"root::SIMDPair", ...> to "root.SIMDPair". Apply
-  /// getOpaqueTypeParameters() with MojoValue::operator[].
-  static MojoValue mlirOpaqueTypeToMojoType(MO::OpaqueType opaqueType);
-
-  /// E.g. !mo.opaque<"SIMDPair", {S0 = 4, S1 = 8}> returns [4, 8].
-  static SmallVector<MojoValue>
-  getOpaqueTypeParameters(MO::OpaqueType opaqueType);
-
   static MojoValue mlirDTypeToMojoType(DType dtype) {
     KGEN::KGENDType kgenDtype(dtype);
     return kStructDType.get(kgenDtype.getAsString(/*libForm*/ true));
   }
 
   static MojoValue mlirTensorTypeToMojoType(MO::TensorType tensorType) {
-    MO::IOKindAttr ioKind = tensorType.getIOKindAttr();
-    auto rank = tensorType.getRank();
-    // Always use rank 1 for scalar tensors.
-    if (rank == 0)
-      rank = 1;
-    auto dtype = mlirDTypeToMojoType(tensorType.getDtype()).text;
-
-    // Whether the tensor is a mutable input; the io-kind branches below fold
-    // it into the alias they pick.
-    BoolAttr isMutable = tensorType.getIsMutableAttr();
-    bool mutableInput = ioKind && ioKind.getValue() == MO::IOKind::Input &&
-                        isMutable && isMutable.getValue();
-
-    auto tensorTypeName = [&]() {
-      if (!ioKind)
-        return kStructManagedTensorSlice;
-      if (ioKind.getValue() == MO::IOKind::Input)
-        return mutableInput ? kComptimeMutableInputTensor
-                            : kComptimeInputTensor;
-      if (ioKind.getValue() == MO::IOKind::Output)
-        return kComptimeOutputTensor;
-      ASSERT_STREAM(false, << "Unsupported ioKind " << ioKind);
-      return kStructManagedTensorSlice;
-    }();
-    return llvm::formatv("{}[dtype = {}, rank = {}, ...]", tensorTypeName,
-                         dtype, rank)
+    return llvm::formatv("{0}[{1}, ...]", kStructTileTensor,
+                         mlirDTypeToMojoType(tensorType.getDtype()).text)
         .str();
   }
 
@@ -414,11 +403,6 @@ public:
   ErrorOr<MojoValue>
   inferDefaultKernelParamValue(Operation *callOp, StringRef paramName,
                                DictionaryAttr customParamDict = nullptr);
-
-  /// Debug print the spec of `tensorValue` if enabled.
-  void addDebugPrintTensorSpecs(const MojoValue &tensorValue,
-                                const MojoValue &indicesValue, bool isInput,
-                                unsigned operandIndex);
 
   /// Debug print the parameters of a fused lambda if enabled.
   void addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,

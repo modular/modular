@@ -181,6 +181,24 @@ for key in sorted(os.environ.keys()):
         elif key == "MODULAR_MOJO_MAX_SYSTEM_LIBS":
             # NOTE: Handled manually above
             continue
+        elif key == "MODULAR_DRIVER_PLUGINS":
+            # Each entry is `[name@]path`, and the name ends at the first
+            # `@`. RUN lines do not run in this directory, so a relative path
+            # has to become absolute.
+            entries = []
+            for entry in value.split(";"):
+                name, sep, path = entry.partition("@")
+                if not sep:
+                    name, path = "", name
+                path = path.strip()
+                if not path:
+                    continue
+                if not os.path.exists(path):
+                    raise FileNotFoundError(
+                        f"MODULAR_DRIVER_PLUGINS names a missing plugin: {path}"
+                    )
+                entries.append(name.strip() + sep + os.path.abspath(path))
+            value = ";".join(entries)
         elif key == "MODULAR_MOJO_MAX_SHARED_LIBS":
             # Convert -Xlinker,-rpath,-Xlinker,relative/path/lib.so to absolute paths
             new_flags = []

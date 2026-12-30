@@ -302,8 +302,8 @@ def test_iter() raises:
     val = next(it)
     assert_equal_pyobj(val[0], 2)
     assert_equal_pyobj(val[1], "banana")
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_setitem() raises:

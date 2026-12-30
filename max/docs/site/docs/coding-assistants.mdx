@@ -1,0 +1,172 @@
+---
+title: Set up agents
+description: How to set up AI agents to build and deploy models with MAX.
+---
+
+If you're programming with AI agents, you'll get the best results when
+you install our MAX skills and connect our MAX docs MCP server.
+
+## Quickstart
+
+Here's how to set up your agent with our MAX skills and docs MCP server.
+
+1. Install all the Modular skills, which include the MAX skills:
+
+   If you use Claude Code, run these commands in a terminal (if you're
+   using the Claude desktop app, replace `claude plugin` with `/plugin`):
+
+   ```sh
+   claude plugin marketplace add modular/skills
+   claude plugin install skills@modular
+   ```
+
+   For all other agents, run this command from your project's root directory
+   (requires [Node.js](https://nodejs.org/en/download)):
+
+   ```sh
+   npx skills add modular/skills
+   ```
+
+   To install for all your projects at once, add the `-g` option.
+
+2. Connect the MAX docs MCP server by asking your agent to do it (or see the
+   [MCP instructions](#connect-to-the-docs-mcp-server) below):
+
+   ```text
+   Add the MAX docs MCP server at https://mcp.modular.com/mcp/ for all my projects.
+   ```
+
+3. Start a new session, so your agent loads the skills and the MCP server.
+   Then verify that your agent can search the docs:
+
+   ```text
+   Search the MAX docs for how to serve an OpenAI-compatible endpoint.
+   ```
+
+   Your agent should use the `docs_search` tool from the MAX docs MCP server.
+   If it searches the web instead, the server isn't connected.
+
+From now on, you can ask your agent to help you with MAX and it should
+search the docs without you explicitly telling it to.
+
+You can find a list of all the skills and usage examples in the [Modular skills
+repository](https://github.com/modular/skills).
+
+## Install MAX skills
+
+Our MAX skills ensure that you generate up-to-date and idiomatic MAX code
+from the start, instead of relying on outdated or incorrect code syntax
+or patterns from the LLM's training data.
+
+### Install for Claude Code
+
+You can install our skills from the Modular plugin marketplace. Run the
+commands in this section from the terminal. If you're using the Claude desktop
+app, replace `claude plugin` with `/plugin` in each command.
+
+Here's how to install all Modular skills:
+
+```sh
+claude plugin marketplace add modular/skills
+claude plugin install skills@modular
+```
+
+To install only the MAX skills instead, run this command:
+
+```sh
+claude plugin install max-skills@modular
+```
+
+If you already installed all the skills, uninstall them first, so you don't
+get two copies of some skills:
+
+```sh
+claude plugin uninstall skills@modular
+```
+
+### Install for any agent with `npx skills`
+
+The following commands require [Node.js](https://nodejs.org/en/download) and
+install the skills in the current directory's `.agents/skills/` (with a link in
+`.claude/skills/` for Claude Code), so you should run them from your project's
+root directory.
+
+To install the skills for all your projects at once, add the `-g` option.
+
+**Install all skills**:
+
+```sh
+npx skills add modular/skills
+```
+
+**Install a specific skill**:
+
+```sh
+npx skills add modular/skills --skill serve-model
+```
+
+**Update skills**:
+
+```sh
+npx skills update
+```
+
+### Manual installation
+
+Instead of using `npx skills`, you can clone the skills repository:
+
+```sh
+git clone https://github.com/modular/skills.git
+```
+
+Then copy each skill directory you want (each one contains a `SKILL.md` file)
+into your agent's skills directory. For Claude Code, that's `~/.claude/skills/`.
+For most other agents, it's `.agents/skills/` in your project.
+
+## Connect to the docs MCP server
+
+To make sure your agent has the latest MAX documentation, you can connect it to
+our MAX docs [MCP](https://modelcontextprotocol.io) server.
+
+The MCP server allows your agent to query the MAX guides, API references, and
+code examples while it plans, writes, and debugs your code. The server responds
+with the most relevant documentation, so your agent doesn't have to read tons
+of documentation to find the answers it needs.
+
+You can usually set up the MCP server with a prompt like this:
+
+```text
+Add the MAX docs MCP server at https://mcp.modular.com/mcp/ for all my projects.
+```
+
+Most agents load MCP servers only when a session starts, so start a new session
+after you add the server.
+
+### Claude Code setup
+
+If you use the Claude Code CLI, you can use this command in your terminal (if
+you use the Claude desktop app, instead use the prompt above):
+
+```sh
+claude mcp add --scope user --transport http max-docs https://mcp.modular.com/mcp/
+```
+
+The `--scope user` option makes the server available in all your projects.
+Without it, the server works only in the directory where you ran the command.
+
+### Cursor setup
+
+Add the server to `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "max-docs": {
+      "url": "https://mcp.modular.com/mcp/"
+    }
+  }
+}
+```
+
+Any other client that supports MCP's streamable HTTP transport connects with the
+same URL. The MCP server indexes both the stable and nightly MAX documentation.

@@ -217,10 +217,22 @@ class RecurrentLeafInputs(Generic[_Tensor, _Buffer]):
     """Shared by all layers, so it can exceed 2**32 elements. Kernels must
     index it with 64-bit offsets."""
     live_row_ids: _Tensor
+    checkpoint_row_ids: _Tensor | None = None
+    """``[num_layers, batch_size, checkpoint_slots]`` pool rows the forward
+    writes the state into after the matching
+    :attr:`RecurrentStateInputsPerDevice.checkpoint_tokens` offsets; present
+    when the region's checkpoint is ``CheckpointWritten``."""
 
     def live_row_id(self, layer: int) -> TensorValue:
         """Returns the ``[batch_size]`` pool row this layer runs in."""
         return _layer_row_ids(self.live_row_ids, layer)
+
+    def checkpoint_row_id(self, layer: int) -> TensorValue:
+        """Returns a layer's ``[batch_size, C]`` checkpoint rows."""
+        assert self.checkpoint_row_ids is not None, (
+            "the region takes no in-forward checkpoints"
+        )
+        return _layer_row_ids(self.checkpoint_row_ids, layer)
 
 
 def _layer_row_ids(ids: Any, layer: int) -> TensorValue:
@@ -239,6 +251,11 @@ class RecurrentStateInputsPerDevice(Generic[_Tensor, _Buffer]):
 
     leaves: tuple[RecurrentLeafInputs[_Tensor, _Buffer], ...]
     """In the order the regions were declared."""
+    checkpoint_tokens: _Tensor | None = None
+    """``[batch_size, checkpoint_slots]`` int32 offsets into each row's query,
+    ascending, after which the forward writes its state into the matching
+    checkpoint rows; -1 marks an unused slot. Present when a region's
+    checkpoint is ``CheckpointWritten``."""
 
 
 KVCacheInputs: TypeAlias = Tree[

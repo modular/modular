@@ -9,6 +9,10 @@
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="p:32:32">} {
 
+// CHECK-DAG: #[[LOC_FILE_1:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -1\00" string>
+// CHECK-DAG: #[[LOC_FILE_2:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -2\00" string>
+// CHECK-DAG: #[[LOC_FILE_3:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -3\00" string>
+// CHECK-DAG: #[[LOC_FILE_4:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "<unknown inlined location>\00" string>
 // CHECK-LABEL: @rebind_folds
 kgen.generator @rebind_folds<dtype: dtype, type: type>(
   %a: i32, %b: !kgen.scalar<f32>, %c: !kgen.scalar<dtype>, %d: !kgen.param<type>
@@ -298,29 +302,29 @@ kgen.func @variant_take_then_create_mismatch_types(
 
 // CHECK-LABEL: @source_loc_pure
 kgen.func @source_loc_pure() {
-  %line, %col, %fileName = kgen.source_loc[1]
+  %line, %col, %fileName, %fileSize1 = kgen.source_loc[1]
   // CHECK-NEXT: return
   hlcf.return
 }
 
 // CHECK-LABEL: @source_loc_fold
-kgen.func @source_loc_fold() -> (!kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string) {
+kgen.func @source_loc_fold() -> (!kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>) {
   // CHECK-DAG: kgen.source_loc[0]
-  %l0, %c0, %f0 = kgen.source_loc[0]
+  %l0, %c0, %f0, %fileSize2 = kgen.source_loc[0]
   // CHECK-DAG: kgen.source_loc[1]
-  %l1, %c1, %f1 = kgen.source_loc[1]
+  %l1, %c1, %f1, %fileSize3 = kgen.source_loc[1]
 
-  // CHECK-DAG: %[[S1:.+]] = kgen.param.constant: string = <"level -1">
-  %l2, %c2, %f2 = kgen.source_loc[-1] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S2:.+]] = kgen.param.constant: string = <"level -2">
-  %l3, %c3, %f3 = kgen.source_loc[-2] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S3:.+]] = kgen.param.constant: string = <"level -3">
-  %l4, %c4, %f4 = kgen.source_loc[-3] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S4:.+]] = kgen.param.constant: string = <"<unknown inlined location>">
-  %l5, %c5, %f5 = kgen.source_loc[-4] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S1:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_1]], const_global
+  %l2, %c2, %f2, %fileSize4 = kgen.source_loc[-1] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S2:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_2]], const_global
+  %l3, %c3, %f3, %fileSize5 = kgen.source_loc[-2] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S3:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_3]], const_global
+  %l4, %c4, %f4, %fileSize6 = kgen.source_loc[-3] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S4:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_4]], const_global
+  %l5, %c5, %f5, %fileSize7 = kgen.source_loc[-4] loc(#loc_lvl1)
 
   // CHECK: hlcf.return {{.*}} %[[S1]], %[[S2]], %[[S3]], %[[S4]] :
-  hlcf.return %f0, %f1, %f2, %f3, %f4, %f5 : !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string
+  hlcf.return %f0, %f1, %f2, %f3, %f4, %f5 : !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>
 }
 
 // CHECK-LABEL: @param_if_known_trivial

@@ -286,18 +286,23 @@ LogicalResult packCall(CallOpaqueOp call, const MojoRegistry &registry) {
                          !call.getHasEpilogueFusion() &&
                          selectUnfusedExecute(fn, outputs, droppedEpilogues);
 
-  // A kernel returning an `!mo.opaque` returns it by value, so the call carries
-  // no output operand standing in for it.
+  // The workspace binds no operand of the kernel, so it stays apart from the
+  // operands.
+  ValueRange inputs = call.getInputsWithoutWorkspace();
+  Value workspace = call.getWorkspace();
+
   FailureOr<PackedCall> packed = packAgainstSignature(
-      call, fn, call.getCallee(), call.getInputs(), outputs,
-      enclosingKernelDevice(call), call.getHasSameVariadicOperandSize(),
-      /*resultLeavesByValue=*/call.getOpaqueResult() != nullptr,
+      call, fn, call.getCallee(), inputs, outputs, enclosingKernelDevice(call),
+      call.getHasSameVariadicOperandSize(),
+      /*resultLeavesByValue=*/false,
       /*allowMutToImmut=*/true);
   if (failed(packed))
     return failure();
   bool changed = packed->changed || selectedUnfused;
 
   OpBuilder builder(call);
+  if (workspace)
+    packed->inputs.push_back(workspace);
 
   // A distributed kernel taking a `DeviceContextArray` gets its per-device
   // `!mogg.context` operands packed into one tuple, as for a variadic tensor
@@ -320,13 +325,10 @@ LogicalResult packCall(CallOpaqueOp call, const MojoRegistry &registry) {
   // Emit reads the epilogue flag rather than the output's producer, which
   // packing has just replaced. `hasSameVariadicOperandSize` is not carried
   // over: this pass is what consumes it.
-  auto repacked = CallOpaqueOp::create(
-      builder, call.getLoc(), call.getResultTypes(), call.getCalleeAttr(),
-      packed->inputs, packed->outputs, contexts, call.getKernelParamAttr(),
-      builder.getBoolAttr(call.getHasEpilogueFusion()));
-  // A by-value opaque result carries the kernel's return out to the enclosing
-  // `mogg.output`, so the repacked call inherits its uses.
-  call.replaceAllUsesWith(repacked.getResults());
+  CallOpaqueOp::create(builder, call.getLoc(), call.getCalleeAttr(),
+                       packed->inputs, packed->outputs, contexts,
+                       call.getKernelParamAttr(),
+                       builder.getBoolAttr(call.getHasEpilogueFusion()));
   call.erase();
 
   // The dropped epilogues' pointer operands die with them; the pipeline's next

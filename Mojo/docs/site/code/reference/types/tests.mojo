@@ -13,6 +13,9 @@
 # tests.mojo
 # Tests for types.mdx code examples.
 #
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+#
 # Not tested at runtime (intentional):
 #   - `fatal()` is defined to type-check the `Never` example, but it's
 #     never called: invoking `abort()` would terminate the test process.
@@ -63,24 +66,24 @@ def test_optional_or_else() raises:
 
 def test_optional_pattern_matching() raises:
     var maybe: Optional[Int] = 5
-    if case .Some(value) = maybe:
+    if case .some(value) = maybe:
         assert_equal(value, 5)
     else:
         raise Error("if case should match a present value")
 
     var label: String
     match maybe:
-        case .Some(value):
+        case .some(value):
             label = String(value)
-        case .None:
+        case .none:
             label = "none"
     assert_equal(label, "5")
 
     maybe = None
     match maybe:
-        case .Some(value):
+        case .some(value):
             label = String(value)
-        case .None:
+        case .none:
             label = "none"
     assert_equal(label, "none")
 
@@ -97,6 +100,22 @@ def test_variant() raises:
 
 
 # --- Other built-in types: Bool ---
+
+
+struct Ready:
+    def __init__(out self):
+        pass
+
+    def __bool__(self) -> Bool:
+        return True
+
+
+def test_bare_bool_method_is_a_condition() raises:
+    # Ready defines __bool__ without declaring Boolable.
+    var captured = False
+    if Ready():
+        captured = True
+    assert_true(captured)
 
 
 def test_bool() raises:
@@ -152,14 +171,18 @@ def test_none_returns() raises:
 
 
 def test_slice_views() raises:
-    var items: List = [0, 1, 2, 3, 4, 5]
+    var items: List[Int] = [0, 1, 2, 3, 4, 5]
     var middle = items[1:4]  # Span view, [1, 2, 3]
+    assert_true(".span.Span[" in String(reflect[type_of(middle)].name()))
     assert_equal(len(middle), 3)
     assert_equal(middle[0], 1)
     assert_equal(middle[2], 3)
 
-    var strided = items[::2]  # new List, [0, 2, 4]
+    var strided: List[Int] = items[::2]  # new List, [0, 2, 4]
     assert_equal(len(strided), 3)
+    # Any explicit step, even 1, yields a new List
+    var stepped: List[Int] = items[1:4:1]
+    assert_equal(len(stepped), 3)
     assert_equal(strided[0], 0)
     assert_equal(strided[2], 4)
 
@@ -172,6 +195,7 @@ def main() raises:
     test_optional_pattern_matching()
     test_variant()
     test_bool()
+    test_bare_bool_method_is_a_condition()
     test_error_raises()
     test_none_returns()
     test_slice_views()

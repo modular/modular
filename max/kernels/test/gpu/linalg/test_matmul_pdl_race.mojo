@@ -46,8 +46,8 @@ from std.sys import get_defined_int
 def consumer_kernel[
     dtype: DType,
 ](
-    input: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    input: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
 ):
     """Consumer kernel that reads matmul output after PDL wait.
@@ -65,7 +65,7 @@ def consumer_kernel[
     # Read from matmul output and write to our output
     # Read backwards in an attempt to catch a data race...
     for i in range(length - inverse_tid, -1, -stride):
-        output[i] = input[i]
+        output.unsafe_offset(i)[] = input.unsafe_offset(i)[]
 
 
 def run_pdl_race_test[

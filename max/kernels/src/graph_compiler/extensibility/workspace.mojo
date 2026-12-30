@@ -61,7 +61,7 @@ trait Workspace(DevicePassable):
     def storage(
         self,
     ) -> Self.Engine.StorageType[
-        DType.uint8, MutUntrackedOrigin, AddressSpace.generic
+        DType.uint8, MutUnsafeUntrackedOrigin, AddressSpace.generic
     ]:
         """Returns the handle to the buffer's bytes.
 
@@ -86,7 +86,7 @@ def workspace_to_tile_tensor[
 ](ws: Some[Workspace], var *coords: *CoordTypes) -> TileTensor[
     dtype,
     LayoutType=RowMajorLayout[*CoordTypes],
-    origin=MutUntrackedOrigin,
+    origin=MutUnsafeUntrackedOrigin,
     Engine=type_of(ws).Engine,
 ]:
     """Views the start of a workspace buffer as a row-major tensor.
@@ -111,7 +111,7 @@ def workspace_to_tile_tensor[
     )
     return {
         type_of(ws).Engine.unsafe_cast[
-            dtype, MutUntrackedOrigin, AddressSpace.generic
+            dtype, MutUnsafeUntrackedOrigin, AddressSpace.generic
         ](ws.storage()),
         layout,
     }

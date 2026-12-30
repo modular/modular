@@ -38,7 +38,7 @@ from std.utils._nicheable import _FieldNicheable
 
 
 @doc_hidden
-struct _ArcPointerInner[T: Movable](
+struct _ArcPointerInner[T: AnyType](
     not Movable,
 ):
     """
@@ -52,15 +52,16 @@ struct _ArcPointerInner[T: Movable](
     var payload: MaybeUninit[Self.T]
 
     @doc_hidden
-    def __init__(out self, var value: Self.T):
-        """Create an initialized instance with strong=1 and weak=1.
+    def __init__(out self):
+        """Creates an instance with strong=1, weak=1 and an uninitialized
+        payload, which the caller must initialize.
 
         The weak counter starts at 1 to represent the implicit weak
         reference shared by all strong pointers.
         """
         self.strong = Atomic(UInt64(1))
         self.weak = Atomic(UInt64(1))
-        self.payload = MaybeUninit[Self.T](value^)
+        self.payload = MaybeUninit[Self.T]()
 
     def __deinit__(deinit self):
         # Safety:
@@ -99,7 +100,7 @@ struct _ArcPointerInner[T: Movable](
         return True
 
     def try_add_strong(mut self) -> Bool:
-        """Increment the strong refcount only if it is not already zero.
+        """Increments the strong refcount only if it is not already zero.
 
         Used by `WeakPointer.try_upgrade` to refuse resurrecting a destroyed payload.
         """
@@ -115,7 +116,7 @@ struct _ArcPointerInner[T: Movable](
         return False
 
     def strong_count(self) -> UInt64:
-        """Return the current strong refcount."""
+        """Returns the current strong refcount."""
         return self.strong.load[ordering=.relaxed]()
 
     def add_weak(mut self):
@@ -131,7 +132,7 @@ struct _ArcPointerInner[T: Movable](
         return True
 
     def weak_count_with_implicit(self) -> UInt64:
-        """Return the raw weak counter, including the implicit +1 held
+        """Returns the raw weak counter, including the implicit +1 held
         collectively by all strong references."""
         return self.weak.load[ordering=.relaxed]()
 
@@ -141,11 +142,11 @@ struct _ArcPointerInner[T: Movable](
         self.payload.unsafe_ptr().unsafe_deinit_pointee_with(deinit_func)
 
     def payload_ref(ref self) -> ref[self.payload] Self.T:
-        """Return a reference to the (assumed-initialized) payload."""
+        """Returns a reference to the (assumed-initialized) payload."""
         return self.payload.unsafe_assume_init()
 
 
-struct ArcPointer[T: Movable](
+struct ArcPointer[T: AnyType](
     Deinitable where conforms_to(T, Deinitable) else (
         "Use `deinit_with()` to explicitly destroy an `ArcPointer` whose"
         " element type is not `Deinitable`"
@@ -165,7 +166,9 @@ struct ArcPointer[T: Movable](
     count to the underlying data.
 
     When you initialize an `ArcPointer` with a value, it allocates memory and
-    moves the value into the allocated memory. Copying an instance of an
+    moves the value into the allocated memory. For a `T` that is not
+    `Movable`, use the `init_with` initializer, which constructs the value
+    directly in the allocated memory. Copying an instance of an
     `ArcPointer` increments the reference count. Destroying an instance
     decrements the reference count. When the reference count reaches zero,
     `ArcPointer` destroys the value and frees its memory.
@@ -199,27 +202,67 @@ struct ArcPointer[T: Movable](
     comptime WeakPointer = WeakPointer[Self.T]
     """Convenience alias: `WeakPointer[T]` for this `ArcPointer[T]`."""
 
-    comptime _inner_type = _ArcPointerInner[Self.T]
-    var _inner: Pointer[Self._inner_type, MutUntrackedOrigin]
+    comptime _InnerType = _ArcPointerInner[Self.T]
+    var _inner: Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]
 
-    def __init__(out self, var value: Self.T):
+    def __init__(
+        out self, var value: Self.T
+    ) where conforms_to(Self.T, Movable):
         """Construct a new thread-safe, reference-counted smart pointer,
         and move the value into heap memory managed by the new pointer.
 
         Args:
             value: The value to manage.
         """
-        self._inner = alloc(Layout[Self._inner_type].single()).unsafe_leak()
-        # TODO(MOCO-4591)
-        # Cannot use unsafe_write as closure do not support consuming move-only types.
-        __get_address_as_uninit_lvalue(
-            self._inner._get_kgen_pointer()
-        ) = Self._inner_type(value^)
+        self._inner = Self._alloc_inner()
+        self._inner[].payload.unsafe_write(value^)
+
+    def __init__(out self, *, var init_with: Some[def() -> Self.T]):
+        """Constructs a new thread-safe, reference-counted smart pointer
+        holding the value returned by `init_with`.
+
+        The value is constructed directly into heap memory managed by the new
+        pointer rather than being constructed elsewhere and then moved, so `T`
+        does not need to be `Movable`.
+
+        ```mojo
+        from std.memory import ArcPointer
+
+        @fieldwise_init
+        struct Pinned(not Movable):
+            var value: Int
+
+        var p = ArcPointer(init_with=lambda () -> Pinned: Pinned(7))
+        var p2 = p
+        print(p2[].value)  # => 7
+        ```
+
+        Args:
+            init_with: A function that constructs and returns the value to
+                manage.
+        """
+        self._inner = Self._alloc_inner()
+        self._inner[].payload.unsafe_write(init_with=init_with^)
+
+    @staticmethod
+    def _alloc_inner() -> Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]:
+        """Allocates a control block whose payload the caller must initialize.
+
+        Returns:
+            A pointer to the new control block, with both refcounts at 1.
+        """
+        var inner = alloc(Layout[Self._InnerType].single()).unsafe_leak()
+        inner.unsafe_write(
+            init_with=lambda () -> Self._InnerType: Self._InnerType()
+        )
+        return inner
 
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[Self._inner_type, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[
+            Self._InnerType, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Constructs an `ArcPointer` from a raw pointer.
 
@@ -248,7 +291,7 @@ struct ArcPointer[T: Movable](
         self._inner = unsafe_from_raw_pointer
 
     def __init__(out self, *, copy: Self):
-        """Copy an existing reference. Increment the refcount to the object.
+        """Copies an existing reference. Increments the refcount to the object.
 
         Args:
             copy: The existing reference.
@@ -261,7 +304,7 @@ struct ArcPointer[T: Movable](
     def __init__(
         out self,
         *,
-        _inner: Pointer[Self._inner_type, MutUntrackedOrigin],
+        _inner: Pointer[Self._InnerType, MutUnsafeUntrackedOrigin],
     ):
         """Internal: construct from an already-incremented inner pointer.
 
@@ -273,7 +316,7 @@ struct ArcPointer[T: Movable](
 
     @inline(.never)
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        """Delete the smart pointer.
+        """Deletes the smart pointer.
 
         Decrement the reference count for the stored value. If there are no more
         references, delete the object and free its memory.
@@ -396,8 +439,8 @@ struct ArcPointer[T: Movable](
         # is from a strong and there _must_ be exactly one implicit.
         return self._inner[].weak_count_with_implicit() - 1
 
-    def unsafe_take_allocation(deinit self) -> Allocation[Self._inner_type]:
-        """Consume this `ArcPointer`, returning the owning handle to its allocation.
+    def unsafe_take_allocation(deinit self) -> Allocation[Self._InnerType]:
+        """Consumes this `ArcPointer`, returning the owning handle to its allocation.
 
         Returns:
             The `Allocation` that owns the reference-counted control block
@@ -411,7 +454,7 @@ struct ArcPointer[T: Movable](
         restores the `ArcPointer` and its reference-counting bookkeeping.
         """
         return ThinAllocation(unsafe_owned_ptr=self._inner).unsafe_with_layout(
-            Layout[Self._inner_type].single()
+            Layout[Self._InnerType].single()
         )
 
     def __is__(self, rhs: Self) -> Bool:
@@ -445,7 +488,7 @@ struct ArcPointer[T: Movable](
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where conforms_to(Self.T, Hashable):
-        """Hash the managed value.
+        """Hashes the managed value.
 
         Delegates to the underlying value's `__hash__` method, so two
         `ArcPointer` instances holding equal values produce the same hash.
@@ -475,7 +518,7 @@ struct ArcPointer[T: Movable](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the string representation of the `ArcPointer`.
+        """Writes the string representation of the `ArcPointer`.
 
         Args:
             writer: The object to write to.
@@ -487,10 +530,10 @@ struct ArcPointer[T: Movable](
             TypeNames[Self.T](),
         ).fields(Repr(self[]))
 
-    comptime _KgenNichedFieldName = "_inner".value
+    comptime _kgen_niched_field_name = "_inner".value
 
 
-struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
+struct WeakPointer[T: AnyType](ImplicitlyCopyable, RegisterPassable):
     """Non-owning atomic reference to an `ArcPointer`'s allocation.
 
     A `WeakPointer` may _not_ be directly subscripted to dereference
@@ -511,19 +554,19 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
         T: The type of the stored value.
     """
 
-    comptime _inner_type = _ArcPointerInner[Self.T]
-    comptime _inner_ptr_type = Pointer[Self._inner_type, MutUntrackedOrigin]
-    var _inner: Optional[Self._inner_ptr_type]
+    comptime _InnerType = _ArcPointerInner[Self.T]
+    comptime _InnerPtrType = Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]
+    var _inner: Optional[Self._InnerPtrType]
 
     def __init__(
         out self,
     ):
         """
-        Create a null WeakPointer, with _no_ inner.
+        Creates a null WeakPointer, with _no_ inner.
         This can be used for transient construction states for
         self-referential structures.
         """
-        self._inner = Optional[Self._inner_ptr_type]()
+        self._inner = Optional[Self._InnerPtrType]()
 
     def __init__(
         out self,
@@ -545,7 +588,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
     def __init__(
         out self,
         *,
-        _inner: Self._inner_ptr_type,
+        _inner: Self._InnerPtrType,
     ):
         """Internal: construct from an already-incremented inner pointer.
 
@@ -561,14 +604,14 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
         Args:
             copy: The existing `WeakPointer` to share an allocation with.
         """
-        if case .Some(inner) = copy._inner:
+        if case .some(inner) = copy._inner:
             inner[].add_weak()
         self._inner = copy._inner
 
     @inline(.never)
     def __deinit__(deinit self):
         """Decrement the weak count and free the allocation if last."""
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             if inner[].drop_weak():
                 dealloc(
                     ThinAllocation(unsafe_owned_ptr=inner).unsafe_with_layout(
@@ -583,7 +626,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
             An `ArcPointer` sharing the allocation, or `None` if the
             payload has already been destroyed (strong count reached 0).
         """
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             if inner[].try_add_strong():
                 return {ArcPointer[Self.T](_inner=inner)}
         return Optional[ArcPointer[Self.T]]()
@@ -594,7 +637,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
         Returns:
             The current number of strong references to the allocation.
         """
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             return inner[].strong_count()
         else:
             return 0
@@ -608,7 +651,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
             The approximate number of outstanding `WeakPointer`s.
         """
 
-        guard case .Some(inner) = self._inner else:
+        guard case .some(inner) = self._inner else:
             return 0
         var w = inner[].weak_count_with_implicit()
         if inner[].strong_count() == 0:

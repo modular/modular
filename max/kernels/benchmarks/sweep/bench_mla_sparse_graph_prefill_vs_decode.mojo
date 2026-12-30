@@ -173,7 +173,7 @@ def _fill_periodic[
     and nonzero, so no output is identically zero."""
     var i = Int(global_idx.x)
     if i < Int(count):
-        output[unsafe_offset=i] = (
+        output.unsafe_offset(i)[] = (
             Float32(i % period - period // 2) * amplitude
         ).cast[dtype]()
 
@@ -190,7 +190,7 @@ def _fill_kv_in(output: Pointer[BFloat16, MutAnyOrigin], count: Int64):
             value = 1.0 if uniform_bits(7, i) & 1 == 0 else -1.0
         else:
             value = Float32(i % 61 - 30) * 0.03
-        output[unsafe_offset=i] = value.cast[DType.bfloat16]()
+        output.unsafe_offset(i)[] = value.cast[DType.bfloat16]()
 
 
 def _fill_gamma(output: Pointer[BFloat16, MutAnyOrigin]):
@@ -202,7 +202,7 @@ def _fill_gamma(output: Pointer[BFloat16, MutAnyOrigin]):
     if c < KV_LATENT_DIM:
         var pick = 3 if c % 16 == 0 else Int(uniform_bits(11, c) & 3)
         var value = SIMD[DType.float32, 4](1.0, 1.5, 2.0, 3.0)[pick]
-        output[unsafe_offset=c] = value.cast[DType.bfloat16]()
+        output.unsafe_offset(c)[] = value.cast[DType.bfloat16]()
 
 
 def fill_kv_in(
@@ -219,7 +219,9 @@ def fill_kv_in(
 def _fill_freqs(output: Pointer[Float32, MutAnyOrigin], count: Int64):
     var i = Int(global_idx.x)
     if i < Int(count):
-        output[unsafe_offset=i] = Float32(0.5) if i % 2 == 0 else Float32(0.25)
+        output.unsafe_offset(i)[] = Float32(0.5) if i % 2 == 0 else Float32(
+            0.25
+        )
 
 
 def fill_periodic[
@@ -491,8 +493,8 @@ def run_dense[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout = Collection.blocks_tt_layout
@@ -702,8 +704,8 @@ def prime_packed(
         packed_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=fp8,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -826,8 +828,8 @@ def run_nvfp4[
         packed_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=fp8,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -837,8 +839,8 @@ def run_nvfp4[
         mirror_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var lut = table.copy_lut(ctx, 0, cell.batch_size, cell.pages)

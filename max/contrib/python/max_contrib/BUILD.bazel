@@ -1,0 +1,14 @@
+load("//bazel:api.bzl", "modular_py_library")
+
+package(default_visibility = ["//max:consumers"])
+
+modular_py_library(
+    name = "max_contrib",
+    srcs = glob(["*.py"]),
+    # The architecture packages are resolved by ``max.pipelines`` from the
+    # strings in ``LAZY_ARCHITECTURES``, and by ``--custom-architectures``
+    # from ``ARCHITECTURES``; neither is a static import.
+    ignore_extra_deps = ["//max/contrib/python/max_contrib/architectures"],
+    imports = [".."],
+    deps = ["//max/contrib/python/max_contrib/architectures"],
+)

@@ -416,10 +416,12 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         layout: TensorLayout,
     ](
         q_warp_2d: TileTensor[Self.config.dtype, layout, ...],
-        q_lds: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        q_lds: SMemTile[Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...],
         w_id: Int,
         scale_log2e: Float32,
-    ) -> RegTile[Self.config.dtype, Self._Q_LAYOUT_MLA_T, MutUntrackedOrigin]:
+    ) -> RegTile[
+        Self.config.dtype, Self._Q_LAYOUT_MLA_T, MutUnsafeUntrackedOrigin
+    ]:
         """Reference Q-in-LDS resident load (Q@0x0 region pattern).
 
         Stages Q DRAM->LDS->VGPR, producing the SAME `q_reg` fragment a
@@ -499,7 +501,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
                         MutAnyOrigin,
                         address_space=.shared,
                     ]
-                ](q_slot.tile[1, Self.D_QK](r, 0).ptr)
+                ](q_slot.tile[1, Self.D_QK](r, 0).unsafe_ptr())
             )
             if lid < _DQK_HALVES:
                 # Split DRAM source into wave-uniform anchor
@@ -542,10 +544,10 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         comptime for j in range(_num_k_tiles):
             var lo = _load_from_lds[
                 width=_HALF, typed_imm_offset_bytes=(j * _BK) * _ESZ
-            ](q_lane.ptr)
+            ](q_lane.unsafe_ptr())
             var hi = _load_from_lds[
                 width=_HALF, typed_imm_offset_bytes=(j * _BK + _HALF) * _ESZ
-            ](q_lane.ptr)
+            ](q_lane.unsafe_ptr())
             q_reg_v[0, j, 0] = rebind[type_of(q_reg_v[0, j, 0])](lo)
             q_reg_v[0, j, 1] = rebind[type_of(q_reg_v[0, j, 1])](hi)
 
@@ -574,16 +576,18 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         //,
     ](
         mut q_reg: RegTile[
-            Self.config.dtype, Self._Q_LAYOUT_MLA_T, MutUntrackedOrigin
+            Self.config.dtype, Self._Q_LAYOUT_MLA_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         mask_functor: mask_t,
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        k_ring: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
-        v_ring: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        k_ring: SMemTile[Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...],
+        v_ring: SMemTile[Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...],
         k_op: k_t,
         v_op: v_t,
         o_warp_2d: TileTensor[
@@ -1269,7 +1273,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
             var v_lane_base = Self._MmaOp.precompute_v_lane_base[
                 v_full_v227=Self._V_FULL_V227,
                 v227_layout=Self._v227_layout,
-            ](v_slot.ptr)
+            ](v_slot.unsafe_ptr())
 
             # ----------------------------------------------------------------
             # V band machinery (slots + helpers) hoisted HERE (out of
@@ -1776,7 +1780,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         o_engine: TensorEngine,
         ragged: Bool = False,
     ](
-        q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin, Engine=q_engine],
+        q: TileTensor[q_dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         k_nope_op: k_nope_t,
         k_rope_op: k_rope_t,
         v_op: v_t,
@@ -1785,11 +1789,11 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         scale: Float32,
         num_keys_dev: Int32,
         start_pos_dev: Int32,
-        work_indptr_ptr: ImmPointer[Int32, ImmutAnyOrigin] = ImmPointer[
-            Int32, ImmutAnyOrigin
+        work_indptr_ptr: ImmPointer[Int32, ImmAnyOrigin] = ImmPointer[
+            Int32, ImmAnyOrigin
         ].unsafe_dangling(),
-        work_info_ptr: ImmPointer[Int32, ImmutAnyOrigin] = ImmPointer[
-            Int32, ImmutAnyOrigin
+        work_info_ptr: ImmPointer[Int32, ImmAnyOrigin] = ImmPointer[
+            Int32, ImmAnyOrigin
         ].unsafe_dangling(),
         num_works_dev: Int32 = 0,
     ):
@@ -1870,7 +1874,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
 
         var q_typed = rebind[
             TileTensor[
-                Self.config.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
+                Self.config.dtype, q_layout, ImmAnyOrigin, Engine=q_engine
             ]
         ](q)
 
@@ -2056,14 +2060,23 @@ struct MlaPrefillV2[config: MlaConfigV2]:
             # direct final write); split shapes (small seq) need the reduce
             # kernel (S3) and are out of scope here.
             var cu = Int(readfirstlane(Int32(block_idx.x)))
-            var w_start = Int(readfirstlane(work_indptr_ptr[cu]))
-            var w_end = Int(readfirstlane(work_indptr_ptr[cu + 1]))
+            var w_start = Int(
+                readfirstlane(work_indptr_ptr.unsafe_offset(cu)[])
+            )
+            var w_end = Int(
+                readfirstlane(work_indptr_ptr.unsafe_offset(cu + 1)[])
+            )
             for work_idx in range(w_start, w_end):
                 var wbase = work_idx * 8
-                var w_batch = Int(readfirstlane(work_info_ptr[wbase + 0]))
-                var w_qo_start = Int(readfirstlane(work_info_ptr[wbase + 2]))
+                var w_batch = Int(
+                    readfirstlane(work_info_ptr.unsafe_offset(wbase + 0)[])
+                )
+                var w_qo_start = Int(
+                    readfirstlane(work_info_ptr.unsafe_offset(wbase + 2)[])
+                )
                 var w_head = (
-                    Int(readfirstlane(work_info_ptr[wbase + 7])) & 0xFFFF
+                    Int(readfirstlane(work_info_ptr.unsafe_offset(wbase + 7)[]))
+                    & 0xFFFF
                 )
                 # `is_first` (work_idx == w_start) applies the +4 prologue
                 # stagger ONCE per CU; later work-items conserve the offset.
@@ -2128,14 +2141,14 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         qkv_dtype: DType,
         output_dtype: DType,
     ](
-        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
         k_nope_op: k_nope_t,
         k_rope_op: k_rope_t,
         v_op: v_t,
         output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
         mask_functor: mask_t,
         scale: Float32,
-        input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+        input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     ):
         """Ragged-batch GPU kernel entry. Per-sequence setup mirrors
         `MlaPrefillV2Core.ragged_kernel` (self-attention; `num_keys =
@@ -2170,8 +2183,10 @@ struct MlaPrefillV2[config: MlaConfigV2]:
                 offset prefix-sum `[batch_size+1]` `uint32` array.
         """
         var batch_idx = block_idx.z
-        var start_of_seq = Int(input_row_offsets_ptr[batch_idx])
-        var end_of_seq = Int(input_row_offsets_ptr[batch_idx + 1])
+        var start_of_seq = Int(input_row_offsets_ptr.unsafe_offset(batch_idx)[])
+        var end_of_seq = Int(
+            input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+        )
         var seq_len = end_of_seq - start_of_seq
 
         if block_idx.y * Self.BM >= seq_len:
@@ -2239,14 +2254,14 @@ def mla_prefill_v2_ragged[
         DeviceContext[].target.default_compile_options()
     ),
 ](
-    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     k_nope: k_nope_t,
     k_rope: k_rope_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
     mask_functor: mask_t,
     scale: Float32,
-    input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+    input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     max_prompt_len: Int,
     batch_size: Int,
     ctx: DeviceContext,

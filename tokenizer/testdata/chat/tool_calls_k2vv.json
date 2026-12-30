@@ -1,0 +1,4820 @@
+[
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "nl2edlBD\tdz1C5Jau2RJtBRnlWmTSHf6pWkLUyifDLkDmWJ6UuVTAIjvFu7WICPhDeOZIiBOB\nY6sHrFH2ZUC"
+      },
+      {
+        "role": "assistant",
+        "content": "07gmhZRnFyy5r2xJ7Fj4mgblEv0 9BZhvWaXH6K2 tyLBhhOhg9\tuhkxiiEZpFfk",
+        "tool_calls": [
+          {
+            "id": "call_7e273506b816",
+            "function": {
+              "name": "create_file",
+              "arguments": "{\"param_0\": \"gotu2iXW7G\", \"param_1\": \"boIRoL3u6aH\\tw\\tnM\\tztVuaP coUNEhEkk iqq8vH\", \"param_2\": \"2BzNZV45pFCiRcDCajhDieQjEJ Bq8F80ymm3T\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"7uqnupqzit3uea3ge8n6\", \"param_1\": \"qiwepxsk28t7a9tgiqhg\", \"param_2\": \"9jrsnvnq65qdf1rcaviq\", \"param_3\": \"k2919ahej8cx9j1ictxc\", \"param_4\": \"wnpgw90jpkl0blv0prkg\", \"param_5\": \"yc4om3wtoobmzvrerw6z\", \"param_6\": \"8vbhqlqcg1wu16hymqc1\"}",
+        "name": "create_file",
+        "tool_call_id": "call_7e273506b816"
+      },
+      {
+        "role": "assistant",
+        "content": "zU3iQOpM\tN0PZLqy1WwMZaMKA3P744B8vkKQlENCzsdfF8j61yX\nZFsan2Cw7gFp6r7O4\t25u85HFJ EJ4jKEIQOkrtDXtBi10Q7"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "X1C CI3 dXRZv7qdYdk2r7xgHWPB6PRWJ1Gk8cgSCifdFzctEq8oB7GVvouNndNWYzjFnMpfS2Vi\tRb1 n3U6t3wI973IPFlJ5F7WRd\nPx BTHRJJbykE0 E8 5clL"
+      },
+      {
+        "role": "assistant",
+        "content": "CW54M2NhmABHkuEwjua058LeDKK6jDHz2oCtIsjhvNK4p7MZI\t\n4kf3PGdlDcIfw84Jx3 l8S0QPnuQ0\nKZe6lO",
+        "tool_calls": [
+          {
+            "id": "call_ff1341a412e8",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"FNV8S2QT6INGDpyOpxyB9JKmyLDUwMbqJfgLq nbK894RxgG9\", \"param_1\": \"iZ jgttMkFp1\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"hz6a830dm7x52dnr9is2\", \"param_1\": \"5hbpkt9a90foh3hj5s6r\", \"param_2\": \"044p39jym6ier0v6rast\", \"param_3\": \"5j284wv98y3umpyo0cu4\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_ff1341a412e8"
+      },
+      {
+        "role": "assistant",
+        "content": "WXt\neq\tQm4m6bs0tj8HRYkQWO eiEKDl3mm4vMdfPhLTV3sF0xvwkWE\nsD7G6Gb7Kuj4SM2G6MzX9nEWTLLcYJbg\nKDTCyGrmfN4eUqlLP1wzqU\tIvG9LRo7jsCYUlYbHp6VHWVnD8dPCi7M0orfeM\nomErX6V1t1m 0JeVB44EUmVThYJyp6lBcgQFqAiABDQsaJsqGwodqbTEPcwHgq1oi85Un5\tCfM6dh9Z2n 4jkPsiqJPWL6\t3moB35D0R6Z1mO2OGVt8ilkl3mVqhQp0T2gKNTn\tBt9CnSVoJC2dIdxINRSaxsZisdlBW16RuVNPkgtugkI42 41IBoS3oK NfCYhaAMBrGLPpa\n3wqWD\tTjYf3c6jO2Z1LoZcPv6Ul3nF3ZkYNRCQvjoySSsEnsGzwtjw\n75POt4i84MJhT\tjN75ehVKjl\tX7f5yP8\tth5nRk\twfF44uUV"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for send_email"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for send_email"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "XKGtQksSNYqkNWQql2UcUNxBR yCrtjLm\teRqWtuxv4f0UE4K5DEN8yV47KW\t1uzrGg9VnpKku"
+      },
+      {
+        "role": "assistant",
+        "content": "3Z4XRx\n\nVIk2k3xLPnkPLN52v4S5fT3JhjZUuds4eqiEUUXet5VV4jrUY",
+        "tool_calls": [
+          {
+            "id": "call_7161b5ae2155",
+            "function": {
+              "name": "get_stock_price",
+              "arguments": "{\"param_0\": \"s3lC5Sd1gY\\tVEXkVCdOmQsreK8r85akcGBt2o\", \"param_1\": \"EMpgE16io\\ncEsL2aTE1xkUi\", \"param_2\": \"\\t\\tcX8fXVGcTiSEnQrfTRw79xri6eLzfzfONY8G\", \"param_3\": \"yKTgQIp\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"rphbl57y9hqq2ns5mhie\", \"param_1\": \"2l2fuwe98stklx6ohmip\", \"param_2\": \"5bx9x39ifetz4700eiue\", \"param_3\": \"237wi9li16dh7jtkkuow\", \"param_4\": \"7sfqm9rit8f6kjkvcbfc\", \"param_5\": \"qn0b58st4pzt3edk2043\", \"param_6\": \"nvjuuwzix69gup3hr2pj\"}",
+        "name": "get_stock_price",
+        "tool_call_id": "call_7161b5ae2155"
+      },
+      {
+        "role": "assistant",
+        "content": "\n8Kbn3rHUZUfZgyUKjX\t5JpqmYVRUszZ\tfferQ86trPOuY",
+        "tool_calls": [
+          {
+            "id": "call_6792ffccf789",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"LX1FuPOy\", \"param_1\": \"\\n7\\nN\\nclY\\t6EBTgg\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"v6685t4bxvh0tb4qod4k\", \"param_1\": \"7yjpchmb2u0j0n064di7\", \"param_2\": \"n9u47yul38v8wq4mpr9t\", \"param_3\": \"otsn5u4w9rsh8yzwjscs\", \"param_4\": \"fw2q4nm8r9rigppd7ood\", \"param_5\": \"g0v4gia9k044msusdfo8\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_6792ffccf789"
+      },
+      {
+        "role": "assistant",
+        "content": "ew1weY\nxLebMnQK6\nr\t7IyoQu6GxbRLywZ2PlZmxr9PFaHXE5IQMbHUEhp7NuZ\tNpLVCCr9t6V18BFk5Ujoh\tztvP4oA l5h6q16h7NcYGaBjf2Sihi8eK0xr1VW5WWkrSpwYqCacM72WDF6StJyoe1cEAime5gFfZ4DBhr\tLDOPEMsC0MJhw2\ngSWO10tMWx8ECMs7h01rXFGAQk5VlygIWfjyB9AQMbByp9FAYEPKW7TNHU\n7m8OAVO0fCscH1LtzQDWF\nRG  6vTvr xhejga0rDitbB\t6Vh9 ca0bcJKc\t3wnmtEyGTIYkVZ6FCMkelZWW8hbvk\n3QmfDB8IfjJewOcAsYjMuEXQXrk\tSgm3DjRYPdI5 DTW3xWkLFjkItWtXOUnlaN4UInqlx350ndlTlPXbL0XkFvWvrIMI\nsiv3J1M9jUGF\nz6nrMaYQWQ4Q3rMPz9OwYOL FPWJYUozxd7A4Li"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "9Z\t1eUknFTvfZQ3nbmHCC5VY7\ttSd9nL1kosSNR6A9S8m45OiMfocRnvFwuQ27DZxx3Ydz52XaBAJinxUPz6oH OXYoST6wMkrOpENoxVsX1rX2x wv KrxO5gTb ryX\t\n0 14 vkdCLeJCKv6\nooIUf4B2nFMe5HSl4pEAS2vrAAhSJvPLLImr0hJqqFsPFY sI1W5jlZJ"
+      },
+      {
+        "role": "assistant",
+        "content": "iN3EhFl3o6hNwpbrbu\nSHvVqIpdQ2IiHj\n6Uh\nvVuGnoDafbFf8UXtwe1CPF",
+        "tool_calls": [
+          {
+            "id": "call_1b30c209d6a5",
+            "function": {
+              "name": "create_file",
+              "arguments": "{\"param_0\": \" Pal6TiYB2B\\nIPKRq Rgfm6cpu46a2zqMu\", \"param_1\": \"lUGkVvgYND2lmaB9jqC4bb\", \"param_2\": \"Rp2q9jDXlnnOVMrWrsibv4SBt04BlmrpXS2OrFJkFKdMAyYLg\", \"param_3\": \"\\nXoE\\njbUOqX1Uw8jcibH\", \"param_4\": \"fhY\\tK\\t12ZktJkNkAtP\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"urexh6dlo7cze3stuf93\", \"param_1\": \"axmstp3x5m8pja0bo8wa\", \"param_2\": \"vaytgn7p05djrfco70x3\", \"param_3\": \"fg6ized1ipsquzuu2roe\", \"param_4\": \"migjgk23u0h8wn2t3qhf\", \"param_5\": \"ktcnujfpwz6dtqlbz299\", \"param_6\": \"pg3gihadoimzxfqebem2\"}",
+        "name": "create_file",
+        "tool_call_id": "call_1b30c209d6a5"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_7df55a6fc07d",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"Qpf7gv3Y\\nd\", \"param_1\": \"2wTBxJJ5teFL\\n09hlJXr1zFcWT9 S\", \"param_2\": \"\\tPXIxdOCdJh8TDumFEIhCXTwwEOTdTsy\\nNw elhDC\", \"param_3\": \"9aQzqR\", \"param_4\": \"wPhcssoUjVYmRMPru3 OwTCwWNLqwaYexOCn\\nsQjESOvlQ5bHA\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"vnm098qstpgdz95jdxa1\", \"param_1\": \"fs4mgbnksf4htz45qf8y\"}",
+        "name": "calculate",
+        "tool_call_id": "call_7df55a6fc07d"
+      },
+      {
+        "role": "assistant",
+        "content": "YnaVKMn9iRJPJHMytEhZOrd\nLH1ZXeyRC8T\tMvxLm8qHxQlC",
+        "tool_calls": [
+          {
+            "id": "call_e674803825a2",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"WVx5fH47HCIhtmkS0DhX18E8MkYe\", \"param_1\": \"sp5wvByqf2k3zsHOilXYPJ6b1o1tsmnmKS0HX\", \"param_2\": \" 8ewJZsZeYQEg8IVcRMNJ mDrM4PI1ly4B0 VhuiN\\tZrdw\", \"param_3\": \"zhFe6gUzJV7\\tYpdEV\", \"param_4\": \"5w8SSuHlKdXguBCCAI0cb8qwbCGNJ2WS6GB7\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"t0vxqs3h4de4m6hy7t0d\", \"param_1\": \"jimv03julf5vluda2rnk\", \"param_2\": \"k5fi11z14yac8mxau7mb\"}",
+        "name": "calculate",
+        "tool_call_id": "call_e674803825a2"
+      },
+      {
+        "role": "assistant",
+        "content": "aFCSNqnX\tNvifML6R3rR TyvZcDCqBc\tvpUeWGggncgo14WpG8tAbM1mIr1npKon\nzzHzT0Luf\nA9QEablo\ntljmGD6LH7gmwfLUO2omfbrvQT4IlVRxoZZ6IX91voqhun194xWTdq9 o04fiHObCRm3F9SXtgbu\t8\nvj PEQJg\tCWZEk645l\n5Op\ncnZ0ealMA6RUgC6Q8U5omCaRTLVnfv\nr0nGzypYB6yRn1fp56\tr\nag39wwqnXP\tX1FJYRL5rr0MOBzALSqw\tPoT91K2bndWsghzIuKGshLAeT5nCXEKgWX1OgbGz4CVzyL5wjxwpWf2JHquGaQ7tftPgM TjOCxi\tu1ZlSCBQQULB8boS5EFfPWoXGKdV5 fLyPkmvaiAB2nA3jtd6QeljgwGjDH0X5Z3OcXpaifjT\tnLMlK4WYd8uCrYLsMVbspfaYk"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for calculate"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for calculate"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "Gyoxg7jLiGmz QTqEmKiyO 5QNtUO2vaOFC3JUrQ975TN nwkJrzHjjc\tdZBeH8tUYCLr7\tlYU\tbEvr5uws9TfC DiHVDfAUX86ffPnJHwWWUjGWCZTS 9a\tr4vDjJBtxuUpD1Qo999Au0cFfqurfshvHxZcKkB589vC0sxHvR6iDWXqncz\t1tmw8e\tpl9qa31Vf2D9WSm2rG9D"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_2c6bcd26bf01",
+            "function": {
+              "name": "analyze_sentiment",
+              "arguments": "{\"param_0\": \"0GyaapaWAO0Unt2GH2UJYA09wV9GNSYrpD5umBZRguX\", \"param_1\": \"als83liHCVkeXZKhw\\n4bzKyeDveUEaulJZTYZzbilKSSJ\", \"param_2\": \"y6ZaHw0\\tnj\\tLRoGG4W9\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"f5a8c4xu5r5l6rzoid71\", \"param_1\": \"48c6wzl3h73uaanyguxq\"}",
+        "name": "analyze_sentiment",
+        "tool_call_id": "call_2c6bcd26bf01"
+      },
+      {
+        "role": "assistant",
+        "content": "HEI8RUx\n2A1VUZJ5xqDmIE3Wzst8bw1\nrO MGgYmuhBG8m5QHUUGSc0pSzwKTP 5kWK7svR1ZjkuRDOOLIYI4U50vxcqEGkAvYnmi8gdYknHtkXNDFK4qqvdeTP87I4rw63NS9Dl4NU0HtMbarSK8b 9Mb3LDaVy03YFuXWCHk2EIKI0yixrLo65I yPctgcxnK"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for read_database"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "R1N\nV7eQkshIYj8xyGWbpFX4Fez6mA8XNPufpG9MzUgBoE3PbvJpYFbf8tVlFu\nlRhhTtnq DOS4ycWTrGf 4L yxSP7Juit5LHU6a\tWx"
+      },
+      {
+        "role": "assistant",
+        "content": "PV03PEBWGU55YaeKcrMaMCBOcJtme6TtrHUFDGMlZBjP9w mMe",
+        "tool_calls": [
+          {
+            "id": "call_27c0ed7f7e8e",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"EPiXy\\ntKP0Pomifqwezn ymeX GgUCjbA k7hU1VhIfj\", \"param_1\": \"jBmmDXyyFw1nT62nvxZ\\tRu4T\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"dvw10hoaydt7cu8ju6oj\", \"param_1\": \"dz26fo1szjivf4d9zqfz\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_27c0ed7f7e8e"
+      },
+      {
+        "role": "assistant",
+        "content": "3qr9z YzFFjI3Plo02USyPSdNvS4s4fDzVtkogFsKbRoN58cQABAH9scWfGvhKzIg7biXIUncLXDWmO lxz\t6cfFNQ YucSTTME\tJhGXdJCtRYrlWD1Et2NQ5qArzrNr3suOipxOsdO00M4JtynqxdIDDDdTk9r\t8VxX 8ruyCe0bI0CzAiw4 P6F2ZfWOYen56fFYfXgyL4YMK7v2Lgs75l\toxrY0P5dw6z6lGPuplo5UkXuWWfvQtuswg1NN5KxpqzaGb6\n\na\nEB8604kaFJAgxshSeseMQlgn1wuKw6UelMPVWi2iL8rpJQ0AAhnl9K2OHTq\n\n\nxDLyapd7pA10fQSBbzKGiNM\tPa"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for search_web"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for search_web"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for search_web"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "wyQR98er9t6Q70hMOcAQTitJdRWvXxoNOeI0l\nEV5MBMwoVezl4\td9\ttyR9NPsmqAe6XoaNflQ7fnNcNAPzyKJO4pItuJobnASOIsKFvjNR4gqd8gnXgl2Yw5TNQzk7ql7m6N78DCsHUYxQP6 di8oS97vKSqnZnPjM7Z0EFu9XiRA33REwj o7Pm4wNZinWP\nhlBrast5LX5zAOMM3SlbZqLhVgaToKdE3YOWZW3Bw8ryXU1tKqrbjcs 3rkr162x625XT"
+      },
+      {
+        "role": "assistant",
+        "content": "bib0mn5SCKGyedlhBpplqWxoxGL7j6J2PGujJhWXQhHHw4i zYw ns3Bn4HnejjG5c\ntaeXItQYa 93ZiCaX9pTQMZhlURk6",
+        "tool_calls": [
+          {
+            "id": "call_25057d4bf9ef",
+            "function": {
+              "name": "read_database",
+              "arguments": "{\"param_0\": \"a\\nE\\tI0Uee9Vo9ksJ7klF8jNgRb868Q1T\", \"param_1\": \"LveMHh8vgLdK kq\\tjJGqJJG\", \"param_2\": \"owt5V\", \"param_3\": \"HE xeRkst\\n0XE4vA\", \"param_4\": \"SgHogv7Z8M8DWX8Hs3bK5WOfmT3IQIImGY7EyRxOb\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"ml9cymtygw5f2micmbp5\", \"param_1\": \"ye8t582bcvdvczhn738j\", \"param_2\": \"oecj5b4cpialdtg3kegh\", \"param_3\": \"5oem1vzuh8iunclvehrj\", \"param_4\": \"0kx9k2pcigykb5faalfs\", \"param_5\": \"04injr720plcl5ftw0a9\", \"param_6\": \"pmh7gx86o3nrdmhj45lk\"}",
+        "name": "read_database",
+        "tool_call_id": "call_25057d4bf9ef"
+      },
+      {
+        "role": "assistant",
+        "content": "fgUKA3GQ6fngwud ojE4P1zPDoPDmE0zWCj8 g3sB6wXVr6yTIzQqehJro761vRCLuvDl0 B87Jb2FFP3Cta1ff8\te2Y9m5\nEkb0BqTLElc9Nu6d67rZxV7ajXQeL2IAkQhUgoXU7fUUwiArQEo9ACPTI\t2JgiVS5 \tp8L5Viy6lkYwKjnvJos\ntAcL1q8S14cLyicDQ0RP 46MqNvHD9VKgsTK6vuKxwtuEofOq4HVxAeOSsV5uMpdZ\ns6Ota\tQL8Ls4Ro9froNdZC5TlPhyCJzck5lYy OhUYs2VXVbKSSN5lB414Ku21rlsAM8QiWla0I1w7rzxWL fMM\n7CdatHM8pK1w FdpJ\niU93H8pVcHuhsO7rTugIU1TgLLjyxmvPOMIUmTsbrKV 0RunBt\tCyo16joqc9SNUr4RwMdpCqsDNqAqk2ojc93fz"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for read_database"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for read_database"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for read_database"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "GfiMbmpAzxSdlsJSTu\tE\timbByKvamB\t8Ux4nxTW2BD0oOp7or\nUKfkP\noXK6N4C0L2yi8Vwb nY4kps"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_3f8ad0a27ef1",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"nviUzRzZpD2\\nJIZT8Z Js6npG \\nDrdmgi\\ndwWPtMmj\\n7zL\\n \\t\", \"param_1\": \"Rce3pX5OW46eewMv 3rNX\", \"param_2\": \"o 88u\\thYH\\nWTKPhdfqUSdRWm2ST0ShFFENki\", \"param_3\": \"oRvcPe621Ic8cOWXPm mAR\\n\\t\", \"param_4\": \"RvMU3z\\njBKHgMZClmRIi82ASjM\\tM3Oz1ZG6xcx\\nB7I3hzU7\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"ibqr9lc5bdfute0xfzip\", \"param_1\": \"h6h77q5fphuvyp1njgln\", \"param_2\": \"r20qd58xhu814prjx4xt\", \"param_3\": \"bcdpq9ytxh8p2yazqtfp\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_3f8ad0a27ef1"
+      },
+      {
+        "role": "assistant",
+        "content": "YVqfwHv\t\nR7qlO3sHoOfq\nJU3KHHO3vO t4gytgDxe8Hu73o",
+        "tool_calls": [
+          {
+            "id": "call_87e534f12df5",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"u4O0eJk 80Q2muH\\tiT\", \"param_1\": \"P6dgx4raZzNOkouFq0O59rHwPKzk1Vx\", \"param_2\": \"WCccDl7zHvgZ2HtlVvpb36\\npCAyIK\\n\", \"param_3\": \"q3ABKy1x0sdLHE5FV6kb8rPYBX2Gj\", \"param_4\": \"hgQE8TfaG\\tW\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"2w9535hjhwfnslk6rna7\", \"param_1\": \"l0ep5gvbshzxgujbf343\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_87e534f12df5"
+      },
+      {
+        "role": "assistant",
+        "content": "IaQf5PqBgKPhjWlZGwEZlcAuXZKtpM 3NqTmVz 5X8I2l2Vx32lfR7Ct\nkL73k9MtqMF2Lgjfn20m7GTGk\tco7wxYfk1MO65HRxBxkHn3caYobv96Z MUYMlqrbyocydA9sE3ylM7s82covt4 8c5FzLYgQbn31\nLe Z  Dhc2OiI18o\nS53cuKy8S4D\tCR7qLX1U8uAKl9qwzu m1\nMEAgcTHTuw\teiR3oDpC HRTfItng46onnf\tnvpAUuL4\t\nmtUQrpz41aF8RK\tvkIV1UFt1Dr2006Ud4sbikROZv3hYethL1ZMOSbJsZ5A4SZzMkeQXqKBlNRucdHEM2\tohVH\tTpgp5Ma6REDSMKrWFnPyU6ms20klh2q8B5jVZYH\n24 1us\tq 6qpB68euVp0opVLftpVNVML dss1g"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "f19N5RW8qr\t655tPl0XDYRf4JlvdNpkygy8\tcpxcJAF4kPZf cR3x1dOWGlomvKsxGl"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_98a9de10bb31",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"vhPxdhMXmOs0PHWpgzEE\\n\\tXoIhO70i9\", \"param_1\": \"0DcImF\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"too5xcr5namzhr65k9ml\", \"param_1\": \"eieiqo7rmb8q93a1du10\"}",
+        "name": "calculate",
+        "tool_call_id": "call_98a9de10bb31"
+      },
+      {
+        "role": "assistant",
+        "content": "p7\nUfCgJ15OaYyQkdC2jFzvQNimd93dQGFn8ERgQEj4m5pkheWOiqh4hM3inhgLWZm0Db6X72mRd6QynnbiyqGT194xFrfhqN3TNss8NRLVbshE\tg2SzzziRy87QQM1Qun6f\nCaCD7BE9QWAZxaUbjTdosL4yUfdzzKwCHwRFwzcwHmcrWoRAN6EVVv3ipsqyyWVO2FfyLtPFgJq Ak8ivXV\n7wPV9\n8IZeACz5EYBN2WuVG"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "TDf7R25730V\nOIWdw4DHjTkL\tkJDmpjUezQzQGMJyrHbMKSZZb8tYDDA8D77RkOy21A45dVrqNb\nTRC12ZMPcertQYWAYiXy8nQ5Mlvnwe dxziXKADLi6hVbvP0Yuoq19iXAqAN38uNz\t6Jzas5iZFQ 67flK6SMYw1Fw36XxmYfEuJLiB\n0p"
+      },
+      {
+        "role": "assistant",
+        "content": "eB4gnXN4gagWzFVEzlc1dbRyiCmvvf1nPPyAY",
+        "tool_calls": [
+          {
+            "id": "call_5c18f5e66da8",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"\\tP05vGA\\tf7d\", \"param_1\": \"7WRZyYebG\", \"param_2\": \"rP7 7ikF4r8J\", \"param_3\": \"vcmwLpYvjbIt4Tw\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"ongwulazuayn3oerxcen\", \"param_1\": \"0t5g8kqguyivlu4evb2y\"}",
+        "name": "calculate",
+        "tool_call_id": "call_5c18f5e66da8"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1df7ed1e5d5f",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"bDcpNE2FkhrV\\nLztWAeE4QrJOf1KdDQRFAgFC\", \"param_1\": \"WPx4ai iygsAqlwAE\\tk27NvzF2wFMK5zI9kUYWv842\\t\", \"param_2\": \"3t9cW2kMtwGW7N6KW9jQr8ztyab\\tV Z1YVX Nj0epXuy\", \"param_3\": \"GS VhX2FF9eUdsH6sGFubolXYky2v2GM\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"zydwvga3zibh7rpx2460\", \"param_1\": \"maubxcu2o5zfw14gysmj\", \"param_2\": \"76ci5ft93k2h48ppnkfg\", \"param_3\": \"1bkuyroq4hi85fvoevyy\"}",
+        "name": "calculate",
+        "tool_call_id": "call_1df7ed1e5d5f"
+      },
+      {
+        "role": "assistant",
+        "content": "3DCHoLlolRyoVqOWaNhyX2OUqCnYb6OsLC\n6sKseON\tpJ9B\nLWhQtACgw YMucYR28SYYjKKyYmqPgM6ur49LsABzbUnsW2vhmT8wgpR3tZFepEY MwWl7WJ4Vbpokp Cc9JmxX93MqmPixZcY ipApxxa5OpfqAulGekp\tMUv2aFMfL4r OTAmfEeysMBrBTJq2jGHWuZ6kG2sAjIyVu1tO3WdFjIpo0iQlUQIsCJbmWCWnpwN mSKImgvOXxSZ9qHbtqsWIgVF16x4T7\tKJ2DNlN0OlkjElvhkK\nb2r9\npZbya2SFf5vCwjUrTg2\nWvVoRFpLM9LHBaYBNe7 hTa6QMTnaSxZTbm3 zkt0p atGC8YVMU2xIn44urT3aTzoyKfrY1Qeuz9Ip1 \nqPZ\tXqoncqtS\tbEgR2b39LK k2FtxFJoH"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for calculate"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for search_web"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for search_web"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for search_web"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "tDpqZeJys2czlgW0NDCR29h2gMoIUJS1FOgxfagPBK8Jm3xG UQMombqQUUVEJAXlnqpfyy5mjRM8ztfqy1GSU5p3i91\tcvJqLfhyY\njv4XXZIAxauBb6\tHMCLIpvCfELfsJrIgFAoaSVPkHr0LPhbTCJwGcnWGA4CPIAYt5D3Vs9l\nx6xwy xKcNuwYyisj2F6ZmrbmWXcobfqFkIsbbnRkzr94uNQ9tFhIpcfnLn1saCdD2XsTKCXo voCnKTjQpUkftw2Qx2t"
+      },
+      {
+        "role": "assistant",
+        "content": "ohSUrL6s1FAChrpsWd2Vgnj9uds",
+        "tool_calls": [
+          {
+            "id": "call_eb842b6c5d5e",
+            "function": {
+              "name": "get_stock_price",
+              "arguments": "{\"param_0\": \"KSnI\\nVHjatsOsX59io2JslPq\", \"param_1\": \"XTO\\n290QrFX1\\n\\nDX\", \"param_2\": \"1ClEUaAcU8\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"fpea0jl4i7t40v2ashjd\", \"param_1\": \"cl6kaz139q6to1krf7yi\", \"param_2\": \"nzdozl9e34uzykdx1mrg\"}",
+        "name": "get_stock_price",
+        "tool_call_id": "call_eb842b6c5d5e"
+      },
+      {
+        "role": "assistant",
+        "content": "su\tR5qRLU3fXEAjt\nmbsNl\nm6OvLuiJUTljw6",
+        "tool_calls": [
+          {
+            "id": "call_af0ed1e1f17d",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"UQdEKuniB\", \"param_1\": \"bNyzeEIkf9fgOlNbTKY\\tyOYTqmQ0\\tm\\ttdW9eLut7klD\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"q2ih5cxsz0i2x6uxf062\", \"param_1\": \"qcdp9ajgsykzeoy3fw33\", \"param_2\": \"83gflgz1mzveuv5n4hr3\", \"param_3\": \"c8j4jnucydx14ndnb1rq\", \"param_4\": \"lfjerzft207nqldf1vtk\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_af0ed1e1f17d"
+      },
+      {
+        "role": "assistant",
+        "content": "ybVUcMN\tp\n600TT2Qow62Vwu3WK3Kmlnlc0n",
+        "tool_calls": [
+          {
+            "id": "call_9bec0fcea592",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"198u3TXbzjsPObt6s\\nOo0Ha5q5m\", \"param_1\": \"By1vWBS\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"8g26cs0no39yhm4hw30z\", \"param_1\": \"axo6srqt0pa0cabjx7uv\", \"param_2\": \"k1p9zmzd1iylzu7k1ogi\", \"param_3\": \"6hzq9kunffb1ajb8fybi\", \"param_4\": \"3wlpotm8pyqdrfjbgh3h\", \"param_5\": \"gjsqlfe5xnzg5b0e5en0\", \"param_6\": \"yu2kltalchvw48ak7qhm\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_9bec0fcea592"
+      },
+      {
+        "role": "assistant",
+        "content": "dctBUoBdPrCkqIJ9zlSL7\n3ZyGwzJYnNvA 352IOnX2zTVi5veG0LTYdoxP2xTFjBVVsOpbObQB7PDiXKBBnJj13OOzzg\n\nfJ1pp5vPXEcKca7KqZefRci8m1MJOSZkO\ngYM6\npVndCgbrnP3CvlyVagHfogMjHQWIvr6pqOs05pE9 JP9ClHLkTFAjj\nhBbB7Xy nRAON6t\tnqCUX5zZyiJ2vNns7noEc6xId85THpkT3BtY\t3Qg4IVmgW2yLyZwJ\n3ngFoCogeIEimJCZYYmCI\nAvASKKamx\t9NEvOivxQ6sb82QcwHjvbT8a F8ofcLD\tvsmmMQ5 SG GU6bTMQ9oIcs0CsT\ndF3UAlyWnJ5wHSQY1JNyfRp36SKob\ns7tLuM KiLb6fBKpg Na3TagGrSK"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "Ce8TFX2ZmHMNw3PrzGr1zMNkM7xW3mr4O\tT7T27107dd1lrMFVqLgYqZa76gkhInQmL9QhpgAs\nrCtMNa zoiatpmFAn8d\t4YhpMZ9xEH4p3scxsEvz89LLm\nVJY"
+      },
+      {
+        "role": "assistant",
+        "content": "uT\t\tASXiwtT",
+        "tool_calls": [
+          {
+            "id": "call_25c8b850e95e",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"712sdK6pXbM\", \"param_1\": \"4fTr76J\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"irtze4y4l67qiuwzecbk\", \"param_1\": \"ogg54uopgly0edqhce2x\", \"param_2\": \"blug2yi9mmq52somk17m\", \"param_3\": \"fbgnciax08evl75mn46w\", \"param_4\": \"w9ie21yefi7tgh5od8vb\"}",
+        "name": "calculate",
+        "tool_call_id": "call_25c8b850e95e"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_4273a9ba4758",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"param_0\": \"GXTiuKjE\\tNZho8HdeR1HzQh\", \"param_1\": \"AQhE\\njeSj1k9q\", \"param_2\": \"fne\\n\\tCS39MDchdzWc9gXWq\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"p23hb5crrytfdry5byy2\", \"param_1\": \"conyl18dtc8wbvqnbv11\"}",
+        "name": "search_web",
+        "tool_call_id": "call_4273a9ba4758"
+      },
+      {
+        "role": "assistant",
+        "content": "hnXK72HuW7EqbJJkFLRYeJUIGbpNPHw47c4b7eT9B0hkJOi4xHJH\nqDwsgDoex\t4OfDhHGcTfESnj\t4ojEAPV1j2KsdPUQ0V8LduVfLtdnBOSBWetWkjC\t1pg84OIyLFQFUD6OoE40UkT\tjU9D51DqF0rHKROpk01\ts\nzx6bvp1H8mqe3dvjqX2TqZELpRRnfjT5053L9rxktaV6WP4wJmDM\nRg2KPXOwsfA3JOmSKvpKJ 4CvKHnDJsmAvdfya dVAK24q6Lop43\nHlrJoTkCjPu\tQJ6jOe3mOyebFrWCzH8t x\nKqzlBa3i Awe1HWES9xMDL  YT9LmCoK15PF2ow7OoSYq9 0EdLI\tB0hPHO0Y42ZHgI CRfN50CvAoQqccWlQTigAUzuYDLuVQ0BFbecn\tY fuKMdDFeIpWZqIkjj\t1cbtmYyNP2cMJ6zmH8WL2lC0J9K\tFWc\nYVn5CdYD5V9nNQskmvA FksZ8Dh\nG0NRteP0a"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for search_web"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "9kn2jWqbupvz4oe2\nv r1ZbLp3LIPVvsLAVG87AQrv8bO1wt8iaNyzm6Qmh7uiSCSbyJK2NVZGzjtnBJwHnqXQJ8AvaDBlssv8aPjgr428PM\tpEYWX8TNOkBvJs34 Gp3SwdU7S2ByWVwbz4UyaNQmVG\tbIeJ9YfGJhd86 w"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_7f015600bcde",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"Vdtwqk1\", \"param_1\": \"h4hOmJycQOvU\", \"param_2\": \"bZ1hiy\\tsIkw4fJz\\t0waNJSpR7l7lolxlxOcvbB\", \"param_3\": \"V6kFNyqNgWKwJrO0CyIzwLH4Hl TUS5veXtA3SKAR\\tIlA\", \"param_4\": \"B7Heox8r7PVWePnTbu18Q\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"n1fpj9xa4kwg49zn4y3p\", \"param_1\": \"gyiuizus1z8ew5bolpxx\", \"param_2\": \"v6azeoi5mcnt1fvyl1js\", \"param_3\": \"ty4cq0lkz7g3fwgzakui\", \"param_4\": \"6y3a5z1dt1qh26x4v8xh\", \"param_5\": \"l18yfjavqm631d3sch53\", \"param_6\": \"xdxq1vsb8rlsw0b2utch\", \"param_7\": \"wc8zplf8gij51rw3p73c\"}",
+        "name": "send_email",
+        "tool_call_id": "call_7f015600bcde"
+      },
+      {
+        "role": "assistant",
+        "content": "A76F4Ew7\toQuF",
+        "tool_calls": [
+          {
+            "id": "call_1e2f8fa732e1",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"VesmWkRM2ZcxGk3oyHMFgV8B3\", \"param_1\": \"xJ\\tfZxKIa0Ac1qJI7OmCCc\", \"param_2\": \"PCiK61QX8bRROS4t7\\nAvXGZek SkAVMLO57dtvT31cK EWqWpm\", \"param_3\": \"BBoLwuZ0TB1JOUnO\\tYCZ\\n7K5uwZKaQ\", \"param_4\": \"wmX110ydCr\\tk0cPFv8lVcXyu6VEw8zPqLi\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"eac074ye0q8h8b24dszc\", \"param_1\": \"xz621hgjqhkx0vjp4nqg\", \"param_2\": \"ve35pqvs2v2qrcij7sbo\", \"param_3\": \"xxstkt42sjijsyqobntj\", \"param_4\": \"aqx67z4kwj6u7xy5k74l\", \"param_5\": \"4yaevotnojrhmw53a7om\", \"param_6\": \"xczgv6er988fd27ppqlp\"}",
+        "name": "send_email",
+        "tool_call_id": "call_1e2f8fa732e1"
+      },
+      {
+        "role": "assistant",
+        "content": "6wfIJlyiqMhADF97mgOjz9o4k8zmB Mb3o4y6aG0I\nwQ\t9KMHFRJ\tN4ox aO8\nuwi3Mm4RxynDBN\tNO8nMAtPuyYvuuP81IDH8MVsNQTO5N2Y1aZh0Tr6JczAGLVdP2WPzB\t4JnjFuP98fX FJWhmhRJV4Ko8rjP0ttMzl4FPHLcriOU5BxP7D6UQzHGcrp02Y ghVc3e\tP KQijloul7yj3"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for send_email"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for send_email"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "3cZLaXcbCP2tHCP6zTtysANxmdfqSiPODAzMu2IDBTdr4pWd4AWg54ZzAWplw\tpuAp TO1yAl\tU9Go6caW1ZmTUNi3MDkX8cJPfsFwbqtr8ehALV1u1wwtxUoud\nANZVHPddQd8es0fWvumbSCl1io8714raN88GqPUm9\n"
+      },
+      {
+        "role": "assistant",
+        "content": "dqmD6opLqSN53k\txYysCczTtgUDvVumvCt2zJgZLX187PrMajGNAih0rs9uFYu1YyFSjCJrZptA4sJPbpNn8D4Mp6tjR",
+        "tool_calls": [
+          {
+            "id": "call_977275845985",
+            "function": {
+              "name": "analyze_sentiment",
+              "arguments": "{\"param_0\": \"CqsCkmZKnFCGx\", \"param_1\": \"MQ7IqP2VseXgzxbseEuYPb99SyZ5B6H4pJRRxGR 6mRHiU2\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"yqh31k5so7gfxp510dgr\", \"param_1\": \"rq6v0qwfag5p5o1rg59y\"}",
+        "name": "analyze_sentiment",
+        "tool_call_id": "call_977275845985"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_51241a3eeade",
+            "function": {
+              "name": "read_database",
+              "arguments": "{\"param_0\": \"nmmpEU1\", \"param_1\": \"fS46eZ3dBxdQmL0d6GTSTFJ5gP6HuA\", \"param_2\": \"PZSw\\nlQTDONmlZO\\nxWzH SR4UuvPcoyN\\tLwYjzll\", \"param_3\": \"ZHsRTYrXnLkPC4fFtJd\\nCCFC4BsbLFc941y0xZXHUH3VUEOTjr\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"mpllb5hvfgzy0y4ivlgt\", \"param_1\": \"wl1q5flqzmowfv2g7qbd\", \"param_2\": \"9dxgka7aauytbxelm5l8\", \"param_3\": \"nwgjxl2l6j2bc8htsgwl\", \"param_4\": \"7kg5mjv39y2h9evpxjp5\", \"param_5\": \"mzcwd4g7fu787z8msui2\", \"param_6\": \"ms1z1yf5b5gu94yt5sd7\"}",
+        "name": "read_database",
+        "tool_call_id": "call_51241a3eeade"
+      },
+      {
+        "role": "assistant",
+        "content": "xkiE3V4s4f\tyAOfbtRGwS7zhYWtL\tiCxyQ4d4iFKusOhoi0cvPVesnDaWah",
+        "tool_calls": [
+          {
+            "id": "call_41cfc67eb66a",
+            "function": {
+              "name": "get_stock_price",
+              "arguments": "{\"param_0\": \"lNwOgdgMXyTg3wVfB\", \"param_1\": \"6xCOjA\\nAbfW\", \"param_2\": \"oLaEQwXDVZftsFH2NA\", \"param_3\": \"I0b10WJy GbYf5qCjoou ixPvGYKKKHnpYzl\\nzqe89noDe\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"hoc8eb4ysy2p5qw34j38\", \"param_1\": \"xojslyqkxb1tjc308ozi\", \"param_2\": \"wnz00322y3xvuzi7npnm\", \"param_3\": \"mx390xtnzj4g82t0dmnv\", \"param_4\": \"9ky71l2bnylrjzmj0u3p\", \"param_5\": \"i5u7cgefbadvfuwmjnte\", \"param_6\": \"xu24vlstg9kjk0h80k99\", \"param_7\": \"4rphj2gciy4y4kbx2l2b\"}",
+        "name": "get_stock_price",
+        "tool_call_id": "call_41cfc67eb66a"
+      },
+      {
+        "role": "assistant",
+        "content": "SRkViwrMYtozPLkT\nc1vUGyJd OvgENH53RfI6kQeqbcMWz8WXeIWQU20RqSHy KIk5kOocqnFjwVitEljbbRjt6Qnphrzkxlla3DAgkXPy8z\nx8Kh4x\takwzHsypjyxPDuYL0\tKB2GSEaGKuihi\nSh3k5blOUiHO5T9V\nM OyDvfT077PZ775tsX1drOWtZUb3wtxBmcY8tIRzc\nYuMJDy \n33u hTniP9LsE\nB1 bNuRN2pqKRVqV8ic5V1FAPDO8JRQyqPDEF 8cOmXsPk 7Ii5XyJsUh8FCaPT9sIO OzypLhy\tKFW2bMHAsLdd1kV7s5Wu4OnJ6Jz6KuqPcpgP9VsOWd3P"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for read_database"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for read_database"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "irtnuElUTRk0Ri\nZh1YtlA5uoHDEhdgC9ffCDtr\tOPXYcL\nd1ifzeAD aSkVvYBtaK"
+      },
+      {
+        "role": "assistant",
+        "content": "\n370wbfiJK9zId",
+        "tool_calls": [
+          {
+            "id": "call_6a67540c32ba",
+            "function": {
+              "name": "analyze_sentiment",
+              "arguments": "{\"param_0\": \"XuzGQzPHYpK5d5ZAxofXnAzMBMU7\", \"param_1\": \"DGBdNbBx\", \"param_2\": \"A\\nXP6Yv 9KFjnadgbJaM4WumgV\", \"param_3\": \"y2VjJ1cMepMsH6Apd8\", \"param_4\": \"bolE6IIc9itBiYWd\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"mp2ac195odsxfx348kxx\", \"param_1\": \"98juw0lzx3wsj580x1fq\", \"param_2\": \"ivw328kcv6jv8kinzf0h\", \"param_3\": \"68c7gaq9kov5hux9z7zo\", \"param_4\": \"w0go3jma6g5jetpztn8g\", \"param_5\": \"mbbbshnleeq2h1wzatvy\", \"param_6\": \"xnt14c5c5uwbq4y8g1w5\", \"param_7\": \"byc5f4q8ffpg3yvp4cut\"}",
+        "name": "analyze_sentiment",
+        "tool_call_id": "call_6a67540c32ba"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_609249d31e55",
+            "function": {
+              "name": "analyze_sentiment",
+              "arguments": "{\"param_0\": \"5B0mbqd\\t4i\\tx7JXgGp w5LufLQ2otjz9 FaXwWfMxCR\\nD4omvr\", \"param_1\": \"d4\\nU3cVn18eJ3\", \"param_2\": \"2iilHT8Z\\tFrpdulxz5VH9ix0ofDzsMrYbVhboIbM\", \"param_3\": \"OF9By899BmwXj\", \"param_4\": \"qsi9jvF0UCH0h3\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"b0e9fjcxrzr3vt8ut465\", \"param_1\": \"y9i4vf5v87eqrrs6ouup\", \"param_2\": \"mwtmv70rq1mismx89un3\", \"param_3\": \"7lhspnvl5xpz4r38vjqe\", \"param_4\": \"qhy9zaemq539r60mrd15\"}",
+        "name": "analyze_sentiment",
+        "tool_call_id": "call_609249d31e55"
+      },
+      {
+        "role": "assistant",
+        "content": "n83XOprxpUgfiJnIqm2AfhboRJK3EDCITEtcOCvXAculI pmF0CE6vwCJnaEN3X5BDmk044tXWcIA 3RPc\n\tX4AVsjWvZABOTZJFLDW8dFi5cXSUWc 352l3GSDIUH9uvCzeWUgDlulgGkG5tLs3JxD0NviDlgwK82vEczjimIwp7VwtxFbPvIc\t\thYrvg8tqEVJ7F6woFufiWraK6 YZ7TZG0v\t\nqeAjVMo0WWMVdO zcB3s5rMYFscD4G Z77VA7q1gFsmLVgS7X3jLT9f9iTQyN\tvbmsIhdBVd5ZQ6SPKVgp4 3e\titWQ4IsszlXJYCffMbry1y1t2GAaiueH9iC7v\nok6RV8HQPtJFCc39IQM\nZgMGnsCCF7tm\tU0Z1QMkFu9iOh3Z3t18dQVpNE"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for calculate"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for analyze_sentiment"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "PWkmkkbt2\nltga8werLUTlfvNQmekfayvY nILjKri7Hum\nCKeYRu85TNLZ1ENPAE7ttekhpsn5qtjKQOE930pMA8e"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_6bb434fedaf0",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"ySigeGXx\\n7YP5rP2OxavG1l QsfrE\\n\", \"param_1\": \"zx1ebURVRan9\\tzBsQ\\tJYz3\", \"param_2\": \"6L6fKQc\", \"param_3\": \"i817DOC5HMeDGYHaDfC5EYa3gjJ1c\\tN\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"2mawbxv0au3fig79hi45\", \"param_1\": \"99vhcupt81scgdtiqyjr\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_6bb434fedaf0"
+      },
+      {
+        "role": "assistant",
+        "content": "b0nRA5sspVP0WJ4zsAXTyF  ",
+        "tool_calls": [
+          {
+            "id": "call_01652784de31",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"jUj\\nNM0cdKPxlrmUomHQOpxBkDgJNkM\", \"param_1\": \"MmZfN1lQIgriman9f8UZnHuFkQvxnc8BqvE0aIy\\n\", \"param_2\": \"Eh3BXyLSrZ0KIFp1G\\naoZyGqxpFqfDFfjYrBJoaA\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"dqa13kdd37sn0hsjsrl1\", \"param_1\": \"a47e3wto2mr4yrk4o2ib\", \"param_2\": \"p5yo96jhrx7qgr7tzbeg\", \"param_3\": \"psqp97l57ajbu90va4ml\", \"param_4\": \"gt1qrmzwgy4mpucvw4p8\"}",
+        "name": "send_email",
+        "tool_call_id": "call_01652784de31"
+      },
+      {
+        "role": "assistant",
+        "content": "\nD3cjnrD0fA70jn4rCBBVmeGb0pJ5AlREplGEf8Jva B0Qml\tDJa2ST5vdmcJywuDfwzAzqL6h5CrepAUM3tiu8WavVew1nkuBjt1n3DvIQ5uB52w4JOHBczZLW7loqgDo9YrgxDqEgjEkRlHHQrwf2 ArCls4j2kP6vJRdebdddkPvkky9m4VhdtTOWo\tLLHuks9K jtwK\tfOW8f\t37dfgaHFWSRlUJtZWpE0tIDPVgUNvWff8g0AE06TcxqihIgpYGpaHHw8\nFyW"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "isZLvN0MucF1qV3BnNGk7fXLXuTVLfxZDVRxLyck8WN0JL\tcCnVE\twJQr7hReLhLEABATyGOpYCsnlm67pgzElz\nBrZPCf0ejk\t\nPXm7\t0bbxAddnQ1oqbFWQ8\nHKp1aBYVSrhjNjpKnLCDY9Rdr0yvuB\tsjE5JQR1jlGeLq0fUcRE\nY23fmoq2cfyhAUXYldXt6jPBmwBGRTg3x3n  2sAHLfoEMa"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_642cf026a2ab",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"param_0\": \"RME9r0fBDVpgnV5cg\", \"param_1\": \"ViLKxc5GvZ1WL6lLsUXFsQnLc\\tNywynxCLs3Z\", \"param_2\": \"h0c8tYp61d4wBNDCPUFrcKaS0ps3RdsZTs3IlWWS0\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"m3ofiuwkmwzg38f3ankg\", \"param_1\": \"fkayho1p6ui358wyhmn2\", \"param_2\": \"e8stqdkudjzs6cg1rsdp\"}",
+        "name": "search_web",
+        "tool_call_id": "call_642cf026a2ab"
+      },
+      {
+        "role": "assistant",
+        "content": "D3G\tLqMRikKS5\t",
+        "tool_calls": [
+          {
+            "id": "call_84c27218c19d",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"param_0\": \"GnY8ns7\\nvxjbul xny\", \"param_1\": \"1vR 4D2DFowO0dRD5c\\n2Z\", \"param_2\": \"p69hZ\\nEZsbUaWskvxCSPulYUbQ5nHZtjwjrPY6fIE3KcuqeQ\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"c2fwlp8z2y4m8lb2ryee\", \"param_1\": \"3585y8j165jiu7m5c8u7\", \"param_2\": \"azlpxdrbxyyv3cbhkr8l\", \"param_3\": \"vxrql7z3zmiwslpi8rzo\", \"param_4\": \"m8gvzkqful8v4lvykkzo\", \"param_5\": \"ov7xgo6g9zxxb57qy9ub\", \"param_6\": \"u5sqoamth6eh44kdm7vp\", \"param_7\": \"rcfxnztfus3guumgnlxn\"}",
+        "name": "search_web",
+        "tool_call_id": "call_84c27218c19d"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_d232bbc54034",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"param_0\": \"mE25OfcItnKleTw6Xp8hq9aIUqESZurQ21h\", \"param_1\": \"\\t154JMvr\\nRRJR2UOKw\\tqMpk2Q\", \"param_2\": \"rafftN\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"p0q5kn93wb8k4z7f3llw\", \"param_1\": \"43uqx9r4iyjcujf63y9p\", \"param_2\": \"gzd9l2h4le3nm2nlbull\", \"param_3\": \"jn0kg1uetp99jpkuxp8n\", \"param_4\": \"u9tr0h535okzspbvqq5h\", \"param_5\": \"l22all2ekdvp375hn5ui\"}",
+        "name": "search_web",
+        "tool_call_id": "call_d232bbc54034"
+      },
+      {
+        "role": "assistant",
+        "content": "FqtdmrUYgywefH 7\t\t4SAVTxEYhfzcJMEXkPo6iSuAlctvSdlMz9Jyhza18kA\nlosYgttoAup607rgolooWZnqxfpe5rR4FzBeLy3WRAbw6MntKwmlKcYrRbPrtKWqcyUSWiaBSq\ncmD6psJy2TPUXNqBdHjtds9g2pUu9D\nJhvh4k32c0DqqKnROHuaCKeFhpcUZ\n5V2NiV4SVK2wFG9nrG73aofhppeAd0Dm5ZJl u2fbmU5nsdnRh7kzf05nFg7DQkgKUJ MzZwozdc3xST522G\ndApaQzzZu4G3Y3tkTiEr8cehIZ12mNQdiog5 7pGecHEiIaOFiOwfG\teM\nY\nCiz74p1WLn0WmtB Kg 9IFDwP3xALo5biHv3rdB7g6vnl0hudHmkE"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for search_web"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "\tLdjZHMrup5TD4\tV4bwhdHf18O8lxyWkMZlku\nIv2\tt7Y9gIfTDpHl2oT2f\nFw KCQWTn6YxLf1KWXFH2dI5Nti4btRnXsuTF0Jqa\tCIZ\tDf3rHY9t4i2cilMjBoFTuA0nDB80aRxFfGPmZQcvUJM\nsHpm2OeyLJd1Zi89iqHfaZ7smIk4I0nCPxYWH2FY4N\tWNlPRHOgoprxh9UFWfSoj8k2hDYA1OF0qmHPVhW agdM"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_0ae012f654da",
+            "function": {
+              "name": "get_stock_price",
+              "arguments": "{\"param_0\": \"GwgLWWJ33\\n0gP3HubNO2U 4Rd5NOCy\\td2qFVHZ\", \"param_1\": \"qx1RLgnYQSDgb2uxpwtLx5298NZrO\", \"param_2\": \"iXdnkwJmlV\\tGXhabn8Y9\\nqzkwT4bI5r0Hv2jsovgAGD9\", \"param_3\": \"D3SXg7SvVHwNqpD\\tPGUIge2GNV\", \"param_4\": \"7Rszjoryt5K k54YAFLv vd\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"1wlrqqxqq1d8n8xe4n29\", \"param_1\": \"gauphj8366q8y176jdtu\", \"param_2\": \"4i4gr2iqyocf8yqlrin9\", \"param_3\": \"o2k7ppgjh95bzknl76d9\", \"param_4\": \"nkjhchalolabe7y31yhc\", \"param_5\": \"b694yha9fsmxyfsdp9su\", \"param_6\": \"pf6d4r09imut0ugcamb3\", \"param_7\": \"zlaxrvy2evbc11y1rfea\"}",
+        "name": "get_stock_price",
+        "tool_call_id": "call_0ae012f654da"
+      },
+      {
+        "role": "assistant",
+        "content": "YVMllCKa5PmZI8fbVy31zLsWZuX6bD3p8 jUdV2xU6j6WcEqclq3T6xWbMkaVrj7UQOp6 6Llr LXxjmsJlZr3Iwus9Qj5gHUIqnSLV fO3\tqasqU\nacgiZCR0Jg6vBrJ8w\tuPJahl xuH5Elr1jXVa9ihShloVaw7nlOx2kfUD4grzfe7j3Oba9Gl\tNPLDs70B0SqGJ8o0ls8zNkBjeHQftTZCxi7LBU4GERt1hZI3e25yCGM\tyMwODWMZrgQQg54JgYU5QTkUYuAxbeQPnf\nNdnDmkm7\tXmcsQL4XgwvdZVDOIkwakrx4OThbu1gkOoRBxSH4Re4Kf\nm4yq7gTUdDigbYKBMbApaJSqeB2f\tKijMmCRwTSFVRsfUXjeh0 bcY2hjX49HfE9\tIqByKNVCcaY 6WuQPbBuSbj\nBWOGqYxKn"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_stock_price"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "mibef1fTFa0GFbtolXY4CraKQ6Q5Pxlv2NvYfDE1wbs6VTxjG77dqa4olSuCaxy3vmviTp aUm3no\t3BVQkO78vmWfgRE9BiWt9wJQNgmrv9uagwBLqDrthGlJJ JBqoi1Uzbq"
+      },
+      {
+        "role": "assistant",
+        "content": "p1 b\thUZV1Y6fXDYtkYUUhMKGMe43YzNyC1",
+        "tool_calls": [
+          {
+            "id": "call_07bcb1d1faed",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"eAgJtCqq4\\nTqn\", \"param_1\": \"Vyfq\\tl1Qg0GYzahSD466\", \"param_2\": \"YmCqjcul1j8MWfuBpdHFJiXYutk\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"tyk3mikyi1hfsjqn0iv9\", \"param_1\": \"urjg66c85g0jptfyqom9\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_07bcb1d1faed"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_0e12270ea710",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"rK6xUhUECFHzeEjkU\\nZd\", \"param_1\": \"IV7XI\\nQ6ZIQzUE3V8IYX\\tWi3AJqk\", \"param_2\": \"RKVcbQNlRxZsPVWY\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"xrl163qr5dh5mkb70vjo\", \"param_1\": \"232i1zu0mm3ahrdcwj28\", \"param_2\": \"ebxu7ccbj4lietlu3mh1\"}",
+        "name": "calculate",
+        "tool_call_id": "call_0e12270ea710"
+      },
+      {
+        "role": "assistant",
+        "content": "cnLGtStxwTZhWxRBVgXF9FiohIY JnEa ODNpPtbjCXwZhKZD8UXiOJ8fUOGjwiVl2IjjRQ2Icl",
+        "tool_calls": [
+          {
+            "id": "call_e5d853ebc896",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"MDpBYl\\nvezpzWSStYwdx FSqVTBEsvt4DywaKU8CTCq\", \"param_1\": \"22l\\tSe8Ylg6fxX\\np\\tuz\", \"param_2\": \"emb ptYmTCxl\\n3HHZ9zP4HqsABtsu\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"nu295wld4aibqk1kae5g\", \"param_1\": \"ifjtemp1z383zc74nek1\", \"param_2\": \"54ofli2yb3v78480wpnt\", \"param_3\": \"mhfyvtmb6vlohjckhewb\", \"param_4\": \"w5yrs3s4adai093ztt81\", \"param_5\": \"5zt22tf0myw1cqvcb0pw\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_e5d853ebc896"
+      },
+      {
+        "role": "assistant",
+        "content": "C8zeXI2x74koTrWCPAgV7bwVSouu70A2MEkOLQYSK03FMQHLCNGjNpYFFHJ5KCI0HcvsCgQ\t1q9BImFunb5qhwo9f9PMSyK0VR8qqeFbfMJ3MWisCgdsTnroA7QYTYyQR8a3kBiHUMyHPYXCkjCVgALxy0ureFyN6LxH0AncMD51\tYdeOsJWgtl 4Ki7HyeMAOhtDUguuJ2YRx5RuzzrtDbrcrQZnBAbDcCzG074ip26Ub42s9SOFhwJVAhkwDH vEdBI"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_weather"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "6uuqLgVh40H7n8\nPH0nxHgXUD4t8sR\tixtOfRXYKG\tsF Fy5jxmqklgp6fES1gj6g LeCtTnG"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_8027ec7e8752",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"Oo\\nnwws\\nXGFC6xuc\", \"param_1\": \"LtsoWwWPHWyyazzLLM4cN\\t\\nQbI7c\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"w8fjibxkjsheu0ncjuuz\", \"param_1\": \"o1p3j0lslc1yevq6b9vg\", \"param_2\": \"mngo8ccr8okefljglexs\", \"param_3\": \"6hx8j18085ztagh7uq98\", \"param_4\": \"dyttiacyl65274pu7uyz\"}",
+        "name": "calculate",
+        "tool_call_id": "call_8027ec7e8752"
+      },
+      {
+        "role": "assistant",
+        "content": "ahaSzuRyYymaPfPwIFEaTu1vhh5Y3u63FDwA\tXAB90k\tRoZwY6nF3Nnajyt\tuzCtmCSx7i9PcZ9\nXmf2VvamIFjq740o6\toT1FMS",
+        "tool_calls": [
+          {
+            "id": "call_4f77619ad71a",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"Np3qBLxos3swjyxcNifKuGBoK ol85\", \"param_1\": \"0JmuzochC320cv\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"bjzyxz8ykwgiu2nt6kvu\", \"param_1\": \"or1a2tib2r4j01te2z5b\", \"param_2\": \"9a93t5q9wszre6m6th03\"}",
+        "name": "calculate",
+        "tool_call_id": "call_4f77619ad71a"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_988f1221f491",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"6RAZnWLdHLObvYbPvpeuZr6\", \"param_1\": \"YZLhcwI\", \"param_2\": \"GTnCayfQ9NE8HnS1Ebt5VbgaBfSXZnTAcTXLmHy\", \"param_3\": \"L35g\\t9cp8u1edoA2VpgDILMGqfY9JR2ZV\", \"param_4\": \"MeWsqoPS39rO2wx\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"dapzilfe4pj35k1r88pw\", \"param_1\": \"9uu9ukltkwiugzh6u5xf\", \"param_2\": \"2edvd7dxtfq23tr4oxnw\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_988f1221f491"
+      },
+      {
+        "role": "assistant",
+        "content": "sM4Lo7pTM6zHLAeQD dCypB1kizEx2e8\twiTw98zbK3xOiOxp4N0PBPC9gmnT29yLJW\nl94WuYiNCAYrGW3HRgdeogR9DcDRumk0LKvLXJM6V4vV QSqogwsj47jrMy5k7bQMHQmIA2\nuYnkxBdA\tR3okF kJRbcvn47gVOs22ACVlO\tc7bOyqYcppEkbFq8NrOSpF2fhPm\tpfKPhrMB7AZiR\nAWZr4kBSZFATEhaQP3lUL5FlQXWE xTSomWLFYfrE8 x6du1W0aRFLwkWGGi0jen7PAQM0HfVpeyar BbHs 1A2rnHHI6oDOBc0f1\nZHaww\tJ6IOSoEQ6r p6Izc2pnXIezNA\ti\t\nA84TCDBZK85bGmDbboSy1cxqYrSHvfHivDkeT57raIJich\nImBuIVEjh9NmssJ7d8tXG0AxwVk\nMsxLbHBw1mngeyNW3mWBg8btZ5vhteeQEY1riUz0dbR78Odhm\nFrQbd7B7lye5vul"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_weather"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for get_weather"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "8jX\nsxpdGOJ0o\novi8a6GNF0gsCMLqxUslYbsRxBIkscIN58xWcAx1TOmCq80k7MdrISTSoWeqnnoOlv3ZK0G921qB7Whb\tIN6HdD4loe Lqk3MfgZzYqzPDJI3I5f\tupC0OJ3xsbvivz sbTQaABahccWFLZ6EoaalpGpZaclXtEr\nz66fXbRMk29HXFfgcJCF3pmF5kmkOlVHQ\tsNtcyHbiUAPEJ00d5PWGKIZ34sgmhrI"
+      },
+      {
+        "role": "assistant",
+        "content": "wcZJKlpm\nzks7Fa2DNCRK\t\twiJ1cZZHcSmmfxluVNz",
+        "tool_calls": [
+          {
+            "id": "call_d66c8795f60e",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"l\\ttrC5KatYseS\", \"param_1\": \"i\\nHPr7DTy0NuCS6cbLlumrQno1iwPScKYoeh7\", \"param_2\": \"wChH20dgkqFs6ldlwzq2iSlqdHVb\\n23PCHNWfNws41C\", \"param_3\": \"MXdnlQEaU\\nAN tHES1k 0vuOmq6xY5aY1XSZtqJj404IL\", \"param_4\": \"7kuhAUbe0nM\\t9MsqEOIANgN1WtotlR3GTuT\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"lpbhzdt71ap5jg6yddmk\", \"param_1\": \"dmg29dffrcant4hpg5g3\"}",
+        "name": "send_email",
+        "tool_call_id": "call_d66c8795f60e"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_e3090c8800ee",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"nXtTg\\tH\", \"param_1\": \"K7QUbpjA4RC\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"hzcyy9w3qz4by2we1hpx\", \"param_1\": \"jfudh0tjyea4anmxc7qk\", \"param_2\": \"snh8ois8s6eobatg1eau\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_e3090c8800ee"
+      },
+      {
+        "role": "assistant",
+        "content": "OyP05h8\t7\nR",
+        "tool_calls": [
+          {
+            "id": "call_b0ae8ed2827e",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"smVjW8U\", \"param_1\": \"XLZFDQDNllaPcpJ\\n1Ht \\t2pO8FRPorj5\\nQmrDV\\n\\tmRUHtWf7uD\", \"param_2\": \"ctLL3VJ277seTi4nd6Ah\\t7pUXH9D9\", \"param_3\": \"hBm ONDcx4LjM\\tP6xXguwQHYZs5xMf512Grb5WAs9iARAZ8\", \"param_4\": \"rTqB3\\t8g0dHYDwhQVEHaSds8z1kP52G\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"k1ebp7qjl4nzi3nldllj\", \"param_1\": \"4gge3x51h5g1kdsk8xhs\", \"param_2\": \"r9z9ocxlg1anllbl09ag\", \"param_3\": \"rlzr5ed18be23bnfzm2c\"}",
+        "name": "send_email",
+        "tool_call_id": "call_b0ae8ed2827e"
+      },
+      {
+        "role": "assistant",
+        "content": "beLzAx06xGJWCo4uJ43EaCeYPHhuSPnCCq7u\nxlupXCSgM2hq315YQv6vMTA HVc5a\t3Ma1\nU0cvfbnvfvxjVMEeJHeCwuSyFAwavFTiftVQShoCRKQeCZ\tKAyFyuLFYu2qadSDpqIIluh4QYOrhpsF\nZzj96NVJuibXxIlA5RmqxY5jDm9VDZq2J8OtZGXnsd2p5DdauIOrIhyvniTDQTbOmIArmnMEg4 7rH7qVGqtl\tEGPoxaM9\nf3\nWzAEv3TmThvR7L3JhQ\tTyvP39"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for send_email"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for send_email"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "vUNBOVkYvuwxSbnxTZvM5w0yGxblvuFJlKwbb1Yv4fr0ZaHRgU3yxi9KfcDjgkCFVzwruM7llCWaf1cs7 "
+      },
+      {
+        "role": "assistant",
+        "content": "7qXDZiVMlVeht58vobNQf6XcLEU02eReDF4I2FBdY94BcZ8prxx108Jkc5\t3QB\t",
+        "tool_calls": [
+          {
+            "id": "call_74114fc9b615",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"ZJZo1h83qYKBTbbPD7wzI2l42\", \"param_1\": \"sCoAz0obHKl3MrzmXSJKoz6w78XU91e2AGLxfJ2i8PRm4cl\", \"param_2\": \"ywMxfvKC4NIIj\\nvCIS2Qz\\tXG5bvTLVCWr1fJ\", \"param_3\": \"7wz3IibaRD\\tRO9IwlYJEPceC9jH2gN 0mLC6\\tHJB6gYWk5S1G\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"cy4n0ntk664zbuubtiih\", \"param_1\": \"3dq91e8z2b0znldezka4\", \"param_2\": \"ml6f8k5h9j0uno3f3a81\", \"param_3\": \"tqkzskbn8pfputbhsw02\", \"param_4\": \"bylev82maxq7kro96rpd\", \"param_5\": \"je38h046ayyrohv7dgyq\", \"param_6\": \"j6fvam2ch4dj0tc2dnb6\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_74114fc9b615"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1491f86ea220",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"ei6uZtv1wLMPdc6s\\tRx7Jlj1a2oXov8ZYqbercE\", \"param_1\": \"p6hw1yHJIBPWxGQ akwbLsMuVB0cltC6UFbxI5ZhFW5a\", \"param_2\": \"LFWOrNfTTC2G\\t\", \"param_3\": \"4VJcFZIspT\", \"param_4\": \"5\\nFVJZ0tzqD2eWZ70KjqVN wrgGxXxv0qbX1Yj60wySWtFBP9Z\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"a200g71v4jsatpt5qhku\", \"param_1\": \"oem4uzgad555mke5wdo0\", \"param_2\": \"flcjvem74mn3cmtlstr2\", \"param_3\": \"s9ar51b280iouea40uee\", \"param_4\": \"4c9wf4pk8wfrwymqce9w\", \"param_5\": \"6aww8fgu2qrzxphzd54a\", \"param_6\": \"dsapatuth8rbp8jlf8bn\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_1491f86ea220"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_d0a435fd8cae",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"YufEVZJc4btYPuRlWK3AAER1qzhy7\", \"param_1\": \"Hc\\t\\tg3 f\\t9fvfplKCklzsXWm\", \"param_2\": \"QJRgRuZExpo\", \"param_3\": \"ZeL6uscOC8a89IUJL9hrzk4iLXjRFI1 X0q0xFPWaUD\", \"param_4\": \"rXjMc\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"nchkdpbjxibqvkm3x3xo\", \"param_1\": \"hlzcd81ci3w5suqricus\", \"param_2\": \"9ssvo6fh9b9h9yww7nss\", \"param_3\": \"vzzkkxjh55du0yap0g0i\", \"param_4\": \"t81b2as2j0zbimwex6xb\", \"param_5\": \"exmae2of15gu1dw72dxi\", \"param_6\": \"lqtenput2qdyqxngu3du\", \"param_7\": \"3hf78z1tzn1vyh9pmu5q\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_d0a435fd8cae"
+      },
+      {
+        "role": "assistant",
+        "content": "6YaV7gxF98lHFamxudU3 EBys9BrAZLHfxrPEuY6WxHv48EuCRsfrExcmGai2yDwJLrBM\njtb9QPkQIRqXh4P3izCpdaYKFBtx3tq\n577BAj1\teYZM9d4aAUgEWeQOv\tMrKke8Mgq\nIc38U\tv261rVa3ubfFZyTZH0jK5IO AnB JjG\t2eOObKAs13LBqqCGWmqmujnQKRDGcajx53uryM\nMwuRY7\t i\tsqA59hQLiXgXjzGVZN7IYdP24IXyEa4tzYpghs1kXZqam1PTO5\t0JQ\nZPPT\nTmwG83JaagX5R1qLhTj1WTGPntwGMHi8Laszz02cDO8fi5cF0yfMItB0hwfQgCdJiBIb3i8  rIRtIoAUXIbMOf7ATW MbP\nCGcRfr3avGIsfDlTrQJc7yNtfDm468K36UUoNi2I"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for calculate"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for calculate"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_weather"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for get_weather"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "1uFCv2dUWJv619LAm4yaXZxBlVll7\ttLsWURN1c1tEr6sC8p5\tdtvD8he2OI5hJ75PHj41\nOOzjf5"
+      },
+      {
+        "role": "assistant",
+        "content": "5gsDMIT2LH08LdD22Mci3BrO9B\n\tApT\nU5us4DnYAerlQVMuDDwMlWViSGF3Xd7AMLX8GXwpSTKk Io2i4aRbuvjm",
+        "tool_calls": [
+          {
+            "id": "call_d4e29d2a2545",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"iTiP\\nhMVXvZA\\tH40Actc9ZktEZnxodQlmt\", \"param_1\": \"Xmrd aZXepg6qC9ssXDCJ3M6fFOf1 P60CyRT5b 4\", \"param_2\": \"mvBmPQRfO4eTql9CJJHf\", \"param_3\": \"VAnjNiN9gntDPgzZ4oPYje45\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"9esgotr4ydq9n52sbii8\", \"param_1\": \"zspmbj1wbylh9m0y23hy\", \"param_2\": \"001eaiuzprlciiior8ce\", \"param_3\": \"n219o05wbg42eujtrzhr\", \"param_4\": \"sbknpwe3tzx1tiydh9yp\", \"param_5\": \"5iynewyvwkl52yqftcbn\"}",
+        "name": "send_email",
+        "tool_call_id": "call_d4e29d2a2545"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_3fe8eea4a0c3",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"awQRiAIKGZ9sxDaM8EDiGUJWk\", \"param_1\": \"9LztTloH67OBirbLbPKF4\\n32mygV\", \"param_2\": \"ghm9FkNAkPliGD390vnb j6mfZO2MqQ6g0as2\", \"param_3\": \"zFjVHwzbZegxygx\\t3QQcPrvKmmLtdZ09enOjGOscmZ\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"34pr9xl4owzfvlyzxver\", \"param_1\": \"5ykxp6d00tgr4xopzxks\", \"param_2\": \"2rz1uovn90i9vpjsmy5j\", \"param_3\": \"tgv4fk30m9ourns09v61\", \"param_4\": \"pb0gz8js4p8e0gwo6fgz\"}",
+        "name": "calculate",
+        "tool_call_id": "call_3fe8eea4a0c3"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_a4f6ba2f740c",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"z7ldFc\\nA8qWh8vamJ29crXJApqpKYzM4YxPJsvXLSZAyn6\", \"param_1\": \"MbBYH\\tkox0XL6\", \"param_2\": \"05d0CBQCoe\", \"param_3\": \"XnvSdoZFIek\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"900hz8cecpsjhmq6vt9q\", \"param_1\": \"jdnume1d4g5gn8ydfu4g\", \"param_2\": \"f5hnigtbit3ak79fsfhi\", \"param_3\": \"83tui5en146x5ys1mep9\", \"param_4\": \"fc5thyhskpjhwsdepfvn\", \"param_5\": \"vd01lye09qwvkul5teai\"}",
+        "name": "calculate",
+        "tool_call_id": "call_a4f6ba2f740c"
+      },
+      {
+        "role": "assistant",
+        "content": "UK i7JT2XK\tChdVnR35SZAUU\tLsx5l6tXZrUZUdHWb8cfkLJoCaW1xHf4naa00hIm rsa80vy\topSurDssxwtKbJ8PtyTMeaIleI5oDVnoFSdOyO4svqa3LpU f7EdqcjdMnKQFMjQqmHK806KqewkCcXCS\ndD7osmC4GEZbOQPS\nVNcJxa13gMTt2bWigXQ16ED5IV4fkZOs41lC1iMhrTCcJy9ZuYLIM6\nxPbKxEsGwBMaeJk6qNoQRFYnPRO6KdXw\nWbuJvV5hEBCsRLTxCkPrXCfJcr3Yxl4um LurqdMl07wpTEwZWA8aYCqTeBpDu\tfMTaxtf1mgnEFBVC  khahcxR3mWsxRWJ\niVTNa5sDaKSBrDkX77jKQWL4KF4bpLTznk5\n212RhSw81iqdulP9h0jhtqFioY94dX"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for send_email"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_weather"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for get_weather"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for calculate"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for calculate"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "tjrWKV1C\nkkKtNycfdF6RFtFjAsH3S\tWWAq9Hn z\n0RjRArfmmJdXTu2YLx34CVis xJOSCF UYOX80H4L2uvJKVpcN0rOa0q1PXQosg1q51\nwDOc4BGIrjqoM3VaxszL\n7aKS\n7rVoLg6dADrlL5sFy4thIOiY Z4bYz0Cr2zaoirtdgL\tIqXGAAB25WcvZ\nkAWbQG"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5f61c67aa51f",
+            "function": {
+              "name": "read_database",
+              "arguments": "{\"param_0\": \"rdV1JgoysHVlBVgajnQLYo8ShgBeKGih\", \"param_1\": \"hIEiSZXRjBQynJB9N6OT\\tgz\", \"param_2\": \"bnZOWK5\", \"param_3\": \" 5Helet7nZA9\", \"param_4\": \"n3lnUX22ok8X4Tzzu0i8fPdQAVyGTiS2P4tVFUEFuKuXZsm79\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"i46ymada2fjedjrjmss5\", \"param_1\": \"ndw424g1h4gyx1wzz30s\", \"param_2\": \"cy7pmsrbbxjksiyxm3ml\", \"param_3\": \"ifeqpa3bxs4p0dhv5hfv\"}",
+        "name": "read_database",
+        "tool_call_id": "call_5f61c67aa51f"
+      },
+      {
+        "role": "assistant",
+        "content": "2iSM6G6aSCjleSBFb3\nz5\tLrmpNr2D80TdnZ 29m\n9YqB0E3TdlYu6Zwux2334by5YkYPvxa7LEOnrPR997t3P\nWLdyVdOdj",
+        "tool_calls": [
+          {
+            "id": "call_8aeccbec40af",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"mfiYt1bd\\terZSAH7R6ACOK\\t\\tAT lxnKZ8lGXF\\t0XKEtcAl\\nr0\", \"param_1\": \"UssNYQHv\\nqLafescYglMWcOldRJAs\\noZ\", \"param_2\": \"zhzEO1BWzblhhegEi4oaNfwDQJiQxgDgHC412lF1Yvdkrr\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"2gyv49meiwzwf882fht7\", \"param_1\": \"1cdxcalqrl7295w3dobj\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_8aeccbec40af"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_da6b3d336a12",
+            "function": {
+              "name": "analyze_sentiment",
+              "arguments": "{\"param_0\": \"cpntRbi\\tYe\\nJvcZSt\", \"param_1\": \"uDy0ApcXvfb\\nzcrH\", \"param_2\": \"X2rH5UE8KdP\\nlJNY\", \"param_3\": \"V0\\nGgW\\nAUMGVCGQiJW21TzI\\tzLDT2u1\\nB3YMOEtd68U8aLF\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"5jurwap9be0iv9whwcia\", \"param_1\": \"tvbl9gtnvoei3qoo5vmf\", \"param_2\": \"ghjpwbrkzwl3qj91ylwh\", \"param_3\": \"d7x5o7m9wwsvfq1cfoug\", \"param_4\": \"f4twwuo3c0i4l8g03mp2\", \"param_5\": \"qygifu4x1k1qgl1b6q7h\", \"param_6\": \"62zkad1of1pbpve15dtv\"}",
+        "name": "analyze_sentiment",
+        "tool_call_id": "call_da6b3d336a12"
+      },
+      {
+        "role": "assistant",
+        "content": "Qsq14DmwBJDeN\tSlLthsVFZMUfswEnFGq8UV4W7xioQLdKHykzMF3VCkeu99pnPc0so7qXRi5Buo2skg\t DtumFYjP4B639odTr5 a4LSkVzhGJOgbwa"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_database",
+          "description": "Function read_database that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for read_database"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for read_database"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for read_database"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for read_database"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for read_database"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "NShvO\tZ5YgEgIbAI06SMisE2\tmfjFq5wjgOmFFJWhmNutamEvUEwezjXp0C1bEl9FWb7N 29xffcTqkGmg8b6o3EIUdPnxB6aVkokHMUHU18sYSRXox62\nkE45o\t\t1s2ETZnrZW4CdVU\nA6mz9KfvrBKWiMMYWw\n2ABaLoj61mMwnVxLDoY1A1H9dGXOWX9cBWDadJC DZDkSxsov9hXQCJifHgWsmk5vquJ9pyclo5Zg9Q5"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_2862e9a01373",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"G9K5hOurn poJ0Q1Tmnb3j\\nBO0Fm0zmv7UT5w1\", \"param_1\": \"1N0B \\tjlBgY\", \"param_2\": \"vgoAb\\nj2\\nSyvoXCy1pEj8QIefNhF8uTLVQ\\tCR1\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"pa4z7vc1tx83irc9lg34\", \"param_1\": \"mvf0z6eenn4m12b4ih4o\", \"param_2\": \"saltikkrg7od0plp1uta\", \"param_3\": \"g8gtsrks9rjbkrpxat20\", \"param_4\": \"wfh61ev0rasgt5wm8em3\", \"param_5\": \"cutitufd6lyeebmuyurl\"}",
+        "name": "send_email",
+        "tool_call_id": "call_2862e9a01373"
+      },
+      {
+        "role": "assistant",
+        "content": "ZW335H6c0n6c3gkH4kkdBH5nRY9T13PaRj\t2cmX LHxAKA",
+        "tool_calls": [
+          {
+            "id": "call_2e0545902c6f",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"wewE9WW32wvSDDXlGliycDNqJtLaW2wyI0yzMDEGA\", \"param_1\": \"VnW3Ge\\t3UKwKFwXrQRc5IARcSuVI9bF22KP\", \"param_2\": \"Pm8ZQfH6pzaeRJr6BJ\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"17ubrubv00o5vtciql91\", \"param_1\": \"e48kv2htcivdp8u51lyt\", \"param_2\": \"6e0p7sp09dymu6wobfbf\", \"param_3\": \"j29yvfnas6xj53w7y4dn\", \"param_4\": \"yu0jdm1nqtsnqz6ypog8\", \"param_5\": \"ejmox20f4d2oh2trw331\"}",
+        "name": "send_email",
+        "tool_call_id": "call_2e0545902c6f"
+      },
+      {
+        "role": "assistant",
+        "content": "0 aJ70ZXscVrVZRVciJvDDaxx\n2KcOJ9E2wtiGhTiBlXWeN N5FBlG6\tRvH6MMqayPHKncvC\t9C",
+        "tool_calls": [
+          {
+            "id": "call_7bf6ea97ec5e",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"0rXFY4Of \\nH\\nVIKEK\\tQrTy56GdE8X718KdHtc917TkN4SzMl\", \"param_1\": \"O8AAhhefJ\", \"param_2\": \"0VYT\\ttE\", \"param_3\": \"HRFQ2UFRxzq03ebeH7dkihF\", \"param_4\": \"U1jk\\tZOklnO\\tB5JZ2jNN852l\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"800t54tgnfnxe6majw6x\", \"param_1\": \"mr0u8fwn78xkh59uvd7t\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_7bf6ea97ec5e"
+      },
+      {
+        "role": "assistant",
+        "content": "jvWQUoW6SwBAmCNlfhziHXyHqwNunV7EgnwiOt8yLllLZlzFkQTUzgiPCeyhNLb54lmg0UMOO603ENPMpxms0IRth1Nknc1nWWlchquGrpZs1\tqtk\nTZvWWsdyI\nlabSDrT\nqq6gzusdf7IR\nqGy7psSlLQxfQcsZcWfKdwxHb1TM9H5ZRfcGk\t\tQ3YHAemXQT3rC 4WS2EjAXg1qrclmyWbJ9J5kbBcAQpGPFvLNjpH6gUDN4qETl08BhQCqY\nbGZ0QWtvVxuvaoBtFVAf3R2M2 0\n\tcZJPC9IJP8QskDTzk9PSQu\t J6JliLXu24Ppp\n2GQCI0TOjT3NoZ42EbgAS\txhoYyekP8twJsqJBNv9W0gG3gk\teJbAzMajQC4EVZZ nSPHI1cSFtYf3 IZr\nrgQAYMintS04t\tUfvkTPBFc\n6ROrluXx1HBVY9IKYa5c9Rkm\ti69VVit"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "JwFR8I443SWOe9cUPMHANC38\nnR0wsaIg ZEMoSAU77pggopQG76DKHEjH9rwTU7\tRZGnCRI NmYQV7BOtEsUVScS M U\tm0ZftHpy0vEBM4aMc7nGZ4mG\n FLpSORfB\nKVZep7dyXmcj6Sdfn4eX6Ie 3wOOmY"
+      },
+      {
+        "role": "assistant",
+        "content": "za9YL79fb19",
+        "tool_calls": [
+          {
+            "id": "call_ed54c28b2cf0",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"param_0\": \"UE24ZFTz2 EV\", \"param_1\": \"T0f h6qrBIkBDSnyajIyg7Nv\\nND3ZCO904iIczbg6DU3UtXd\", \"param_2\": \"wRx1E8His\\tX2nlqqzvjHvPuWkn sQNYO5HIWV\", \"param_3\": \"BxVOJKjomRkBW5ycRshAmB42MmJ\\nkHWrvdjHFzFPIhmox4vAX\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"8p3yjxa404e0lg5jcs87\", \"param_1\": \"7z9dtg6yocokytvzq13t\"}",
+        "name": "search_web",
+        "tool_call_id": "call_ed54c28b2cf0"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_d74e3a4ee891",
+            "function": {
+              "name": "create_file",
+              "arguments": "{\"param_0\": \"kZePDcXGe bDMqRo5gpiVmyYsY7b7JwpQFiFYrRvZa\", \"param_1\": \"wo2d6UJbsDzVD\", \"param_2\": \"Myka0U5EPk9NRGWBSpdukMgltFylQV9bCR6m\\n\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"xt40hggd44zt2xsw0v3j\", \"param_1\": \"63jkyns6vrbna6qy7w0a\", \"param_2\": \"1yl0en7i094c2232x3cn\", \"param_3\": \"0jyo53l2efd2pwhi90ll\", \"param_4\": \"c08ksmkompdjnoqrybzb\"}",
+        "name": "create_file",
+        "tool_call_id": "call_d74e3a4ee891"
+      },
+      {
+        "role": "assistant",
+        "content": "uNU0wo8YNMo2bEyx\ta8acPkfw NRktcsuak UMUIiY",
+        "tool_calls": [
+          {
+            "id": "call_52fe6a4df8d1",
+            "function": {
+              "name": "get_stock_price",
+              "arguments": "{\"param_0\": \"HDaZSqyR4YPrNlr\\tRF9geWHGRK9RFnobGvUSNsaPF\", \"param_1\": \"0MqUQd925YdxfDqvpFj9elPZ1Aq89u\\nzj\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"5iedrz0i3ubgwkz2qrkd\", \"param_1\": \"ozd48vs8mmax65jp9nz8\", \"param_2\": \"a1dfqv2joiz5er8v6g3a\", \"param_3\": \"gxcg154ibiweich9j9wi\", \"param_4\": \"poj2arm4v6kgv8xuhe1n\", \"param_5\": \"2fskb3v3thtlt93p0kyi\"}",
+        "name": "get_stock_price",
+        "tool_call_id": "call_52fe6a4df8d1"
+      },
+      {
+        "role": "assistant",
+        "content": "kEiwM85E379vHMyNzRM7\nvWU8oRZNCfugCIcLqL81gdgKbi1T9D91qKvZWrqUHteC0DgkIhmQs7Eno6xxYNiH Q1bbiIqCBQI5NuuFP1199kTFcvv3uM7EZPbfzsceh3M60iNMs5\t FPOHgKwFpZ\nsh34UICzNDZcJOBxSw8CQ6zFmCFc9DJRFAgxD2NmwtL8GcVy6uhEDSfPjZgqFqPmd lUTP\ngIgIttMRYNjkuVVlqPDe jlFScSCNGi8oQ\nOT\npY3DwqJ0Fc3p0rjU3EO"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_web",
+          "description": "Function search_web that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for search_web"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for search_web"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for search_web"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for search_web"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "LthOX\tT156jNyB2d\tfenfkK1mgBt \tmAeJYoXFo08TlT1fSeWQZuW9web9t "
+      },
+      {
+        "role": "assistant",
+        "content": "KeVW75nxUkVfHnv\tbRi0Z3foxBq LJ eWy1kPr",
+        "tool_calls": [
+          {
+            "id": "call_edeeab95a825",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"oL5ty6AT1Kc7CdCgZ4VnGSKA07kHX9He3W15ViR mk2MT\", \"param_1\": \"fSUZAMFl\\tg4AscerSS2QBE899EczmW\\n9\", \"param_2\": \"u1nVK9tbnsH\", \"param_3\": \"hrVLRPdhRLe\\teA\\nZ6E9rNWmYBbzKFChddkLCOuNCc Jn40O\", \"param_4\": \"0Xt\\nyTmWusRt5PZhavqFeq\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"u9sttjajkq9jq88zmep3\", \"param_1\": \"p3etxcoeh8cjyyhqhp0a\", \"param_2\": \"yfbq3f6hgiuyjt5099ns\", \"param_3\": \"ecoqfrfme7gh9gtavfok\", \"param_4\": \"uh2att2c6x0ardy3gs63\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_edeeab95a825"
+      },
+      {
+        "role": "assistant",
+        "content": "BicznHTXIO8qt6P8Ig6IdCB5HH5aDFnDYKlxZMjaXcCv25SDifS YElekdZQL0mvPCYeXKchJ4LZ7MWIGi7bFZndg67aj4 C9ONzze4noj4n2geJdvlIKLlTQ25JDDDM0RVuDn9dBDUFahNxXZSBXo96En6BM2tI\t\ntzSWQFt9X6lHkEJzp9X4e3aUUm9DO7qppXrRdYyVHYMZA5bnLPU aDEGq8mYYtUPqhQdwXgagkohkP2j1j6yHGkrlDagryMWgZ9qzBjhHHp\n7F0UO1irqjrrc0BkYKp9XiCdty0Ho3E2\tyOi073JbFsCiDwRrtZ6nwWE7HPvxOx1GHMJF23\toojNCCf2GddP\n9kQOShXv99gvTm"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_weather"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for get_weather"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "analyze_sentiment",
+          "description": "Function analyze_sentiment that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for analyze_sentiment"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for analyze_sentiment"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_stock_price",
+          "description": "Function get_stock_price that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_stock_price"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_stock_price"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_stock_price"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for get_stock_price"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "0wYYcBsyPMjawOS 7D6zT OSisG5Ikji9BY6bB2sTY73nnuULuAAdbfUYFesvGr7Cvof8zkv4D2TLSt"
+      },
+      {
+        "role": "assistant",
+        "content": "FAaGVJGicXm",
+        "tool_calls": [
+          {
+            "id": "call_9b64bfecd5c0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"param_0\": \"rai5cLr8Gi3u 3AYPiuPTQlccUkeoMGqq2w\", \"param_1\": \"gbA1b5rqEPetDayIsJ\", \"param_2\": \"6QAo3sdo1YCp22X8N\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"q3ab8ssv9bgvg50tj0k7\", \"param_1\": \"aisghwaub00gmhvkvxkp\", \"param_2\": \"ki9du69m32tpwrdt5zlv\", \"param_3\": \"mxcgfhvkuu61l32898lz\", \"param_4\": \"cof2r8bpbqw86a4h81et\"}",
+        "name": "get_weather",
+        "tool_call_id": "call_9b64bfecd5c0"
+      },
+      {
+        "role": "assistant",
+        "content": "wCVQLUxfPT04P4\nlny5CcNQ70s4GPnlXaT7enSvxoAzWWhazI63jq\tDa\nJXnoF9q7nQYgCB TsUYnHE7YFgba8E\nKMJO7GNJof5Zv2rXRKDM5TnYdHFRAQg72U\tO5\tC\nQ1jW9NBNe Ah4m77XmyOda BXutyz\tPKbEy0RqQ"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Function get_weather that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for get_weather"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for get_weather"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for get_weather"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "YOzu6EOQpK5tHgyrqFI9 jL2QeFTOVS5ftef0o8Gjy1NHUJ8YounFls9b1Pd4ZntvtEdUXLK1TFaGVVPRQgq0BQ2a\n\n NBDr 0yhH0edwFZWs2cxxth4VRcZn6e37diRnwehAAGNe638uoWxjyEDjuWsoaRCd9kuw1fhqsD74Jx6gOKP 4vshZytudkv1gLH11U\tPrI 0b1c2H4tGRwU7B57G8\nHb4aI1O976g3ls\t6tNtZhrsZjWGp4daRz\nj2eQXYbzjZWN8Vis7ypwHrUEVIkZckkHc4a"
+      },
+      {
+        "role": "assistant",
+        "content": "Dwekbw8U8I6QD2P5NGvStXHvhKkZKo",
+        "tool_calls": [
+          {
+            "id": "call_acb4a1c5d7b6",
+            "function": {
+              "name": "calculate",
+              "arguments": "{\"param_0\": \"aZ nUvf97nh8KhKCC2V4W5tL0kgPileag8g\", \"param_1\": \"\\nUdwbVgtSK8\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"n2scxfmp3o21z2y8hya7\", \"param_1\": \"uv5f3tcx7tz76frrc6dn\", \"param_2\": \"v6zkscw2qqvb91nlqxpu\", \"param_3\": \"j2gghfd7xe8q0169uoke\", \"param_4\": \"pw0h6nd3mr8acjj0qjw5\", \"param_5\": \"iavvs8k749gjes4q8r2t\", \"param_6\": \"yaslp3g49q4lfq1f3l5v\", \"param_7\": \"8drwjl1216738734vsrv\"}",
+        "name": "calculate",
+        "tool_call_id": "call_acb4a1c5d7b6"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_cfae06443035",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"LiEJaorB1aQ3x6QiAGWFdotJKL9F2S0pi\", \"param_1\": \"0ZrqEh7d1QGdODnWeqq5MEFgB4w \", \"param_2\": \"0uKM6T1yi\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"97lviek78y1cury7tl86\", \"param_1\": \"k8s2cvjcpfok893fknkb\", \"param_2\": \"n1y71si248yi18vl4j73\"}",
+        "name": "send_email",
+        "tool_call_id": "call_cfae06443035"
+      },
+      {
+        "role": "assistant",
+        "content": "HOJu1Je 0dPAhkqgCFdpE\t\nlWsCFT2gPjecoUBA6JzPZ6cq5 v6jOWU3V7LT\nRRVVdRPEXrk4oMUKjCSuOqUsh6\tujYOmixl",
+        "tool_calls": [
+          {
+            "id": "call_2f6c00705a2e",
+            "function": {
+              "name": "send_email",
+              "arguments": "{\"param_0\": \"Fta\\t95\", \"param_1\": \"CI4ka0xDCISV9FR2wyq5\\nehGQBRT8Bhq7CqvS5cN\", \"param_2\": \"uGftQRRL0C56eLnn19iU1KZ6DYRWbMJH3\\nDAxwjuKQT74db2uE\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"x5ssujdnci4yq3mb69jt\", \"param_1\": \"dmxplfkssalm1osbqflf\", \"param_2\": \"9cxkw4udbs4qfipjut0a\", \"param_3\": \"f9fhntoq6x4emn1l3180\", \"param_4\": \"fl5psihhjbkfn6focfst\", \"param_5\": \"9ck7d987ey0txkmhgc6j\", \"param_6\": \"enmuz9ng2jo1z5dte4fa\", \"param_7\": \"n9fh64scubhpnkbprqx1\"}",
+        "name": "send_email",
+        "tool_call_id": "call_2f6c00705a2e"
+      },
+      {
+        "role": "assistant",
+        "content": "\njG8YSh\n6StT6tCjWApYdz\n\tjlhO4dyWAh2Z7cbSJZYYFrFB7hd\nnObd\niJg1zFxBMBdZR LKyvF7Qa\nxsPsVRJTOoBo1dBNvE2\nA zYysEceHE0G4"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "calculate",
+          "description": "Function calculate that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for calculate"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for calculate"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              }
+            },
+            "required": [
+              "param_0"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant with access to tools."
+      },
+      {
+        "role": "user",
+        "content": "YD lqeZDn6QSv49ZepHTManoIGkV4woNBWij1WpnNXdzWjlvZcQRRIWSHwY\tFW\tGD\n5lIdzLIOJ"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_15142d3b115b",
+            "function": {
+              "name": "translate_text",
+              "arguments": "{\"param_0\": \"02dbDall0rt\\ntCW8Iqm4AXDVhP5cyHdk0Ueoiy0HcEJGIy87\", \"param_1\": \"b1w QQp\", \"param_2\": \"xTGKX2QLrk8T3q8Rv\\tabo1i5\", \"param_3\": \"IN7KOxDOp0BDu2J lf\", \"param_4\": \"l4b7nqKR\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"4s953ad499hjvplvgkf9\", \"param_1\": \"b9kkz4d0z0bj81xn9nx3\", \"param_2\": \"e0tz7igaam4ab2cp57d7\", \"param_3\": \"601okc5c6pr6rj15t820\", \"param_4\": \"l0wd4srvzu2i14zxrf6k\"}",
+        "name": "translate_text",
+        "tool_call_id": "call_15142d3b115b"
+      },
+      {
+        "role": "assistant",
+        "content": "ZkqU bI7C4mVo91XcXLVTNMsmV C7u3LdPAs5z2UAHqBeC67BBkVcEvm",
+        "tool_calls": [
+          {
+            "id": "call_9ce4fe9851f3",
+            "function": {
+              "name": "schedule_meeting",
+              "arguments": "{\"param_0\": \"I\\n9SafyNQqthx3wYChBqXGSvV4CEbe7Hf\", \"param_1\": \"DQl3RstI7Z9VpqRz9dhTAZ0Ayr\\n3D\", \"param_2\": \"HqtTZuD7rC\\nwxRAneD\", \"param_3\": \"8gaNsAGeA5bIzyDzpAJ\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "{\"param_0\": \"0wxfbivaz117zcz3ot50\", \"param_1\": \"4ft81pj9wfao7vltj4yk\", \"param_2\": \"jguwzp2sn0oqvsam9wus\", \"param_3\": \"0x1xme4d65ncdjfbj3ny\", \"param_4\": \"yokwy3nlkns62rne1zag\", \"param_5\": \"hcat971zb2nj0tt29m46\", \"param_6\": \"wxrf41dbm5g0sx9gasw5\", \"param_7\": \"pr01tq5no829dui6bvy1\"}",
+        "name": "schedule_meeting",
+        "tool_call_id": "call_9ce4fe9851f3"
+      },
+      {
+        "role": "assistant",
+        "content": "ly4M54l\tE4JFHTfZOB\tfYuPhtEfXJYvHCMDTGZQwoxnTXeE\t5iafAQN1LW2aMhB9ZH4J63pk2kxwoRfEZOS0\tiffMpOCBBVq1ZamCOOadvR9ybndixLT7mlVhXlLoyZVeTRpmC04k\t3\nj9abNsAuUc m2ktCArjyJTurfHfgB9j8\nUSXt5GaXZnix1qeDhXVj2O lvop3gikpqDCzhxPT\nrh2tCoKR3\tncXnZgKTdSulisgB2apZJnbGG0fj\nnGeEI2PHJTdZbQ\te0q6HRY3"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "schedule_meeting",
+          "description": "Function schedule_meeting that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for schedule_meeting"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for schedule_meeting"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for schedule_meeting"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for schedule_meeting"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_file",
+          "description": "Function create_file that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for create_file"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for create_file"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for create_file"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for create_file"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for create_file"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "translate_text",
+          "description": "Function translate_text that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for translate_text"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for translate_text"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for translate_text"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for translate_text"
+              },
+              "param_4": {
+                "type": "string",
+                "description": "Parameter 4 for translate_text"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Function send_email that does something useful",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "param_0": {
+                "type": "string",
+                "description": "Parameter 0 for send_email"
+              },
+              "param_1": {
+                "type": "string",
+                "description": "Parameter 1 for send_email"
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Parameter 2 for send_email"
+              },
+              "param_3": {
+                "type": "string",
+                "description": "Parameter 3 for send_email"
+              }
+            },
+            "required": [
+              "param_0",
+              "param_1"
+            ]
+          }
+        }
+      }
+    ]
+  }
+]

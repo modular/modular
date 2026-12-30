@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.memory import alloc, OpaquePointer
 from std.sys.info import size_of
 from std.testing import TestSuite, assert_equal, assert_true
 
@@ -268,7 +269,7 @@ def test_backend_convolution_attributes() raises:
                     attr,
                     Type.CUDNN_TYPE_INT64,
                     2,
-                    ones.unsafe_ptr().unsafe_bitcast[NoneType](),
+                    ones.ptr().unsafe_bitcast[NoneType](),
                 )
             )
         for attr in [
@@ -281,7 +282,7 @@ def test_backend_convolution_attributes() raises:
                     attr,
                     Type.CUDNN_TYPE_INT64,
                     2,
-                    zeros.unsafe_ptr().unsafe_bitcast[NoneType](),
+                    zeros.ptr().unsafe_bitcast[NoneType](),
                 )
             )
         check_cudnn_error(cudnnBackendFinalize(desc))

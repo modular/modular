@@ -81,7 +81,7 @@ def _assert_matches_raw(named: Optional[Int], raw: Optional[Int]) raises:
     # A plugin may not map every CUDA-numbered attribute, so the named query
     # has to raise exactly where `get_attribute` does.
     assert_equal(named, raw)
-    if case .Some(value) = raw:
+    if case .some(value) = raw:
         assert_true(value > 0)
 
 

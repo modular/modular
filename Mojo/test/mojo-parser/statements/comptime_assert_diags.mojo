@@ -42,8 +42,8 @@ struct Notdef[x: Bool](Movable where False):
     comptime assert x
 
 
-# expected-note @below {{cannot prove constraint}}
-# expected-note @below {{constraint declared here}}
+# expected-note @below @times(3) {{cannot prove constraint}}
+# expected-note @below @times(4) {{constraint declared here}}
 # expected-note @below {{function declared here}}
 def requires_natural[x: Int]() where x >= 0:
     pass

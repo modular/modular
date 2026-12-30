@@ -1,0 +1,20 @@
+load("//bazel:api.bzl", "modular_shared_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The Mojo compiler plugin, `dlopen`'d through `MODULAR_COMPILER_PLUGINS`. It
+# contributes no `M_KGEN_*` entry points, so it links against nothing in the
+# monorepo: the only payload is a static constructor, and the loader treats a
+# successful `dlopen` as a successful load.
+modular_shared_library(
+    name = "mojo-compiler-plugin",
+    srcs = glob(["lib/**/*.cpp"]),
+    copts = [
+        # The plugin's whole payload is a file-static object, which the
+        # monorepo's warning set otherwise rejects.
+        "-Wno-global-constructors",
+    ],
+    # The macro defaults this to ["include"]; this package has no such
+    # directory and exports no headers.
+    includes = [],
+)

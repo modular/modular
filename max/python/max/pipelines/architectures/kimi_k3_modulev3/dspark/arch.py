@@ -28,11 +28,14 @@ from .weight_adapters import k3_dspark_weight_rules
 __all__ = ["k3_dspark_draft_arch"]
 
 # The draft checkpoint declares architectures ["K3DSparkModel"]. It is only
-# served as a --draft-model beside a Kimi K3 (ModuleV3) target, so its
+# served as a --draft-model beside a Kimi K3 or K3.1 (ModuleV3) target, so its
 # tokenizer and context type are never used.
 k3_dspark_draft_arch = SupportedArchitecture(
     name="K3DSparkModel",
-    example_repo_ids=["Inferact/Kimi-K3-DSpark"],
+    example_repo_ids=[
+        "Inferact/Kimi-K3-DSpark",
+        "Inferact/Kimi-K3.1-Pro-DSpark-preview",
+    ],
     default_encoding="bfloat16",
     supported_encodings={"bfloat16"},
     pipeline_model=None,

@@ -21,6 +21,7 @@ Registration
 
    DraftRegistration
    RegisteredDraftBuilder
+   WritesContext
 
 Proposers
 ---------
@@ -30,6 +31,7 @@ Proposers
    :toctree: generated
    :template: autosummary/class.rst
 
+   ConfigAwareDraftProposerFactory
    DraftProposerFactory
 
 Target hidden states

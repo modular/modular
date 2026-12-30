@@ -61,21 +61,6 @@ def test_long_functype_splits_return_type_not_named_effect():
     assert_mojo_format(source, expected)
 
 
-def test_async_ffi_functype_is_stable():
-    """An async function type also keeps its named effect inline."""
-    source = (
-        "from std.ffi import c_char\n"
-        "\n"
-        "\n"
-        "comptime version_query_callback = Optional[\n"
-        '    __async def() thin abi("C") -> Pointer[\n'
-        "        Pointer[c_char, ImmutAnyOrigin], ImmutAnyOrigin\n"
-        "    ]\n"
-        "]\n"
-    )
-    assert_mojo_format(source, source)
-
-
 def test_unsplittable_functype_left_intact():
     """A too-long functype whose only bracket is the effect is left intact.
 

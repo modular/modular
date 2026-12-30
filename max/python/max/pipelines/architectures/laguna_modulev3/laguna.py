@@ -41,12 +41,14 @@ from max.nn.kv_cache import (
 from max.nn.linear import Linear
 from max.nn.rope_scaling import YarnScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
 )
-from max.pipelines.architectures.laguna.model_config import LagunaConfig
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 
 from .layers.norm import LagunaRMSNorm
@@ -66,7 +68,7 @@ def rotary_dim(rope_params: Mapping[str, Any], head_dim: int) -> int:
 
 
 def build_rope(
-    config: LagunaConfig,
+    config: LagunaDecoderConfig,
     rope_params: Mapping[str, Any],
     head_dim: int,
     device: Device,
@@ -111,9 +113,7 @@ def build_rope(
         device=device,
         head_dim=head_dim,
         interleaved=False,
-        scaling_params=ProportionalScalingParams(
-            partial_rotary_factor=partial_rotary_factor
-        ),
+        partial_rotary_factor=partial_rotary_factor,
     )
 
 
@@ -131,7 +131,7 @@ def kv_params_by_type(
     return {"full_attention": kv_params}
 
 
-class LagunaTextModel(Module[..., ModuleV3Outputs]):
+class LagunaTextModel(Module[..., TailOutputs]):
     """The Laguna decoder stack, embeddings and LM head.
 
     Args:
@@ -139,13 +139,13 @@ class LagunaTextModel(Module[..., ModuleV3Outputs]):
         norm_dtype: Storage dtype of the checkpoint's RMSNorm gammas.
     """
 
-    def __init__(self, config: LagunaConfig, norm_dtype: DType) -> None:
+    def __init__(self, config: LagunaDecoderConfig, norm_dtype: DType) -> None:
         super().__init__()
         schedule = config.layer_schedule
         if schedule is None:
             raise ValueError(
-                "LagunaConfig.layer_schedule is unset; it is populated by "
-                "LagunaConfig.initialize_from_config."
+                "LagunaDecoderConfig.layer_schedule is unset; it is populated"
+                " by LagunaDecoderConfig.initialize."
             )
         device = config.devices[0].to_device()
         cache_leaves = kv_params_by_type(config.kv_params)
@@ -206,30 +206,40 @@ class LagunaTextModel(Module[..., ModuleV3Outputs]):
             ]
         )
         self.use_subgraphs = config.use_subgraphs
+        self.taps = tuple(config.taps)
 
     def forward(
         self,
         tokens: Tensor,
         kv_by_type: dict[str, PagedCacheValues],
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
-        """Runs the model and returns the last-token logits.
+    ) -> TailOutputs:
+        """Runs the stack, then the head over the host's rows.
 
         Args:
             tokens: Ragged input token IDs.
             kv_by_type: The cache leaf of each attention type present.
-            return_n_logits: Number of logits to return (only the last token
-                is supported).
+            logit_rows: The rows of the batch's hidden states the head
+                projects.
             input_row_offsets: Ragged row offsets.
 
         Returns:
-            A one-element tuple of float32 last-token logits.
+            The logits at ``logit_rows`` and the declared taps.
         """
-        del return_n_logits
-        h, _ = self.run_layers(tokens, input_row_offsets, kv_by_type)
-        last_token_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        return ModuleV3Outputs(next_token_logits=self.logits(last_token_h))
+        rec = TapRecorder(self.taps)
+        h, captures = self.run_layers(
+            tokens, input_row_offsets, kv_by_type, taps=rec.layers
+        )
+        for layer, capture in zip(rec.layers, captures, strict=True):
+            rec(layer, capture)
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            LogitsHead(norm=self.norm, project=self._project),
+            input_row_offsets=input_row_offsets,
+        )
 
     def run_layers(
         self,
@@ -284,16 +294,16 @@ class LagunaTextModel(Module[..., ModuleV3Outputs]):
         return h, tapped
 
     def logits(self, h: Tensor) -> Tensor:
-        """Returns the float32 logits of residual-stream rows."""
-        normed = self.norm(h)
+        """Returns the logits of residual-stream rows."""
+        return self._project(self.norm(h))
+
+    def _project(self, normed: Tensor) -> Tensor:
         if self.lm_head is None:
-            logits = normed @ self.embed_tokens.weight.T
-        else:
-            logits = self.lm_head(normed)
-        return logits.cast(DType.float32)
+            return normed @ self.embed_tokens.weight.T
+        return self.lm_head(normed)
 
 
-class Laguna(Module[[DecoderInputs], DecoderOutputs]):
+class Laguna(Module[[RowDecoderInputs], TailOutputs]):
     """The Laguna decoder, registered for the ``DECODER`` role.
 
     Unflattens the KV cache inputs and delegates to
@@ -313,7 +323,7 @@ class Laguna(Module[[DecoderInputs], DecoderOutputs]):
             )
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the KV leaves, then runs the text model."""
         tokens = inputs.tokens
         kv_inputs = iter(kv_input_values(inputs.kv))
@@ -344,6 +354,6 @@ class Laguna(Module[[DecoderInputs], DecoderOutputs]):
         return self.language_model(
             tokens,
             kv_by_type,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

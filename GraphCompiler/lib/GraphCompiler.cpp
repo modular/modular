@@ -120,12 +120,10 @@ void M::MO::registerMoPipeline() {
 }
 
 void M::MO::registerMapPipeline() {
-  mlir::PassPipelineRegistration<MapPipelineOptions>(
+  mlir::PassPipelineRegistration<>(
       "map-pipeline",
       "Passes between mo-to-map and mogg-to-mgp (both excluded).",
-      [](mlir::OpPassManager &pm, const MapPipelineOptions &opts) {
-        buildMapPipeline(pm, opts);
-      });
+      [](mlir::OpPassManager &pm) { buildMapPipeline(pm); });
 }
 
 void M::MO::registerMoggPipeline() {
@@ -224,16 +222,13 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   auto kernelLibraryPaths =
       llvm::to_vector_of<std::string>(opts.kernelLibraryPaths);
 
-  // Skipped when the caller already seeded decls and
-  // `mogg.opaque_type_mapping` via `MOGG::copyKernelDecls`. RewriteOpaqueTypes
-  // still runs so freshly-cloned `!mo.opaque<"simple">` uses get rewritten.
+  // Skipped when the caller already seeded decls via `MOGG::copyKernelDecls`.
   if (!opts.kernelDeclsPrePopulated) {
     pm.addPass(MOGG::createImportPackages(
         {.mojoPkgPaths = kernelLibraryPaths, .litMlirPaths = {}}));
     pm.addPass(MOGG::createVerifyKernels());
   }
 
-  pm.addPass(MOGG::createRewriteOpaqueTypes());
   pm.addPass(KGEN::createVerifyParameters());
 
   if (opts.debugPrintAllTensors)
@@ -283,20 +278,20 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
   pm.addPass(MO::createInferLayouts());
-  if (opts.usePatterns) {
-    MOGG::PatternFusionOptions patternFusionOpts;
-    patternFusionOpts.targetDevice = opts.defaultDeviceLabel;
-    patternFusionOpts.targetDeviceId = opts.defaultDeviceId;
-    pm.addPass(MOGG::createPatternFusion(patternFusionOpts));
+  // Before PatternFusion, so its collective fusions match the replacement ops.
+  pm.addPass(MO::createMaterializeSignalBuffers());
+  MOGG::PatternFusionOptions patternFusionOpts;
+  patternFusionOpts.targetDevice = opts.defaultDeviceLabel;
+  patternFusionOpts.targetDeviceId = opts.defaultDeviceId;
+  pm.addPass(MOGG::createPatternFusion(patternFusionOpts));
 
-    InvokeShapePackingFunctionsOptions shapeFuncOptions;
-    shapeFuncOptions.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
+  InvokeShapePackingFunctionsOptions shapeFuncOptions;
+  shapeFuncOptions.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
 
-    pm.addPass(MO::createInvokeShapePackingFunctions(shapeFuncOptions));
-    pm.addPass(MO::createPropagateShapes());
-    pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
-    pm.addNestedPass<GraphOp>(mlir::createCSEPass());
-  }
+  pm.addPass(MO::createInvokeShapePackingFunctions(shapeFuncOptions));
+  pm.addPass(MO::createPropagateShapes());
+  pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 
   MO::ValidateDevicesPassOptions validateDevicesPassOpt;
   validateDevicesPassOpt.defaultDeviceTargetTriple =
@@ -317,43 +312,46 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   if (opts.constantFold)
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
-  if (opts.fuseJitKernels) {
-    // Without fusion this can add extraneous copies.
-    pm.addPass(MO::createElideRedundantMutableOps());
-  }
+  pm.addPass(MO::createElideRedundantMutableOps());
+
+  // A decomposed composite must compute as its kernel does. The rest of the
+  // graph already had its fast-math runs, so this one keeps to exact folds.
+  pm.addPass(MO::createDecomposeComposites());
+  SymbolicOptimizationOptions decomposedSymbolicOptimizationOpts =
+      symbolicOptimizationOpts;
+  decomposedSymbolicOptimizationOpts.symbolicFfastMath = false;
+  pm.addPass(
+      MO::createSymbolicOptimization(decomposedSymbolicOptimizationOpts));
+  pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 
   pm.addPass(MO::createHoistParameterExpressions());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addPass(MO::createRemoveUnusedOps());
 }
 
-void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
-                             const MapPipelineOptions &opts) {
+void M::MO::buildMapPipeline(mlir::OpPassManager &pm) {
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 
   pm.addNestedPass<GraphOp>(MAP::createFuseKernels());
-  if (opts.fuseMutableLoadStore)
-    pm.addNestedPass<GraphOp>(MAP::createFuseMutableLoads());
+  pm.addNestedPass<GraphOp>(MAP::createFuseMutableLoads());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
   pm.addNestedPass<GraphOp>(MAP::createReductionLoopInvariantCodeMotion());
   // Map phases may hoist the same row value, and map-rcse needs one copy.
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
-  pm.addNestedPass<GraphOp>(MAP::createReductionCSE());
-
-  // After fusion settles, give every fused-output epilogue a real store pointer
-  // (plus a pre-cast accumulation buffer for mixed-precision accumulation).
-  pm.addNestedPass<GraphOp>(MAP::createAllocateAccumulatingBuffers());
+  pm.addNestedPass<GraphOp>(
+      MAP::createReductionCommonSubexpressionElimination());
 
   // An unfused reshape or contiguous slice would otherwise run as a copy
-  // kernel. Raise both back to views, which MGP lowers without a copy, before
-  // outlining commits to MAP.
+  // kernel. Raise both back to views before outlining commits to MAP.
   pm.addNestedPass<GraphOp>(MAP::createRaiseBackContiguousViews());
 
   pm.addPass(MAP::createOutlineStructuredKernelBodies());
   // Every kernel is a `map.iter.opaque` now, so a raised view can fuse into any
-  // kernel that reads it, not just one with a prologue.
+  // kernel that reads it, not just one with a prologue. Every `mogg.slice`
+  // fuses here: only kernels read one.
   pm.addNestedPass<GraphOp>(MAP::createFuseContiguousViews());
   // Uniques `map.iter.opaque` inputs and captures, and drops the inputs and
   // views nothing reads, so the lowered kernel's parameter list is minimal.
@@ -397,6 +395,7 @@ void M::MO::buildMgpPipeline(mlir::OpPassManager &pm,
   pm.addPass(MGP::createSimplifyChainsPass());
   pm.addPass(MGP::createConcatInPlacePass());
   pm.addPass(MGP::createExecInvariantCodeMotionPass());
+  pm.addPass(MGP::createSinkCachedReadsIntoControlFlowPass());
 
   // After ExecInvariantCodeMotion: buffer reuse can block hoisting.
   pm.addPass(MGP::createSimpleBufferReusePass());
@@ -530,16 +529,11 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   moOpts.symbolicNoUndefinedMath = opts.symbolicNoUndefinedMath;
   moOpts.kernelLibraryPaths = kernelLibraryPaths;
   moOpts.kernelDeclsPrePopulated = opts.kernelDeclsPrePopulated;
-  moOpts.usePatterns = opts.usePatterns;
   moOpts.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
   moOpts.defaultDeviceLabel = opts.defaultDeviceLabel;
   moOpts.defaultDeviceId = opts.defaultDeviceId;
   moOpts.defaultDeviceTargetTriple = opts.defaultDeviceTargetTriple;
   moOpts.defaultDeviceTargetArch = opts.defaultDeviceTargetArch;
-  moOpts.fuseJitKernels = opts.fuseJitKernels;
-
-  MapPipelineOptions mapOpts;
-  mapOpts.fuseMutableLoadStore = opts.fuseMutableLoadStore;
 
   MoggPipelineOptions moggOpts;
   moggOpts.graphBlobMaxCalls = opts.graphBlobMaxCalls;
@@ -581,11 +575,9 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   buildStage([&](auto &p) { buildMoPipeline(p, moOpts); }, "mo-pre-map");
 
   // Stable-tensor marking must see MO ops, so it runs as the last MO-level
-  // pass before the dialect is lowered away. Composites decompose just before
-  // it, once the patterns that fuse them have run.
+  // pass before the dialect is lowered away.
   buildStage(
       [&](auto &p) {
-        p.addPass(MO::createTmpDecomposeComposites());
         p.addPass(MO::createMarkStableTensorsPass());
         p.addPass(MO::createMOToMAP());
       },
@@ -593,7 +585,7 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
 
   buildStage(
       [&](auto &p) {
-        buildMapPipeline(p, mapOpts);
+        buildMapPipeline(p);
         // After MAP fusion so a check never fuses into the kernel it checks;
         // before map-to-mogg so the injected checks compile with the rest.
         if (opts.nanCheck)

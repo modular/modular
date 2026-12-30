@@ -25,11 +25,6 @@ from max.driver import CPU, Accelerator, accelerator_count
 from max.dtype import DType
 from max.nn import _graph_ops as kernels
 from max.tensor import Tensor
-from max.tensor.executor import (
-    InterpreterExecutor,
-    JitExecutor,
-    set_default_executor,
-)
 
 DEVICE = Accelerator() if accelerator_count() else CPU()
 
@@ -138,38 +133,29 @@ def test_custom_with_string_path(kernel_verification_ops_path: Path) -> None:
     assert result[0].real
 
 
-def test_custom_extensions_cached_across_calls(
+def test_custom_extensions_repeated_calls(
     kernel_verification_ops_path: Path,
 ) -> None:
-    """Repeated identical custom op calls compile once."""
-    # Realized out here so only the custom op's graph reaches the executor
-    # under test: the JIT submits every graph it executes, tensor creation
-    # included.
+    """Repeated identical custom op calls each realize."""
     x = Tensor.ones([65], dtype=DType.float32, device=CPU())
     y = Tensor.ones([65], dtype=DType.float32, device=CPU())
     assert x.real and y.real
 
-    executor = JitExecutor(interpreter=InterpreterExecutor())
-    with set_default_executor(executor):
-        for _ in range(2):
-            (result,) = F.custom(
-                "my_add",
-                device=CPU(),
-                values=[x, y],
-                out_types=[x.type],
-                custom_extensions=kernel_verification_ops_path,
-            )
-            assert result.real
-
-    assert len(executor.cache) == 1, (
-        f"Expected 1 compilation but got {len(executor.cache)} — cache miss"
-    )
+    for _ in range(2):
+        (result,) = F.custom(
+            "my_add",
+            device=CPU(),
+            values=[x, y],
+            out_types=[x.type],
+            custom_extensions=kernel_verification_ops_path,
+        )
+        assert result.real
 
 
-def test_custom_extensions_cache_miss_on_different_shapes(
+def test_custom_extensions_different_shapes(
     kernel_verification_ops_path: Path,
 ) -> None:
-    """Different input shapes are distinct graphs, so each compiles."""
+    """Different input shapes each realize."""
     inputs = [
         (
             Tensor.ones([size], dtype=DType.float32, device=CPU()),
@@ -179,22 +165,15 @@ def test_custom_extensions_cache_miss_on_different_shapes(
     ]
     assert all(x.real and y.real for x, y in inputs)
 
-    executor = JitExecutor(interpreter=InterpreterExecutor())
-    with set_default_executor(executor):
-        for x, y in inputs:
-            (result,) = F.custom(
-                "my_add",
-                device=CPU(),
-                values=[x, y],
-                out_types=[x.type],
-                custom_extensions=kernel_verification_ops_path,
-            )
-            assert result.real
-
-    assert len(executor.cache) == 2, (
-        "Expected 2 compilations for different shapes but got"
-        f" {len(executor.cache)}"
-    )
+    for x, y in inputs:
+        (result,) = F.custom(
+            "my_add",
+            device=CPU(),
+            values=[x, y],
+            out_types=[x.type],
+            custom_extensions=kernel_verification_ops_path,
+        )
+        assert result.real
 
 
 def test_custom_helper_function_pattern(

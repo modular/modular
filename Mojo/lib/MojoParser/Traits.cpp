@@ -855,6 +855,40 @@ LogicalResult LIT::resolveConformanceMember(ConformanceASTDecl &conformanceDecl,
   return resolver.resolveBody(*memberDecls.front(), loc);
 }
 
+std::pair<StringAttr, FnOp>
+LIT::synthesizeDefaultTraitMethod(StructASTDecl &structDecl,
+                                  TraitSymbolAttr traitSymbol, StringAttr name,
+                                  StringRef wrapperName) {
+  DeclResolver &resolver = structDecl.getShared().getDeclResolver();
+  SMLoc loc = structDecl.getLoc();
+  ASTDecl &traitDecl = resolver.getDeclForTypeSymbol(traitSymbol.getSymbol());
+  if (failed(resolver.resolveSignature(traitDecl, loc)))
+    return {};
+  ArrayRef<ASTDecl *> traitFnDecls = traitDecl.lookupInCurrentScope(name);
+  assert(traitFnDecls.size() == 1 && "expected one default trait method");
+  auto *traitFnDecl = cast<DefASTDecl>(traitFnDecls.front());
+  if (failed(resolver.resolveSignature(*traitFnDecl, loc)))
+    return {};
+  FnOp traitFn = traitFnDecl->getOp();
+  FnTypeGeneratorType wrapperSignature =
+      getTraitFunctionSignature(structDecl, traitFn.getFullSignature(),
+                                structDecl.getSelfType(), traitSymbol);
+
+  auto &wrapperDecl = cast<DefASTDecl>(resolver.addDecl(
+      traitFn, loc, /*baseName=*/nullptr, &structDecl, {}, {}, -1));
+  StructDeclOp structDeclOp = structDecl.getOp();
+  ImplicitLocOpBuilder builder = ImplicitLocOpBuilder::atBlockEnd(
+      structDeclOp.getLoc(), &structDeclOp.getFields().front());
+  StructEmitter structEmitter(structDecl);
+  FnOp wrapper = structEmitter.synthesizeDefaultTraitMethodWrapper(
+      wrapperDecl, wrapperName, wrapperSignature, traitFn, traitFnDecl, builder,
+      traitSymbol.getSymbol().getLeafReference().strref());
+  if (!wrapper ||
+      failed(structEmitter.populateDefaultedTraitFunction(wrapperDecl)))
+    return {};
+  return {traitFn.getSymNameAttr(), wrapper};
+}
+
 static TraitType getDeclProvidedTrait(ASTDecl *decl) {
   // Collect all the symbols that the type explicitly provides.
   TraitType providedCanonTrait;

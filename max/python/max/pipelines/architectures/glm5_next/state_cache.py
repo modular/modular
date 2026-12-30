@@ -49,7 +49,12 @@ from typing import Any
 
 from max.dtype import DType
 from max.nn._graph_ops.state_space.kimi_delta import kda_ring_record_elements
-from max.nn.kv_cache import RecurrentStateRegion
+from max.nn.kv_cache import (
+    CheckpointEmptyAtPageBoundary,
+    CheckpointNone,
+    CheckpointWritten,
+    RecurrentStateRegion,
+)
 
 from .ring import (
     COMPILED_RING_LENS,
@@ -90,6 +95,15 @@ it is never published.
 """
 
 
+KDA_CHECKPOINT_GRANULARITY = 32
+"""Token multiple a ``kda_chunk`` checkpoint lands on: its chunk, on SM100
+and gfx950 alike. The conv writes one at any token."""
+
+KDA_CHECKPOINT_SLOTS = 2
+"""Checkpoints the KDA layers write per row inside one forward: the engine
+asks for at most a branch point and the prompt's last page boundary."""
+
+
 SPEC_STATE_LEAF_ORDER = (*STATE_LEAF_ORDER, VERIFY_RING_LEAF_ID)
 """Leaf ids a speculative cache declares, in order, as
 :func:`with_verify_ring` appends them."""
@@ -106,13 +120,15 @@ def has_verify_ring(device: Any) -> bool:
 
 
 TAIL_RING_DTYPE = DType.bfloat16
-"""Dtype of the k-pool tail ring.
+"""Dtype of the k-pool tail ring, except in a float16 build.
 
 Not ``state_dtype``, which is the KDA pools' float32. The ring holds indexer
 keys and their compression-gate scores, and the gate and its position table are
 bfloat16 and unquantized in the checkpoint whatever the FP8 map says. The tail
 kernel takes one dtype for the ring, the keys and the gate together, so this
 follows the gate.
+A float16 build computes the keys and the gate in float16,
+so its ring is float16 too.
 """
 
 
@@ -136,6 +152,8 @@ def state_regions(
     index_head_dim: int,
     dtype: DType,
     num_devices: int,
+    in_forward_checkpoints: bool = False,
+    tail_ring_dtype: DType = TAIL_RING_DTYPE,
 ) -> tuple[RecurrentStateRegion, ...]:
     """Returns the pool leaves one request's state occupies, per device.
 
@@ -157,8 +175,16 @@ def state_regions(
         index_kpool: Tokens per indexer scoring pool.
         index_head_dim: Indexer key width.
         dtype: Storage dtype of the KDA leaves. The ring follows
-            :data:`TAIL_RING_DTYPE` instead.
+            ``tail_ring_dtype`` instead.
         num_devices: Devices the heads are split across.
+        in_forward_checkpoints: Whether every path a prompt row takes writes
+            the KDA leaves' checkpoints inside the forward
+            (:func:`~.hybrid_layout.kda_in_forward_checkpoints`): the conv at
+            any token, the recurrence at its chunk. The tail ring is empty at
+            a page boundary either way, so the engine zeroes its checkpoint
+            page.
+        tail_ring_dtype: Storage dtype of the tail ring,
+            which must be the dtype of the indexer's keys and gate scores.
 
     Raises:
         ValueError: If the head count does not divide across the devices, which
@@ -179,19 +205,26 @@ def state_regions(
                 conv_kernel_dim - 1,
             ),
             dtype=dtype,
+            checkpoint=CheckpointWritten(granularity=1)
+            if in_forward_checkpoints
+            else CheckpointNone(),
         ),
         RecurrentStateRegion(
             leaf_id=RECURRENT_LEAF_ID,
             num_layers=num_kda_layers,
             row_shape=(heads, head_dim, head_dim),
             dtype=dtype,
+            checkpoint=CheckpointWritten(granularity=KDA_CHECKPOINT_GRANULARITY)
+            if in_forward_checkpoints
+            else CheckpointNone(),
         ),
         RecurrentStateRegion(
             leaf_id=TAIL_RING_LEAF_ID,
             num_layers=num_sparse_layers,
             # Index 0 holds keys, index 1 holds gate scores.
             row_shape=(2, index_kpool, index_head_dim),
-            dtype=TAIL_RING_DTYPE,
+            dtype=tail_ring_dtype,
+            checkpoint=CheckpointEmptyAtPageBoundary(),
         ),
     )
     assert tuple(r.leaf_id for r in regions) == STATE_LEAF_ORDER, (

@@ -25,7 +25,7 @@ trait Identifiable:
     """
 
     def __is__(self, rhs: Self) -> Bool:
-        """Define whether `self` has the same identity as `rhs`.
+        """Defines whether `self` has the same identity as `rhs`.
 
         Args:
             rhs: The right hand side of the comparison.
@@ -37,7 +37,7 @@ trait Identifiable:
 
     @inline(.always)
     def __isnot__(self, rhs: Self) -> Bool:
-        """Define whether `self` has a different identity than `rhs`.
+        """Defines whether `self` has a different identity than `rhs`.
 
         Args:
             rhs: The right hand side of the comparison.

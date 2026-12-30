@@ -23,37 +23,39 @@ so a build needs no accelerator and runs anywhere bazel does.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
 from max import functional as F
 from max.driver import Buffer
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
+from max.nn import _graph_ops as kernels
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 
 # The pairing resolves its target and drafter by name through the
 # registry, which this import populates.
 from max.pipelines import PIPELINE_REGISTRY  # noqa: F401
-from max.pipelines.architectures.dflash_mimo_v2_modulev3 import DFlashMiMoV2
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.drafter import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.drafter import (
     DFlashMiMoV2DraftConfig,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.model_config import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
     DFlashMiMoV2Config,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.weight_adapters import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.weight_adapters import (
     MASK_EMBEDDING,
     drafter_tensor_shapes,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.weight_adapters import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.weight_adapters import (
     convert_safetensor_state_dict as draft_convert,
 )
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import (
@@ -75,7 +77,6 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModule,
 )
 from max.pipelines.speculative import (
-    DrafterExport,
     SpeculativeConfig,
     spec_adapters,
 )
@@ -88,6 +89,23 @@ TAPS = [1, 3]
 SAMPLEABLE = 448
 DRAFT_HIDDEN = 4096
 """The drafter config's ``hidden_size``, which the mask embedding shares."""
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sm10x_pin() -> Iterator[None]:
+    """Pins the SM100 shape paths for the importing module, then restores
+    them.
+
+    The builds and stages trace under the pin, and the pin is
+    process-wide state on the kernels module, so it is restored rather
+    than left for every later test in the process.
+    """
+    real = kernels._is_sm10x_gpu
+    kernels._is_sm10x_gpu = lambda: True
+    try:
+        yield
+    finally:
+        kernels._is_sm10x_gpu = real
 
 
 class _FakeAttrConfig:
@@ -438,10 +456,16 @@ def build_parts(
     draft = tiny_draft_config(
         devices, draft_kv, data_parallel_degree=data_parallel_degree
     )
-    # As the pairing builds the target: wide, at the drafter's taps.
+    # As the pairing builds the target: verify rows, at the drafter's taps.
     config.target_layer_ids = list(draft.target_layer_ids)
-    config.return_logits = ReturnLogits.VARIABLE
-    config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    config.logit_row_kind = LogitRows.VERIFY
+    config.taps = (
+        TapSpec(
+            tuple(draft.target_layer_ids),
+            rows=LogitRows.ALL,
+            per_device=True,
+        ),
+    )
     kv_tree = MultiKVCacheParams.from_params(
         {"target": target_kv, "draft": draft_kv}
     )
@@ -449,7 +473,11 @@ def build_parts(
 
 
 def pipeline_config(
-    *, structured_output: bool, data_parallel_degree: int = 1
+    *,
+    structured_output: bool,
+    data_parallel_degree: int = 1,
+    speculative: SpeculativeConfig | None = None,
+    artifact_export: bool = False,
 ) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     return cast(
@@ -462,10 +490,12 @@ def pipeline_config(
                     architectures=["DFlashDraftModel"]
                 )
             ),
-            speculative=SpeculativeConfig(
+            speculative=speculative
+            or SpeculativeConfig(
                 speculative_method="dflash", num_speculative_tokens=DRAFTS
             ),
             needs_bitmask_constraints=structured_output,
+            artifact_export=artifact_export,
             runtime=SimpleNamespace(
                 reasoning_parser=None, prefer_module_v3=True
             ),
@@ -494,6 +524,8 @@ def build_module(
     kv_tree: MultiKVCacheParams,
     *,
     structured_output: bool,
+    speculative: SpeculativeConfig | None = None,
+    artifact_export: bool = False,
 ) -> _SpecDecodeModule:
     """The fused module the pairing compiles, traced on ``config``'s devices.
 
@@ -513,12 +545,6 @@ def build_module(
     draft_config = DFlashMiMoV2DraftConfig(
         module=draft,
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=DrafterExport(
-            directory=Path(),
-            target_layer_ids=list(draft.target_layer_ids),
-            num_speculative_tokens=DRAFTS,
-            spec_block_size=BLOCK,
-        ),
     )
     declared = len(devices) == 1
     return _SpecDecodeModule(
@@ -529,13 +555,19 @@ def build_module(
             pipeline_config(
                 structured_output=structured_output,
                 data_parallel_degree=dp_degree,
+                speculative=speculative,
+                artifact_export=artifact_export,
             ),
             kv_tree,
             list(config.devices),
             include_signal_buffers=True,
             target_config=config,
             draft_config=draft_config,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec(
+                tuple(draft.target_layer_ids),
+                rows=LogitRows.ALL,
+                per_device=True,
+            ),
             trace_owns_signal_buffers=not declared,
             signal_buffer_index=(
                 None

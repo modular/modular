@@ -22,6 +22,7 @@
 #include "HIP/HIPDriver.h"
 #include "MLRT/Driver/DeviceContext/DeviceAPINames.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/Driver/DeviceContext/DriverPluginMojoTarget.h"
 #include "MLRT/Driver/DeviceContext/DriverPluginSpec.h"
 #include "MLRT/Driver/DeviceContext/ErrorMacros.h"
 #include "Metal/MetalDriver.h"
@@ -118,7 +119,67 @@ std::optional<std::string> queryHALPluginArch(const DriverPluginEntry &plugin) {
   return (llvm::Twine(apiToVendorPrefix(api)) + ":" + archName).str();
 }
 
+// The plugin's `mojo_target` when its `api` is `api`, else "".
+std::string queryHALPluginMojoTarget(const DriverPluginEntry &plugin,
+                                     llvm::StringRef api) {
+  void *lib = ::dlopen(std::string(plugin.path).c_str(), RTLD_NOW);
+  if (!lib)
+    return "";
+  auto closeLib = llvm::scope_exit([&] { ::dlclose(lib); });
+
+  auto create = reinterpret_cast<M_driver_create_func_ptr_t>(
+      ::dlsym(lib, "M_driver_create"));
+  auto destroy = reinterpret_cast<M_driver_destroy_func_ptr_t>(
+      ::dlsym(lib, "M_driver_destroy"));
+  auto statusMessage = reinterpret_cast<M_driver_status_message_func_ptr_t>(
+      ::dlsym(lib, "M_driver_status_message"));
+  auto property = reinterpret_cast<M_driver_property_func_ptr_t>(
+      ::dlsym(lib, "M_driver_property"));
+  if (!create || !destroy || !statusMessage || !property)
+    return "";
+
+  ErrorOr<M_driver_driver_t> driverOr =
+      Plugin::createDriver(plugin.path, create, destroy, statusMessage);
+  if (driverOr.isError())
+    return "";
+  M_driver_driver_t driver = driverOr.get();
+  auto destroyDriver = llvm::scope_exit([&] { destroy(driver); });
+
+  const char *apiName = nullptr;
+  if (property(driver, M_DRIVER_PROPERTY_API, &apiName) !=
+          M_DRIVER_STATUS_SUCCESS ||
+      !apiName)
+    return "";
+  // A plugin's entry in `MODULAR_DRIVER_PLUGINS` names the API its devices
+  // report, which can differ from the spelling of the plugin's `api`
+  // property. Match on the entry name when there is one.
+  llvm::StringRef pluginAPI =
+      plugin.name.empty() ? llvm::StringRef(apiName) : plugin.name;
+  if (canonicalDeviceAPI(pluginAPI.lower()) != canonicalDeviceAPI(api.lower()))
+    return "";
+
+  // A plugin that predates the property answers UNKNOWN_PROPERTY_NAME.
+  const char *mojoTarget = nullptr;
+  if (property(driver, M_DRIVER_PROPERTY_MOJO_TARGET, &mojoTarget) !=
+          M_DRIVER_STATUS_SUCCESS ||
+      !mojoTarget)
+    return "";
+  return mojoTarget;
+}
+
 } // namespace
+
+std::string getDriverPluginMojoTarget(llvm::StringRef api) {
+  std::optional<std::string> spec =
+      llvm::sys::Process::GetEnv("MODULAR_DRIVER_PLUGINS");
+  if (!spec)
+    return "";
+  for (const DriverPluginEntry &plugin : parseDriverPluginSpec(*spec))
+    if (std::string target = queryHALPluginMojoTarget(plugin, api);
+        !target.empty())
+      return target;
+  return "";
+}
 
 std::optional<std::string> getHALPluginAcceleratorArch() {
   std::optional<std::string> spec =

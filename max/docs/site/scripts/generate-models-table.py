@@ -43,7 +43,7 @@ ARCH_BASE = REPO_ROOT / "max" / "python" / "max" / "pipelines" / "architectures"
 
 INIT_FILE = ARCH_BASE / "__init__.py"
 
-OUTPUT_FILE = REPO_ROOT / "max" / "docs" / "site" / "models.mdx"
+OUTPUT_FILE = REPO_ROOT / "max" / "docs" / "site" / "docs" / "models.mdx"
 
 GITHUB_ARCH_URL = (
     "https://github.com/modular/modular/tree/main/"
@@ -58,18 +58,35 @@ OUTPUT_LABELS: dict[str, str] = {
     "PIXEL_GENERATION": "image",
 }
 
-# Per-architecture label overrides for cases where the task enum does not
-# capture the output type precisely enough (e.g. video vs. image generation
-# both use PIXEL_GENERATION at runtime).
-ARCH_LABEL_OVERRIDES: dict[str, list[str]] = {
-    "WanPipeline": ["text-to-video"],
-    "WanImageToVideoPipeline": ["image-to-video"],
-}
-
 # Registered architectures kept out of the public docs until they are ready
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
-    {"hy_v4", "inkling2", "mtp_hy_v4", "muse_spark"}
+    {
+        "ergo_modulev3",
+        "hy_v4",
+        "hy_v4_flash",
+        "inkling2",
+        "mtp_hy_v4",
+        "muse_spark",
+    }
+)
+
+# ModuleV3 architectures that replaced their graph-API build under its name,
+# so they are the ones users serve and the table lists them.
+LISTED_MODULEV3_ARCHITECTURES: frozenset[str] = frozenset(
+    {"GlmMoeDsaForCausalLM"}
+)
+
+# Name fragments of speculative-decoding drafter architectures. A drafter
+# serves only beside its target, through the speculative decoding options, so
+# the models table leaves it out.
+DRAFTER_NAME_MARKERS: tuple[str, ...] = (
+    "DFlash",
+    "DSpark",
+    "DSpine",
+    "Eagle",
+    "MTP",
+    "NextN",
 )
 
 # Speculative-decoding variants that arch resolution rewrites a base
@@ -77,9 +94,7 @@ UNLISTED_MODULES: frozenset[str] = frozenset(
 # never selects them, so the table folds each variant into its base
 # architecture's row. merge_architectures() raises on an unmapped
 # ``Unified*`` name, so new variants must be added here.
-SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {
-    "UnifiedMTPGlmMoeDsaForCausalLM": "GlmMoeDsaForCausalLM",
-}
+SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {}
 
 
 def derive_modality_labels(
@@ -239,19 +254,20 @@ def _relative_import_modules(tree: ast.Module, package_dir: Path) -> list[Path]:
 
 
 def _resolve_class_collections(
-    tree: ast.Module,
+    trees: list[ast.Module],
 ) -> dict[str, dict[str, list[str]]]:
     """Map ``{class_name: {attr: [str, ...]}}`` for class-level set/list
-    constants in a ``model_config.py``.
+    constants in the given modules.
 
     Lets an ``arch.py`` registration that passes
     ``supported_encodings=<Arch>Config.SUPPORTED_ENCODINGS`` (a class-attribute
-    reference) resolve to the underlying values. Same-file base-class constants
-    are merged into subclasses so inherited constants resolve too.
+    reference) resolve to the underlying values. Base-class constants from any
+    of the modules are merged into subclasses, so a constant inherited from a
+    class in another file resolves too.
     """
     raw: dict[str, dict[str, list[str]]] = {}
     bases: dict[str, list[str]] = {}
-    for node in ast.iter_child_nodes(tree):
+    for node in (n for tree in trees for n in ast.iter_child_nodes(tree)):
         if not isinstance(node, ast.ClassDef):
             continue
         attrs: dict[str, list[str]] = {}
@@ -293,6 +309,11 @@ def _resolve_class_collections(
 def _parse_optional(path: Path) -> ast.Module | None:
     """Parse a Python file to an AST module, or ``None`` if it doesn't exist."""
     return ast.parse(path.read_text()) if path.exists() else None
+
+
+def _parse_modules(paths: list[Path]) -> list[ast.Module]:
+    """Parse the paths that exist, skipping the others."""
+    return [tree for path in paths if (tree := _parse_optional(path))]
 
 
 def _derived_arch_row(
@@ -366,20 +387,22 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
     module_collections = _resolve_module_level_collections(tree)
     # Config classes (and their SUPPORTED_ENCODINGS constants) may live in
     # arch.py itself (diffusion arches) or the sibling model_config.py.
-    class_collections: dict[str, dict[str, list[str]]] = {}
-    for class_tree in (
-        tree,
-        _parse_optional(arch_path.parent / "model_config.py"),
-        # An arch that reuses another architecture's config (mtp_qwen3_5 on
-        # qwen3_5) names it through a relative import, so the constant is in
-        # neither file above and the encodings column would render empty.
-        *(
-            _parse_optional(module)
-            for module in _relative_import_modules(tree, arch_path.parent)
-        ),
-    ):
-        if class_tree is not None:
-            class_collections.update(_resolve_class_collections(class_tree))
+    model_config = _parse_optional(arch_path.parent / "model_config.py")
+    class_trees = [tree]
+    if model_config is not None:
+        class_trees.append(model_config)
+        # The config class may inherit the constant from a base class in
+        # another module (InklingConfig from arch_config.InklingArchConfig).
+        class_trees += _parse_modules(
+            _relative_import_modules(model_config, arch_path.parent)
+        )
+    # An arch that reuses another architecture's config (dspark_deepseekV41 on
+    # deepseekV41) names it through a relative import, so the constant is in
+    # neither file above and the encodings column would render empty.
+    class_trees += _parse_modules(
+        _relative_import_modules(tree, arch_path.parent)
+    )
+    class_collections = _resolve_class_collections(class_trees)
     results: list[dict[str, Any]] = []
 
     for node in ast.iter_child_nodes(tree):
@@ -525,22 +548,28 @@ def collect_architectures() -> list[dict[str, Any]]:
 
 def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply filtering rules to remove duplicates and helper architectures."""
+    base_names = {
+        arch["name"]
+        for arch in archs
+        if not arch.get("module_name", "").split(".")[0].endswith("_modulev3")
+    }
     filtered = []
     for arch in archs:
         name = arch["name"]
 
-        # Exclude speculative decoding helpers (Eagle/NextN)
-        if "Eagle" in name or "NextN" in name:
+        if any(marker in name for marker in DRAFTER_NAME_MARKERS):
             continue
 
-        # Exclude ModuleV3 architectures from the public models table. They
-        # stay registered and importable, but their internal module-v3
-        # variants (directories suffixed ``_modulev3``, and modules nested
-        # under one) are not surfaced in the supported-models catalog, even
-        # when no base counterpart exists.
+        # A ModuleV3 variant (a directory suffixed ``_modulev3``, or a module
+        # nested under one) of an architecture that also has a base build
+        # shares the base build's row, so it isn't listed on its own.
         module_name = arch.get("module_name", "")
         package = module_name.split(".")[0]
-        if package.endswith("_modulev3"):
+        if (
+            package.endswith("_modulev3")
+            and name.removesuffix("_ModuleV3") in base_names
+            and name not in LISTED_MODULEV3_ARCHITECTURES
+        ):
             continue
 
         filtered.append(arch)
@@ -635,19 +664,13 @@ def format_table(archs: list[dict[str, Any]]) -> str:
             )
         examples_inner = ",<br/>\n".join(repo_links)
 
-        # Derive modality labels from all (task, input_modalities) pairs,
-        # with a name-based override for architectures whose runtime task enum
-        # does not precisely reflect the output type (e.g. video pipelines that
-        # share PIXEL_GENERATION with image pipelines).
-        if display_name in ARCH_LABEL_OVERRIDES:
-            all_labels: set[str] = set(ARCH_LABEL_OVERRIDES[display_name])
-        else:
-            all_labels = set()
-            for task, input_mods in sorted(
-                arch["modality_input_pairs"],
-                key=lambda p: p[0] or "",
-            ):
-                all_labels.update(derive_modality_labels(task, input_mods))
+        # Derive modality labels from all (task, input_modalities) pairs.
+        all_labels = set()
+        for task, input_mods in sorted(
+            arch["modality_input_pairs"],
+            key=lambda p: p[0] or "",
+        ):
+            all_labels.update(derive_modality_labels(task, input_mods))
         modality_cell = (
             ",<br/>".join(sorted(all_labels)) if all_labels else "Unknown"
         )
@@ -656,7 +679,8 @@ def format_table(archs: list[dict[str, Any]]) -> str:
 
         multi_gpu = "Yes" if arch["multi_gpu_supported"] else "No"
 
-        arch_url = f"{GITHUB_ARCH_URL}/{arch['module_name']}"
+        arch_path = arch["module_name"].replace(".", "/")
+        arch_url = f"{GITHUB_ARCH_URL}/{arch_path}"
 
         lines.append(f"{ind}{ind}<tr>")
         lines.append(

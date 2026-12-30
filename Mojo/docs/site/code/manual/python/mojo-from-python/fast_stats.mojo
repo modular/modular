@@ -84,18 +84,21 @@ def py_from_values(values: PythonObject) raises -> PythonObject:
 
 
 @export
-def PyInit_fast_stats() abi("C") -> PythonObject:
+def PyInit_fast_stats() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("fast_stats")
         _ = (
             module.add_type[RunningStats]("RunningStats")
             .def_init_defaultable[RunningStats]()
-            .def_py_method[py_add]("add", docstring="Add one or more samples.")
+            .def_py_method[py_add](
+                "add", docstring=StaticString("Add one or more samples.")
+            )
             .def_method[py_merge]("merge")
             .def_method[py_mean]("mean")
             .def_method[py_stddev]("stddev")
             .def_staticmethod[py_from_values](
-                "from_values", docstring="Build stats from an iterable."
+                "from_values",
+                docstring=StaticString("Build stats from an iterable."),
             )
         )
         return module.finalize()

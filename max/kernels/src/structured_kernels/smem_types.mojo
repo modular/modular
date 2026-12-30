@@ -47,7 +47,7 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
     """
 
     comptime ptr_type = MutPointer[
-        Self.type, MutUntrackedOrigin, address_space=.shared
+        Self.type, MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     comptime storage_size = Self.size * size_of[Self.type]()
     comptime Storage = Array[Self.type, Self.size]
@@ -107,4 +107,6 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
 comptime eval[T: AnyType, //, val: T] = val
 """Helper alias to force evaluation of expressions at compile time."""
 
-comptime SMemPtr = MutPointer[_, MutUntrackedOrigin, address_space=.shared]
+comptime SMemPtr = MutPointer[
+    _, MutUnsafeUntrackedOrigin, address_space=.shared
+]

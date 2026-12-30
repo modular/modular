@@ -17,6 +17,9 @@
 # 1. Diagnose pattern shapes, bindings and exhaustiveness.
 # 2. Reject invalid consuming and compile-time matches.
 
+from std.builtin._enum import EnumLike
+
+
 struct SomeLinearType(Movable):
     def __init__(out self):
         pass
@@ -297,24 +300,24 @@ def match_empty_struct_pattern(s: String):
 def match_enum_pattern_diags(opt: Optional[Int], someEnum: Some[EnumLike]):
     # No-payload cases must be written without parentheses.
     match opt:
-    # expected-error @+1 {{enum case 'None' has no associated value}}
-    case Optional.None():
+    # expected-error @+1 {{enum case 'none' has no associated value}}
+    case Optional.none():
         pass
     case _:
         pass
 
     # Cannot destructure a case without a payload.
     match opt:
-    # expected-error @+1 {{enum case 'None' has no associated value}}
-    case Optional.None(value):
+    # expected-error @+1 {{enum case 'none' has no associated value}}
+    case Optional.none(value):
         pass
     case _:
         pass
 
     # Payload cases require a subpattern inside the parentheses.
     match opt:
-    # expected-error @+1 {{enum case 'Some' requires a payload pattern inside the parentheses}}
-    case Optional.Some():
+    # expected-error @+1 {{enum case 'some' requires a payload pattern inside the parentheses}}
+    case Optional.some():
         pass
     case _:
         pass
@@ -366,7 +369,7 @@ def match_errored_case_names(value: ErroredCaseNames):
         pass
 
 
-__union Tok(ImplicitlyCopyable):
+union Tok(ImplicitlyCopyable):
     case eof()
     case word(String)
     case span(Int, Int)
@@ -421,12 +424,35 @@ def subpattern_forms(t: Tok):
         pass
 
 
+# A case name that differs from a case only in letter case gets a suggestion.
+def case_name_letter_case(t: Tok, c: OpenColor):
+    match t:
+    # expected-error @+1 {{'Word' is not a case of 'Tok'; did you mean 'word'?}}
+    case .Word(w):
+        pass
+    # expected-error @+1 {{'EOF' is not a case of 'Tok'; did you mean 'eof'?}}
+    case Tok.EOF():
+        pass
+    case _:
+        pass
+
+    match c:
+    # expected-error @+1 {{'RED' is not a case of 'OpenColor'; did you mean 'red'?}}
+    case .RED:
+        pass
+    # expected-error @+1 {{'Green' is not a case of 'OpenColor'; did you mean 'green'?}}
+    case OpenColor.Green:
+        pass
+    case _:
+        pass
+
+
 # An enum case of a hand-written `EnumLike` conformer has one subpattern per
 # element of its payload.
 def enum_subpattern_count(opt: Optional[Int]):
     match opt:
-    # expected-error @+1 {{expected 1 subpattern for enum case 'Some', found 2}}
-    case .Some(a, b):
+    # expected-error @+1 {{expected 1 subpattern for enum case 'some', found 2}}
+    case .some(a, b):
         pass
     case _:
         pass
@@ -435,10 +461,10 @@ def enum_subpattern_count(opt: Optional[Int]):
 def enum_subpattern_forms(opt: Optional[Int]):
     match opt:
     # expected-error @+1 {{enum case patterns do not support keyword arguments}}
-    case .Some(w=_):
+    case .some(w=_):
         pass
     # expected-error @+1 {{enum case patterns do not support unpacked arguments}}
-    case .Some(*rest):
+    case .some(*rest):
         pass
     case _:
         pass
@@ -450,12 +476,12 @@ struct BoolPair:
     var b: Bool
 
 
-__enum OpenColor(ImplicitlyCopyable):
+enum OpenColor(ImplicitlyCopyable):
     case red
     case green
     comptime _enum_is_exhaustive = False
 
-__enum ParametricExhaustivityColor[
+enum ParametricExhaustivityColor[
     is_exhaustive: Bool
 ](ImplicitlyCopyable):
     case red
@@ -498,6 +524,83 @@ def match_parametric_exhaustivity[is_exhaustive: Bool](
     match color:
     case .red:
         pass
+
+
+def match_guarded_reachability(
+    flag: Bool, condition: Bool, opt: Optional[Int], color: OpenColor, n: Int
+):
+    # A guard cannot make a pattern reachable after an unguarded covering case.
+    # Ref https://github.com/modular/modular/issues/8043
+    match flag:
+    case True: pass
+    # expected-warning @+1 {{case is unreachable; 'True' is already covered by a previous case}}
+    case True if condition: pass
+    case False: pass
+
+    match opt:
+    case .some(_): pass
+    # expected-warning @+1 {{case is unreachable; 'some' is already covered by a previous case}}
+    case .some(0) if condition: pass
+    case .none: pass
+
+    match color:
+    case .red: pass
+    # expected-warning @+1 {{case is unreachable; 'red' is already covered by a previous case}}
+    case .red if condition: pass
+    case _: pass
+
+    match n:
+    case 0: pass
+    # expected-warning @+1 {{case is unreachable; '0' is already covered by a previous case}}
+    case 0 if condition: pass
+    case _: pass
+
+    match flag, opt:
+    case (True, .none): pass
+    # expected-warning @+1 {{case is unreachable; previous cases cover all values matched by this case}}
+    case (True, .none) if condition: pass
+    case _: pass
+
+    # Guarded cases must not contribute coverage to later cases.
+    match flag:
+    case True if condition: pass
+    case True: pass
+    case False: pass
+
+    match flag:
+    case True | False if condition: pass
+    case True: pass
+    case False: pass
+
+    match flag: # expected-warning {{'match' is not exhaustive; missing case for 'True'}}
+    case True if condition: pass
+    case False: pass
+
+    match color:
+    case .red if condition: pass
+    case .red: pass
+    case _: pass
+
+    match n:
+    case 0 if condition: pass
+    case 0: pass
+    case _: pass
+
+    match flag, opt:
+    case (True, .none) if condition: pass
+    case (True, .none): pass
+    case _: pass
+
+    match opt:
+    case .some(0): pass
+    case .some(_) if condition: pass
+    case .some(_): pass
+    case .none: pass
+
+    match n:
+    case 0: pass
+    case 0 | _ | 1 if condition: pass
+    case _: pass
 
 
 def match_exhaustivity_diags(flag: Bool, opt: Optional[Int], pair: BoolPair):
@@ -589,38 +692,38 @@ def match_exhaustivity_diags(flag: Bool, opt: Optional[Int], pair: BoolPair):
         pass
 
     # Various enum cases.
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'None'}}
-    case Optional.Some(_):
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'none'}}
+    case Optional.some(_):
         pass
 
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'Some'}}
-    case Optional.None:
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'some'}}
+    case Optional.none:
         pass
 
     # Duplicate Optional case while another constructor is still open.
     match opt:
-    case Optional.Some(_):
+    case Optional.some(_):
         pass
-    # expected-warning @+1 {{'Some' is already covered by a previous case}}
-    case Optional.Some(x):
+    # expected-warning @+1 {{'some' is already covered by a previous case}}
+    case Optional.some(x):
         _ = x
-    case Optional.None:
+    case Optional.none:
         pass
 
     # A payload refinement does not cover the whole enum case.
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'Some'}}
-    case Optional.Some(0):
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'some'}}
+    case Optional.some(0):
         pass
-    case Optional.None:
+    case Optional.none:
         pass
 
-    # A later irrefutable payload pattern covers the rest of `Some`.
+    # A later irrefutable payload pattern covers the rest of `some`.
     match opt:
-    case Optional.Some(0):
+    case Optional.some(0):
         pass
-    case Optional.Some(_):
+    case Optional.some(_):
         pass
-    case Optional.None:
+    case Optional.none:
         pass
 
     # Products larger than kMaxProductCells (1024) cannot be tracked cell-by-cell
@@ -660,6 +763,95 @@ def match_exhaustivity_diags(flag: Bool, opt: Optional[Int], pair: BoolPair):
         pass
     case _:
         pass
+
+@fieldwise_init
+struct Mixed:
+    var flag: Bool
+    var value: Int
+
+
+@fieldwise_init
+struct OpaquePair:
+    var first: Int
+    var second: Int
+
+
+def match_mixed_product_exhaustive(opt: Optional[Int], n: Int, flag: Bool):
+    # Wildcards cover open-ended fields when the finite fields are exhaustive.
+    # Ref https://github.com/modular/modular/issues/8043
+    match (opt, 13):
+    case (.none, _): pass
+    case (.some(_), _): pass
+
+    match n, opt:
+    case (_, .none): pass
+    case (value, .some(_)): _ = value
+    # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
+    case _: pass
+
+    match flag, n, opt:
+    case (True, _, .none): pass
+    case (False, _, .some(_)): pass
+    case (_, _, .none): pass
+    case (_, _, .some(_)): pass
+
+    match (opt, (n, flag)):
+    case (.none, (_, _)): pass
+    case (.some(_), (_, True)): pass
+    case (.some(_), (_, False)): pass
+
+    match Mixed(flag, n):
+    case Mixed(flag=True): pass
+    case Mixed(flag=False): pass
+
+    match opt, n:
+    case (.none, _) | (.some(_), _): pass
+
+    match flag, OpaquePair(n, n):
+    case (True, OpaquePair(first=_, second=_)): pass
+    case (False, _): pass
+
+
+def match_mixed_product_partial(
+    opt: Optional[Int], n: Int, flag: Bool, color: OpenColor, var values: List[Int]
+):
+    # Refutable patterns and guards do not cover the whole open-ended field.
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(_), 13): pass
+
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(0), _): pass
+
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(_), _) if flag: pass
+
+    match flag, n, opt: # expected-warning {{'match' is not exhaustive; missing cases for 'False, _, some' and 'True, _, none'}}
+    case (True, _, .some(_)): pass
+    case (False, _, .none): pass
+
+    match opt, n:
+    case (.some(_), 13): pass
+    case (.some(_), 14): pass
+    case (.none, _): pass
+    case (.some(_), _): pass
+
+    match flag, color: # expected-warning {{'match' is not exhaustive; missing cases for 'False, _' and 'True, _'}}
+    case (True, .red): pass
+    case (True, .green): pass
+    case (False, .red): pass
+    case (False, .green): pass
+
+    match flag, values^: # expected-warning {{'match' is not exhaustive; missing case for 'True, _'}}
+    case (False, _): pass
+    case (True, [_]): pass
+
+    match flag, OpaquePair(n, n): # expected-warning {{'match' is not exhaustive; missing case for 'True, _'}}
+    case (False, _): pass
+    case (True, OpaquePair(first=0, second=_)): pass
+
 
 def match_exhaustivity_literal_subjects(n: Int, s: String):
     # Int/String are open universes: literal patterns require a catch-all.
@@ -795,36 +987,36 @@ def comptime_match_unreachable_after_catchall[x: Int]():
 # MOCO-4946: execution crashed with match
 def match_enum_with_payload_not_cover(a: Optional[Int]):
     match a:
-    case .Some(0):
+    case .some(0):
         pass
-    case .Some(_):
+    case .some(_):
         pass
-    case .None:
+    case .none:
         pass
 
     match a:
-    case .Some(_):
+    case .some(_):
         pass
-    # expected-warning @+1 {{case is unreachable; 'Some' is already covered by a previous case}}
-    case .Some(0):
+    # expected-warning @+1 {{case is unreachable; 'some' is already covered by a previous case}}
+    case .some(0):
         pass
-    case .None:
+    case .none:
         pass
 
 def match_product_enum_payload_coverage(a: Tuple[Optional[Int], Bool]):
     match a:
-    case (.Some(_), True):
+    case (.some(_), True):
         pass
-    # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
-    case (.Some(0), True):
+    # expected-warning @+1 {{case is unreachable; previous cases cover all values matched by this case}}
+    case (.some(0), True):
         pass
     case _:
         pass
 
     match a:
-    case (.Some(0), True):
+    case (.some(0), True):
         pass
-    case (.Some(_), True):
+    case (.some(_), True):
         pass
     case _:
         pass
@@ -887,6 +1079,23 @@ def match_list_requires_sized(value: Int):
         pass
 
 
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 1
+
+
+# Only a subpattern that inspects the element subscripts the subject.
+def match_list_element_requires_getitem(value: LengthOnly):
+    match value:
+    case [_]:
+        pass
+    # expected-error @+1 {{'LengthOnly' is not subscriptable}}
+    case [(a, b)]:
+        _ = a + b
+    case _:
+        pass
+
+
 def deprecated_dunder_match(value: Int):
     # expected-warning @+1 {{'__match' is deprecated; use 'match'}}
     __match value:
@@ -904,7 +1113,7 @@ struct SourceRange:
         return True
 
 
-__union Token:
+union Token:
     case eof()
     case source_range(SourceRange)
 

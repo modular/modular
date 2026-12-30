@@ -16,6 +16,8 @@
 # Test that pointer subtraction rejects pointers with mismatched address
 # spaces or pointee types, for both `offset_from()` and the `-` operator.
 
+from std.memory import alloc
+
 
 def main():
     var x = 42

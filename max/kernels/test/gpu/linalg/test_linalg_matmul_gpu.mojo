@@ -36,20 +36,16 @@ def _get_test_name[
         (
             "_dynamic"
             + " x "
-            + String(shape_b[1]) if not shape_c.element_types[
-                0
-            ].is_static_value else " x "
+            + String(shape_b[1]) if not shape_c.Ts[0].is_static_value else " x "
             + String(shape_b[1])
         ),
         (
             "_dynamic"
             + " x "
-            + String(shape_a[1]) if not shape_b.element_types[
-                1
-            ].is_static_value else " x "
+            + String(shape_a[1]) if not shape_b.Ts[1].is_static_value else " x "
             + String(shape_a[1])
         ),
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
         ", ... ",
     )
 

@@ -17,16 +17,19 @@ from std.compile import compile_info
 from std.hash import hash
 from std.memory import MaybeUninit
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from test_utils import (
     CopyCounter,
+    DelCounter,
     DelRecorder,
     ExplicitDestroy,
     MoveCounter,
     MoveOnly,
+    ObservableMoveOnly,
+    PinnedDelRecorder,
     check_write_to,
 )
 from std.testing import assert_equal, assert_true, assert_false, TestSuite
@@ -48,6 +51,24 @@ def test_array_unsafe_get() raises:
     assert_equal(arr.unsafe_get(0), 1)
     assert_equal(arr.unsafe_get(1), 2)
     assert_equal(arr.unsafe_get(2), 3)
+
+
+def _swap_elements[i: Int, j: Int](mut values: Array[String, 3]) where i != j:
+    swap(values[i], values[j])
+
+
+def test_array_elements_have_distinct_origins() raises:
+    var values: Array[String, 3] = ["a", "b", "c"]
+    swap(values[0], values[2])
+    assert_equal(values, ["c", "b", "a"])
+
+    _swap_elements[0, 1](values)
+    assert_equal(values, ["b", "c", "a"])
+
+    var nested: Array[Array[Int, 2], 2] = [[1, 2], [3, 4]]
+    swap(nested[0][1], nested[1][1])
+    assert_equal(nested[0][1], 4)
+    assert_equal(nested[1][1], 2)
 
 
 def test_array_int() raises:
@@ -153,11 +174,11 @@ def test_array_getitem_slice() raises:
 
 
 def test_array_fill_with() raises:
-    var squares = Array[Int, 5](fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = Array[Int, 5](fill_with=lambda i: i * i)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = Array[String, 3](fill_with=lambda (i: Int) -> String: String(i))
+    var strs = Array[String, 3](fill_with=lambda i: String(i))
     for i in range(3):
         assert_equal(strs[i], String(i))
 
@@ -172,9 +193,7 @@ def test_array_fill_with_named_function() raises:
 
 
 def test_array_fill_with_non_movable() raises:
-    var arr = Array[NonMovable, 3](
-        fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var arr = Array[NonMovable, 3](fill_with=lambda i: NonMovable(i * 10))
     assert_equal(arr[0].value, 0)
     assert_equal(arr[1].value, 10)
     assert_equal(arr[2].value, 20)
@@ -185,7 +204,7 @@ def test_array_fill_with_wide_element() raises:
     # remainder here -- a different batch/remainder split than any scalar case.
     comptime size = 21
     var arr = Array[Array[Int, 4], size](
-        fill_with=lambda (i: Int) -> Array[Int, 4]: Array[Int, 4](fill=i)
+        fill_with=lambda i: Array[Int, 4](fill=i)
     )
     for i in range(size):
         for j in range(4):
@@ -194,21 +213,21 @@ def test_array_fill_with_wide_element() raises:
 
 def test_array_fill_with_crosses_batch_boundary() raises:
     comptime size = 130
-    var arr = Array[Int, size](fill_with=lambda (i: Int) -> Int: i + 1)
+    var arr = Array[Int, size](fill_with=lambda i: i + 1)
     for i in range(size):
         assert_equal(arr[i], i + 1)
 
 
 def test_array_fill_with_non_raising_closure_constructs_in_place() raises:
     var squares = Array[MoveCounter[Int], 3](
-        fill_with=lambda (i: Int) -> MoveCounter[Int]: MoveCounter(i * i)
+        fill_with=lambda i: MoveCounter(i * i)
     )
     for i in range(3):
         assert_equal(squares[i].move_count, 0)
 
 
 def test_array_fill_with_raising_closure() raises:
-    var squares = Array[Int, 3](fill_with=lambda (i: Int) raises -> Int: i * i)
+    var squares = Array[Int, 3](fill_with=lambda (i) raises: i * i)
     for i in range(3):
         assert_equal(squares[i], i * i)
 
@@ -234,6 +253,37 @@ def test_array_fill_with_raises_destroys_written_elements() raises:
     assert_equal(destroyed_by_fill_with(fail_at=2), [0, 1])
     assert_equal(destroyed_by_fill_with(fail_at=3), [0, 1, 2])
     assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
+
+
+def test_array_fill_with_raising_closure_non_movable() raises:
+    var arr = Array[NonMovable, 3](
+        fill_with=lambda (i) raises: NonMovable(i * 10)
+    )
+    assert_equal(arr[0].value, 0)
+    assert_equal(arr[1].value, 10)
+    assert_equal(arr[2].value, 20)
+
+
+def pinned_destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> PinnedDelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return PinnedDelRecorder(i, ptr)
+
+    try:
+        _ = Array[PinnedDelRecorder[ptr.origin], 4](fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_array_fill_with_raises_destroys_written_non_movable_elements() raises:
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
 def test_array_String() raises:
@@ -290,22 +340,22 @@ def test_array_default_init() raises:
 def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
-    var ptr = arr.unsafe_ptr()
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 10)
-    assert_equal(ptr[unsafe_offset=2], 20)
+    var ptr = arr.ptr()
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 10)
+    assert_equal(ptr.unsafe_offset(2)[], 20)
 
-    ptr[unsafe_offset=0] = 0
-    ptr[unsafe_offset=1] = 1
-    ptr[unsafe_offset=2] = 2
+    ptr.unsafe_offset(0)[] = 0
+    ptr.unsafe_offset(1)[] = 1
+    ptr.unsafe_offset(2)[] = 2
 
     assert_equal(arr[0], 0)
     assert_equal(arr[1], 1)
     assert_equal(arr[2], 2)
 
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 1)
-    assert_equal(ptr[unsafe_offset=2], 2)
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
+    assert_equal(ptr.unsafe_offset(2)[], 2)
 
     # We make sure it lives long enough
     _ = arr
@@ -345,6 +395,58 @@ def test_array_unsafe_assume_initialized_constructor_string() raises:
     # might want to add a test for that in the future.
 
 
+def test_array_uninitialized() raises:
+    var storage = Array[Int, 3].uninitialized()
+    comptime assert type_of(storage) == Array[MaybeUninit[Int], 3]
+    for i in range(len(storage)):
+        storage[i].write(i + 1)
+
+    assert_equal(Span(storage).unsafe_assume_init(), Span([1, 2, 3]))
+
+
+def test_array_uninitialized_empty() raises:
+    var storage = Array[String, 0].uninitialized()
+    assert_equal(len(storage^.unsafe_assume_init()), 0)
+
+
+def test_array_uninitialized_in_parametric_address_space() raises:
+    def first_of_written[address_space: AddressSpace]() -> Int:
+        @__address_space(address_space)
+        var storage = Array[Int, 2].uninitialized()
+        comptime assert (
+            type_of(Pointer(to=storage)).address_space == address_space
+        )
+        var ptr = storage.ptr().unsafe_assume_init()
+        ptr[] = 7
+        ptr.unsafe_offset(1)[] = 8
+        return Span(storage).unsafe_assume_init()[0]
+
+    assert_equal(first_of_written[.generic](), 7)
+
+
+def test_array_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].write(i * 10)
+
+    var initialized = storage^.unsafe_assume_init()
+    comptime assert type_of(initialized) == Array[Int, 3]
+    assert_equal(initialized, [0, 10, 20])
+
+
+def test_array_unsafe_assume_init_destroys_each_element_once() raises:
+    var del_count = 0
+    comptime Counter = DelCounter[origin_of(del_count)]
+    var storage = Array[Counter, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].unsafe_write(Counter(Pointer(to=del_count)))
+
+    var initialized = storage^.unsafe_assume_init()
+    assert_equal(del_count, 0)
+    _ = initialized^
+    assert_equal(del_count, 3)
+
+
 def test_array_contains() raises:
     var arr: Array[String, 3] = ["hi", "hello", "hey"]
     assert_true("hi" in arr)
@@ -378,9 +480,38 @@ def test_unsafe_ptr() raises:
     for i in range(N):
         arr[i] = i
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     for i in range(N):
-        assert_equal(arr[i], ptr[unsafe_offset=i])
+        assert_equal(arr[i], ptr.unsafe_offset(i)[])
+
+
+def test_ptr() raises:
+    var arr: Array[Int, 3] = [1, 2, 3]
+    var ptr = arr.ptr()
+    assert_equal(Int(ptr), Int(arr.ptr()))
+    assert_equal(ptr[], 1)
+    ptr[] = 10
+    assert_equal(arr[0], 10)
+
+
+def first_element(arr: Array[Int, 3]) -> Int:
+    var ptr = arr.ptr()
+    comptime assert not type_of(ptr).mut
+    return ptr[]
+
+
+def test_ptr_immutable() raises:
+    var arr: Array[Int, 3] = [4, 5, 6]
+    assert_equal(first_element(arr), 4)
+
+
+def first_of_non_empty[n: Int](arr: Array[Int, n]) -> Int where n > 0:
+    return arr.ptr()[]
+
+
+def test_ptr_generic_length() raises:
+    var arr: Array[Int, 2] = [7, 8]
+    assert_equal(first_of_non_empty(arr), 7)
 
 
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:
@@ -503,13 +634,13 @@ def test_write_repr_to() raises:
 
 
 def test_array_triviality() raises:
-    assert_true(IsTriviallyDeinitable[Array[Int, 1]])
-    assert_true(IsTriviallyCopyable[Array[Int, 1]])
-    assert_true(IsTriviallyMovable[Array[Int, 1]])
+    assert_true(is_trivially_deinitable[Array[Int, 1]])
+    assert_true(is_trivially_copyable[Array[Int, 1]])
+    assert_true(is_trivially_movable[Array[Int, 1]])
 
-    assert_false(IsTriviallyDeinitable[Array[String, 1]])
-    assert_false(IsTriviallyCopyable[Array[String, 1]])
-    assert_true(IsTriviallyMovable[Array[String, 1]])
+    assert_false(is_trivially_deinitable[Array[String, 1]])
+    assert_false(is_trivially_copyable[Array[String, 1]])
+    assert_true(is_trivially_movable[Array[String, 1]])
 
 
 def _return_array[copy: Bool = False]() -> Array[Int32, 4]:
@@ -539,11 +670,11 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
         assert_true("initializes((0, 512))" in ir)
 
     var move_info = compile_info[
-        _return_batched_array[copy=False], emission_kind="llvm-opt"
+        _return_batched_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_batched_array[copy=True], emission_kind="llvm-opt"
+        _return_batched_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 
@@ -554,11 +685,11 @@ def test_array_copy_and_move_llvm_ir() raises:
         assert_false('asm sideeffect "nop"' in ir)
 
     var move_info = compile_info[
-        _return_array[copy=False], emission_kind="llvm-opt"
+        _return_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_array[copy=True], emission_kind="llvm-opt"
+        _return_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 
@@ -817,18 +948,93 @@ def test_array_iter_owned_move_only() raises:
     assert_equal(total, 3)
 
 
+def _make_del_recorder_array[
+    origin: ImmOrigin
+](ptr: Pointer[List[Int], origin]) -> Array[DelRecorder[origin], 3]:
+    return [DelRecorder(0, ptr), DelRecorder(1, ptr), DelRecorder(2, ptr)]
+
+
 def test_array_iter_owned_destroys_elements_if_not_consumed() raises:
-    # Verify that creating and immediately dropping the iterator doesn't crash.
-    var arr: Array[Int, 3] = [1, 2, 3]
-    var _ = arr^.__iter__()
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var it = arr^.__iter__()
+    assert_equal(dels, [])
+    _ = it^
+    assert_equal(dels, [0, 1, 2])
 
 
 def test_array_iter_owned_destroys_elements_if_partially_consumed() raises:
-    # Verify partial consumption followed by dropping doesn't crash.
-    var arr: Array[Int, 3] = [1, 2, 3]
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
     var it = arr^.__iter__()
-    _ = it.__next__()  # consume one element
-    _ = it^  # drop iterator with remaining elements
+    _ = it.__next__()
+    assert_equal(dels, [0])
+    _ = it^
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_move_does_not_destroy_elements() raises:
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var it = arr^.__iter__()
+    var moved = it^
+    assert_equal(dels, [])
+    _ = moved.__next__()
+    assert_equal(dels, [0])
+    var moved_again = moved^
+    assert_equal(dels, [0])
+    _ = moved_again^
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_partially_consumed_move_only() raises:
+    # `ObservableMoveOnly` has its own move initializer, so the iterator's
+    # storage is not `Movable` and its move must skip the consumed slot.
+    var actions = List[String]()
+    var actions_ptr = Pointer(to=actions).as_imm()
+    comptime Observed = ObservableMoveOnly[actions_ptr.origin]
+
+    var arr: Array[Observed, 3] = [
+        Observed(0, actions_ptr),
+        Observed(1, actions_ptr),
+        Observed(2, actions_ptr),
+    ]
+    var it = arr^.__iter__()
+    assert_equal(it.__next__().value, 0)
+    assert_equal(actions_ptr[].count("__deinit__"), 1)
+
+    var moved = it^
+    assert_equal(moved.__next__().value, 1)
+    assert_equal(actions_ptr[].count("__deinit__"), 2)
+    _ = moved^
+    assert_equal(actions_ptr[].count("__deinit__"), 3)
+
+
+def test_array_iter_owned_enumerate() raises:
+    # `enumerate` moves the iterator into its adapter.
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var count = 0
+    for i, elem in enumerate(arr^):
+        assert_equal(elem.value, i)
+        count += 1
+    assert_equal(count, 3)
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_zip_drops_leftover_elements() raises:
+    # `zip` moves the iterator and stops at the shorter input.
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var other: List[Int] = [0]
+    for elem, i in zip(arr^, other^):
+        assert_equal(elem.value, i)
+    assert_equal(dels, [0, 1, 2])
 
 
 def test_array_iter_owned_bounds() raises:

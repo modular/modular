@@ -40,7 +40,8 @@ def test_dense_materialized_mask[dtype: DType, mask_rank: Int]() raises:
         num_heads,
         depth,
         algorithm=FlashAttentionAlgorithm(
-            2 if ctx.default_device_info == H100 and dtype == .float16 else -1
+            2 if ctx.default_device_info == H100.gpu_info()
+            and dtype == .float16 else -1
         ),
     )
     var q = HostDeviceTileTensor[dtype](
@@ -166,7 +167,7 @@ def test_ragged_rejects_strided_offsets() raises:
         1,
         64,
         algorithm=FlashAttentionAlgorithm(
-            2 if ctx.default_device_info == H100 else -1
+            2 if ctx.default_device_info == H100.gpu_info() else -1
         ),
     )
     var qkv = HostDeviceTileTensor[.float16](row_major[1, 1, 64](), ctx)

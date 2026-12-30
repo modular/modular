@@ -142,10 +142,11 @@ from structured_kernels.pipeline import (
     ProducerConsumerPipeline,
     SM100_PIPELINE_WAIT_TICKS,
 )
+from structured_kernels.pipeline_backend import MbarPtr
 from .tmem import TmemAllocation, TmemStage
 
-# SMemArray for barriers (non-tile arrays), SMemPtr for pointers
-from linalg.structuring import SMemPtr, SMemArray
+# SMemArray for barriers (non-tile arrays)
+from structured_kernels.smem_types import SMemArray
 
 # TileTensor-based tile arrays for most tile storage (A, B)
 from structured_kernels.tile_types import (
@@ -155,8 +156,6 @@ from structured_kernels.tile_types import (
     TilePayload,
     internal_sf_k_major,
 )
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
 
 
 # ============================================================================
@@ -868,7 +867,7 @@ struct InputProducerStage[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -947,7 +946,7 @@ struct ProducerTiles[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -2032,17 +2031,9 @@ struct PerKConsumerStage[
         # Signal the consumer barrier to tell MMA we're done with this stage.
         # This is critical for per-K synchronization - MMA waits on this
         # barrier before each K iteration.
-        from max.gpu.sync import mbarrier_arrive, umma_arrive_leader_cta
-
-        comptime if Self.cta_group == 1:
-            _ = mbarrier_arrive(
-                self.pipeline_ptr[].pipeline.consumer_mbar(self.stage.index)
-            )
-        else:
-            umma_arrive_leader_cta(
-                self.pipeline_ptr[].pipeline.consumer_mbar(self.stage.index)
-            )
-
+        self.pipeline_ptr[].pipeline.arrive_consumer[Self.cta_group](
+            self.stage.index
+        )
         self.pipeline_ptr[].release_from_epilogue()
 
 
@@ -2093,9 +2084,7 @@ struct EpilogueKStage[
             if lane_id() < cluster_size:
                 epi_stage.arrive_input()
         """
-        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[
-            0
-        ].arrive()
+        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[].arrive()
 
 
 # =============================================================================
@@ -2180,19 +2169,7 @@ struct EpilogueKContext[
         self.input_pipeline_ptr[].consumer_step()
 
         # Signal output pipeline consumer barrier (for MMA synchronization)
-        from max.gpu.sync import mbarrier_arrive, umma_arrive_leader_cta
-
-        comptime if Self.cta_group == 1:
-            _ = mbarrier_arrive(
-                self.output_pipeline_ptr[].pipeline.consumer_mbar(
-                    self.output_stage.index
-                )
-            )
-        else:
-            umma_arrive_leader_cta(
-                self.output_pipeline_ptr[].pipeline.consumer_mbar(
-                    self.output_stage.index
-                )
-            )
-
+        self.output_pipeline_ptr[].pipeline.arrive_consumer[Self.cta_group](
+            self.output_stage.index
+        )
         self.output_pipeline_ptr[].release_from_epilogue()

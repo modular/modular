@@ -74,6 +74,9 @@ static inline void native_cpuid(unsigned int *eax, unsigned int *ebx,
                : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
                : "0"(*eax), "2"(*ecx));
 }
+#endif
+
+#ifdef __linux__
 std::unique_ptr<llvm::MemoryBuffer> fileBuffer(StringRef path) {
   auto errOrBuf = llvm::MemoryBuffer::getFileAsStream(path);
   if (std::error_code ec = errOrBuf.getError()) {
@@ -323,31 +326,6 @@ ErrorOr<CPUSystemInfo> M::Detail::getLinuxX86CPUSystemInfoImpl(
   return systemInfo;
 }
 
-/// Helper to parse CPU list strings like "0-3,5,7-9" into a vector of CPU IDs.
-static ErrorOr<std::vector<size_t>> parseCpuList(StringRef cpuList) {
-  std::vector<size_t> cpuIds;
-  SmallVector<StringRef> ranges;
-  cpuList.trim().split(ranges, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
-
-  for (StringRef range : ranges) {
-    if (range.contains('-')) {
-      auto [startStr, endStr] = range.split('-');
-      size_t start, end;
-      if (startStr.getAsInteger(10, start) || endStr.getAsInteger(10, end))
-        return Error("Failed to parse CPU range: " + range.str());
-      for (size_t i = start; i <= end; ++i)
-        cpuIds.push_back(i);
-    } else {
-      size_t cpuId;
-      if (range.getAsInteger(10, cpuId))
-        return Error("Failed to parse CPU ID: " + range.str());
-      cpuIds.push_back(cpuId);
-    }
-  }
-
-  return cpuIds;
-}
-
 /// On X86 Linux systems /proc/cpuinfo allows us to distinguish
 /// virtual cores, physical cores and sockets.
 ///
@@ -528,52 +506,79 @@ ErrorOr<CPULimits> CPULimits::get() {
   return Error("CPULimits are not supported by this build");
 }
 
-static ErrorOr<NUMATopology> queryNumaTopology() {
-#if HAVE_LINUX_X86_SYSTEM_INFO
-  NUMATopology topology;
+#ifdef __linux__
+/// Helper to parse CPU list strings like "0-3,5,7-9" into a vector of CPU IDs.
+static ErrorOr<std::vector<size_t>> parseCpuList(StringRef cpuList) {
+  std::vector<size_t> cpuIds;
+  SmallVector<StringRef> ranges;
+  cpuList.trim().split(ranges, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
 
-  // Enumerate NUMA nodes from /sys/devices/system/node/
-  std::error_code err;
-  for (const auto &entry :
-       std::filesystem::directory_iterator("/sys/devices/system/node", err)) {
-    if (err)
-      break;
-    std::string filename = entry.path().filename().string();
-    if (filename.rfind("node", 0) == 0) {
-      int nodeId;
-      if (!StringRef(filename).substr(4).getAsInteger(10, nodeId))
-        topology.numaNodes.push_back(nodeId);
+  for (StringRef range : ranges) {
+    if (range.contains('-')) {
+      auto [startStr, endStr] = range.split('-');
+      size_t start, end;
+      if (startStr.getAsInteger(10, start) || endStr.getAsInteger(10, end))
+        return Error("Failed to parse CPU range: " + range.str());
+      for (size_t i = start; i <= end; ++i)
+        cpuIds.push_back(i);
+    } else {
+      size_t cpuId;
+      if (range.getAsInteger(10, cpuId))
+        return Error("Failed to parse CPU ID: " + range.str());
+      cpuIds.push_back(cpuId);
     }
+  }
+
+  return cpuIds;
+}
+
+ErrorOr<NUMATopology> Detail::queryNumaTopology(StringRef sysfsRootStr,
+                                                const cpu_set_t &allowedCpus) {
+  NUMATopology topology;
+  const std::filesystem::path sysfsRoot(sysfsRootStr.str());
+
+  std::error_code err;
+  std::vector<int> nodeIds;
+  for (const auto &entry : std::filesystem::directory_iterator(
+           sysfsRoot / "devices/system/node", err)) {
+    std::string filename = entry.path().filename().string();
+    StringRef name(filename);
+    int nodeId;
+    if (name.consume_front("node") && !name.getAsInteger(10, nodeId))
+      nodeIds.push_back(nodeId);
   }
   if (err)
     return Error("Failed to enumerate NUMA nodes: " + err.message());
 
+  // Keep only nodes this process can run threads on. A node with no CPUs holds
+  // memory only, such as GPU memory on a Grace or Vera host, and a cpuset can
+  // exclude every CPU of a node.
+  for (int node : nodeIds) {
+    auto buf = fileBuffer((sysfsRoot / "devices/system/node" /
+                           ("node" + std::to_string(node)) / "cpulist")
+                              .string());
+    if (!buf)
+      continue;
+    auto cpuIdsOr = parseCpuList(buf->getBuffer());
+    if (cpuIdsOr.isError())
+      continue;
+    std::vector<size_t> allowed;
+    for (size_t cpuId : *cpuIdsOr)
+      if (cpuId < CPU_SETSIZE && CPU_ISSET(cpuId, &allowedCpus))
+        allowed.push_back(cpuId);
+    if (allowed.empty())
+      continue;
+    topology.numaNodes.push_back(node);
+    for (size_t cpuId : allowed)
+      topology.cpuIdToNumaNode[cpuId] = node;
+    topology.cpuIdsPerNumaNode[node] = std::move(allowed);
+  }
   if (topology.numaNodes.empty())
-    return Error("No NUMA nodes found");
-
+    return Error("No NUMA nodes with usable CPUs found");
   llvm::sort(topology.numaNodes);
 
-  // For each NUMA node, get CPU IDs from cpulist file.
-  for (int node : topology.numaNodes) {
-    std::string cpuListPath =
-        "/sys/devices/system/node/node" + std::to_string(node) + "/cpulist";
-    auto buf = fileBuffer(cpuListPath);
-    if (buf) {
-      auto cpuIdsOr = parseCpuList(buf->getBuffer());
-      if (!cpuIdsOr.isError()) {
-        topology.cpuIdsPerNumaNode[node] = std::move(*cpuIdsOr);
-        for (size_t cpuId : topology.cpuIdsPerNumaNode[node])
-          topology.cpuIdToNumaNode[cpuId] = node;
-      }
-    }
-  }
-
-  // Enumerate PCI devices and map them to NUMA nodes.
-  for (const auto &entry :
-       std::filesystem::directory_iterator("/sys/bus/pci/devices", err)) {
-    if (err)
-      break;
-
+  for (const auto &entry : std::filesystem::directory_iterator(
+           sysfsRoot / "bus/pci/devices", err)) {
     std::string pciBusId = entry.path().filename().string();
 
     // Normalize to 8-digit domain format to match CUDA's format
@@ -587,9 +592,7 @@ static ErrorOr<NUMATopology> queryNumaTopology() {
     std::transform(pciBusId.begin(), pciBusId.end(), pciBusId.begin(),
                    ::toupper);
 
-    std::string numaPath = entry.path().string() + "/numa_node";
-
-    auto buf = fileBuffer(numaPath);
+    auto buf = fileBuffer((entry.path() / "numa_node").string());
     if (!buf)
       continue;
 
@@ -606,8 +609,17 @@ static ErrorOr<NUMATopology> queryNumaTopology() {
     llvm::sort(buses);
 
   return topology;
+}
+#endif // __linux__
+
+static ErrorOr<NUMATopology> queryNumaTopology() {
+#ifdef __linux__
+  cpu_set_t allowedCpus;
+  if (int rc = sched_getaffinity(0, sizeof(allowedCpus), &allowedCpus))
+    return Error("can't retrieve schedule affinity: " + std::to_string(rc));
+  return Detail::queryNumaTopology("/sys", allowedCpus);
 #else
-  return Error("NUMATopology is only supported on Linux x86");
+  return Error("NUMATopology is only supported on Linux");
 #endif
 }
 

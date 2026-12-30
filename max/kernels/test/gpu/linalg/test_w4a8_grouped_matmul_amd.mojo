@@ -100,26 +100,30 @@ def _reference[
         return
     var expert = -1
     for slot in range(active):
-        if m >= Int(offsets[slot]) and m < Int(offsets[slot + 1]):
-            expert = Int(ids[slot])
+        if m >= Int(offsets.unsafe_offset(slot)[]) and m < Int(
+            offsets.unsafe_offset(slot + 1)[]
+        ):
+            expert = Int(ids.unsafe_offset(slot)[])
             break
     if expert < 0:
-        reference[m * N + n] = inf[.float32]()
-        magnitude[m * N + n] = 0.0
+        reference.unsafe_offset(m * N + n)[] = inf[.float32]()
+        magnitude.unsafe_offset(m * N + n)[] = 0.0
         return
     var acc = Float32(0)
     var mag = Float32(0)
     for k in range(K):
-        var av = _fp8(a[m * K + k]) * _e8m0(sa[m * (K // 32) + k // 32])
-        var packed = b[(expert * N + n) * (K // 2) + k // 2]
+        var av = _fp8(a.unsafe_offset(m * K + k)[]) * _e8m0(
+            sa.unsafe_offset(m * (K // 32) + k // 32)[]
+        )
+        var packed = b.unsafe_offset((expert * N + n) * (K // 2) + k // 2)[]
         var nibble = (packed >> 4) if k % 2 else (packed & 15)
         var bv = _fp4(nibble) * _e8m0(
-            sb[(expert * N + n) * (K // 32) + k // 32]
+            sb.unsafe_offset((expert * N + n) * (K // 32) + k // 32)[]
         )
         acc += av * bv
         mag += abs(av * bv)
-    reference[m * N + n] = acc
-    magnitude[m * N + n] = mag
+    reference.unsafe_offset(m * N + n)[] = acc
+    magnitude.unsafe_offset(m * N + n)[] = mag
 
 
 def _check[

@@ -16,5 +16,5 @@
 
 # CHECK: module does not define a `main` function
 @export
-def foo() abi("C") -> Float32:
+def foo() abi(.c) -> Float32:
     return 0.0

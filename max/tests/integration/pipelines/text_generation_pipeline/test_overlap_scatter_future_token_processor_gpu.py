@@ -95,7 +95,7 @@ def _create_async_batch(
             ctx.update_with_future_token()
     return AsyncBatch(
         inputs=TextGenerationInputs(batches=batches),
-        generated_tokens_device=_to_gpu(generated_tokens),
+        generated_tokens_device=_to_gpu(generated_tokens, dtype=np.int32),
         generated_tokens_host=_to_cpu(generated_tokens),
         copy_event=MagicMock(),
     )
@@ -338,7 +338,7 @@ def test_sampled_draft_probs_realized_in_place() -> None:
         curr_to_prev_map=_to_gpu(curr_to_prev),
         curr_tokens=_to_gpu([10, 20, 30]),
         curr_input_row_offsets=_to_gpu([0, 1, 2, 3], dtype=np.uint32),
-        prev_generated_tokens=_to_gpu([7, 8, 9]),
+        prev_generated_tokens=_to_gpu([7, 8, 9], dtype=np.int32),
         spec_decode=_RealizeFutureTokenSpecDecodeInputs(
             curr_draft_tokens=_to_gpu([[0] * verify_width] * 3),
             data_parallel_splits=None,

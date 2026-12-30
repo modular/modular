@@ -147,8 +147,8 @@ def execute_materialized_mask_test(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

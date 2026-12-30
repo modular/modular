@@ -12,4 +12,11 @@ filegroup(
             "*.json",
         ],
     ),
+    visibility = [
+        "//:__pkg__",
+        # The graph-API Gemma 3 layer tests.
+        "//max_private/legacy_architectures/tests/gemma_common:__pkg__",
+        "//max/tests:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
 )

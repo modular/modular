@@ -492,9 +492,9 @@ kgen.func export @exported_func() {
 // CHECK-LABEL: kgen.func @source_loc
 kgen.func @source_loc() {
   // CHECK: kgen.source_loc[0]
-  %line, %col, %fileName = kgen.source_loc[0]
+  %line, %col, %fileName, %fileSize1 = kgen.source_loc[0]
   // CHECK: kgen.source_loc[5]
-  %line1, %col1, %fileName1 = kgen.source_loc[5]
+  %line1, %col1, %fileName1, %fileSize2 = kgen.source_loc[5]
   hlcf.return
 }
 

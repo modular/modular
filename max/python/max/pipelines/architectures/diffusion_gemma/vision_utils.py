@@ -434,7 +434,7 @@ def fetch_video(
             frame_pil = Image.fromarray(frame_hwc.astype(np.uint8))
             resized_frame_pil = frame_pil.resize(
                 (resized_width, resized_height),
-                Image.BICUBIC,  # type: ignore
+                Image.Resampling.BICUBIC,
             )
             # Convert back to CHW and normalize to float
             resized_frame = np.array(resized_frame_pil).astype(np.float32)

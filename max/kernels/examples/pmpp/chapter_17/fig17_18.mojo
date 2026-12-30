@@ -22,7 +22,6 @@ from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 from std.atomic import Atomic
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 
 @fieldwise_init
@@ -42,17 +41,17 @@ struct Element(Comparable, ImplicitlyCopyable):
 
 def spmv_csc_kernel(
     cscMatrix: DeviceCSCMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var col = block_idx.x * block_dim.x + thread_idx.x
     if col < Int(cscMatrix.numCols):
-        var inValue = x[col]
-        var start = cscMatrix.colPtrs[col]
-        var end = cscMatrix.colPtrs[col + 1]
+        var inValue = x.unsafe_offset(col)[]
+        var start = cscMatrix.colPtrs.unsafe_offset(col)[]
+        var end = cscMatrix.colPtrs.unsafe_offset(col + 1)[]
         for i in range(Int(start), Int(end)):
-            var row = cscMatrix.rowIdxs[i]
-            var val = cscMatrix.values[i]
+            var row = cscMatrix.rowIdxs.unsafe_offset(i)[]
+            var val = cscMatrix.values.unsafe_offset(i)[]
             _ = Atomic.fetch_add(y.unsafe_offset(Int(row)), inValue * val)
 
 
@@ -105,21 +104,20 @@ def main() raises:
     print("CSC Matrix: ", rows, "x", cols, ", ", numNonzeros, " non-zeros.")
 
     # Prepare host pointers
-    var h_colPtrs_ptr = unsafe_alloc[UInt32](cols + 1)
-    var h_rowIdxs_ptr = unsafe_alloc[UInt32](numNonzeros)
-    var h_values_ptr = unsafe_alloc[Float32](numNonzeros)
-    var h_x_ptr = unsafe_alloc[Float32](cols)
-    var h_y_ptr = unsafe_alloc[Float32](rows)
-
-    for i in range(cols + 1):
-        h_colPtrs_ptr[i] = h_csc_colPtrs[i]
-    for i in range(numNonzeros):
-        h_rowIdxs_ptr[i] = h_csc_rowIdxs[i]
-        h_values_ptr[i] = h_csc_values[i]
-    for i in range(cols):
-        h_x_ptr[i] = h_x[i]
-    for i in range(rows):
-        h_y_ptr[i] = 0.0
+    var h_colPtrs_ptr = List[UInt32](
+        length=cols + 1,
+        fill_with=lambda i: h_csc_colPtrs[i],
+    )
+    var h_rowIdxs_ptr = List[UInt32](
+        length=numNonzeros,
+        fill_with=lambda i: h_csc_rowIdxs[i],
+    )
+    var h_values_ptr = List[Float32](
+        length=numNonzeros,
+        fill_with=lambda i: h_csc_values[i],
+    )
+    var h_x_ptr = List[Float32](length=cols, fill_with=lambda i: h_x[i])
+    var h_y_ptr = List(length=rows, fill=Float32(0))
 
     var ctx = DeviceContext()
 
@@ -137,11 +135,8 @@ def main() raises:
     ctx.enqueue_copy(d_x_buf, h_x_ptr)
 
     # Initialize y on device to 0
-    var h_y_zeros = unsafe_alloc[Float32](rows)
-    for i in range(rows):
-        h_y_zeros[i] = 0.0
+    var h_y_zeros = List(length=rows, fill=Float32(0))
     ctx.enqueue_copy(d_y_buf, h_y_zeros)
-    h_y_zeros.unsafe_free()
 
     var d_cscMatrix = CSCMatrix(
         rows,
@@ -166,14 +161,15 @@ def main() raises:
     # Copy result back
     ctx.enqueue_copy(h_y_ptr, d_y_buf)
     ctx.synchronize()
+    # Keep `h_y_zeros` alive until its async copy completes.
+    _ = h_y_zeros^
 
-    if verify(h_y_ref, h_y_ptr, rows):
+    if verify(h_y_ref, h_y_ptr.unsafe_ptr(), rows):
         print("CSC Kernel Test Passed!")
     else:
         print("CSC Kernel Test Failed!")
 
-    h_colPtrs_ptr.unsafe_free()
-    h_rowIdxs_ptr.unsafe_free()
-    h_values_ptr.unsafe_free()
-    h_x_ptr.unsafe_free()
-    h_y_ptr.unsafe_free()
+    _ = h_colPtrs_ptr^
+    _ = h_rowIdxs_ptr^
+    _ = h_values_ptr^
+    _ = h_x_ptr^

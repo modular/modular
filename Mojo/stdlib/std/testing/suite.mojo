@@ -20,7 +20,7 @@ and flexible test selection via CLI arguments.
 
 from std.os import sep
 from std.time import perf_counter_ns
-from std.utils._ansi import Color, Text
+from std.utils._ansi import Text
 from std.collections import Set
 import std.format._utils as fmt
 
@@ -31,7 +31,7 @@ from std.sys import argv
 struct _Indent[W: Writable, origin: ImmOrigin](Writable):
     """Indents the given writable by the given level."""
 
-    comptime IndentStr = "  "
+    comptime indent_str = "  "
 
     var writable: Pointer[Self.W, Self.origin]
     var level: Int
@@ -42,7 +42,7 @@ struct _Indent[W: Writable, origin: ImmOrigin](Writable):
 
     def write_to(self, mut writer: Some[Writer]):
         for _ in range(self.level):
-            writer.write(Self.IndentStr)
+            writer.write(Self.indent_str)
         writer.write(self.writable[])
 
 
@@ -79,85 +79,37 @@ def _writeln[
     writer.write("\n")
 
 
-@fieldwise_init
-struct TestResult(EnumLike, Equatable, ImplicitlyCopyable, Writable):
+enum TestResult(Equatable, ImplicitlyCopyable, Writable):
     """A test result code."""
-
-    var _value: Int
 
     # `pass` is a keyword, so this declaration needs backticks. Uses such as
     # `TestResult.pass` and `.pass` do not.
-    comptime `pass` = Self(0)
+    case `pass`
     """The test passed."""
 
-    comptime fail = Self(1)
+    case fail
     """The test failed."""
 
-    comptime skip = Self(2)
+    case skip
     """The test was skipped."""
 
-    @deprecated("Use `TestResult.pass` instead.")
-    comptime PASS = Self.pass
-    """Deprecated: The former name of `pass`."""
-
-    @deprecated(use=fail)
-    comptime FAIL = Self.fail
-    """Deprecated: The former name of `fail`."""
-
-    @deprecated(use=skip)
-    comptime SKIP = Self.skip
-    """Deprecated: The former name of `skip`."""
-
-    comptime _enum_case_names = ParameterList.of[
-        "pass".value,
-        "fail".value,
-        "skip".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "TestResult has no payload"
-
-    def __eq__(self, rhs: Self) -> Bool:
-        """Compare two test result codes for equality.
-
-        Args:
-            rhs: The other test result code to compare against.
-
-        Returns:
-            True if the result codes are equal, False otherwise.
-        """
-        return self._value == rhs._value
-
     def write_to(self, mut writer: Some[Writer]):
-        """Write the result code to the writer.
+        """Writes the result code to the writer.
 
         Args:
             writer: The writer to output the result code to.
         """
         match self:
             case .pass:
-                writer.write(Text[Color.GREEN]("pass"))
+                writer.write(Text[.green]("pass"))
             case .fail:
-                writer.write(Text[Color.RED]("fail"))
+                writer.write(Text[.red]("fail"))
             case .skip:
-                writer.write(Text[Color.YELLOW]("skip"))
+                writer.write(Text[.yellow]("skip"))
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this test result to a writer.
+        """Writes the repr of this test result to a writer.
 
         Args:
             writer: The writer to output to.
@@ -175,7 +127,7 @@ struct TestResult(EnumLike, Equatable, ImplicitlyCopyable, Writable):
 struct TestReport(Copyable, Writable):
     """A report for a single unit test."""
 
-    comptime _ErrorIndent = 3
+    comptime _error_indent = 3
 
     var name: String
     """The name of the test."""
@@ -191,7 +143,7 @@ struct TestReport(Copyable, Writable):
 
     @staticmethod
     def passed(*, var name: String, duration_ns: Int) -> Self:
-        """Create a passing test report.
+        """Creates a passing test report.
 
         Args:
             name: The name of the test.
@@ -208,7 +160,7 @@ struct TestReport(Copyable, Writable):
 
     @staticmethod
     def failed(*, var name: String, duration_ns: Int, var error: Error) -> Self:
-        """Create a failing test report.
+        """Creates a failing test report.
 
         Args:
             name: The name of the test.
@@ -227,7 +179,7 @@ struct TestReport(Copyable, Writable):
 
     @staticmethod
     def skipped(*, var name: String) -> Self:
-        """Create a skipped test report.
+        """Creates a skipped test report.
 
         Args:
             name: The name of the test.
@@ -254,11 +206,11 @@ struct TestReport(Copyable, Writable):
     @doc_hidden
     @staticmethod
     def _format_error(e: Error) -> String:
-        var replacement = String("\n", _Indent("", level=Self._ErrorIndent))
+        var replacement = String("\n", _Indent("", level=Self._error_indent))
         return String(e).replace("\n", replacement)
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the formatted test report to the writer.
+        """Writes the formatted test report to the writer.
 
         Args:
             writer: The writer to output the formatted report to.
@@ -266,20 +218,20 @@ struct TestReport(Copyable, Writable):
         writer.write(_Indent(self.result, level=2))
 
         writer.write(" [ ", _format_nsec(self.duration_ns), " ] ")
-        writer.write(Text[Color.CYAN](self.name))
+        writer.write(Text[.cyan](self.name))
 
         if self.result == .fail:
             writer.write(
                 "\n",
                 _Indent(
                     Self._format_error(self.error),
-                    level=Self._ErrorIndent,
+                    level=Self._error_indent,
                 ),
             )
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this test report to a writer.
+        """Writes the repr of this test report to a writer.
 
         Args:
             writer: The writer to output to.
@@ -297,13 +249,13 @@ struct TestSuiteReport(Copyable, Writable):
     var reports: List[TestReport]
     """The reports for each test in the suite."""
 
-    var total_duration_ns: Int
+    var total_duration_ns: Int = 0
     """The total duration of the suite in nanoseconds."""
 
-    var failures: Int
+    var failures: Int = 0
     """The number of tests that failed."""
 
-    var skipped: Int
+    var skipped: Int = 0
     """The number of tests skipped."""
 
     var passed: Int
@@ -315,17 +267,13 @@ struct TestSuiteReport(Copyable, Writable):
     def __init__(
         out self, *, var reports: List[TestReport], location: SourceLocation
     ):
-        """Initialize a test suite report.
+        """Initializes a test suite report.
 
         Args:
             reports: The list of individual test reports.
             location: The source location where the test suite is defined.
         """
         self.reports = reports^
-        self.total_duration_ns = 0
-        self.failures = 0
-        self.skipped = 0
-        self.passed = 0
         self.location = location
 
         for ref report in self.reports:
@@ -337,7 +285,7 @@ struct TestSuiteReport(Copyable, Writable):
         self.passed = len(self.reports) - self.failures - self.skipped
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the formatted test suite report to the writer.
+        """Writes the formatted test suite report to the writer.
 
         Args:
             writer: The writer to output the formatted suite report to.
@@ -345,10 +293,10 @@ struct TestSuiteReport(Copyable, Writable):
         _writeln(writer)
         _writeln(
             writer,
-            Text[Color.GREEN]("Running"),
-            Text[Color.BOLD_WHITE](len(self.reports)),
+            Text[.green]("Running"),
+            Text[.bold_white](len(self.reports)),
             "tests for",
-            Text[Color.CYAN](self.location.file_name()),
+            Text[.cyan](self.location.file_name()),
             sep=" ",
         )
         for ref report in self.reports:
@@ -356,22 +304,20 @@ struct TestSuiteReport(Copyable, Writable):
         _writeln(writer, "--------")
         _writeln(
             writer,
-            Text[Color.MAGENTA]("Summary"),
+            Text[.magenta]("Summary"),
             "[",
             _format_nsec(self.total_duration_ns),
             "]",
-            Text[Color.BOLD_WHITE](len(self.reports)),
+            Text[.bold_white](len(self.reports)),
             "tests run:",
-            Text[Color.BOLD_WHITE](
-                len(self.reports) - self.failures - self.skipped
-            ),
-            Text[Color.GREEN]("passed"),
+            Text[.bold_white](len(self.reports) - self.failures - self.skipped),
+            Text[.green]("passed"),
             ",",
-            Text[Color.BOLD_WHITE](self.failures),
-            Text[Color.RED]("failed"),
+            Text[.bold_white](self.failures),
+            Text[.red]("failed"),
             ",",
-            Text[Color.BOLD_WHITE](self.skipped),
-            Text[Color.YELLOW]("skipped"),
+            Text[.bold_white](self.skipped),
+            Text[.yellow]("skipped"),
             sep=" ",
         )
 
@@ -379,14 +325,14 @@ struct TestSuiteReport(Copyable, Writable):
             _writeln(
                 writer,
                 "Test suite'",
-                Text[Color.CYAN](self.location.file_name()),
+                Text[.cyan](self.location.file_name()),
                 "'failed!",
                 sep=" ",
             )
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this test suite report to a writer.
+        """Writes the repr of this test suite report to a writer.
 
         Args:
             writer: The writer to output to.
@@ -469,7 +415,7 @@ struct TestSuite(
         location: Optional[SourceLocation] = None,
         var cli_args: Optional[List[StaticString]] = None,
     ):
-        """Create a new test suite.
+        """Creates a new test suite.
 
         Args:
             location: The location of the test suite (defaults to
@@ -598,7 +544,7 @@ struct TestSuite(
                     " test not found in suite: ",
                     arg,
                 )
-            if case .Some(ref allow_list) = self.allow_list:
+            if case .some(ref allow_list) = self.allow_list:
                 allow_list.add(arg)
             else:
                 self.skip_list.add(arg)
@@ -606,7 +552,7 @@ struct TestSuite(
     def _should_skip(self, test: _Test) -> Bool:
         if test.name in self.skip_list:
             return True
-        guard case .Some(allow_list) = self.allow_list else:
+        guard case .some(allow_list) = self.allow_list else:
             return False
         return test.name not in allow_list
 
@@ -700,5 +646,5 @@ struct TestSuite(
             print(report)
 
     def abandon(deinit self):
-        """Destroy a test suite without running any tests."""
+        """Destroys a test suite without running any tests."""
         pass

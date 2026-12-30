@@ -72,7 +72,7 @@ from max.gpu import (
     block_idx,
     thread_idx,
 )
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
@@ -177,7 +177,7 @@ def compress_windows_ragged_paged[
     ), "the zone leaf holds one head of the entry width"
 
     comptime vec = min(
-        simd_width_of[DType.float32, target=get_gpu_target()](),
+        simd_width_of[DType.float32, target=default_accelerator()](),
         head_dim // WARP_SIZE,
     )
     comptime cols = head_dim // vec

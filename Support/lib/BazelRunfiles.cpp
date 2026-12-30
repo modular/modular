@@ -85,6 +85,11 @@ static constexpr RunfileMapping kRunfileMappings[] = {
     // are select()ed per vendor in consumers' data deps.
     {"nixl_plugin_dir", "nixl_upstream", "cpu/libplugin_UCX.so", false, ""},
 
+    // Compiler plugins are dlopened, so no RPATH points at them and a
+    // bazel-built compiler has to locate their directory here.
+    {"mojo-max.compiler_plugin_dir", "", "Mojo/mojo-compiler-plugins", false,
+     ""},
+
     // The NVPTX compiler (PTX->cubin) is dlopened on demand rather than linked,
     // so no RPATH points at it and it has to be located explicitly. Not a
     // shared-library mapping: the name is fixed by the third-party BUILD file

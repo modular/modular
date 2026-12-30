@@ -147,12 +147,15 @@ def test_a_2d_mesh_gets_one_block_per_axis() -> None:
     assert dp < tp
     assert text.count("chosen, reshards x") == 2
     assert 'x{"dp":R, "tp":R} -> {"dp":R, "tp":R}' in line_with(text, "result")
-    assert "  x = transfer_to(x, DeviceMapping(mesh, (R, R)))" in text
+    assert (
+        "  x = transfer_to(x, DeviceMapping(mesh, "
+        "(Replicated(), Replicated())))" in text
+    )
 
 
 def test_tells_the_user_both_ways_out() -> None:
     text = message(layout(mesh(4), (1024,), P), rows=PARTIAL_ROWS)
-    assert "  x = transfer_to(x, DeviceMapping(mesh, (R,)))" in text
+    assert "  x = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))" in text
     assert '  with auto_reshard(mode="silent"):' in text
     assert '  with auto_reshard(ALL_TRANSITIONS, mode="silent"):' in text, (
         "a cheaper row was not allowed"

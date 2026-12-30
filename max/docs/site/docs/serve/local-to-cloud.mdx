@@ -1,0 +1,225 @@
+---
+title: Deploy MAX on a cloud GPU
+sidebar_label: Deploy to cloud
+description: Serve a model with MAX on a GPU virtual machine from any cloud provider.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+You can run MAX on a GPU virtual machine (VM) from any cloud provider, such as
+AWS, Google Cloud, or Azure. This page explains how to create a GPU VM, start an
+endpoint with the [MAX container](/container/), and send requests to the
+endpoint from your own computer through an SSH tunnel.
+
+:::note Serve a model locally
+
+If you want to learn how to serve a model locally with MAX, see the
+[Quickstart](/get-started/) instead.
+
+:::
+
+## Create a GPU VM
+
+Create the VM with your cloud provider's console or CLI:
+
+1. Choose an instance type with a
+   [GPU that MAX supports](/system-requirements/). For instance families on AWS,
+   Google Cloud, and Azure, see
+   [Recommended cloud instances](/container/#recommended-cloud-instances). This
+   page uses [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B), which
+   needs a GPU with more than 80 GB of memory, such as an NVIDIA B200 or an AMD
+   MI300X. If you don't have that much memory, try a smaller model from our list
+   of [supported models](/models/).
+
+   :::note
+
+   New cloud accounts often have no quota for GPU instances, so check your quota
+   for the instance type and request an increase from your provider if you need
+   one. GPU instances bill for every hour they run, and instances with large
+   GPUs are expensive, so check your provider's pricing before you create one
+   and [delete the VM](#clean-up) when you're done.
+
+   :::
+
+2. Choose a Linux image that includes GPU drivers and Docker, such as your
+   provider's deep learning image. If your image doesn't include them, install
+   your GPU driver and [Docker Engine](https://docs.docker.com/engine/install/).
+   On NVIDIA GPUs, Docker also needs the
+   [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+   to access the GPU.
+
+3. Give the boot disk enough space for the container image, the model weights,
+   and the compiled model.
+
+4. Allow inbound SSH so you can connect to the VM. You don't need to open any
+   other ports.
+
+When the VM is running, connect to it with SSH and check that it can see the
+GPU:
+
+<Tabs groupId="gpu">
+<TabItem value="nvidia" label="NVIDIA">
+
+```bash
+nvidia-smi
+```
+
+</TabItem>
+<TabItem value="amd" label="AMD">
+
+```bash
+amd-smi list
+```
+
+</TabItem>
+</Tabs>
+
+The output lists your GPU. If your shell can't find the command, install the
+GPU driver before you continue.
+
+## Start the MAX container
+
+On the VM, start the MAX container with an endpoint for Qwen3.8-27B:
+
+<Tabs groupId="gpu">
+<TabItem value="nvidia" label="NVIDIA">
+
+```bash
+docker run -d --name max-endpoint --gpus=1 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
+  -p 127.0.0.1:8000:8000 \
+  modular/max-nvidia-full:latest \
+  --model Qwen/Qwen3.8-27B
+```
+
+</TabItem>
+<TabItem value="amd" label="AMD">
+
+```bash
+docker run -d --name max-endpoint \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
+  -p 127.0.0.1:8000:8000 \
+  --device /dev/kfd \
+  --device /dev/dri \
+  modular/max-amd:latest \
+  --model Qwen/Qwen3.8-27B
+```
+
+</TabItem>
+</Tabs>
+
+This command starts the MAX container in the background as `max-endpoint`,
+which keeps running after you disconnect from the VM, and serves Qwen3.8-27B
+on port 8000. Options after the image name go to [`max serve`](/cli/serve/),
+so you can add other server options there. Note the following:
+
+- `-p 127.0.0.1:8000:8000` publishes the endpoint on the VM's loopback
+  interface only, so other machines can't reach it directly. You'll connect to
+  it through an SSH tunnel in the next section.
+- The `-v` options store the model weights and the MAX model cache on the VM's
+  disk, so later starts reuse them and take less time.
+
+The first start takes several minutes because the container downloads the
+model weights and compiles the model. To follow its progress, view the
+container logs:
+
+```bash
+docker logs -f max-endpoint
+```
+
+The endpoint is ready when the logs include the following message:
+
+```output
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+Press <kbd>Ctrl+C</kbd> to stop following the logs. The container keeps running.
+
+## Send a request
+
+The endpoint only accepts connections from within the VM. To access it from
+your local computer, you must first create an SSH tunnel. This securely
+forwards requests from a port on your computer to the endpoint running on the
+VM.
+
+1. On your local computer, open a terminal and establish an SSH tunnel to the
+   VM. Replace `USER` and `VM_ADDRESS` with your username and the VM's public
+   IP address or hostname:
+
+   ```bash
+   ssh -N -L 8000:localhost:8000 USER@VM_ADDRESS
+   ```
+
+   - `-L 8000:localhost:8000` forwards connections to port 8000 on your computer
+     to port 8000 on the VM.
+   - `-N` tells SSH not to start a remote shell, since you only need the
+     connection for port forwarding.
+
+   If you connect to the VM using your cloud provider's CLI, you can create the
+   tunnel by passing the same SSH options to the CLI. For example, with Google
+   Cloud, run:
+
+   ```bash
+   gcloud compute ssh VM_NAME -- -N -L 8000:localhost:8000
+   ```
+
+   Keep this terminal open to maintain the SSH tunnel. In the next step, you'll
+   open a second terminal to send requests to the endpoint.
+
+2. With the SSH tunnel running, open a second terminal on your local computer
+   and send a chat completion request to the endpoint:
+
+   ```bash
+   curl http://localhost:8000/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model": "Qwen/Qwen3.8-27B",
+       "messages": [
+         {"role": "user", "content": "What is the KV cache in LLM inference?"}
+       ]
+     }'
+   ```
+
+   The endpoint returns a chat completion object containing the model's
+   response in `choices[0].message.content`. Because Qwen3.8-27B is a reasoning
+   model, the response also includes its reasoning in
+   `choices[0].message.reasoning`. For details, see
+   [Reasoning](/serve/reasoning/).
+
+The endpoint is OpenAI API-compatible, so you can also send requests using the
+OpenAI SDK, as described in the [quickstart](/get-started/). For a complete list
+of available endpoints and request parameters, see the
+[REST API reference](/rest-api/).
+
+## Share the endpoint
+
+The MAX endpoint doesn't check API keys or other credentials. Before you let
+other machines send requests, put the endpoint behind a reverse proxy or load
+balancer that handles TLS and authentication. Then use your provider's firewall
+rules to limit who can reach it.
+
+## Clean up
+
+When you're done, stop and remove the container on the VM:
+
+```bash
+docker rm -f max-endpoint
+```
+
+Then delete the VM with your provider's console or CLI. A stopped VM can still
+incur charges for its disks and IP addresses, so delete the VM and its disks
+when you no longer need them.
+
+## Next steps
+
+Now that your endpoint runs on a cloud GPU, measure, monitor, and customize it:
+
+- [Benchmark MAX on NVIDIA or AMD GPUs](/serve/benchmark/): Measure the
+  throughput and latency of your endpoint.
+- [Metrics](/serve/metrics/): Monitor your endpoint with Prometheus-compatible
+  metrics.
+- [MAX container](/container/): Learn about other container images and the
+  Docker and MAX options you can use to configure the endpoint.

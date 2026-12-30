@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C reference for nested struct ABI tests.
-// Mojo test: test_struct_arguments_nested.mojo
-//
 // Tests that Outer { Inner {f32, f32}, f32 } (12 bytes) is passed and returned
 // correctly via the System V x86-64 ABI: SSEPair(f64, f32) — eightbyte 0
 // holds the two f32s of Inner, eightbyte 1 holds z.

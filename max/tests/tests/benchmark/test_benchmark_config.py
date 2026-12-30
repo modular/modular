@@ -19,7 +19,7 @@ import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 import yaml
@@ -39,9 +39,13 @@ from max.benchmark.benchmark_shared.datasets import DistributionParameter
 from max.benchmark.benchmark_shared.datasets.all import (
     _resolve_agentic_tool_profiles,
 )
+from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
-from max.benchmark.benchmark_shared.metrics import BenchmarkResult
+from max.benchmark.benchmark_shared.metrics import (
+    BenchmarkResult,
+    RunTokenRates,
+)
 from max.benchmark.benchmark_shared.workload import (
     _apply_workload_to_config,
     apply_workload,
@@ -80,38 +84,26 @@ class TestServingSweepFields:
         assert list(config.max_concurrency) == [None]
         assert list(config.request_rate) == [float("inf")]
 
-    def test_sweep_config_field_metadata(self) -> None:
+    @pytest.mark.parametrize(
+        ("field", "group"),
+        [
+            ("workload_config", "Workload Configuration"),
+            ("upload_results", "Result Upload Configuration"),
+            ("benchmark_sha", "Result Upload Configuration"),
+            ("cluster_information_path", "Result Upload Configuration"),
+            ("benchmark_config_name", "Result Upload Configuration"),
+            ("num_iters", "Sweep Configuration"),
+            ("flush_prefix_cache", "Sweep Configuration"),
+            ("num_prompts_multiplier", "Sweep Configuration"),
+            ("max_concurrency", "Request Configuration"),
+            ("request_rate", "Traffic Control"),
+        ],
+    )
+    def test_sweep_config_field_metadata(self, field: str, group: str) -> None:
         """Test that sweep-related fields have proper json_schema_extra metadata."""
-        model_fields = ServingBenchmarkConfig.model_fields
-
-        for name, field_info in model_fields.items():
-            extra = field_info.json_schema_extra
-            if extra is None or not isinstance(extra, dict):
-                continue
-            if name == "workload_config":
-                assert "group" in extra
-                assert extra["group"] == "Workload Configuration"
-            elif name in [
-                "upload_results",
-                "benchmark_sha",
-                "cluster_information_path",
-                "benchmark_config_name",
-            ]:
-                assert "group" in extra
-                assert extra["group"] == "Result Upload Configuration"
-            elif name in [
-                "num_iters",
-                "flush_prefix_cache",
-                "num_prompts_multiplier",
-            ]:
-                assert "group" in extra
-                assert extra["group"] == "Sweep Configuration"
-            elif name == "max_concurrency":
-                assert "group" in extra
-                assert extra["group"] == "Request Configuration"
-            elif name == "request_rate":
-                assert "group" in extra
-                assert extra["group"] == "Traffic Control"
+        extra = ServingBenchmarkConfig.model_fields[field].json_schema_extra
+        assert isinstance(extra, dict)
+        assert extra["group"] == group
 
 
 # ===----------------------------------------------------------------------=== #
@@ -154,23 +146,22 @@ class TestServingConfigFileLoading:
     # Flat YAML (no section wrapper)
     # ------------------------------------------------------------------
 
-    def test_flat_yaml_loads_model_and_host(self, tmp_path: Path) -> None:
-        """Flat YAML values are applied to ServingBenchmarkConfig."""
+    def test_flat_yaml_applies_its_values(self, tmp_path: Path) -> None:
+        """Numeric and string fields from flat YAML are applied correctly."""
         cfg_path = tmp_path / "serving.yaml"
-        _write_yaml(cfg_path, {"model": "myorg/llama", "host": "10.0.0.1"})
+        _write_yaml(
+            cfg_path,
+            {
+                "model": "myorg/llama",
+                "host": "10.0.0.1",
+                "port": 9000,
+                "backend": "vllm",
+            },
+        )
 
         config = ServingBenchmarkConfig(config_file=str(cfg_path))
         assert config.model == "myorg/llama"
         assert config.host == "10.0.0.1"
-
-    def test_flat_yaml_applies_port_and_backend(self, tmp_path: Path) -> None:
-        """Numeric and string fields from flat YAML are applied correctly."""
-        cfg_path = tmp_path / "serving.yaml"
-        _write_yaml(
-            cfg_path, {"model": "myorg/llama", "port": 9000, "backend": "vllm"}
-        )
-
-        config = ServingBenchmarkConfig(config_file=str(cfg_path))
         assert config.port == 9000
         assert config.backend == "vllm"
 
@@ -273,14 +264,30 @@ class TestServingConfigFileLoading:
 # ===----------------------------------------------------------------------=== #
 
 
+class _CliOverrides(TypedDict, total=False):
+    max_concurrency: list[int]
+
+
 @pytest.mark.usefixtures("offline_dryrun_mocks")
 class TestWorkloadMaxConcurrency:
     """Tests that max-concurrency from a workload YAML is applied correctly."""
 
-    def test_workload_max_concurrency_applied_when_cli_not_set(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("cli_overrides", "expected"),
+        [
+            pytest.param({}, 1, id="workload_applied_when_cli_not_set"),
+            pytest.param(
+                {"max_concurrency": [4]}, 4, id="cli_beats_workload_yaml"
+            ),
+        ],
+    )
+    def test_max_concurrency_precedence(
+        self,
+        tmp_path: Path,
+        cli_overrides: _CliOverrides,
+        expected: int,
     ) -> None:
-        """Workload YAML max-concurrency is used when the caller did not set one."""
+        """Workload YAML max-concurrency applies unless the caller set one."""
         workload = tmp_path / "workload.yaml"
         workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
 
@@ -288,51 +295,50 @@ class TestWorkloadMaxConcurrency:
             model="HuggingFaceTB/SmolLM2-135M",
             workload_config=str(workload),
             dry_run=True,
+            **cli_overrides,
         )
 
         results = list(main_with_parsed_args(config))
         assert len(results) == 1
-        assert results[0].max_concurrency == 1
-
-    def test_cli_max_concurrency_beats_workload_yaml(
-        self, tmp_path: Path
-    ) -> None:
-        """Explicitly supplied max_concurrency takes precedence over workload YAML."""
-        workload = tmp_path / "workload.yaml"
-        workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
-
-        config = ServingBenchmarkConfig(
-            model="HuggingFaceTB/SmolLM2-135M",
-            workload_config=str(workload),
-            max_concurrency=[4],
-            dry_run=True,
-        )
-
-        results = list(main_with_parsed_args(config))
-        assert len(results) == 1
-        assert results[0].max_concurrency == 4
+        assert results[0].max_concurrency == expected
 
 
 @pytest.mark.usefixtures("offline_dryrun_mocks")
-def test_live_run_stats_json_reflects_server_clamped_limit(
+def test_session_waits_for_the_server_limit_before_sampling(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    """A live run writes --workload-stats-json after the server-ready clamp.
-
-    The clamp adopts the server's tighter ``max_model_len`` once it is
-    reachable; writing the stats before it would describe a workload the
-    server would truncate.
-    """
+    """The dataset downloads before the wait, and sampling sees the limit."""
+    events: list[str] = []
     stats_path = tmp_path / "stats.json"
-    # The server is unreachable while the session builds (the first probe
-    # misses) and reports a tighter limit once ready.
+    # The server is unreachable at the first probe and reports its limit
+    # once ready.
     mocker.patch.object(
         benchmark_serving,
         "fetch_server_max_model_len",
         side_effect=[None, 2048],
     )
     mocker.patch.object(
-        benchmark_serving, "wait_for_server_ready", return_value=None
+        benchmark_serving,
+        "wait_for_server_ready",
+        side_effect=lambda *a, **kw: events.append("wait"),
+    )
+
+    def dataset(*args: object, **kwargs: object) -> object:
+        events.append("dataset")
+        return mocker.MagicMock()
+
+    def tokenizer(*args: object, **kwargs: object) -> object:
+        events.append("tokenizer")
+        return mocker.MagicMock()
+
+    def sample(*args: object, **kwargs: object) -> RequestSamples:
+        events.append("sample")
+        return RequestSamples(requests=[])
+
+    mocker.patch.object(benchmark_serving, "resolve_dataset", dataset)
+    mocker.patch.object(benchmark_serving, "get_tokenizer", tokenizer)
+    sample_for_seed = mocker.patch.object(
+        benchmark_serving, "_sample_for_seed", side_effect=sample
     )
     mocker.patch.object(
         benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
@@ -344,8 +350,57 @@ def test_live_run_stats_json_reflects_server_clamped_limit(
     )
     list(main_with_parsed_args(config))
 
-    blob = json.loads(stats_path.read_text())
-    assert blob["context_limit"] == 2048
+    assert events[:4] == ["dataset", "tokenizer", "wait", "sample"]
+    sample_for_seed.assert_called_once()
+    assert json.loads(stats_path.read_text())["context_limit"] == 2048
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_session_falls_back_to_the_model_config_limit(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """A server that reports no limit leaves the model config's."""
+    stats_path = tmp_path / "stats.json"
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=8192
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+    mocker.patch.object(
+        benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
+    )
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        workload_stats_json=str(stats_path),
+    )
+    list(main_with_parsed_args(config))
+
+    assert wait.call_count == 2
+    assert json.loads(stats_path.read_text())["context_limit"] == 8192
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_dry_run_samples_without_waiting_for_a_server(
+    mocker: MockerFixture,
+) -> None:
+    """A dry run previews the workload without a server."""
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=4096
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M", dry_run=True
+    )
+    list(main_with_parsed_args(config))
+
+    wait.assert_not_called()
 
 
 def test_mach_metrics_settle_before_they_are_read(
@@ -403,11 +458,15 @@ def test_engine_state_json_rejects_a_dry_run() -> None:
         list(main_with_parsed_args(config))
 
 
+_TOKEN_RATES = RunTokenRates(uncached_input=6000.0, output=900.0)
+
+
 def _engine_state_result(
     mocker: MockerFixture,
     *,
     cached_tokens_reported: bool = True,
     cache_hit_rate: float = 0.7,
+    token_rates: RunTokenRates | None = _TOKEN_RATES,
 ) -> BenchmarkResult:
     result = mocker.Mock(spec=BenchmarkResult)
     result.text_data = mocker.Mock(request_records=[])
@@ -415,24 +474,43 @@ def _engine_state_result(
         cache_hit_rate if cached_tokens_reported else None
     )
     result.mean_decode_batch_size = 9.0
+    result.run_token_rates = token_rates
     return result
+
+
+def _emit_engine_state_to_file(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    result: BenchmarkResult,
+    *,
+    backend: Backend = "modular",
+    validation_passed: bool = True,
+) -> Path:
+    """Emits the engine state of ``result`` and returns its target path."""
+    path = tmp_path / "state.json"
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        backend=backend,
+        engine_state_json=str(path),
+    )
+    benchmark_serving._emit_engine_state(
+        config, mocker.Mock(), result, 32, validation_passed
+    )
+    return path
 
 
 def test_engine_state_is_written_from_the_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker)
     )
 
     assert EngineState.model_validate_json(path.read_text()) == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )
@@ -453,15 +531,8 @@ def test_engine_state_names_the_engine_the_backend_drives(
     backend: Backend,
     engine: str | None,
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M",
-        backend=backend,
-        engine_state_json=str(path),
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), backend=backend
     )
 
     assert EngineState.model_validate_json(path.read_text()).engine == engine
@@ -470,17 +541,10 @@ def test_engine_state_names_the_engine_the_backend_drives(
 def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
+    path = _emit_engine_state_to_file(
+        tmp_path,
+        mocker,
         _engine_state_result(mocker, cached_tokens_reported=False),
-        32,
-        True,
     )
 
     state = EngineState.model_validate_json(path.read_text())
@@ -488,20 +552,24 @@ def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     assert state.decode_batch_size_mean == 9.0
 
 
+def test_engine_state_has_no_token_rates_when_the_server_reports_none(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, token_rates=None)
+    )
+
+    state = EngineState.model_validate_json(path.read_text())
+    assert state.uncached_input_tokens_per_minute is None
+    assert state.output_tokens_per_minute is None
+    assert state.cache_hit_rate == 0.7
+
+
 def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
-        _engine_state_result(mocker, cache_hit_rate=1.2),
-        32,
-        True,
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, cache_hit_rate=1.2)
     )
 
     assert not path.exists()
@@ -510,13 +578,8 @@ def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
 def test_engine_state_is_not_written_for_a_failed_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, False
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), validation_passed=False
     )
 
     assert not path.exists()
@@ -536,7 +599,6 @@ def test_engine_state_is_not_written_when_a_request_failed(
 ) -> None:
     """Validation leaves failed requests out, so a run that lost most of its
     requests still passes it."""
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[
@@ -544,13 +606,7 @@ def test_engine_state_is_not_written_when_a_request_failed(
             mocker.Mock(success=success, cancelled=cancelled),
         ],
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert path.exists() == written
 
@@ -558,19 +614,12 @@ def test_engine_state_is_not_written_when_a_request_failed(
 def test_a_few_failed_requests_are_recorded_in_the_engine_state(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[mocker.Mock(success=True, cancelled=False)] * 199
         + [mocker.Mock(success=False, cancelled=False)]
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert (
         EngineState.model_validate_json(path.read_text()).failed_requests == 1
@@ -591,7 +640,6 @@ def test_engine_state_comes_from_the_first_iteration(
         return next(outcomes)
 
     mocker.patch.object(benchmark_serving, "benchmark", fake_benchmark)
-    mocker.patch.object(benchmark_serving, "_sample_for_seed")
     mocker.patch.object(benchmark_serving, "retain_result")
     mocker.patch.object(benchmark_serving, "flush_prefix_cache")
     emit = mocker.patch.object(benchmark_serving, "_emit_engine_state")
@@ -614,16 +662,9 @@ def test_engine_state_comes_from_the_first_iteration(
 def test_engine_state_is_not_written_without_text_results(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = None
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert not path.exists()
 
@@ -686,6 +727,8 @@ def test_real_run_rewrites_the_stats_file_with_the_engine_state(
     assert after.engine_state == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )
@@ -1042,7 +1085,9 @@ def test_at_prefixed_file_path_rejected(tmp_path: Path, field: str) -> None:
     """``@`` is part of the path, not a prefix to strip."""
     payload = tmp_path / "payload.yaml"
     payload.write_text("{}\n")
-    with pytest.raises(ValueError, match=rf"{field} .* not a readable file"):
+    with pytest.raises(
+        ValueError, match=rf"{field} .* not a readable file path"
+    ):
         ServingBenchmarkConfig.model_validate(
             {"model": "m", field: f"@{payload}"}
         )
@@ -1241,16 +1286,6 @@ def test_agentic_tool_profiles_accepts_every_spelling(tmp_path: Path) -> None:
         assert args.agentic_tool_profiles == profiles
 
 
-def test_agentic_tool_profiles_missing_file_is_reported() -> None:
-    """A path that does not exist names the field, not a bare parse error."""
-    with pytest.raises(
-        ValueError, match=r"agentic_tool_profiles .* not a readable file path"
-    ):
-        ServingBenchmarkConfig.model_validate(
-            {"model": "m", "agentic_tool_profiles": "/nonexistent/tools.yaml"}
-        )
-
-
 def test_agentic_absent_by_default() -> None:
     assert (
         _resolve_agentic_tool_profiles(ServingBenchmarkConfig(model="m"))
@@ -1423,14 +1458,19 @@ class TestImageFlags:
         assert config.image_fraction == 0.0
         assert config.image_turn == "first"
 
-    def test_conflicts_with_random_image_count(self) -> None:
+    @pytest.mark.parametrize(
+        "random_image_flag",
+        [
+            pytest.param({"random_image_count": 1}, id="count"),
+            pytest.param({"random_image_size": "512,512"}, id="size"),
+        ],
+    )
+    def test_conflicts_with_random_image_flags(
+        self, random_image_flag: dict[str, int | str]
+    ) -> None:
         with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(image_fraction=0.1, random_image_count=1)
-
-    def test_conflicts_with_random_image_size(self) -> None:
-        with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(
-                image_fraction=0.1, random_image_size="512,512"
+            ServingBenchmarkConfig.model_validate(
+                {"image_fraction": 0.1, **random_image_flag}
             )
 
     def test_rejects_unknown_image_turn(self) -> None:
@@ -1460,6 +1500,40 @@ class TestImageFlags:
         for bad in (-0.1, 1.5, float("nan"), float("inf")):
             with pytest.raises(ValidationError):
                 ServingBenchmarkConfig(image_fraction=bad)
+
+    def test_rejects_out_of_range_reuse_flags(self) -> None:
+        for bad in (-0.1, 1.5, float("nan")):
+            with pytest.raises(ValidationError):
+                ServingBenchmarkConfig(
+                    image_fraction=0.1, image_reuse_fraction=bad
+                )
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(image_fraction=0.1, image_reuse_pool_size=0)
+
+    def test_rejects_zero_warmup_concurrency(self) -> None:
+        """Priming waits on a semaphore of this size, so zero would hang."""
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(warmup_concurrency=0)
+
+    def test_workload_may_set_reuse_before_fraction(self) -> None:
+        """A workload YAML assigns its keys one at a time, in file order."""
+        config = ServingBenchmarkConfig()
+        _apply_workload_to_config(
+            config, {"image-reuse-fraction": 0.5, "image-fraction": 0.1}
+        )
+        assert config.image_reuse_fraction == 0.5
+        assert config.image_fraction == 0.1
+
+    def test_rejects_reuse_without_fraction_before_sampling(
+        self, mocker: MockerFixture
+    ) -> None:
+        sample = mocker.patch.object(benchmark_serving, "sample_requests")
+        config = ServingBenchmarkConfig(
+            model="HuggingFaceTB/SmolLM2-135M", image_reuse_fraction=0.5
+        )
+        with pytest.raises(ValueError, match="set --image-fraction too"):
+            list(main_with_parsed_args(config))
+        sample.assert_not_called()
 
     def test_rejects_pixel_generation_task(self) -> None:
         with pytest.raises(ValueError, match="does not apply"):

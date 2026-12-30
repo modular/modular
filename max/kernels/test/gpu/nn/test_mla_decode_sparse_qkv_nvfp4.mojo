@@ -692,8 +692,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp8,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime CollectionFP4 = PagedKVCacheCollection[
@@ -701,8 +701,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp4,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=QUANT_GRANULARITY,

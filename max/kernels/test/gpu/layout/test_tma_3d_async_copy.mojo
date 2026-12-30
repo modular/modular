@@ -87,11 +87,11 @@ def test_tma_3d_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy_3d(
             smem_tile,
-            mbar[0],
+            mbar[],
             (
                 block_idx.x * cta_tile_dim2,
                 block_idx.y * cta_tile_dim1,
@@ -100,7 +100,7 @@ def test_tma_3d_load_kernel[
         )
     # Ensure all threads see initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var idx = (
         block_idx.z * grid_dim.y + block_idx.y
@@ -188,13 +188,13 @@ def test_tma_3d_load_row_major[
     comptime cta_tile_size = cta_tile_layout.size()
 
     comptime desc_tile_dim0 = Int(
-        type_of(tma_tensor).desc_shape.element_types[0].static_value
+        type_of(tma_tensor).desc_shape.Ts[0].static_value
     )
     comptime desc_tile_dim1 = Int(
-        type_of(tma_tensor).desc_shape.element_types[1].static_value
+        type_of(tma_tensor).desc_shape.Ts[1].static_value
     )
     comptime desc_tile_dim2 = Int(
-        type_of(tma_tensor).desc_shape.element_types[2].static_value
+        type_of(tma_tensor).desc_shape.Ts[2].static_value
     )
 
     comptime desc_tile_size = desc_tile_dim1 * desc_tile_dim2
@@ -204,7 +204,7 @@ def test_tma_3d_load_row_major[
     )
     var desc_flat = desc_tile.coalesce()
 
-    var dest_ptr = dst_host.ptr
+    var dest_ptr = dst_host.unsafe_ptr()
     for dest_tile_z in range(src_dim0 // cta_tile_dim0):
         for dest_tile_y in range(src_dim1 // cta_tile_dim1):
             for dest_tile_x in range(src_dim2 // cta_tile_dim2):
@@ -225,7 +225,10 @@ def test_tma_3d_load_row_major[
 
                             for i in range(desc_tile_size):
                                 var desc_idx = swizzle(i)
-                                assert_equal(desc_flat[desc_idx], dest_ptr[i])
+                                assert_equal(
+                                    desc_flat[desc_idx],
+                                    dest_ptr.unsafe_offset(i)[],
+                                )
 
                             dest_ptr = dest_ptr.unsafe_offset(desc_tile_size)
 

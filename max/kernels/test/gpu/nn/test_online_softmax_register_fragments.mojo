@@ -70,13 +70,14 @@ def _kernel[
         scratch_storage[i] = SENTINEL
     barrier()
     var scores = TileTensor[address_space=.local, linear_idx_type=.int32](
-        score_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
+        score_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
     var accum = TileTensor[address_space=.local, linear_idx_type=.int32](
-        accum_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
+        accum_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
     var scratch = TileTensor[address_space=.shared, linear_idx_type=.int32](
-        scratch_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 16]()
+        scratch_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD),
+        row_major[4, 16](),
     )
     var rowmax = stack_allocation[dtype=.float32](row_major[2, 1]())
     var rowsum = stack_allocation[dtype=.float32](row_major[2, 1]())
@@ -103,7 +104,13 @@ def _kernel[
             use_exp2=True,
             frag_rows=1,
             frag_cols=2,
-        ](accum_fragment, scores_fragment, scratch, rowmax.ptr, rowsum.ptr)
+        ](
+            accum_fragment,
+            scores_fragment,
+            scratch,
+            rowmax.unsafe_ptr(),
+            rowsum.unsafe_ptr(),
+        )
     comptime for m in range(2):
         output[thread_idx.x, m] = rowmax[m, 0]
         output[thread_idx.x, 2 + m] = rowsum[m, 0]

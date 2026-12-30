@@ -25,27 +25,27 @@
 from std.testing import assert_equal, assert_true
 
 comptime TAG: StaticString = "modular"
-comptime MaybePtr = Optional[Pointer[Int8, MutUntrackedOrigin]]
+comptime MaybePtr = Optional[Pointer[Int8, MutUnsafeUntrackedOrigin]]
 
 
 struct SmallStr(Copyable, Movable):
     var buf: Array[Int8, 8]
-    var data: Pointer[Int8, MutUntrackedOrigin]
+    var data: Pointer[Int8, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+        self.data = self.buf.ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
         ]()
 
     def repoint(mut self):
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+        self.data = self.buf.ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
         ]()
 
     def skew(self) -> Int:
         """Distance from the self-pointer to the buffer it should target."""
-        return Int(self.data) - Int(self.buf.unsafe_ptr())
+        return Int(self.data) - Int(self.buf.ptr())
 
 
 struct Record(Copyable, Movable):
@@ -79,19 +79,19 @@ struct Nest(Copyable, Movable):
     """Self-pointing at two nesting depths at once."""
 
     var buf: Array[Int8, 8]
-    var data: Pointer[Int8, MutUntrackedOrigin]
+    var data: Pointer[Int8, MutUnsafeUntrackedOrigin]
     var inner: SmallStr
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
         self.inner = SmallStr()
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+        self.data = self.buf.ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
         ]()
         self.inner.repoint()
 
     def skew(self) -> Int:
-        return Int(self.data) - Int(self.buf.unsafe_ptr())
+        return Int(self.data) - Int(self.buf.ptr())
 
 
 struct Pair(Copyable, Movable):
@@ -162,14 +162,12 @@ struct Interior(Copyable, Movable):
     """Two pointers aimed at the same unaligned interior byte."""
 
     var buf: Array[Int8, 8]
-    var mid_a: Pointer[Int8, MutUntrackedOrigin]
-    var mid_b: Pointer[Int8, MutUntrackedOrigin]
+    var mid_a: Pointer[Int8, MutUnsafeUntrackedOrigin]
+    var mid_b: Pointer[Int8, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        var base = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var base = self.buf.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.mid_a = base.unsafe_offset(3)
         self.mid_b = base.unsafe_offset(3)
 
@@ -178,40 +176,40 @@ struct BothWays(Copyable, Movable):
     """One pointer targets a field before it, the other a field after it."""
 
     var lo: Array[Int8, 8]
-    var back: Pointer[Int8, MutUntrackedOrigin]
-    var fwd: Pointer[Int8, MutUntrackedOrigin]
+    var back: Pointer[Int8, MutUnsafeUntrackedOrigin]
+    var fwd: Pointer[Int8, MutUnsafeUntrackedOrigin]
     var hi: Array[Int8, 8]
 
     def __init__(out self):
         self.lo = Array[Int8, 8](uninitialized=True)
         self.hi = Array[Int8, 8](uninitialized=True)
-        self.back = self.lo.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        self.fwd = self.hi.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        self.back = self.lo.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.fwd = self.hi.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 struct Mixed(Copyable, Movable):
     """A self-pointer beside an external pointer and an absent one."""
 
     var buf: Array[Int8, 8]
-    var here: Pointer[Int8, MutUntrackedOrigin]
-    var there: Pointer[Byte, ImmUntrackedOrigin]
+    var here: Pointer[Int8, MutUnsafeUntrackedOrigin]
+    var there: Pointer[Byte, ImmUnsafeUntrackedOrigin]
     var absent: MaybePtr
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        self.here = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+        self.here = self.buf.ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
         ]()
-        self.there = TAG.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.there = TAG.unsafe_ptr().unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         self.absent = MaybePtr(None)
 
 
 struct Inner(Copyable, Movable):
-    var to_header: Pointer[Int, MutUntrackedOrigin]
+    var to_header: Pointer[Int, MutUnsafeUntrackedOrigin]
 
-    def __init__(out self, p: Pointer[Int, MutUntrackedOrigin]):
+    def __init__(out self, p: Pointer[Int, MutUnsafeUntrackedOrigin]):
         self.to_header = p
 
 
@@ -224,7 +222,9 @@ struct Enclosing(Copyable, Movable):
     def __init__(out self):
         self.header = 1234
         self.inner = Inner(
-            Pointer(to=self.header).unsafe_origin_cast[MutUntrackedOrigin]()
+            Pointer(to=self.header).unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
         )
 
 
@@ -232,7 +232,7 @@ struct Enclosing(Copyable, Movable):
 def skew_by_ref(ref s: SmallStr) -> Int:
     # Taking a reference keeps the object in memory as a whole, so the
     # self-pointer is materialized rather than scalarized away.
-    return Int(s.data) - Int(s.buf.unsafe_ptr())
+    return Int(s.data) - Int(s.buf.ptr())
 
 
 def main() raises:
@@ -294,23 +294,23 @@ def main() raises:
 
     comptime interior = Interior()
     var m10 = materialize[interior]()
-    var ibase = Int(m10.buf.unsafe_ptr())
+    var ibase = Int(m10.buf.ptr())
     assert_equal(Int(m10.mid_a) - ibase, 3, "unaligned interior target")
     assert_equal(Int(m10.mid_b) - ibase, 3, "second pointer, same target")
 
     comptime bw = BothWays()
     var m11 = materialize[bw]()
     assert_equal(
-        Int(m11.back) - Int(m11.lo.unsafe_ptr()), 0, "target before the pointer"
+        Int(m11.back) - Int(m11.lo.ptr()), 0, "target before the pointer"
     )
     assert_equal(
-        Int(m11.fwd) - Int(m11.hi.unsafe_ptr()), 0, "target after the pointer"
+        Int(m11.fwd) - Int(m11.hi.ptr()), 0, "target after the pointer"
     )
 
     comptime mixed = Mixed()
     var m12 = materialize[mixed]()
     assert_equal(
-        Int(m12.here) - Int(m12.buf.unsafe_ptr()),
+        Int(m12.here) - Int(m12.buf.ptr()),
         0,
         "self-pointer beside other references",
     )
@@ -321,7 +321,11 @@ def main() raises:
     var m13 = materialize[enc]()
     assert_equal(
         Int(m13.inner.to_header),
-        Int(Pointer(to=m13.header).unsafe_origin_cast[MutUntrackedOrigin]()),
+        Int(
+            Pointer(to=m13.header).unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
+        ),
         "pointer to a field of the enclosing object",
     )
     m13.header = 999

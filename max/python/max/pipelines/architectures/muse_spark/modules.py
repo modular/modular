@@ -14,18 +14,30 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 from max import tree
-from max.graph import TensorType
+from max._artifact.vision import VisionMetadata
 from max.nn import Module
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.nn.image_preprocess import image_preprocess_input_types
+from max.pipelines.architectures.muse_glimmer.modules import (
+    image_processor,
+    muse_glimmer_vision_metadata,
+    vision_image_ids,
+)
+from max.pipelines.lib.config import PipelineConfig
+from max.pipelines.lib.graph_specs import GraphSpec
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 
 from .model_config import MuseSparkConfig
 from .muse_spark import MuseSpark, compute_dtype
-from .vision import MuseSparkVisionModel, vision_input_types
+from .preprocess_graph import MuseSparkImagePreprocess
+from .vision import MuseSparkVisionModel, vision_input_tree
 
 
-class MuseSparkDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class MuseSparkDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs Spark's text tower on the registered KV and image trees."""
 
     graph_name = "MuseSpark"
@@ -33,6 +45,7 @@ class MuseSparkDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -46,22 +59,17 @@ class MuseSparkDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             self.model = MuseSpark(config, config.mesh, config.ep)
         self.model.name_transparent = True
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the text computation, scattering the batch's image rows."""
         assert inputs.vision is not None
-        outputs = self.model(
+        return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
             *tree.leaves(inputs.kv),
             ep=inputs.ep,
-        )
-        return DecoderOutputs(
-            next_token_logits=outputs[0],
-            logits=outputs[1] if len(outputs) == 3 else None,
-            logit_offsets=outputs[2] if len(outputs) == 3 else None,
         )
 
 
@@ -82,10 +90,37 @@ class MuseSparkVision(MuseSparkVisionModel):
         self.embedding_dtype = dtype
         self.embedding_dim = config.text_config.hidden_size
 
-    def input_types(self) -> tuple[TensorType, ...]:
-        """Returns the packed image graph's input signature."""
-        return vision_input_types(
+    def input_types(self) -> OrderedDict[str, object]:
+        """Groups the tower's inputs as a serving engine packs them."""
+        return vision_input_tree(
             self.config.vision_config,
             self.config.devices[0],
             self.embedding_dtype,
+        )
+
+    @classmethod
+    def vision_metadata(
+        cls, pipeline_config: PipelineConfig, config: MuseSparkConfig
+    ) -> VisionMetadata:
+        """Returns the image layout the tokenizer sizes and splices images by."""
+        return muse_glimmer_vision_metadata(
+            image_processor(pipeline_config),
+            config.image_token_id,
+            *vision_image_ids(pipeline_config.model),
+        )
+
+    @classmethod
+    def vision_preprocess_spec(
+        cls, pipeline_config: PipelineConfig, config: MuseSparkConfig
+    ) -> GraphSpec:
+        """Returns the graph that preprocesses one image for the tower."""
+        return GraphSpec(
+            MuseSparkImagePreprocess(
+                image_processor(pipeline_config),
+                config.vision_config,
+                compute_dtype(config),
+            ),
+            "muse_spark_vision_preprocess",
+            image_preprocess_input_types(),
+            weights={},
         )

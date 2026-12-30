@@ -24,7 +24,7 @@ from std.benchmark import black_box
 from std.collections import Dict, Optional
 import std.format._utils as fmt
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import get_defined_bool
 from std.sys.arg import argv
 
@@ -58,7 +58,7 @@ struct BenchMetric(ImplicitlyCopyable, Writable):
     )
     """Metric for measuring theoretical floating point operations per second."""
 
-    comptime DEFAULTS: List[BenchMetric] = [
+    comptime defaults: List[BenchMetric] = [
         Self.elements,
         Self.bytes,
         Self.flops,
@@ -170,7 +170,7 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
         out self,
         name: String,
         value: Int,
-        reference: List[BenchMetric] = BenchMetric.DEFAULTS,
+        reference: List[BenchMetric] = BenchMetric.defaults,
     ) raises:
         """Creates a `ThroughputMeasure` based on metric's name.
 
@@ -180,11 +180,11 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
             reference: List of BenchMetrics that contains this metric.
 
         Example:
-            For the default bench metrics `BenchMetric.DEFAULTS` the
+            For the default bench metrics `BenchMetric.defaults` the
             following are equivalent:
                 - `ThroughputMeasure(BenchMetric.fmas, 1024)`
                 - `ThroughputMeasure("fmas", 1024)`
-                - `ThroughputMeasure("fmas", 1024, BenchMetric.DEFAULTS)`
+                - `ThroughputMeasure("fmas", 1024, BenchMetric.defaults)`
 
         Raises:
             If the operation fails.
@@ -226,35 +226,34 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
         return Float64(self.value) * 1e-9 / elapsed_sec
 
 
-@fieldwise_init
-struct Format(ImplicitlyCopyable, Writable):
+enum Format(Equatable, ImplicitlyCopyable, Writable):
     """Defines a format for the benchmark output when printing or writing to a
     file.
     """
 
-    comptime csv = Format(StaticString("csv"))
+    case csv
     """Comma separated values with no alignment."""
-    comptime tabular = Format(StaticString("tabular"))
+    case tabular
     """Comma separated values with dynamically aligned columns."""
-    comptime table = Format(StaticString("table"))
+    case table
     """Table format with dynamically aligned columns."""
 
-    var value: StaticString
-    """The format to print results."""
-
-    def __init__(out self, value: StringSpan):
+    def __init__(out self, value: StringSpan) raises:
         """Constructs a Format object from a string.
 
         Args:
             value: The format to print results.
+
+        Raises:
+            If the format is not recognized.
         """
         match value:
-            case Format.csv.value:
-                self.value = Format.csv.value
-            case Format.tabular.value:
-                self.value = Format.tabular.value
-            case Format.table.value:
-                self.value = Format.table.value
+            case "csv":
+                self = .csv
+            case "tabular":
+                self = .tabular
+            case "table":
+                self = .table
             case _:
                 var valid_formats = String(
                     " valid formats: ",
@@ -264,7 +263,16 @@ struct Format(ImplicitlyCopyable, Writable):
                     ", ",
                     Format.table,
                 )
-                abort(t"Invalid format option: {value}{valid_formats}")
+                raise Error(t"Invalid format option: {value}{valid_formats}")
+
+    def _name(self) -> StaticString:
+        match self:
+            case .csv:
+                return "csv"
+            case .tabular:
+                return "tabular"
+            case .table:
+                return "table"
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes the format to a writer.
@@ -272,7 +280,7 @@ struct Format(ImplicitlyCopyable, Writable):
         Args:
             writer: The writer to write the `Format` to.
         """
-        writer.write(self.value)
+        writer.write(self._name())
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
@@ -282,19 +290,8 @@ struct Format(ImplicitlyCopyable, Writable):
             writer: The writer to write to.
         """
         fmt.FormatStruct(writer, "Format").fields(
-            fmt.Repr(self.value),
+            fmt.Repr(self._name()),
         )
-
-    def __eq__(self, other: Self) -> Bool:
-        """Checks if two Format objects are equal.
-
-        Args:
-            other: The `Format` to compare with.
-
-        Returns:
-            True if the two `Format` objects are equal, false otherwise.
-        """
-        return self.value == other.value
 
 
 @fieldwise_init
@@ -338,7 +335,7 @@ struct BenchConfig(Copyable):
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime VERBOSE_TIMING_LABELS: List[String] = [
+    comptime verbose_timing_labels: List[String] = [
         "min (ms)",
         "mean (ms)",
         "max (ms)",
@@ -395,7 +392,7 @@ struct BenchConfig(Copyable):
 
         # TODO: This function should move out of BenchConfig and be part of update_bench_config_args.
         def argparse() raises {mut self}:
-            """Parse cmd line args to define benchmark configuration."""
+            """Parses cmd line args to define benchmark configuration."""
 
             var args = argv()
             var i = 1
@@ -513,39 +510,15 @@ struct BenchmarkInfo(Copyable):
         self.verbose_timing = verbose_timing
 
 
-@fieldwise_init
-struct Mode(ImplicitlyCopyable):
+enum Mode(Equatable, ImplicitlyCopyable):
     """Defines a Benchmark Mode to distinguish between test runs and actual benchmarks.
     """
 
-    var value: Int
-    """Represents the mode type."""
-
-    comptime benchmark = Mode(0)
+    case benchmark
     """Mode for running actual benchmarks."""
 
-    comptime test = Mode(1)
+    case test
     """Mode for running tests."""
-
-    @deprecated(use=benchmark)
-    comptime Benchmark = Self.benchmark
-    """Deprecated: The former name of `benchmark`."""
-
-    @deprecated(use=test)
-    comptime Test = Self.test
-    """Deprecated: The former name of `test`."""
-
-    def __eq__(self, other: Self) -> Bool:
-        """Check if its Benchmark mode or test mode.
-
-        Args:
-            other: The mode to be compared against.
-
-        Returns:
-            If its a test mode or benchmark mode.
-        """
-
-        return self.value == other.value
 
 
 struct Bench(Writable):
@@ -566,7 +539,7 @@ struct Bench(Writable):
     )
     from std.utils import IndexList
     from max.gpu.host import DeviceContext
-    from std.pathlib import Path
+    from std.path import Path
 
     def example_kernel():
         print("example_kernel")
@@ -644,7 +617,7 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if case .Some(config) = config:
+        if case .some(config) = config:
             self.config = config.copy()
         else:
             self.config = BenchConfig()
@@ -652,7 +625,7 @@ struct Bench(Writable):
         self.info_vec = List[BenchmarkInfo]()
 
         def argparse() {mut self}:
-            """Parse cmd line args to define benchmark configuration."""
+            """Parses cmd line args to define benchmark configuration."""
 
             var args = argv()
             for i in range(len(args)):
@@ -683,19 +656,17 @@ struct Bench(Writable):
 
     def append_output_suffix(mut self, suffix: String):
         """
-        Append a suffix string to output file name.
+        Appends a suffix string to output file name.
 
         Args:
             suffix: Suffix string to append to output file name.
         """
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var stem = String(out_file)
             var current_suffix = String("")
-            var split = stem.split(".")
-            if len(split) > 1:
-                current_suffix = String(split[len(split) - 1])
-                var new_stem = String(".".join(split[: len(split) - 1]))
-                stem = new_stem^
+            if case .some(dot) = stem.rfind("."):
+                current_suffix = String(stem[byte = dot + 1 :])
+                stem = String(stem[byte=:dot])
 
             self.config.out_file = Path(
                 ".".join([stem + suffix, current_suffix^])
@@ -711,7 +682,7 @@ struct Bench(Writable):
         input: T,
         measures: List[ThroughputMeasure] = {},
     ) raises:
-        """Benchmarks an input function with input args of type AnyType.
+        """Benchmarks a function that takes an input of any type.
 
         Parameters:
             T: Benchmark function input type.
@@ -733,7 +704,7 @@ struct Bench(Writable):
         self.bench_function(input_closure, bench_id, measures)
 
     def bench_with_input[
-        T: TrivialRegisterPassable,
+        T: AnyType,
         FuncType: def(mut Bencher, T) -> None,
     ](
         mut self,
@@ -742,7 +713,7 @@ struct Bench(Writable):
         input: T,
         measures: List[ThroughputMeasure] = {},
     ) raises:
-        """Benchmarks an input function with input args of type TrivialRegisterPassable.
+        """Benchmarks a non-raising function that takes an input of any type.
 
         Parameters:
             T: Benchmark function input type.
@@ -759,37 +730,6 @@ struct Bench(Writable):
         """
 
         def input_closure(mut b: Bencher) {imm}:
-            func(b, input)
-
-        self.bench_function(input_closure, bench_id, measures)
-
-    def bench_with_input[
-        T: TrivialRegisterPassable,
-        FuncType: def(mut Bencher, T) raises -> None,
-    ](
-        mut self,
-        func: FuncType,
-        bench_id: BenchId,
-        input: T,
-        measures: List[ThroughputMeasure] = {},
-    ) raises:
-        """Benchmarks an input function with input args of type TrivialRegisterPassable.
-
-        Parameters:
-            T: Benchmark function input type.
-            FuncType: The body function type.
-
-        Args:
-            func: The closure carrying the captured state of the body function.
-            bench_id: The benchmark Id object used for identification.
-            input: Represents the target function's input arguments.
-            measures: Optional arg used to represent a list of ThroughputMeasure's.
-
-        Raises:
-            If the operation fails.
-        """
-
-        def input_closure(mut b: Bencher) raises {imm}:
             func(b, input)
 
         self.bench_function(input_closure, bench_id, measures)
@@ -919,7 +859,7 @@ struct Bench(Writable):
             return b.elapsed
 
         var full_name = bench_id.func_name
-        if case .Some(input_id) = bench_id.input_id:
+        if case .some(input_id) = bench_id.input_id:
             full_name.write("/input_id:", input_id)
 
         if self.config.show_progress:
@@ -929,7 +869,7 @@ struct Bench(Writable):
 
         var res: Report
 
-        if case .Some(fixed_iterations) = fixed_iterations:
+        if case .some(fixed_iterations) = fixed_iterations:
             res = _run_impl_fixed(benchmark_fn, fixed_iterations)
         else:
             res = _run_impl(
@@ -962,7 +902,7 @@ struct Bench(Writable):
         """
         print(self)
 
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var orig_format = self.config.format
             self.config.format = self.config.out_file_format
             with open(out_file, "w") as f:
@@ -1050,7 +990,7 @@ struct Bench(Writable):
         # Write the timing labels
         if self.config.verbose_timing:
             var labels = materialize[
-                type_of(self.config).VERBOSE_TIMING_LABELS
+                type_of(self.config).verbose_timing_labels
             ]()
             # skip the met label
             for i in range(len(labels)):
@@ -1073,7 +1013,7 @@ struct Bench(Writable):
 
             if self.config.verbose_timing:
                 var labels = materialize[
-                    type_of(self.config).VERBOSE_TIMING_LABELS
+                    type_of(self.config).verbose_timing_labels
                 ]()
                 # skip the met label
                 for i in range(len(labels)):
@@ -1194,11 +1134,11 @@ struct Bench(Writable):
         # If label is larger than any value, will pad to the label length
 
         var max_met = met_label.byte_length()
-        comptime byte_length[idx: Int] = BenchConfig.VERBOSE_TIMING_LABELS[
+        comptime byte_length[idx: Int] = BenchConfig.verbose_timing_labels[
             idx
         ].byte_length()
         # NOTE: We insert an explicit materialization for Int here to avoid
-        # materializing a more expensive `VERBOSE_TIMING_LABELS[]` object.
+        # materializing a more expensive `verbose_timing_labels[]` object.
         var max_min = materialize[byte_length[0]]()
         var max_mean = materialize[byte_length[1]]()
         var max_max = materialize[byte_length[2]]()
@@ -1252,20 +1192,24 @@ struct Bencher(RegisterPassable):
         self.num_iters = num_iters
         self.elapsed = 0
 
-    # TODO(MOCO-4470): Collapse this overload and the raising one below into a
-    # single `iter[E: AnyType, //, IterFn: def() raises E](f: IterFn) raises E`
-    # once a non-raising argument can bind `E` to the empty error type. Today
-    # `raises E` is unconditionally raising, so the merged form would force
-    # every non-raising caller to handle an error.
-    def iter[IterFn: def()](mut self, f: IterFn):
+    def iter[
+        E: AnyType, //, IterFn: def() raises E
+    ](mut self, f: IterFn) raises E:
         """Returns the total elapsed time by running a target closure a
         particular number of times.
 
+        If `f` raises, `iter()` stops and propagates the error. If `f` doesn't
+        raise, neither does `iter()`.
+
         Parameters:
+            E: The type of error that `f` raises, inferred from `f`.
             IterFn: Type of the closure to benchmark.
 
         Args:
             f: The closure to benchmark.
+
+        Raises:
+            E: If `f` raises.
         """
 
         var start = std.time.perf_counter_ns()
@@ -1277,33 +1221,13 @@ struct Bencher(RegisterPassable):
     def _iter_setup[
         T: Movable
     ](mut self, *, setup: Some[def() -> T], benchmark: Some[def(var T)]):
-        """Run the benchmark function using the output from setup."""
+        """Runs the benchmark function using the output from setup."""
         for _ in range(self.num_iters):
             var setup = black_box(take=setup())
             var start = std.time.perf_counter_ns()
             benchmark(setup^)
             var stop = std.time.perf_counter_ns()
             self.elapsed += Int(stop - start)
-
-    def iter[IterFn: def() raises](mut self, f: IterFn) raises:
-        """Returns the total elapsed time by running a raising target closure a
-        particular number of times.
-
-        Parameters:
-            IterFn: Type of the closure to benchmark.
-
-        Args:
-            f: The closure to benchmark.
-
-        Raises:
-            If the closure raises.
-        """
-
-        var start = std.time.perf_counter_ns()
-        for _ in range(self.num_iters):
-            f()
-        var stop = std.time.perf_counter_ns()
-        self.elapsed = Int(stop - start)
 
     def iter_preproc[
         T: AnyType,

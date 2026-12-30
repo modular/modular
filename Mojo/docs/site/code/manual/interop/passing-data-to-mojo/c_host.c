@@ -40,6 +40,19 @@ typedef double (*rms_t)(const float *, size_t);
 typedef char *(*greet_t)(const char *);
 typedef void (*free_string_t)(char *);
 typedef double (*integrate_sin_t)(int, progress_t, void *);
+struct Floats {
+  float values[4];
+};
+typedef struct Floats (*make_floats_t)(float);
+struct Doubles {
+  double values[2];
+};
+typedef struct Doubles (*make_doubles_t)(double);
+union Number {
+  int i;
+  double d;
+};
+typedef double (*union_double_t)(union Number);
 
 static void *lib;
 
@@ -109,5 +122,19 @@ int main(int argc, char **argv) {
   int calls = 0;
   double area = integrate_sin(4, report, &calls);
   printf("area = %.4f, calls = %d\n", area, calls);
+
+  make_floats_t make_floats = (make_floats_t)symbol("make_floats");
+  struct Floats floats = make_floats(1.0f);
+  printf("floats = %.1f %.1f %.1f %.1f\n", floats.values[0], floats.values[1],
+         floats.values[2], floats.values[3]);
+
+  make_doubles_t make_doubles = (make_doubles_t)symbol("make_doubles");
+  struct Doubles doubles = make_doubles(3.0);
+  printf("doubles = %.1f %.1f\n", doubles.values[0], doubles.values[1]);
+
+  union_double_t union_double = (union_double_t)symbol("union_double");
+  union Number number;
+  number.d = 2.5;
+  printf("union = %.1f\n", union_double(number));
   return 0;
 }

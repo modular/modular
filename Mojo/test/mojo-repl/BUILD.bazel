@@ -9,13 +9,19 @@ lit_tests(
         "%repl": "$(rlocationpath //Mojo/tools/mojo) repl --source-quietly -S $(rlocationpath //Mojo/unittests:lit-lldb-init.in)",
         "%mojo-lldb": "$(rlocationpath //Mojo:mojo-lldb)",
     },
+    # The NVIDIA test here runs on every host. The toolchain provides the
+    # plugin only to NVIDIA builds.
     data = glob(["Inputs/**/*.mojo"]) + [
         "//Mojo:MojoLLDB",
         "//Mojo:gdb-server",
+        "//Mojo:mojo-compiler-nvptx-plugin",
         "//Mojo:mojo-lldb",
         "//Mojo/tools/mojo-repl-entry-point",
         "//Mojo/unittests:lit-lldb-init.in",
     ],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
     force_strip = True,  # TODO(MOTO-1190): Debug and fix this duplicate symbol issue
     mojo_deps = [
         "//max:max_mojo",

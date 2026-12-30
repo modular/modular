@@ -271,6 +271,10 @@ SystemVABIInfo::argRegisterUsage(const CoercionInfo &info,
     unsigned regs = (bytes + 15) / 16;
     return {0, std::max(regs, 1u)};
   }
+  // Every target extension type passes through without coercion, outside the
+  // GP and SSE registers.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return {0, 0};
 
   // pointer / integer / float / vector are handled above; an identity arg of
   // any other type means the register accounting is incomplete. Guessing a

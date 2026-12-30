@@ -53,7 +53,7 @@ def _im2col_nhwc_kernel[
     dtype: DType,
 ](
     output_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    input_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     batch_size: Int32,
     H: Int32,
     W: Int32,
@@ -99,7 +99,9 @@ def _im2col_nhwc_kernel[
 
     var val = Scalar[dtype](0)
     if h_in >= 0 and h_in < _H and w_in >= 0 and w_in < _W:
-        val = input_ptr[batch * _H * _W * _C + h_in * _W * _C + w_in * _C + c]
+        val = input_ptr.unsafe_offset(
+            batch * _H * _W * _C + h_in * _W * _C + w_in * _C + c
+        )[]
 
     output_ptr.unsafe_store(tid, val)
 
@@ -108,7 +110,7 @@ def _im2col_nhwc_kernel[
 def _transpose_rscf_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     R: Int32,
     S: Int32,
@@ -134,7 +136,7 @@ def _transpose_rscf_to_nk[
 def _transpose_fcrs_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     F: Int32,
     C: Int32,
@@ -295,7 +297,7 @@ def dispatch_rdna_conv2d[
 
         comptime if filter_is_fcrs:
             ctx.enqueue_function[_transpose_fcrs_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
@@ -308,7 +310,7 @@ def dispatch_rdna_conv2d[
             )
         else:
             ctx.enqueue_function[_transpose_rscf_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
@@ -356,7 +358,7 @@ def dispatch_rdna_conv2d[
 
             ctx.enqueue_function[conv_kernel](
                 out_tt,
-                input.ptr,
+                input.unsafe_ptr(),
                 filter_nk_tt,
                 Int32(M),
                 Int32(N),
@@ -394,7 +396,7 @@ def dispatch_rdna_conv2d[
             var im2col_grid = ceildiv(im2col_size, im2col_block)
             ctx.enqueue_function[_im2col_nhwc_kernel[input_type]](
                 im2col_ptr,
-                input.ptr,
+                input.unsafe_ptr(),
                 Int32(batch),
                 Int32(in_h),
                 Int32(in_w),

@@ -33,7 +33,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.primitives.grid_controls import PDL, pdl_launch_attributes
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import DeviceContext, Dim, GridBlockLaunchConfig
 from max.gpu.host.info import GPUInfo, MI355X, _is_sm10x_gpu
 from layout import (
     Coord,
@@ -358,7 +358,7 @@ def quantize_dynamic_scaled_fp8[
     ctx: DeviceContext,
     num_rows: Int,
     amax_floor: Float32 = 0.0,
-    row_limit: Optional[Pointer[UInt32, ImmUntrackedOrigin]] = None,
+    row_limit: Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """TileTensor primary implementation of dynamic scaled FP8 quantization.
 
@@ -478,6 +478,7 @@ def quantize_dynamic_scaled_fp8[
 
             comptime num_groups = num_cols // group_size
             var grid_rows = ceildiv(num_rows, rows_per_block)
+            var grid = Dim(grid_rows, num_groups)
             comptime if row_bounded:
                 # Cover the device several times over so a bounded launch still
                 # saturates it, while keeping the decode shape (a few live rows
@@ -494,10 +495,16 @@ def quantize_dynamic_scaled_fp8[
                     ),
                 )
                 grid_rows = min(grid_rows, grid_row_cap)
-
+                # The column groups go in grid x and the row blocks in y.
+                # Blocks dispatch in grid order, x fastest, so this starts the
+                # live rows of every group first and leaves the blocks past
+                # the live count, which only read it and exit, to the end.
+                # With the row blocks in x, a group's live blocks would queue
+                # behind every block of the groups before it.
+                grid = Dim(num_groups, grid_rows)
             ctx.enqueue_closure(
                 kernel,
-                grid_dim=(grid_rows, num_groups, 1),
+                grid_dim=grid,
                 block_dim=num_threads,
                 attributes=pdl_launch_attributes(pdl_level),
             )
@@ -567,7 +574,7 @@ struct _QuantizeFp8Kernel[
     # It cannot be a launch parameter: on the EP path the dispatch that fills
     # the activation buffer publishes this count from the GPU, so the host has
     # no safe value for it at enqueue time.
-    var row_limit: Optional[Pointer[UInt32, ImmUntrackedOrigin]]
+    var row_limit: Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]]
     var num_rows: Int
 
     @staticmethod
@@ -600,6 +607,35 @@ struct _QuantizeFp8Kernel[
         else:
             return compute_dynamic_fp8_scale[Self.out_type](group_max, scale_ub)
 
+    @staticmethod
+    @inline(.always)
+    def _row_block() -> Int:
+        """Returns this block's row-block index.
+
+        A row-bounded launch puts the column groups in grid x and the row
+        blocks in y (see `quantize_dynamic_scaled_fp8`); an unbounded one the
+        other way around.
+        """
+        comptime if Self.row_bounded:
+            return block_idx.y
+        return block_idx.x
+
+    @staticmethod
+    @inline(.always)
+    def _row_blocks() -> Int:
+        """Returns the number of row blocks in the grid."""
+        comptime if Self.row_bounded:
+            return grid_dim.y
+        return grid_dim.x
+
+    @staticmethod
+    @inline(.always)
+    def _group() -> Int:
+        """Returns this block's column-group index."""
+        comptime if Self.row_bounded:
+            return block_idx.x
+        return block_idx.y
+
     @inline(.always)
     def _quantize_warp_groups(self):
         """Quantizes with a warp per several groups, one row per lane slice.
@@ -630,7 +666,7 @@ struct _QuantizeFp8Kernel[
         var scale_ub = self.scale_ub
         var amax_floor = self.amax_floor
 
-        var group_idx = block_idx.y
+        var group_idx = Self._group()
         var lane = lane_id()
         var lane_in_group = lane % lanes_per_group
         var row_in_block = warp_id() * groups_per_warp + lane // lanes_per_group
@@ -647,9 +683,9 @@ struct _QuantizeFp8Kernel[
                 )
 
             for tile in range(
-                block_idx.x * rows_per_block,
+                Self._row_block() * rows_per_block,
                 row_end,
-                grid_dim.x * rows_per_block,
+                Self._row_blocks() * rows_per_block,
             ):
                 var row = tile + row_in_block
                 var live = row < row_end
@@ -708,12 +744,12 @@ struct _QuantizeFp8Kernel[
         )
 
         var tid = thread_idx.x
-        var group_idx = block_idx.y
+        var group_idx = Self._group()
 
         # Both bounds are block-uniform, so every thread runs the same trip
         # count and the `block.max` barrier below stays convergent. Unbounded
         # launches keep one row per block, exactly as before.
-        var row_start = block_idx.x
+        var row_start = Self._row_block()
 
         with PDL[Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var row_end: Int
@@ -726,7 +762,7 @@ struct _QuantizeFp8Kernel[
                 row_end = min(
                     Int(self.row_limit.value()[]), Int(output.dim[0]())
                 )
-                row_step = grid_dim.x
+                row_step = Self._row_blocks()
             else:
                 row_end = row_start + 1
                 row_step = 1
@@ -991,7 +1027,7 @@ struct _QuantizeFp8GroupedMxKernel[
     def __call__(self):
         var passes_per_warp = self.passes_per_warp
         var input_fn = self.input_fn
-        var output = TileTensor(self.output.ptr, self.output.layout)
+        var output = TileTensor(self.output.unsafe_ptr(), self.output.layout)
         var amax_floor = self.amax_floor
         comptime fp8_max = Scalar[Self.out_type].max_finite
         comptime accum_type = get_accum_type[Self.in_type]()
@@ -1009,7 +1045,7 @@ struct _QuantizeFp8GroupedMxKernel[
         var sub = lane - seg * lanes
         var first = Int(block_idx.y) * passes_per_warp
         # Each scale fills one SF-atom column: 4 contiguous e8m0 bytes.
-        var words = self.scales_mx.ptr.unsafe_bitcast[UInt32]()
+        var words = self.scales_mx.unsafe_ptr().unsafe_bitcast[UInt32]()
 
         with PDL():
             # Under PDL this grid may start before its predecessor has
@@ -2076,10 +2112,10 @@ def naive_blockwise_scaled_fp8_matmul_kernel[
     has_epilogue_fn: Bool,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
 ):
     """Computes one output element per thread for the naive blockwise scaled FP8 matmul GPU kernel.
@@ -2145,7 +2181,7 @@ def naive_blockwise_scaled_fp8_matmul_kernel[
     var MAT_B_ROWS_SCALE_SIZE: Int
     var MAT_B_COLS_SCALE_SIZE: Int
 
-    comptime if case .Some(scales_granularity) = scales_granularity_mnk:
+    comptime if case .some(scales_granularity) = scales_granularity_mnk:
         MAT_A_ROWS_SCALE_SIZE = scales_granularity[2]
         MAT_A_COLS_SCALE_SIZE = scales_granularity[0]
         MAT_B_ROWS_SCALE_SIZE = scales_granularity[
@@ -2359,12 +2395,12 @@ def naive_blockwise_scaled_fp8_grouped_matmul_kernel[
     scales_granularity_mnk: Optional[Coord[Int, Int, Int]] = None,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_offsets: TileTensor[a_offsets_type, a_offsets_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[expert_ids_type, expert_ids_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_offsets: TileTensor[a_offsets_type, a_offsets_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[expert_ids_type, expert_ids_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
 ):
     """Computes one output element per thread for the naive blockwise scaled FP8 grouped matmul GPU kernel.
 
@@ -2415,7 +2451,7 @@ def naive_blockwise_scaled_fp8_grouped_matmul_kernel[
     var MAT_B_ROWS_SCALE_SIZE: Int
     var MAT_B_COLS_SCALE_SIZE: Int
 
-    comptime if case .Some(scales_granularity) = scales_granularity_mnk:
+    comptime if case .some(scales_granularity) = scales_granularity_mnk:
         MAT_A_ROWS_SCALE_SIZE = scales_granularity[2]
         MAT_A_COLS_SCALE_SIZE = scales_granularity[0]
         MAT_B_ROWS_SCALE_SIZE = scales_granularity[1]
@@ -2551,7 +2587,7 @@ def _amd_blockwise_tiled_ok[
     of C); pass -1 for a dynamic (non-comptime-known) dimension.
     """
     return comptime (
-        device_info == MI355X
+        device_info == MI355X.gpu_info()
         and transpose_b
         and a_type == .float8_e4m3fn
         and b_type == .float8_e4m3fn
@@ -2587,7 +2623,8 @@ def _one_wave_mma_n(static_n: Int, max_mma_n: Int) -> Int:
     """
     var mma_n = 64
     while (
-        mma_n < min(256, max_mma_n) and ceildiv(static_n, mma_n) > B200.sm_count
+        mma_n < min(256, max_mma_n)
+        and ceildiv(static_n, mma_n) > B200.gpu_info().sm_count
     ):
         mma_n += 64
     return min(mma_n, max_mma_n)
@@ -2606,7 +2643,35 @@ def _pair_fits_wave(static_n: Int) -> Bool:
     Returns:
         True to use the 2-CTA pair, False for one CTA per tile.
     """
-    return static_n <= 0 or ceildiv(static_n, 128) <= B200.sm_count // 2
+    return (
+        static_n <= 0 or ceildiv(static_n, 128) <= B200.gpu_info().sm_count // 2
+    )
+
+
+def _swap_ab_serves(
+    m: Int, static_n: Int, swap_bm: Int, token_tile: Int = 16
+) -> Bool:
+    """Whether `m` token rows run on the swap-AB tile of `token_tile` tokens.
+
+    The grid replicates over token tiles, so up to 64 rows stay on the tile
+    while all `ceildiv(static_n, swap_bm) * ceildiv(m, token_tile)` CTAs fit
+    in one wave of B200 SMs. A second wave costs a full wave of latency, which
+    loses to the one-CTA-per-tile config.
+
+    Args:
+        m: Runtime number of token rows.
+        static_n: Compile-time N of the output.
+        swap_bm: Weight rows per swap-AB CTA.
+        token_tile: Token rows per CTA, the tile's UMMA N.
+
+    Returns:
+        True to use the swap-AB tile, False for the next config.
+    """
+    return m <= token_tile or (
+        m <= 64
+        and ceildiv(static_n, swap_bm) * ceildiv(m, token_tile)
+        <= B200.gpu_info().sm_count
+    )
 
 
 def blockwise_scaled_fp8_with_epilogue[
@@ -2702,7 +2767,7 @@ def blockwise_scaled_fp8_with_epilogue[
         # and both M <= 128 branches keep the 128-wide pair.
         comptime static_N = c.static_shape[1]
         comptime n_tiles = ceildiv(static_N, 128) if static_N > 0 else 0
-        comptime wide_N = n_tiles >= B200.sm_count // 4
+        comptime wide_N = n_tiles >= B200.gpu_info().sm_count // 4
         comptime cluster_shape = (2, 1, 1)
         comptime pair_fits_wave = _pair_fits_wave(static_N)
         # 64 < M <= 128 (runtime branch below).
@@ -2724,7 +2789,7 @@ def blockwise_scaled_fp8_with_epilogue[
             cta_group=1,
             # One wave of tiles needs no cluster launch control.
             num_clc_pipeline_stages=0 if ceildiv(static_N, tiny_mma_n)
-            <= B200.sm_count else 2,
+            <= B200.gpu_info().sm_count else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if static_N > 0 else small_m_config
         # 128 < M <= 512: the previous N-width rule.
@@ -2749,11 +2814,16 @@ def blockwise_scaled_fp8_with_epilogue[
         comptime small_m_max = 128
         comptime mid_m_max = 512
 
-        # M <= 16: swap AB so the weight fills UMMA M=64 and the activation
-        # rows sit on UMMA N=16 (the 64-row activation tile was mostly TMA
-        # zero fill and 4x the MMA work). The MMA and epilogue warps each pay
-        # a fixed mbarrier/commit handshake per pipeline stage, so a stage
-        # carries 4 (or 2) K tiles when that divides K/128. K order per
+        # M <= 16, and up to 64 while the token-tile grid fits one wave of SMs
+        # (`_swap_ab_serves`): swap AB so the weight fills UMMA M=64 and the
+        # activation rows sit on UMMA N=16 (the 64-row activation tile was
+        # mostly TMA zero fill and 4x the MMA work). Its K chain is half as
+        # long per K tile as the 64-row tile's: one pipeline stage carries 4
+        # K tiles and the B scales are prefetched, where the 64-row tile pays
+        # a stage and a dependent B-scale load per K tile. The MMA and
+        # epilogue warps each pay a fixed mbarrier/commit handshake per
+        # pipeline stage, so a stage carries 4 (or 2) K tiles when that
+        # divides K/128. K order per
         # output is unchanged. Only for 128-wide scales (one scale block per
         # weight tile) and a static N (one-wave grid known at compile time).
         comptime static_K = type_of(b).static_shape[1]
@@ -2763,7 +2833,7 @@ def blockwise_scaled_fp8_with_epilogue[
         comptime swap_m_max = 16
         comptime use_swap_ab = N_G == 128 and static_N > 0
         # 128 weight rows per CTA when 64-row tiles would take a second wave.
-        comptime swap_bm = 128 if static_N > 64 * B200.sm_count else 64
+        comptime swap_bm = 128 if static_N > 64 * B200.gpu_info().sm_count else 64
         comptime swap_config = MatmulConfig[
             a_type, b_type, c_type, transpose_b
         ](
@@ -2772,9 +2842,25 @@ def blockwise_scaled_fp8_with_epilogue[
             cta_group=1,
             k_group_size=swap_k_group,
             num_clc_pipeline_stages=0 if ceildiv(static_N, swap_bm)
-            <= B200.sm_count else 2,
+            <= B200.gpu_info().sm_count else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if use_swap_ab else tiny_m_config
+        # Rows the 16-token tile cannot serve in one wave (`_swap_ab_serves`)
+        # take a 32-token tile: half the token tiles, so half the CTAs, while
+        # the epilogue's per-K-tile chain stays short (a 64-token tile has a
+        # longer one and measures slower). Only for a 64-row weight tile.
+        comptime swap_wide_n = 32
+        comptime use_wide_swap = use_swap_ab and swap_bm == 64
+        comptime swap_wide_config = MatmulConfig[
+            a_type, b_type, c_type, transpose_b
+        ](
+            cluster_shape=(1, 1, 1),
+            mma_shape=(swap_bm, swap_wide_n, MMA_K),
+            cta_group=1,
+            k_group_size=swap_k_group,
+            num_clc_pipeline_stages=0,
+            gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
+        ) if use_wide_swap else tiny_m_config
 
         comptime if has_epilogue_fn:
             comptime simd_size = 32 // size_of[c_type]()
@@ -2787,7 +2873,7 @@ def blockwise_scaled_fp8_with_epilogue[
                 var c_val = c.load[simd_width](idx)
                 epilogue_fn[c_type, simd_width, alignment=alignment](idx, c_val)
 
-            if use_swap_ab and m <= swap_m_max:
+            if use_swap_ab and _swap_ab_serves(m, static_N, swap_bm):
                 blockwise_fp8_matmul[
                     transpose_b=transpose_b,
                     a_scales_type=a_scales_type,
@@ -2798,6 +2884,19 @@ def blockwise_scaled_fp8_with_epilogue[
                     # Folds to the tiny-M kernel when the swap gate is off, so
                     # no swap-AB instantiation exists for 64-wide scales.
                     swap_ab=use_swap_ab,
+                ](c, a, b, a_scales, b_scales, ctx)
+            elif use_wide_swap and _swap_ab_serves(
+                m, static_N, swap_bm, swap_wide_n
+            ):
+                blockwise_fp8_matmul[
+                    transpose_b=transpose_b,
+                    a_scales_type=a_scales_type,
+                    b_scales_type=b_scales_type,
+                    config=swap_wide_config,
+                    n_scale_granularity=scales_granularity_mnk[1],
+                    pdl_level=pdl_level,
+                    # Folds to the tiny-M kernel when this tile is off.
+                    swap_ab=use_wide_swap,
                 ](c, a, b, a_scales, b_scales, ctx)
             elif m <= tiny_m_max:
                 blockwise_fp8_matmul[
@@ -2841,7 +2940,7 @@ def blockwise_scaled_fp8_with_epilogue[
             ](value_epilogue_wrapper, Coord(m, n), ctx)
         else:
             var m_runtime = Int(c.dim[0]())
-            if use_swap_ab and m_runtime <= swap_m_max:
+            if use_swap_ab and _swap_ab_serves(m_runtime, static_N, swap_bm):
                 blockwise_fp8_matmul[
                     transpose_b=transpose_b,
                     a_scales_type=a_scales_type,
@@ -2852,6 +2951,19 @@ def blockwise_scaled_fp8_with_epilogue[
                     # Folds to the tiny-M kernel when the swap gate is off, so
                     # no swap-AB instantiation exists for 64-wide scales.
                     swap_ab=use_swap_ab,
+                ](c, a, b, a_scales, b_scales, ctx)
+            elif use_wide_swap and _swap_ab_serves(
+                m_runtime, static_N, swap_bm, swap_wide_n
+            ):
+                blockwise_fp8_matmul[
+                    transpose_b=transpose_b,
+                    a_scales_type=a_scales_type,
+                    b_scales_type=b_scales_type,
+                    config=swap_wide_config,
+                    n_scale_granularity=scales_granularity_mnk[1],
+                    pdl_level=pdl_level,
+                    # Folds to the tiny-M kernel when this tile is off.
+                    swap_ab=use_wide_swap,
                 ](c, a, b, a_scales, b_scales, ctx)
             elif m_runtime <= tiny_m_max:
                 blockwise_fp8_matmul[

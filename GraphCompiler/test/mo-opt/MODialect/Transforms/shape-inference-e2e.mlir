@@ -208,10 +208,7 @@ mo.graph @slice_neg_stop(%arg0: !mo.tensor<[10], f32>) -> !mo.tensor<[3], f32> {
 }
 // CHECK-LABEL: mo.graph
 // CHECK-SAME: @slice_neg_stop([[VARG0:%.*]]: !mo.tensor<[10], f32>) -> !mo.tensor<[3], f32> {
-// CHECK-NEXT:   [[V0:%.*]] = mo.constant <#M.dense_array<3> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V1:%.*]] = mo.constant <#M.dense_array<-1> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V2:%.*]] = mo.constant <#M.dense_array<2> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V3:%.*]] = mo.slice([[VARG0]], [[V0]], [[V1]], [[V2]]) : (!mo.tensor<[10], f32>, !mo.tensor<[1], si32>, !mo.tensor<[1], si32>, !mo.tensor<[1], si32>) -> !mo.tensor<[3], f32>
+// CHECK-NEXT:   [[V3:%.*]] = mo.static.slice[starts = [3], steps = [2]]([[VARG0]]) : !mo.tensor<[10], f32> -> !mo.tensor<[3], f32>
 // CHECK-NEXT:   mo.output [[V3]] : !mo.tensor<[3], f32>
 // CHECK-NEXT: }
 
@@ -224,10 +221,7 @@ mo.graph @slice_clamped_start_stop_neg_step(%arg0: !mo.tensor<[10], f32>) -> !mo
 }
 // CHECK-LABEL: mo.graph
 // CHECK-SAME: @slice_clamped_start_stop_neg_step([[VARG0:%.*]]: !mo.tensor<[10], f32>) -> !mo.tensor<[5], f32> {
-// CHECK-NEXT:   [[V0:%.*]] = mo.constant <#M.dense_array<30> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V1:%.*]] = mo.constant <#M.dense_array<-20> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V2:%.*]] = mo.constant <#M.dense_array<-2> : tensor<1xsi32>> : !mo.tensor<[1], si32>
-// CHECK-NEXT:   [[V3:%.*]] = mo.slice([[VARG0]], [[V0]], [[V1]], [[V2]]) : (!mo.tensor<[10], f32>, !mo.tensor<[1], si32>, !mo.tensor<[1], si32>, !mo.tensor<[1], si32>) -> !mo.tensor<[5], f32>
+// CHECK-NEXT:   [[V3:%.*]] = mo.static.slice[starts = [30], steps = [-2]]([[VARG0]]) : !mo.tensor<[10], f32> -> !mo.tensor<[5], f32>
 // CHECK-NEXT:   mo.output [[V3]] : !mo.tensor<[5], f32>
 // CHECK-NEXT: }
 
@@ -240,10 +234,7 @@ mo.graph @slice_4d(%arg0: !mo.tensor<[10, 20, 30, 40], f32>) -> !mo.tensor<[3, 3
 }
 // CHECK-LABEL: mo.graph
 // CHECK-SAME: @slice_4d([[VARG0:%.*]]: !mo.tensor<[10, 20, 30, 40], f32>) -> !mo.tensor<[3, 3, 8, 8], f32> {
-// CHECK-NEXT:   [[V0:%.*]] = mo.constant <#M.dense_array<3, -2, -100, 200> : tensor<4xsi32>> : !mo.tensor<[4], si32>
-// CHECK-NEXT:   [[V1:%.*]] = mo.constant <#M.dense_array<-1, 10, 200, -100> : tensor<4xsi32>> : !mo.tensor<[4], si32>
-// CHECK-NEXT:   [[V2:%.*]] = mo.constant <#M.dense_array<2, -3, 4, -5> : tensor<4xsi32>> : !mo.tensor<[4], si32>
-// CHECK-NEXT:   [[V3:%.*]] = mo.slice([[VARG0]], [[V0]], [[V1]], [[V2]]) : (!mo.tensor<[10, 20, 30, 40], f32>, !mo.tensor<[4], si32>, !mo.tensor<[4], si32>, !mo.tensor<[4], si32>) -> !mo.tensor<[3, 3, 8, 8], f32>
+// CHECK-NEXT:   [[V3:%.*]] = mo.static.slice[starts = [3, -2, -100, 200], steps = [2, -3, 4, -5]]([[VARG0]]) : !mo.tensor<[10, 20, 30, 40], f32> -> !mo.tensor<[3, 3, 8, 8], f32>
 // CHECK-NEXT:   mo.output [[V3]] : !mo.tensor<[3, 3, 8, 8], f32>
 // CHECK-NEXT: }
 
@@ -695,11 +686,7 @@ mo.graph @slice_out_a_third_of_constant_axis<D7>(%arg0: !mo.tensor<[50, D7, 2304
 }
 // CHECK-LABEL: mo.graph
 // CHECK-SAME: @slice_out_a_third_of_constant_axis<[[D7:.*]]>([[VARG0:%.*]]: !mo.tensor<[50, [[D7]], 2304], f32>) -> !mo.tensor<[50, [[D7]], 768], f32> {
-// CHECK-DAG:    [[V0:%.*]] = mosh.param.to_value: !mosh.ape = <[50, [[D7]], 1536]>
-// CHECK-DAG:    [[V1:%.*]] = mo.constant <#M.dense_array<0, 0, 768> : tensor<3xsi64>> : !mo.tensor<[3], si64>
-// CHECK-DAG:    [[V2:%.*]] = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
-// CHECK-NEXT:   [[V3:%.*]] = mo.shape.to_tensor([[V0]]) -> !mo.tensor<[3], si64>
-// CHECK-NEXT:   [[V4:%.*]] = mo.slice([[VARG0]], [[V1]], [[V3]], [[V2]]) : (!mo.tensor<[50, [[D7]], 2304], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[50, [[D7]], 768], f32>
+// CHECK-NEXT:   [[V4:%.*]] = mo.static.slice[starts = [0, 0, 768], steps = [1, 1, 1]]([[VARG0]]) : !mo.tensor<[50, [[D7]], 2304], f32> -> !mo.tensor<[50, [[D7]], 768], f32>
 // CHECK-NEXT:   mo.output [[V4]] : !mo.tensor<[50, [[D7]], 768], f32>
 // CHECK-NEXT: }
 

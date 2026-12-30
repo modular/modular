@@ -20,12 +20,12 @@ from std.sys.info import num_physical_cores
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var m = PythonModuleBuilder("mojo_module")
         m.def_function[plus_one]("plus_one")
         m.def_function[parallel_wrapper](
-            "parallel_wrapper", docstring="Parallelizing function"
+            "parallel_wrapper", docstring=StaticString("Parallelizing function")
         )
         return m.finalize()
     except e:

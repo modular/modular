@@ -19,7 +19,7 @@ from std.python.bindings import PythonModuleBuilder, raise_python_exception
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var b = PythonModuleBuilder("mojo_module")
 
@@ -245,9 +245,9 @@ def ignore_kwargs(var **kwargs: PythonObject):
 
 def fastcall_concat(
     py_self: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     """Hand-written METH_FASTCALL wrapper that concatenates `nargs` strings.
 
     Exercises the `def_py_c_function(PyCFunctionFast, ...)` overload directly:
@@ -259,7 +259,9 @@ def fastcall_concat(
         # `args` is non-null per the vectorcall protocol (PEP 590), even when
         # `nargs == 0`; read each argument straight out of the borrowed array.
         for i in range(Int(nargs)):
-            result = result + PythonObject(from_borrowed=args[unsafe_offset=i])
+            result = result + PythonObject(
+                from_borrowed=args.unsafe_offset(i)[]
+            )
         return result.steal_data()
     except e:
         return raise_python_exception(e)

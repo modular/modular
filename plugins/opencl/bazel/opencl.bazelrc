@@ -1,0 +1,27 @@
+# opencl, one config per device. Targeting a device's platform selects
+# the plugin and its copts toolchain, and the platform turns on the HAL
+# DeviceContext itself, so no separate HAL config or flag is needed.
+# `--extra_execution_platforms` is there because the default test toolchain
+# requires the executing platform to carry the target platform's constraints.
+# `--remote_executor=` keeps the build local, as for the example plugin: the
+# tests need the host's OpenCL runtime.
+build:opencl-b580 --platforms=//plugins/opencl:b580-platform
+build:opencl-b580 --extra_execution_platforms=//plugins/opencl:b580-platform
+build:opencl-b580 --remote_executor=
+test:opencl-b580 --config=opencl-runtime
+build:opencl-pocl --platforms=//plugins/opencl:pocl-platform
+build:opencl-pocl --extra_execution_platforms=//plugins/opencl:pocl-platform
+build:opencl-pocl --remote_executor=
+test:opencl-pocl --config=opencl-runtime
+build:opencl-intel-cpu --platforms=//plugins/opencl:intel-cpu-platform
+build:opencl-intel-cpu --extra_execution_platforms=//plugins/opencl:intel-cpu-platform
+build:opencl-intel-cpu --remote_executor=
+test:opencl-intel-cpu --config=opencl-runtime
+
+# Forwards the OpenCL library path to tests. It is its own config so the C++
+# driver tests, which get the driver through MODULAR_DRIVER_PLUGINS in their
+# `env`, can use it without a platform. Pin a per-machine path in local.bazelrc
+# on this config: `test:opencl-runtime --test_env=MODULAR_OPENCL_LIBRARY=/abs/path`.
+# A bare `test --test_env=...` line does not work, because this valueless flag
+# expands later and wins.
+test:opencl-runtime --test_env=MODULAR_OPENCL_LIBRARY

@@ -29,9 +29,9 @@
 # TRACKED: "sinceVersion": "1.0"
 
 # Each struct has an "aliases" array (containing the synthesized
-# __del__is_trivial alias) that appears before "isStabilityTracked" in the
-# alphabetically-sorted JSON. Use "functions": [] as an anchor to reach
-# the struct-level isStabilityTracked / isStable fields.
+# __unsafe_is_trivially_deinitable alias) that appears before
+# "isStabilityTracked" in the alphabetically-sorted JSON. Use "functions": []
+# as an anchor to reach the struct-level isStabilityTracked / isStable fields.
 # Structs appear alphabetically: StableStruct before UnstableStruct.
 
 # TRACKED-LABEL: "structs":

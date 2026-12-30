@@ -18,7 +18,7 @@ These are Mojo built-ins, so you don't need to import them.
 
 from std.sys import bit_width_of
 
-comptime _DEFAULT_DIGIT_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
+comptime _default_digit_chars = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 # ===-----------------------------------------------------------------------===#
@@ -224,7 +224,7 @@ def _format_int[
     dtype: DType,
     *,
     radix: Int = 10,
-    digit_chars: StaticString = _DEFAULT_DIGIT_CHARS,
+    digit_chars: StaticString = _default_digit_chars,
 ](value: Scalar[dtype], *, prefix: StaticString = "",) -> String:
     var output = String()
     _write_int[radix=radix, digit_chars=digit_chars](
@@ -239,7 +239,7 @@ def _write_int[
     //,
     *,
     radix: Int = 10,
-    digit_chars: StaticString = _DEFAULT_DIGIT_CHARS,
+    digit_chars: StaticString = _default_digit_chars,
 ](mut writer: W, value: Scalar[dtype], *, prefix: StaticString = "",):
     """Writes a formatted string representation of the given integer using the
     specified radix.
@@ -280,19 +280,19 @@ def _write_int[
         #   `StaticString` for `digit_chars`.
         var zero_char = digit_chars_array.unsafe_ptr()[]
 
-        # Construct a null-terminated buffer of single-byte char.
-        var zero_buf: Array[UInt8, 2] = [zero_char, 0]
+        # FIXME: Restore the array literal once it preserves the zero digit on
+        # GPU with the consume_elements() initializer.
+        var zero_buf = Array[UInt8, 2](uninitialized=True)
+        var zero_ptr = zero_buf.unsafe_ptr()
+        zero_ptr.write(zero_char)
+        zero_ptr.unsafe_offset(1).write(0)
 
         # TODO(MSTDL-720):
         #   Support printing non-null-terminated strings on GPU and switch
         #   back to this code without a workaround.
         # ptr=digit_chars_array,
         writer.write(
-            StringSpan(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=zero_buf.unsafe_ptr(), length=1
-                )
-            )
+            StringSpan(unsafe_from_utf8=Span(unsafe_ptr=zero_ptr, length=1))
         )
 
         return
@@ -332,7 +332,7 @@ def _write_int[
             # Write the char representing the value of the least significant
             # digit.
             buf.unsafe_ptr().unsafe_offset(offset).write(
-                digit_chars_array.unsafe_ptr()[unsafe_offset=Int(digit_value)]
+                digit_chars_array.unsafe_ptr().unsafe_offset(Int(digit_value))[]
             )
 
             # Position the offset to write the next digit.

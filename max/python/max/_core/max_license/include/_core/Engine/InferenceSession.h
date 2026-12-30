@@ -68,7 +68,8 @@ public:
   AsyncRT::AsyncValueRef<CompiledModels>
   compile(const nb::capsule &model,
           std::vector<std::filesystem::path> &&customExtensions,
-          std::string &&pipelineName, bool tileBasedFusion);
+          std::string &&pipelineName, bool tileBasedFusion,
+          bool kMajorMatmulWeights);
 
   /// The portable digest of what \p model would compile to, without compiling
   /// it: what an artifact for it records, and what a caller holding one
@@ -76,7 +77,7 @@ public:
   std::string
   computeContentDigest(const nb::capsule &model,
                        std::vector<std::filesystem::path> &&customExtensions,
-                       bool tileBasedFusion);
+                       bool tileBasedFusion, bool kMajorMatmulWeights);
 
   /// Initialize a single compiled model with the given weights, blocking until
   /// the model is ready. The \p model pointer must remain valid for the

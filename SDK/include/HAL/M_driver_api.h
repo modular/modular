@@ -14,18 +14,24 @@
 #ifndef M_DRIVER_API_H
 #define M_DRIVER_API_H
 
+#include "M_driver_allocation_range.h"
 #include "M_driver_bundle.h"
 #include "M_driver_common.h"
 #include "M_driver_context.h"
 #include "M_driver_device.h"
+#include "M_driver_device_print.h"
+#include "M_driver_dmabuf.h"
 #include "M_driver_driver.h"
 #include "M_driver_event.h"
 #include "M_driver_flag.h"
 #include "M_driver_function.h"
+#include "M_driver_host_register.h"
 #include "M_driver_memory.h"
 #include "M_driver_peer.h"
 #include "M_driver_queue.h"
 #include "M_driver_tma.h"
+#include "M_driver_trace_capture.h"
+#include "M_driver_vmm.h"
 
 /**
  * Standard status protocol

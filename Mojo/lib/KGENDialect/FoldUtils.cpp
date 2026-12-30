@@ -85,6 +85,9 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
   std::optional<int64_t> size =
       cast<SIMDType>(operands[0].getType()).getResolvedSize();
 
+  if (size && *size < 1)
+    return {};
+
   std::optional<KGENDType> inDType =
       cast<SIMDType>(operands[0].getType()).getResolvedDType();
   if (!inDType)
@@ -96,8 +99,7 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
         {CmpPredicate::EQ, CmpPredicate::LE, CmpPredicate::GE}, cc);
     SmallVector<DTypeValue> vals(*size, {isTrue, KGENDType::kBool});
     MLIRContext *ctx = operands[0].getType().getContext();
-    return FoldValue(
-        SIMDAttr::get(vals, SIMDType::get(ctx, *size, KGENDType::kBool)));
+    return FoldValue(SIMDAttr::get(ctx, vals));
   }
 
   // Constant fold when both operands are SIMDAttr constants.
@@ -139,8 +141,7 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
         SmallVector<DTypeValue> values(
             *size, DTypeValue(cc == foldTrue, KGENDType::kBool));
         MLIRContext *ctx = operands[0].getType().getContext();
-        return SIMDAttr::get(values,
-                             SIMDType::get(ctx, *size, KGENDType::kBool));
+        return SIMDAttr::get(ctx, values);
       }
       return {};
     };
@@ -213,11 +214,17 @@ static Attribute normalizeIndexData(Attribute attr, int64_t indexBitWidth) {
         SmallVector<DTypeValue> values;
         for (const DTypeValue &value : simd.getValues()) {
           // Store at exactly `indexBitWidth`, so both sides of a comparison end
-          // up stored the same way.
+          // up stored the same way, then back at the internal storage width:
+          // uniquing ignores the width of index data, so a narrower key would
+          // stand in for the same value at the width consumers store it at.
           const APInt &data = value.getData();
-          values.emplace_back(isUnsigned ? data.zextOrTrunc(indexBitWidth)
-                                         : data.sextOrTrunc(indexBitWidth),
-                              dtype);
+          values.emplace_back(
+              isUnsigned
+                  ? data.zextOrTrunc(indexBitWidth)
+                        .zextOrTrunc(mlir::IndexType::kInternalStorageBitWidth)
+                  : data.sextOrTrunc(indexBitWidth)
+                        .sextOrTrunc(mlir::IndexType::kInternalStorageBitWidth),
+              dtype);
         }
         // Nothing below a SIMD constant needs normalizing.
         return {SIMDAttr::get(values, simd.getType()),

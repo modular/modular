@@ -24,6 +24,7 @@ from max.driver import CPU, Device
 from max.dtype import DType
 from max.graph import DimLike, Shape
 from max.nn import Module
+from max.nn._weight_utils import new_parameter
 from max.nn.kernels import (
     mxfp4_dequant,
     mxfp8_dequant,
@@ -134,18 +135,73 @@ class FP8BlockTensor(_QuantizedWeight):
         rows, cols = int(shape[0]), int(shape[1])
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros((rows, cols), dtype=DType.float8_e4m3fn),
-            weight_scale_inv=Tensor.zeros(
+            weight=new_parameter((rows, cols), dtype=DType.float8_e4m3fn),
+            weight_scale_inv=new_parameter(
                 (_ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=DType.float32,
             ),
             block_size=block_size,
         )
 
+    @classmethod
+    def stacked_zeros(
+        cls,
+        num_experts: int,
+        shape: tuple[int, int],
+        *,
+        block_size: tuple[int, int] = (128, 128),
+        scale_dtype: DType = DType.float32,
+        device: DeviceMapping | None = None,
+    ) -> FP8BlockTensor:
+        """Builds a zero-filled stack of ``num_experts`` weights of ``shape``.
+
+        ``weight`` and ``weight_scale_inv`` gain a leading expert axis on
+        ``device``. ``scale_dtype`` is the dtype the scales are stored in, which
+        a checkpoint may pick differently from the ``float32`` the kernels read;
+        :meth:`with_scale_dtype` casts them.
+        """
+        rows, cols = int(shape[0]), int(shape[1])
+        block_m, block_k = block_size
+        return cls(
+            weight=new_parameter(
+                (num_experts, rows, cols),
+                dtype=DType.float8_e4m3fn,
+                device=device,
+            ),
+            weight_scale_inv=new_parameter(
+                (
+                    num_experts,
+                    _ceildiv(rows, block_m),
+                    _ceildiv(cols, block_k),
+                ),
+                dtype=scale_dtype,
+                device=device,
+            ),
+            block_size=block_size,
+        )
+
+    def with_scale_dtype(self, dtype: DType) -> FP8BlockTensor:
+        """Returns this tensor with its scales cast to ``dtype``.
+
+        Returns ``self`` when the scales already have ``dtype``.
+        """
+        if self.weight_scale_inv.dtype == dtype:
+            return self
+        return FP8BlockTensor(
+            weight=self.weight,
+            weight_scale_inv=self.weight_scale_inv.cast(dtype),
+            block_size=self.block_size,
+        )
+
     @property
     def block_size(self) -> tuple[int, int]:
         """Quantization block shape as ``(rows, cols)``."""
         return self._block_size
+
+    @property
+    def unpacked_shape(self) -> Shape:
+        """The logical ``[rows, cols]``, which ``weight`` holds one per byte."""
+        return self.weight.shape
 
     def dequantize(self, dtype: DType = DType.bfloat16) -> Tensor:
         """Decodes the weight: ``weight * weight_scale_inv``, block by block.
@@ -313,13 +369,13 @@ class NVFP4Tensor(_QuantizedWeight):
         rows, cols = int(shape[0]), int(shape[1])
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros((rows, cols // 2), dtype=DType.uint8),
-            weight_scale=Tensor.zeros(
+            weight=new_parameter((rows, cols // 2), dtype=DType.uint8),
+            weight_scale=new_parameter(
                 (_ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=DType.float8_e4m3fn,
             ),
-            weight_scale_2=Tensor.zeros((), dtype=DType.float32, device=CPU()),
-            input_scale=Tensor.zeros((), dtype=DType.float32, device=CPU()),
+            weight_scale_2=new_parameter((), dtype=DType.float32, device=CPU()),
+            input_scale=new_parameter((), dtype=DType.float32, device=CPU()),
             block_size=block_size,
         )
 
@@ -348,10 +404,10 @@ class NVFP4Tensor(_QuantizedWeight):
             else (num_experts,)
         )
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (num_experts, rows, cols // 2), dtype=DType.uint8, device=device
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (
                     num_experts,
                     _ceildiv(rows, block_m),
@@ -360,10 +416,10 @@ class NVFP4Tensor(_QuantizedWeight):
                 dtype=DType.float8_e4m3fn,
                 device=device,
             ),
-            weight_scale_2=Tensor.zeros(
+            weight_scale_2=new_parameter(
                 scalars, dtype=DType.float32, device=CPU()
             ),
-            input_scale=Tensor.zeros(
+            input_scale=new_parameter(
                 scalars, dtype=DType.float32, device=CPU()
             ),
             block_size=block_size,
@@ -390,6 +446,25 @@ class NVFP4Tensor(_QuantizedWeight):
     def block_size(self) -> tuple[int, int]:
         """Quantization block shape as ``(rows, cols)``."""
         return self._block_size
+
+    @property
+    def unpacked_shape(self) -> Shape:
+        """The logical ``[rows, cols]``: ``weight`` packs two values a byte."""
+        rows, packed_cols = self.weight.shape
+        return Shape([rows, packed_cols * 2])
+
+    def dequantize(self, dtype: DType = DType.bfloat16) -> Tensor:
+        """Decodes the weight: each E2M1 value times its block and tensor scale.
+
+        Args:
+            dtype: The dtype of the result, ``bfloat16`` or ``float32``.
+
+        Returns:
+            The decoded weight, :attr:`unpacked_shape` in ``dtype``.
+        """
+        return nvfp4_dequant(
+            self.weight, self.weight_scale, self.weight_scale_2, out_type=dtype
+        )
 
     def shard(self, axis: int, mesh: DeviceMesh) -> NVFP4Tensor:
         """Co-shard ``weight``/``weight_scale`` along ``axis`` onto ``mesh``."""
@@ -641,11 +716,11 @@ class MXFP8Tensor(_QuantizedWeight):
         *lead, rows, cols = (int(d) for d in shape)
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (*lead, rows, cols // cls.values_per_byte),
                 dtype=cls.storage_dtype,
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (*lead, _ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=cls.scale_dtype,
             ),
@@ -753,11 +828,11 @@ class MXFP4Tensor(_QuantizedWeight):
         *lead, rows, cols = (int(d) for d in shape)
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (*lead, rows, cols // cls.values_per_byte),
                 dtype=cls.storage_dtype,
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (*lead, _ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=cls.scale_dtype,
             ),
@@ -810,6 +885,62 @@ class MXFP4Tensor(_QuantizedWeight):
             weight=self.weight.to(target),
             weight_scale=self.weight_scale.to(target),
             block_size=self.block_size,
+        )
+
+
+class Int8Tensor(_QuantizedWeight):
+    """Symmetric int8 weight with one float32 scale per output row (W8A8).
+
+    ``weight`` holds ``round(w / weight_scale)`` in ``[-127, 127]`` and
+    ``weight_scale`` each row's ``absmax / 127``, with no zero point. The
+    matmul quantizes the activation per token itself, so there is no
+    activation scale. A row's scale covers all of its input features, so
+    the weight splits by its rows, never by its input features.
+
+    Args:
+        weight: ``int8`` weight data of shape ``[rows, cols]``.
+        weight_scale: ``float32`` scales of shape ``[rows, 1]``.
+    """
+
+    #: Dtype of the stored ``weight``.
+    storage_dtype: ClassVar[DType] = DType.int8
+    #: Dtype of ``weight_scale``.
+    scale_dtype: ClassVar[DType] = DType.float32
+
+    weight_scale: Tensor
+
+    def __init__(self, *, weight: Tensor, weight_scale: Tensor) -> None:
+        super().__init__()
+        self.weight = weight
+        self.weight_scale = weight_scale
+
+    @property
+    def block_size(self) -> tuple[int, int]:
+        """One scale per row: a block is one row by every input feature."""
+        return (1, int(self.weight.shape[-1]))
+
+    @property
+    def local_shards(self) -> tuple[Int8Tensor, ...]:
+        """Per-device shards, pairing each ``weight`` shard with its scales."""
+        return tuple(
+            Int8Tensor(weight=weight, weight_scale=scale)
+            for weight, scale in zip(
+                self.weight.local_shards,
+                self.weight_scale.local_shards,
+                strict=True,
+            )
+        )
+
+    @property
+    def mesh(self) -> DeviceMesh:
+        """Device mesh of the ``weight`` tensor."""
+        return self.weight.mesh
+
+    def to(self, target: Device | DeviceMesh | DeviceMapping) -> Int8Tensor:
+        """Returns a copy with ``weight`` and ``weight_scale`` on ``target``."""
+        return Int8Tensor(
+            weight=self.weight.to(target),
+            weight_scale=self.weight_scale.to(target),
         )
 
 
@@ -914,6 +1045,29 @@ def _error_stats(source: Tensor, restored: Tensor) -> Tensor:
     )
 
 
+# The pre-quantized weights a quantizer can wrap: each decodes itself to
+# bfloat16, which the quantizer then quantizes to its own format.
+_PREQUANTIZED_SOURCES = (FP8BlockTensor, NVFP4Tensor)
+
+
+def values_shape(weight: Tensor | FP8BlockTensor | NVFP4Tensor) -> Shape:
+    """Returns the ``[rows, cols]`` of a quantizer's source values.
+
+    A pre-quantized source reports its unpacked shape, since NVFP4 packs two
+    values in each byte of its ``weight``.
+
+    Args:
+        weight: A native-precision weight, or a pre-quantized
+            :class:`FP8BlockTensor` or :class:`NVFP4Tensor`.
+
+    Returns:
+        The shape of the values ``weight`` holds, one element per value.
+    """
+    if isinstance(weight, _PREQUANTIZED_SOURCES):
+        return weight.unpacked_shape
+    return weight.shape
+
+
 class _Quantizer(QTensor):
     """Wraps a native-precision weight, quantizing it on first use.
 
@@ -934,22 +1088,24 @@ class _Quantizer(QTensor):
     Everything here is format-independent; a subclass supplies only
     ``_quantize`` and its container's fields.
 
-    The wrapped weight may itself be an :class:`FP8BlockTensor`, as a
-    checkpoint like GLM-5.3 holds it. Then :attr:`_source_values` is its
-    :meth:`~FP8BlockTensor.dequantize`, the bfloat16 tensor every format
-    quantizes and every error is measured against. Otherwise ``_tensor``
-    already is the values. A wrapped container keeps the checkpoint's names:
-    its ``weight`` and ``weight_scale_inv`` load as this quantizer's own.
+    The wrapped weight may itself be pre-quantized: an
+    :class:`FP8BlockTensor`, as a block-scaled FP8 checkpoint holds it, or an
+    :class:`NVFP4Tensor`, as an NVFP4 checkpoint holds it. Then
+    :attr:`_source_values` is its ``dequantize``, the bfloat16 tensor every
+    format quantizes and every error is measured against. Otherwise
+    ``_tensor`` already is the values. A wrapped container keeps the
+    checkpoint's names: its ``weight`` and scales load as this quantizer's
+    own.
     """
 
-    _tensor: Tensor | FP8BlockTensor
+    _tensor: Tensor | FP8BlockTensor | NVFP4Tensor
     _block_size: tuple[int, int]
     _report_error: bool = False
     _mse_sweep_scales: bool = False
 
     def __init__(
         self,
-        tensor: Tensor | FP8BlockTensor,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
         block_size: tuple[int, int],
         *,
         report_error: bool = False,
@@ -960,11 +1116,7 @@ class _Quantizer(QTensor):
             raise NotImplementedError(
                 f"{type(self).__name__} cannot report its quantization error"
             )
-        shape = (
-            tensor.weight.shape
-            if isinstance(tensor, FP8BlockTensor)
-            else tensor.shape
-        )
+        shape = values_shape(tensor)
         if int(shape[-1]) % block_size[-1]:
             raise ValueError(
                 f"{type(self).__name__} needs a K that is a multiple of "
@@ -1024,15 +1176,15 @@ class _Quantizer(QTensor):
 
     @property
     def _weight(self) -> Tensor:
-        """The wrapped weight's own tensor: the FP8 data, or ``_tensor``."""
-        if isinstance(self._tensor, FP8BlockTensor):
+        """The wrapped weight's own tensor: the packed data, or ``_tensor``."""
+        if isinstance(self._tensor, _PREQUANTIZED_SOURCES):
             return self._tensor.weight
         return self._tensor
 
     @cached_property
     def _source_values(self) -> Tensor:
-        """The weight as bfloat16 values: decoded from FP8, or ``_tensor``."""
-        if isinstance(self._tensor, FP8BlockTensor):
+        """The weight as bfloat16 values: decoded, or ``_tensor``."""
+        if isinstance(self._tensor, _PREQUANTIZED_SOURCES):
             return self._tensor.dequantize(DType.bfloat16)
         return self._tensor
 
@@ -1057,8 +1209,8 @@ class _Quantizer(QTensor):
 
     @property
     def shape(self) -> Shape:
-        """Delegates shape to underlying tensor."""
-        return self._weight.shape
+        """The shape of the weight's values, unpacked if it is packed."""
+        return values_shape(self._tensor)
 
     @property
     def block_size(self) -> tuple[int, int]:
@@ -1068,8 +1220,8 @@ class _Quantizer(QTensor):
     def _scale_grid(self) -> tuple[int, int]:
         """The ``(rows, K // block)`` extent of the rank-2 block scales."""
         return (
-            int(self._weight.shape[0]),
-            int(self._weight.shape[1]) // self.block_size[1],
+            int(self.shape[0]),
+            int(self.shape[1]) // self.block_size[1],
         )
 
     def __tree_flatten__(self) -> tuple[dict[str, Any], None]:
@@ -1121,7 +1273,7 @@ class NVFP4TensorQuantizer(_Quantizer, NVFP4Tensor):
 
     def __init__(
         self,
-        tensor: Tensor | FP8BlockTensor,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
         block_size: tuple[int, int] = (1, 16),
         *,
         report_error: bool = False,
@@ -1248,6 +1400,10 @@ class NVFP4TensorQuantizer(_Quantizer, NVFP4Tensor):
         ):
             mults.append(1.0)
         candidates = F.constant(mults, DType.float32, source.device)
+        # ``input_scale`` is cached on first read. Read it here, because the
+        # first read inside ``step`` would cache a value from the loop body
+        # that the quantization after the loop then returns.
+        _ = self.input_scale
         # One global scale for every candidate. A fused group already pinned
         # its shared amax; otherwise pin this tensor's own for the search.
         pinned = self._pinned_amax
@@ -1335,7 +1491,7 @@ class MXFP8Quantizer(_Quantizer, MXFP8Tensor):
 
     def __init__(
         self,
-        tensor: Tensor | FP8BlockTensor,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
         block_size: tuple[int, int] = (1, 32),
         *,
         report_error: bool = False,
@@ -1396,7 +1552,7 @@ class MXFP4Quantizer(_Quantizer, MXFP4Tensor):
 
     def __init__(
         self,
-        tensor: Tensor | FP8BlockTensor,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
         block_size: tuple[int, int] = (1, 32),
         *,
         report_error: bool = False,
@@ -1449,6 +1605,77 @@ class MXFP4Quantizer(_Quantizer, MXFP4Tensor):
 # --------------------------------------------------------------------------- #
 
 
+class Int8Quantizer(_Quantizer, Int8Tensor):
+    """On-the-fly int8 W8A8 quantization of a bf16 weight.
+
+    The weight may also arrive pre-quantized, as an :class:`FP8BlockTensor`
+    or an :class:`NVFP4Tensor`: it is decoded to bfloat16 and then rounded to
+    int8.
+
+    Rounds each row to the nearest multiple of its ``absmax / 127``. An
+    all-zero row keeps a scale of 1, so its weights stay zero. The result is
+    an :class:`Int8Tensor`, built on first use and cached.
+
+    Args:
+        tensor: The weight to quantize, of shape ``[rows, cols]``.
+        block_size: The block one scale covers. Defaults to one row by every
+            input feature, the only layout the int8 matmul reads.
+        report_error: Whether to print the quantization error when the
+            weight is quantized.
+        mse_sweep_scales: Accepted for the common quantizer signature; int8
+            quantization ignores it.
+    """
+
+    def __init__(
+        self,
+        tensor: Tensor | FP8BlockTensor | NVFP4Tensor,
+        block_size: tuple[int, int] | None = None,
+        *,
+        report_error: bool = False,
+        mse_sweep_scales: bool = False,
+    ):
+        super().__init__(
+            tensor,
+            block_size or (1, int(values_shape(tensor)[-1])),
+            report_error=report_error,
+            mse_sweep_scales=mse_sweep_scales,
+        )
+
+    def _quantize(self) -> Int8Tensor:
+        values = self._source_values.cast(DType.float32)
+        absmax = F.max(F.abs(values), axis=-1)
+        scale = F.where(absmax > 0.0, absmax / 127.0, 1.0)
+        weight = F.clamp(F.round(values / scale), -127.0, 127.0)
+        return Int8Tensor(weight=weight.cast(DType.int8), weight_scale=scale)
+
+    def _dequantize(self, quantized: QTensor) -> Tensor:
+        assert isinstance(quantized, Int8Tensor)
+        return quantized.weight.cast(DType.float32) * quantized.weight_scale
+
+    @cached_property
+    def quant_tensor(self) -> Int8Tensor:
+        """The int8 quantization of the wrapped tensor, built on first use."""
+        result = self._quantize()
+        self._print_error(result)
+        return result
+
+    @property
+    def block_size(self) -> tuple[int, int]:
+        """One scale per row: a block is one row by every input feature."""
+        return self._block_size
+
+    # Read-only views of the cached quantized tensor, as for NVFP4.
+    @property
+    def weight(self) -> Tensor:  # type: ignore[override]
+        """Quantized ``int8`` weights."""
+        return self.quant_tensor.weight
+
+    @property
+    def weight_scale(self) -> Tensor:  # type: ignore[override]
+        """Per-row ``float32`` scales."""
+        return self.quant_tensor.weight_scale
+
+
 QuantAwareTensor: TypeAlias = (
     Tensor
     | FP8BlockTensor
@@ -1456,13 +1683,31 @@ QuantAwareTensor: TypeAlias = (
     | CompressedTensorsNVFP4Tensor
     | MXFP8Tensor
     | MXFP4Tensor
+    | Int8Tensor
     | NVFP4TensorQuantizer
     | MXFP8Quantizer
     | MXFP4Quantizer
+    | Int8Quantizer
     | NVFP4Activation
     | MXFP8Activation
     | FP8BlockActivation
 )
+"""A weight that a quantized layer accepts.
+
+It is a plain :class:`~max.tensor.Tensor` or one of the quantized tensor,
+quantizer, or activation wrappers in this module.
+"""
+
+
+def weight_mapping(weight: QuantAwareTensor) -> DeviceMapping:
+    """Reads the underlying tensor layout without materializing quantized data."""
+    if isinstance(weight, _Quantizer):
+        return weight._weight.mapping
+    if isinstance(weight, _QuantizedWeight):
+        return weight.weight.mapping
+    if isinstance(weight, Tensor):
+        return weight.mapping
+    return weight.data.mapping
 
 
 def all_fp8_block(
@@ -1503,6 +1748,8 @@ def all_mxfp4(
 __all__ = [
     "FP8BlockActivation",
     "FP8BlockTensor",
+    "Int8Quantizer",
+    "Int8Tensor",
     "MXFP4Quantizer",
     "MXFP4Tensor",
     "MXFP8Activation",
@@ -1517,4 +1764,5 @@ __all__ = [
     "all_mxfp4",
     "all_mxfp8",
     "all_nvfp4",
+    "values_shape",
 ]

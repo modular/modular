@@ -1,20 +1,11 @@
 load("//bazel:api.bzl", "mojo_library")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 
 package(default_visibility = ["//max:consumers"])
-
-# Raw sources for plugin overlays.
-filegroup(
-    name = "srcs",
-    srcs = glob(["**/*.mojo"]),
-    visibility = ["//plugins:__subpackages__"],
-)
 
 mojo_library(
     name = "algorithm",
     srcs = glob(["**/*.mojo"]),
     docs_base_path = "kernels",
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     use_production_compiler_for_asan = True,
     validate_missing_docs = False,
     deps = [

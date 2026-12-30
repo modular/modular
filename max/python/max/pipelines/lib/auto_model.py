@@ -41,6 +41,7 @@ from transformers import AutoTokenizer as _HFAutoTokenizer
 from transformers import BatchEncoding, PreTrainedTokenizerBase
 
 from . import memory_ledger
+from .arch_lookup import ArchitectureTaskMismatch, SupportedArchitecture
 from .config import PipelineArgs, PipelineConfig
 from .generate import (
     GenerateIterator,
@@ -132,18 +133,38 @@ def _build_config(
         )
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     _check_supported(pipeline_config, "AutoModel")
-    # The registry falls back to an architecture of another task, such as
-    # embeddings, and fails partway through building it.
-    arch = PIPELINE_REGISTRY.architecture_for_config(
-        pipeline_config, task=PipelineTask.TEXT_GENERATION
-    )
+    _text_generation_architecture(pipeline_config, model_path)
+    return pipeline_config, False
+
+
+def _text_generation_architecture(
+    pipeline_config: PipelineConfig, model_path: str
+) -> SupportedArchitecture | None:
+    """Returns the architecture the config runs for text generation.
+
+    Raises:
+        ValueError: If the checkpoint's architecture serves another task,
+            such as embeddings.
+    """
+    try:
+        arch = PIPELINE_REGISTRY.architecture_for_config(
+            pipeline_config, task=PipelineTask.TEXT_GENERATION
+        )
+    except ArchitectureTaskMismatch as error:
+        # The config resolved, but the checkpoint's architecture serves
+        # another task, such as embeddings.
+        raise ValueError(
+            "AutoModel runs text and image generation models, and "
+            f"{model_path} loads {error.name} for "
+            f"{error.registered_task.value.replace('_', ' ')}."
+        ) from error
     if arch is not None and arch.task != PipelineTask.TEXT_GENERATION:
         raise ValueError(
             "AutoModel runs text and image generation models, and "
             f"{model_path} loads {arch.name} for "
             f"{arch.task.value.replace('_', ' ')}."
         )
-    return pipeline_config, False
+    return arch
 
 
 @dataclasses.dataclass(frozen=True)

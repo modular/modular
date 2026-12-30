@@ -75,6 +75,25 @@ def two_tensors_kernel[
     )
 
 
+def default_constructed_kernel[
+    output_origin: MutOrigin
+](output: MutPointer[Float32, output_origin]):
+    # The layout comes from the type, not from a constructor argument.
+    var owned = OwnedGPUTensor[
+        .float32, .shared, type_of(row_major[_ROWS, _COLS]())
+    ]()
+    var tile = TileTensor(owned)
+    var flat = tile.reshape(row_major[_NUM_ELEMENTS]())
+
+    var tid = Int(thread_idx.x)
+    flat[tid] = Float32(tid)
+    barrier()
+    output.unsafe_store(tid, flat[_NUM_ELEMENTS - 1 - tid][0])
+    if tid == 0:
+        output.unsafe_store(_NUM_ELEMENTS, Float32(Int(tile.dim[0]())))
+        output.unsafe_store(_NUM_ELEMENTS + 1, Float32(Int(tile.dim[1]())))
+
+
 def storage_view_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
@@ -271,6 +290,28 @@ def test_two_tensors_get_distinct_storage(ctx: DeviceContext) raises:
         )
 
 
+def test_default_constructor_takes_layout_from_type(
+    ctx: DeviceContext,
+) raises:
+    print("== test_default_constructor_takes_layout_from_type")
+    comptime count = _NUM_ELEMENTS + 2
+    var buf = ctx.enqueue_create_buffer[.float32](count)
+    buf.enqueue_fill(Float32(-1))
+
+    ctx.enqueue_function[
+        default_constructed_kernel[output_origin=origin_of(buf)]
+    ](buf.unsafe_ptr(), grid_dim=1, block_dim=_NUM_ELEMENTS)
+
+    var host = ctx.enqueue_create_host_buffer[.float32](count)
+    ctx.enqueue_copy(host, buf)
+    ctx.synchronize()
+
+    for i in range(_NUM_ELEMENTS):
+        assert_equal(host[i], Float32(_NUM_ELEMENTS - 1 - i))
+    assert_equal(host[_NUM_ELEMENTS], Float32(_ROWS))
+    assert_equal(host[_NUM_ELEMENTS + 1], Float32(_COLS))
+
+
 def test_storage_view_aliases_tile_tensor(ctx: DeviceContext) raises:
     print("== test_storage_view_aliases_tile_tensor")
     var buf = ctx.enqueue_create_buffer[.float32](5)
@@ -389,6 +430,7 @@ def main() raises:
     with DeviceContext() as ctx:
         test_shared_storage_is_visible_across_threads(ctx)
         test_two_tensors_get_distinct_storage(ctx)
+        test_default_constructor_takes_layout_from_type(ctx)
         test_storage_view_aliases_tile_tensor(ctx)
         test_tile_keeps_owner_type_and_layout(ctx)
         test_tile_indexes_through_owner_layout(ctx)

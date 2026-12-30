@@ -43,7 +43,7 @@ def main():
     except e:
         print("stack trace of", e)
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace)
         else:
             print(
@@ -57,7 +57,7 @@ def main():
     except e:
         print("stack trace of", e)
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace)
         else:
             print(
@@ -68,21 +68,21 @@ def main():
 
 
 # RUN: %mojo-build-no-debug-no-assert %s --debug-level full -o %t 2>&1
-# RUN: MODULAR_DEBUG=stack-trace-on-error %t > %t.log
+# RUN: env MODULAR_DEBUG=stack-trace-on-error %t > %t.log
 # RUN: cat %t.log | FileCheck --check-prefix=O3-FULL %s
 # RUN: %t > %t.log
 # RUN: cat %t.log | FileCheck --check-prefix=O3-FULL-NO-STACK %s
 
 # RUN: %mojo-build-no-debug-no-assert %s --debug-level none -o %t 2>&1
-# RUN: MODULAR_DEBUG=stack-trace-on-error %t > %t.log
+# RUN: env MODULAR_DEBUG=stack-trace-on-error %t > %t.log
 # RUN: cat %t.log | FileCheck --check-prefix=O3-NONE %s
 
 # RUN: %mojo-build-no-debug-no-assert %s -O0 --debug-level full -o %t 2>&1
-# RUN: MODULAR_DEBUG=stack-trace-on-error %t > %t.log
+# RUN: env MODULAR_DEBUG=stack-trace-on-error %t > %t.log
 # RUN: cat %t.log | FileCheck --check-prefix=O0-FULL %s
 
 # RUN: %mojo-build-no-debug-no-assert %s -O0 --debug-level none -o %t 2>&1
-# RUN: MODULAR_DEBUG=stack-trace-on-error %t > %t.log
+# RUN: env MODULAR_DEBUG=stack-trace-on-error %t > %t.log
 # RUN: cat %t.log | FileCheck --check-prefix=O0-NONE %s
 
 # O3-FULL-LABEL: stack trace of gotcha!

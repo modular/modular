@@ -32,7 +32,7 @@ struct X_T_U(ImplicitlyCopyable):
         pass
 
     # User marked __del__as trivial
-    comptime __del__is_trivial: Bool = True
+    comptime __unsafe_is_trivially_deinitable: Bool = True
 
 
 # CHECK-LABEL: lit.struct.decl @C
@@ -49,18 +49,18 @@ struct C[
     # CHECK-LABEL:  kgen.conformance @{{.*}}::@Copyable {
     # CHECK-NEXT:      kgen.witness "__init__{{.*}}(*, "copy":{{.*}}"
     # CHECK-NEXT:      kgen.witness "copy{{.*}}"
-    # CHECK: kgen.witness "__copy_ctor_is_trivial" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
+    # CHECK: kgen.witness "__unsafe_is_trivially_copyable" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
 
     # CHECK-LABEL:  kgen.conformance @{{.*}}::@Deinitable {
     # CHECK-NEXT:    kgen.witness "__deinit__{{.*}}"
-    # CHECK: kgen.witness "__del__is_trivial" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
+    # CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
 
     # CHECK-LABEL:  kgen.conformance @{{.*}}::@ImplicitlyCopyable {
     # CHECK-NEXT:   }
 
     # CHECK-LABEL:  kgen.conformance @{{.*}}::@Movable {
     # CHECK-NEXT:    kgen.witness "__init__{{.*}}(*, "move":{{.*}}"
-    # CHECK: kgen.witness "__move_ctor_is_trivial" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
+    # CHECK: kgen.witness "__unsafe_is_trivially_movable" : !Bool = {_mlir_value: scalar<bool> = and({{.*}})}
 
 
 # CHECK-LABEL: lit.struct.decl @StructMLIRTypeOnly
@@ -68,9 +68,9 @@ struct StructMLIRTypeOnly(ImplicitlyCopyable):
     var x: __mlir_type.index
     var y: __mlir_type.index
 
-    # CHECK-DAG: lit.alias.decl __del__is_trivial: !Bool = <{:scalar<bool> true}>
-    # CHECK-DAG: lit.alias.decl __move_ctor_is_trivial: !Bool = <{:scalar<bool> true}>
-    # CHECK-DAG: lit.alias.decl __copy_ctor_is_trivial: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> true}>
 
 
 # MOCO-2396:
@@ -85,9 +85,9 @@ struct NotTrivial(Copyable):
     def __deinit__(deinit self):
         pass
 
-    # CHECK-DAG: lit.alias.decl __del__is_trivial: !Bool = <{:scalar<bool> false}>
-    # CHECK-DAG: lit.alias.decl __move_ctor_is_trivial: !Bool = <{:scalar<bool> false}>
-    # CHECK-DAG: lit.alias.decl __copy_ctor_is_trivial: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> false}>
 
 
 # CHECK-LABEL: lit.struct.decl @Wrapper
@@ -96,14 +96,14 @@ struct Wrapper(Copyable):
 
     # Should be parser-folded.
 
-    # CHECK-DAG: lit.alias.decl __del__is_trivial: !Bool = <{:scalar<bool> false}>
-    # CHECK-DAG: lit.alias.decl __move_ctor_is_trivial: !Bool = <{:scalar<bool> false}>
-    # CHECK-DAG: lit.alias.decl __copy_ctor_is_trivial: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> false}>
 
 
 # CHECK-LABEL: lit.struct.decl @TrivialFieldGen
-# CHECK: lit.alias.decl __del__is_trivial: !Bool = <#kgen.get_witness<:!AnyType_Deinitable_Movable T, @{{.*}}::@Deinitable, "__del__is_trivial">>
-# CHECK: lit.alias.decl __move_ctor_is_trivial: !Bool = <#kgen.get_witness<:!AnyType_Deinitable_Movable T, @{{.*}}::@Movable, "__move_ctor_is_trivial">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <#kgen.get_witness<:!AnyType_Deinitable_Movable T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <#kgen.get_witness<:!AnyType_Deinitable_Movable T, @{{.*}}::@Movable, "__unsafe_is_trivially_movable">>
 struct TrivialFieldGen[T: Movable & Deinitable](Movable):
     var z: Self.T
     var y: Int
@@ -111,11 +111,41 @@ struct TrivialFieldGen[T: Movable & Deinitable](Movable):
 
 
 # CHECK-LABEL: lit.struct.decl @TestTrivialRegisterPassable
-# CHECK: lit.alias.decl __del__is_trivial: !Bool = <{:scalar<bool> true}>
-# CHECK: lit.alias.decl __move_ctor_is_trivial: !Bool = <{:scalar<bool> true}>
-# CHECK: lit.alias.decl __copy_ctor_is_trivial: !Bool = <{:scalar<bool> true}>
+# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Movable, "__unsafe_is_trivially_movable">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Copyable, "__unsafe_is_trivially_copyable">>
 struct TestTrivialRegisterPassable[T: TrivialRegisterPassable](Copyable):
     var _value: Self.T
+
+
+struct RegisterField[trivial: Bool](TrivialRegisterPassable):
+    comptime __unsafe_is_trivially_deinitable = Self.trivial
+    comptime __unsafe_is_trivially_copyable = Self.trivial
+    var value: Int
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldWrapper
+struct RegisterFieldWrapper(ImplicitlyCopyable):
+    var value: RegisterField[False]
+
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> false}>
+
+
+struct RegisterFieldByWitness[trivial: Bool](ImplicitlyCopyable, RegisterPassable):
+    comptime __unsafe_is_trivially_deinitable = Self.trivial
+    var value: Int
+
+
+# CHECK-LABEL: lit.struct.decl @FieldwiseByWitness
+# CHECK: lit.fn @"__init__(trivial_syn::RegisterFieldByWitness[True]$,trivial_syn::RegisterFieldByWitness[False]$)"
+# CHECK-SAME: (%plain: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> true}>>, mut *"plain`"> owned_in_mem,
+# CHECK-SAME: %owned: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> false}>>, mut *"owned`"> owned_in_mem,
+@fieldwise_init
+struct FieldwiseByWitness:
+    var plain: RegisterFieldByWitness[True]
+    var owned: RegisterFieldByWitness[False]
 
 
 # MOCO-3862: overriding a base trait's defaulted `__init__` while conforming to
@@ -135,7 +165,7 @@ struct OverridesDefaultInit(Copyable, DefaultsInit):
 # CHECK-LABEL: lit.struct.decl @P
 struct P[T: Copyable & Deinitable](Copyable):
     # The repeated `T` field and the trivial `Int` field fold away
-    # CHECK: lit.alias.decl __copy_ctor_is_trivial: !Bool = <#kgen.get_witness<:[[T_TYPE:!.*]] T, @{{.*}}::@Copyable, "__copy_ctor_is_trivial">>
+    # CHECK: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <#kgen.get_witness<:[[T_TYPE:!.*]] T, @{{.*}}::@Copyable, "__unsafe_is_trivially_copyable">>
     var a: Self.T
     var b: Self.T
     # follows by a trivial field

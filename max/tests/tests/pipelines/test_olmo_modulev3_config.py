@@ -20,7 +20,7 @@ from unittest.mock import NonCallableMock
 import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.llama3_modulev3 import Llama3Decoder
 from max.pipelines.architectures.olmo_modulev3 import (
     OlmoConfig,
@@ -32,7 +32,7 @@ from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
     finalize_config,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config() -> OlmoConfig:
@@ -74,11 +74,11 @@ def test_finalize_selects_non_parametric_layer_norm() -> None:
     config = _config()
     finalized = finalize_config(
         config,
-        PretrainedConfig(tie_word_embeddings=False),
+        PreTrainedConfig(tie_word_embeddings=False),
         {"model.lm_head.weight": _weight()},
         ModelOutputConfig(
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.LAST,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec((-1,), rows=LogitRows.LAST),),
         ),
     )
 
@@ -87,7 +87,8 @@ def test_finalize_selects_non_parametric_layer_norm() -> None:
     assert finalized.norm_method == "layer_norm"
     assert not finalized.norm_elementwise_affine
     assert finalized.rms_norm_eps is None
-    assert finalized.return_logits == ReturnLogits.VARIABLE
-    assert finalized.return_hidden_states == ReturnHiddenStates.LAST
+    assert finalized.logit_row_kind is LogitRows.VERIFY
+    assert finalized.taps == (TapSpec((-1,), rows=LogitRows.LAST),)
     assert not finalized.tie_word_embeddings
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
+    assert config.logit_row_kind is LogitRows.LAST
+    assert config.taps == ()

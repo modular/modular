@@ -202,9 +202,8 @@ class TestInplaceCustomOp:
                     values=[graph.inputs[0]],  # Tensor input, not buffer
                 )
 
-            # Should mention need for buffer/opaque inputs
             error_msg = str(exc_info.value).lower()
-            assert "buffer" in error_msg or "opaque" in error_msg
+            assert "buffer" in error_msg
 
     def test_inplace_custom__error__empty_values(
         self, graph_builder: GraphBuilder
@@ -964,11 +963,8 @@ class TestInplaceCustomPropertyBased:
                     values=[graph.inputs[0]],  # Tensor input, should be buffer
                 )
 
-            # Should mention buffer/opaque input requirement
             error_msg = str(exc_info.value).lower()
-            assert any(
-                word in error_msg for word in ["buffer", "opaque", "inplace"]
-            )
+            assert "buffer" in error_msg
 
 
 class TestCustomParameterPropertyBased:

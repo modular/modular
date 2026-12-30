@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages --mo-tmp-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages --mo-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
 
 // Softmax fuses into one rowwise kernel: the row of the input, a max fold, a
 // sum fold that reads it, and a map phase.

@@ -17,17 +17,23 @@
 #include "M_driver_common.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /**
+ * Optional extension: the `peer_access` group. A plugin exports every symbol
+ * of this header or none, and callers treat absence as "no peers".
+ */
+
+/**
  * Report whether kernels on `device` may dereference memory that `peer` owns
  * once peer access is enabled. A device is not its own peer.
  *
- * Optional extension: a plugin exports both peer symbols or neither, and
- * callers treat absence as "no peers".
+ * The plugin defines the answer: CUDA needs access and native atomics, HIP
+ * needs access only. M_driver_device_peer_property reports each fact.
  *
  * @param[in] device The device that would read or write.
  * @param[in] peer The device whose memory would be accessed.
@@ -61,6 +67,36 @@ M_driver_context_enable_peer_access(M_driver_context_t context,
 
 typedef M_driver_status_t (*M_driver_context_enable_peer_access_func_ptr_t)(
     M_driver_context_t context, M_driver_context_t peer);
+
+/** 1 if the pair supports peer loads and stores, else 0. */
+#define M_DRIVER_PEER_PROPERTY_ACCESS "access"
+/**
+ * 1 if atomics from `device` on `peer`'s memory are atomic with respect to
+ * `peer`'s own atomics, else 0.
+ */
+#define M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS "native_atomics"
+
+/**
+ * Query one property of the ordered pair (`device`, `peer`).
+ *
+ * @param[in] device The device that would read or write.
+ * @param[in] peer The device whose memory would be accessed.
+ * @param[in] property_name One of the M_DRIVER_PEER_PROPERTY_* names.
+ * @param[out] value The property value.
+ * @return Standard Status Protocol, M_DRIVER_STATUS_BAD_DEVICE if either
+ *         device is not valid, M_DRIVER_STATUS_INVALID_ARG if `device` and
+ *         `peer` are the same device, or M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME
+ *         if the plugin does not know `property_name`.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_device_peer_property(M_driver_device_t device,
+                                                M_driver_device_t peer,
+                                                const char *property_name,
+                                                int64_t *value);
+
+typedef M_driver_status_t (*M_driver_device_peer_property_func_ptr_t)(
+    M_driver_device_t device, M_driver_device_t peer, const char *property_name,
+    int64_t *value);
 
 #ifdef __cplusplus
 }

@@ -97,14 +97,14 @@ def main():
     print(
         compile_info[
             add_one,
-            emission_kind="asm",
-            target=A100.target,
+            emission_kind=.asm,
+            target=A100,
         ]()
     )
     print(
         compile_info[
             add_one,
-            emission_kind="asm",
-            target=MI355X.target,
+            emission_kind=.asm,
+            target=MI355X,
         ]()
     )

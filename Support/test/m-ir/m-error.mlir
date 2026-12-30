@@ -60,3 +60,9 @@
 
 // expected-error@+1 {{failed to parse M_TargetInfoAttr parameter 'relocation_model' which is to be a `llvm::Reloc::Model`}}
 "M"() {a = #M.target<triple = "", arch = "", relocation_model = "ropi-rwpi-fugazi">} : () -> ()
+
+// -----
+
+// expected-error@+2 {{expected only '0' and '1' in bits}}
+// expected-error@+1 {{failed to parse M_BitVectorAttr parameter 'value'}}
+"M"() {a = #M.bits<"0120">} : () -> ()

@@ -236,12 +236,12 @@ def run_slot_indexed_gpu[
                 var state_col = SIMD[.float32, KEY_HEAD_DIM](0.0)
                 comptime for kd in range(KEY_HEAD_DIM):
                     state_col[kd] = Float32(
-                        pool_ref_heap.unsafe_ptr()[
+                        pool_ref_heap.unsafe_ptr().unsafe_offset(
                             UInt32(slot) * pool_slot_stride
                             + UInt32(vh) * pool_value_head_stride
                             + UInt32(kd) * pool_key_dim_stride
                             + UInt32(vd) * pool_value_dim_stride
-                        ]
+                        )[]
                     )
 
                 var q_base = UInt32(kh * KEY_HEAD_DIM)
@@ -259,16 +259,16 @@ def run_slot_indexed_gpu[
                     var k_sq = Float32(0.0)
                     comptime for kd in range(KEY_HEAD_DIM):
                         var q_val = Float32(
-                            qkv_heap.unsafe_ptr()[
+                            qkv_heap.unsafe_ptr().unsafe_offset(
                                 token_row
                                 + (q_base + UInt32(kd)) * qkv_channel_stride
-                            ]
+                            )[]
                         )
                         var k_val = Float32(
-                            qkv_heap.unsafe_ptr()[
+                            qkv_heap.unsafe_ptr().unsafe_offset(
                                 token_row
                                 + (k_base + UInt32(kd)) * qkv_channel_stride
-                            ]
+                            )[]
                         )
                         q_raw[kd] = q_val
                         k_raw[kd] = k_val
@@ -286,9 +286,9 @@ def run_slot_indexed_gpu[
 
                     # Load V element
                     var v_elem = Float32(
-                        qkv_heap.unsafe_ptr()[
+                        qkv_heap.unsafe_ptr().unsafe_offset(
                             token_row + v_off_const * qkv_channel_stride
-                        ]
+                        )[]
                     )
                     # Load decay and beta
                     var head_off = (

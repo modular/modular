@@ -18,13 +18,13 @@
 # and function metadata - are references to the trait's own parameters, so they
 # stay symbolic until the trait is bound.
 
-# CHECK:      lit.trait.decl @"##__mojo_closure__##"<*"P#0": param_list<type>, *"A#1": param_list<type>, *"R#2": type, *"M#3": non_struct_type
+# CHECK:      lit.trait.decl @"##__mojo_closure_mut__##"<*"P#0": param_list<type>, *"A#1": param_list<type>, *"R#2": type, *"M#3": non_struct_type
 # CHECK:        lit.alias.decl __call__: !kgen.func_gen_type_builder<
 #
-# CHECK-SAME:     #kgen.param_list.concat<#kgen.param_list<[#kgen.quote<trait<@"##__mojo_closure__##"
+# CHECK-SAME:     #kgen.param_list.concat<#kgen.param_list<[#kgen.quote<trait<@"##__mojo_closure_mut__##"
 # CHECK-SAME:     *"P#0"> : !kgen.param_list<param_list<type>>> : !kgen.param_list<type>,
 #
-# CHECK-SAME:     #kgen.param_list.concat<#kgen.param_list<[#kgen.quote<!lit.ref<:trait<@"##__mojo_closure__##"
+# CHECK-SAME:     #kgen.param_list.concat<#kgen.param_list<[#kgen.quote<!lit.ref<:trait<@"##__mojo_closure_mut__##"
 # CHECK-SAME:     *(0,0), mut *[0,0]>>], *"A#1"> : !kgen.param_list<param_list<type>>> : !kgen.param_list<type>,
 #
 # CHECK-SAME:     #kgen.param.decl.ref<"R#2"> : !kgen.type,
@@ -34,7 +34,7 @@
 # The bound components are quoted; the closure's own references are shifted up
 # by one to make room for `_Self` (so `T` becomes `*(0,1)`).
 # CHECK:        lit.alias.decl *"ClosureTraitP`0x"
-# CHECK-SAME:     @"##__mojo_closure__##"<
+# CHECK-SAME:     @"##__mojo_closure_mut__##"<
 # CHECK-SAME:     :param_list<type> [#kgen.quote<!AnyType_Copyable_Movable>],
 # CHECK-SAME:     :param_list<type> [#kgen.quote<!lit.ref<!lit.struct<#List <:!AnyType_Copyable_Movable *(0,1)>>, imm *[0,1]>>],
 # CHECK-SAME:     :type #kgen.quote<!NoneType>,
@@ -45,7 +45,7 @@ comptime ClosureTraitP = def[T: Copyable](List[T]) -> NoneType
 # Should be able to verify and build conformance table.
 # CHECK-LABEL: lit.struct.decl @Foo
 struct Foo[T: AnyType](def(T)):
-    # CHECK:      kgen.conformance @"##__mojo_closure__##"
+    # CHECK:      kgen.conformance @"##__mojo_closure_mut__##"
     # CHECK-NEXT:   kgen.witness "__call__" : {{.*}} @unified_closures_parametric_trait::@Foo::@"__call__(unified_closures_parametric_trait::Foo[$0],$0)"<:!AnyType T>
     def __call__(self, arg: Self.T):
         pass
@@ -54,9 +54,9 @@ struct Foo[T: AnyType](def(T)):
 # A quote is itself a parameter scope, so the inner closure reaches the outer
 # `T` one level up: `*(1,1)` (index 1 again because of the outer `_Self`).
 # CHECK: lit.alias.decl *"NestedClosure
-# CHECK-SAME: "##__mojo_closure__##"<:param_list<type> [
+# CHECK-SAME: "##__mojo_closure_mut__##"<:param_list<type> [
 # CHECK-SAME:   #kgen.quote<!AnyType>,
-# CHECK-SAME:   #kgen.quote<trait<@"##__mojo_closure__##"<:param_list<type> [
+# CHECK-SAME:   #kgen.quote<trait<@"##__mojo_closure_mut__##"<:param_list<type> [
 # CHECK-SAME:     #kgen.quote<!kgen.param<:!AnyType *(1,1)>>
 comptime NestedClosure = def[
     T: AnyType,
@@ -95,7 +95,7 @@ def main():
     # binds to an extension anchored at `Foo[Int]`, whose only parameter is
     # that anchor.
     # CHECK:      lit.call {{.*}}@"call_int[{{.*}}]($0)"
-    # CHECK-SAME:   <:trait<@"##__mojo_closure__##"<
+    # CHECK-SAME:   <:trait<@"##__mojo_closure_mut__##"<
     # CHECK-SAME:     :param_list<type> [#kgen.quote<!Int>],
     # CHECK-SAME:   #kgen.extension<{{.*}}@Foo<:!AnyType !Int>, [
     # CHECK-SAME:     @"extension${{.*}}"<{{.*}}@Foo<:!AnyType !Int>>]>
@@ -105,7 +105,7 @@ def main():
     # A memory-only argument is passed by reference either way, so this one
     # needs no extension.
     # CHECK:      lit.call {{.*}}@"call_mem_only[{{.*}}]($0)"
-    # CHECK-SAME:   <:trait<@"##__mojo_closure__##"<
+    # CHECK-SAME:   <:trait<@"##__mojo_closure_mut__##"<
     # CHECK-SAME:     :param_list<type> [#kgen.quote<!lit.ref<!MemOnly, imm *[0,1]>>],
     # CHECK-SAME:     @Foo<:!AnyType !MemOnly>>
     call_mem_only(fm)
@@ -138,7 +138,7 @@ def foo[C: def(var Int)](c: C):
 
     # CHECK:      lit.call {{.*}}@Runner::@"test[
     # CHECK-SAME:   <:!AnyType_Movable_MyStrategy !IntStrategy,
-    # CHECK-SAME:     :trait<@"##__mojo_closure__##"<
+    # CHECK-SAME:     :trait<@"##__mojo_closure_mut__##"<
     # CHECK-SAME:     :param_list<type> [], :param_list<type> [
     # CHECK-SAME:     #kgen.quote<!lit.ref<!Int, mut *[0,1]>>]
     Runner().test(IntStrategy(), c)
@@ -166,7 +166,7 @@ def main():
     # parameter type.
     # CHECK:      lit.call {{.*}}@"infer_arg_type[
     # CHECK-SAME:   <:!AnyType !MemType,
-    # CHECK-SAME:     :trait<@"##__mojo_closure__##"<
+    # CHECK-SAME:     :trait<@"##__mojo_closure_mut__##"<
     # CHECK-SAME:     :param_list<type> [], :param_list<type> [
     # CHECK-SAME:     #kgen.quote<!lit.ref<!MemType, imm *[0,1]>>]
     infer_arg_type(abc)
@@ -181,10 +181,10 @@ def main():
 # -- the anchor closure and the `T` its signature mentions -- is hoisted onto
 # the struct's own parameters.
 
-# CHECK:      lit.struct.decl @"extension${{.*}}"<T: {{.*}}, *"#Closure_Ext#": trait<@"##__mojo_closure__##"
-# CHECK:        kgen.conformance @"##__mojo_closure__##"
+# CHECK:      lit.struct.decl @"extension${{.*}}"<T: {{.*}}, *"#Closure_Ext#": trait<@"##__mojo_closure_mut__##"
+# CHECK:        kgen.conformance @"##__mojo_closure_mut__##"
 # CHECK-NEXT:     kgen.witness "__call__" : {{.*}} = rebind(
-# CHECK-SAME:       #kgen.get_witness<{{.*}} *"#Closure_Ext#", @"##__mojo_closure__##"{{.*}}"__call__">
+# CHECK-SAME:       #kgen.get_witness<{{.*}} *"#Closure_Ext#", @"##__mojo_closure_mut__##"{{.*}}"__call__">
 
 
 def sink[T: AnyType, C: def(T)](c: C, arg: T):

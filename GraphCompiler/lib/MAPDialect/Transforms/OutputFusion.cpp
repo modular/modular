@@ -17,11 +17,14 @@
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
 #include "GraphCompiler/MODialect/Analysis/ParametricTopologyAnalysis.h"
+#include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGAttrs.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/Support/DataflowUtils.h"
 
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -212,18 +215,6 @@ bool loadsReadAsOneRow(IterElementwiseOp src, MOSH::ShapeAttr loopShape,
   return !result.wasInterrupted();
 }
 
-// Whether `src` calls a kernel that reads the element's index. Moved onto the
-// epilogue behind a reshape, such a call would get the kernel's vectors with
-// the first lane's reshaped index, and derive the other lanes' as if they
-// stayed in one row of `src`'s shape: wrong for a vector crossing a row, as a
-// load of a broadcast tensor would be.
-bool callsIndexReadingKernel(IterElementwiseOp src) {
-  WalkResult result = src.getBody().walk([&](CallElementwiseOp call) {
-    return call.readsIndex() ? WalkResult::interrupt() : WalkResult::advance();
-  });
-  return result.wasInterrupted();
-}
-
 // The block arg of the single `src` input that reads `dstResult`.
 BlockArgument fusedInputArg(IterElementwiseOp src, Value dstResult) {
   auto it = llvm::find(src.getInputs(), dstResult);
@@ -236,6 +227,30 @@ LoadOp firstLoadOf(BlockArgument fusionArg) {
     if (auto load = dyn_cast<LoadOp>(user))
       return load;
   return nullptr;
+}
+
+// Whether `epilogueOp` feeds a kernel output declared as a tile fused output.
+bool feedsTileFusedOutput(IterEpilogueOp epilogueOp) {
+  Value result = epilogueOp.getResult();
+  if (!result.hasOneUse())
+    return false;
+  auto callOp = dyn_cast<CallOpaqueOp>(*result.getUsers().begin());
+  if (!callOp)
+    return false;
+  auto decl = SymbolTable::lookupNearestSymbolFrom<MOGG::KernelDeclOp>(
+      callOp, callOp.getCalleeAttr());
+  return decl && MOGG::kernelDeclaresTileOutput(decl);
+}
+
+// A tile epilogue works on whole tiles in the kernel's dtype and writes the
+// kernel's own output, so it cannot take a store-index reshape (GEX-4038), a
+// dtype change or a `mo.mutable.store`.
+bool tileEpilogueAccepts(IterElementwiseOp src, Value fusedResult,
+                         ReshapeIndexOp reshape) {
+  Type srcTy = src.getResult(0).getType();
+  return !reshape && !isa<MO::ChainType>(srcTy) &&
+         cast<MO::TensorType>(srcTy).getElementType() ==
+             cast<MO::TensorType>(fusedResult.getType()).getElementType();
 }
 
 // The first output-fusible edge on `dst` that `config` accepts. Read-only.
@@ -256,28 +271,10 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     auto src = dyn_cast<IterElementwiseOp>(user);
     if (!src)
       continue;
-    // An epilogue already storing more than once serves several destinations
-    // from one producer -- a consumer pair `FuseHorizontal` merged in, or a
-    // result it kept for a reader of its own. Fusing rebuilds a single store,
-    // so it cannot express that, whatever shape the consumer itself has.
-    // TODO(GEX-4223): fuse into a multi-store epilogue by rebuilding only the
-    // store the consumer reads.
-    if (getOutputStores(epilogueOp.getBody().front()).size() != 1)
+    // An opaque kernel keeps the outputs it declares: a consumer with more than
+    // one output stays a kernel of its own.
+    if (src.getNumResults() != 1)
       continue;
-    // A multi-output consumer needs a destination per output, which means
-    // growing `dst`. Only all-destination-passing kernels qualify: a by-value
-    // or chain result on either side carries ordering and yield constraints
-    // this path does not model (`IterOpaqueOp::verify`).
-    // TODO(GEX-4223): support multi-output consumers with by-value or chain
-    // results.
-    if (src.getNumResults() != 1) {
-      if (llvm::any_of(src->getResultTypes(),
-                       [](Type t) { return !isa<MO::TensorType>(t); }) ||
-          llvm::any_of(dst->getResultTypes(),
-                       [](Type t) { return !isa<MO::TensorType>(t); }) ||
-          getOutputStores(src.getBody().front()).size() != src.getNumResults())
-        continue;
-    }
     if (llvm::count(src.getInputs(), res) != 1)
       continue;
 
@@ -288,6 +285,11 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
       continue;
 
     Block &srcBody = src.getBody().front();
+    // The consumer's store becomes the epilogue's one store, so it must run
+    // for every element.
+    SmallVector<StoreOp> srcStores = getOutputStores(srcBody);
+    if (srcStores.size() != 1 || srcStores.front()->getBlock() != &srcBody)
+      continue;
     BlockArgument fusionArg = fusedInputArg(src, res);
     BlockArgument loopIdx = srcBody.getArguments().back();
 
@@ -302,9 +304,9 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     // The kernel calls its epilogue with vectors along its own output's rows.
     // Behind a reshape (this one, or one an earlier fusion moved onto the
     // epilogue), a vector can run across a row of `src`'s shape. A load is
-    // fused only if its tensor lays those rows out one after the other, and an
-    // index-reading call never is. A [3, 8] matmul reshaped to [4, 6], plus a
-    // bias broadcast over the rows:
+    // fused only if its tensor lays those rows out one after the other.
+    // Consider a [3, 8] matmul reshaped to [4, 6], with bias broadcast over
+    // the rows:
     //
     //   map.iter.epilogue (%val, %idx) {      // 8-wide vectors over [3, 8]
     //     %i = reshape<[4, 6] -> [3, 8]>(%idx)
@@ -322,8 +324,6 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     MOSH::ShapeAttr kernelShape =
         MO::castFromTensorLike(epilogueOp.getResult().getType()).getShape();
     if (loopShape != kernelShape) {
-      if (callsIndexReadingKernel(src))
-        continue;
       // `d` is the outermost dim whose rows a vector can cross, and every other
       // load must lay out dims [d, rank) as one row. Above, d = 0 (rows of 6
       // aren't a whole number of rows of 8), so the 8-wide vector at [1, 2]
@@ -348,20 +348,6 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     if (holdsConcatSelect(src))
       continue;
 
-    // A `map.index.slice.select` in `src` moves into the epilogue whole (see
-    // `fuseOutputOnce`), so it must hold at the epilogue's store index, which
-    // a reshaped read would transform. The first store, rebuilt on `dst`'s own
-    // result, must be a whole one.
-    auto epilogueStore = getUniqueStore(epilogueOp.getBody().front());
-    if (llvm::any_of(srcBody.getOps<SliceSelectOp>(),
-                     [&](SliceSelectOp select) {
-                       return reshape ||
-                              failed(SliceSelectOp::verifySpecAt(
-                                  select.getSpec(), epilogueStore.getIndex()));
-                     }) ||
-        getOutputStores(srcBody).front()->getBlock() != &srcBody)
-      continue;
-
     // Reject if another operand transitively depends on `dst`: fusing would
     // create a cycle.
     if (llvm::any_of(src->getOperands(), [&](Value other) {
@@ -369,62 +355,26 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
         }))
       continue;
 
-    if (config.shouldFuse(epilogueStore, firstLoadOf(fusionArg)))
+    if (feedsTileFusedOutput(epilogueOp) &&
+        !tileEpilogueAccepts(src, res, reshape))
+      continue;
+    if (config.shouldFuse(getUniqueStore(epilogueOp.getBody().front()),
+                          firstLoadOf(fusionArg)))
       return OutputFusionEdge{dst, resultIdx, epilogueOp, src, reshape};
   }
   return std::nullopt;
 }
 
-} // namespace
-
-IterOpaqueOp growOutputs(IterOpaqueOp dst, TypeRange extraTypes,
-                         mlir::RewriterBase &rewriter) {
-  if (extraTypes.empty())
-    return dst;
-
-  unsigned numDps = dst.getNumNonChainResults();
-  SmallVector<Type> resultTypes(dst->getResultTypes());
-  resultTypes.insert(resultTypes.begin() + numDps, extraTypes.begin(),
-                     extraTypes.end());
-
-  rewriter.setInsertionPoint(dst);
-  auto newDst = IterOpaqueOp::create(
-      rewriter, dst.getLoc(), resultTypes, dst.getInputs(), dst.getInputChain(),
-      dst.getFusionInfoAttr(), dst.getHasReadEffect(), dst.getHasWriteEffect(),
-      dst.getDispatch());
-  // `device` and friends are discardable, so `create` does not carry them.
-  newDst->setDiscardableAttrs(dst->getDiscardableAttrDictionary());
-  newDst.getBody().takeBody(dst.getBody());
-
-  Block &body = newDst.getBody().front();
-  for (Type ty : extraTypes)
-    body.addArgument(ty, dst.getLoc());
-
-  for (auto [i, res] : llvm::enumerate(dst.getResults()))
-    res.replaceAllUsesWith(
-        newDst->getResult(i < numDps ? i : i + extraTypes.size()));
-  rewriter.eraseOp(dst);
-  return newDst;
-}
-
-namespace {
-
 // Splices `src`'s per-element compute into `epilogueOp`. For a reshape read,
 // the reshape is relocated onto the store index with in/out swapped, since the
 // store direction is the inverse of the load.
-IterOpaqueOp fuseOutputOnce(const OutputFusionEdge &edge,
-                            PatternRewriter &rewriter) {
+void fuseOutputOnce(const OutputFusionEdge &edge, PatternRewriter &rewriter) {
   IterOpaqueOp dst = edge.dst;
   IterEpilogueOp epilogueOp = edge.epilogueOp;
   IterElementwiseOp src = edge.src;
   ReshapeIndexOp reshape = edge.reshape;
   MLIRContext *ctx = dst.getContext();
 
-  // `src`'s first output reuses the result `dst` already produces; the rest
-  // need destinations of their own.
-  SmallVector<Type> extraTypes(llvm::drop_begin(src->getResultTypes()));
-  unsigned numDpsBefore = dst.getNumNonChainResults();
-  dst = growOutputs(dst, extraTypes, rewriter);
   Value dstResult = dst->getResult(edge.resultIdx);
   Block &srcBody = src.getBody().front();
   Block &epilogueBody = epilogueOp.getBody().front();
@@ -458,7 +408,8 @@ IterOpaqueOp fuseOutputOnce(const OutputFusionEdge &edge,
     load.getResult().replaceAllUsesWith(val);
     load.erase();
   }
-  if (reshape)
+  // Loads of other inputs can share the reshape (CSE merges equal ones).
+  if (reshape && reshape->use_empty())
     reshape.erase();
 
   // Every other input becomes a fresh epilogue capture, threaded through a new
@@ -475,41 +426,16 @@ IterOpaqueOp fuseOutputOnce(const OutputFusionEdge &edge,
     srcBody.getArgument(i).replaceAllUsesWith(capArg);
   }
 
-  // The grown output block args are the extra stores' destinations. Read them
-  // through the accessor: threading `src`'s inputs above shifted the args.
-  SmallVector<Value> extraCaps;
-  Block::BlockArgListType outArgs = dst.getOutputBlockArgs();
-  for (unsigned i = 0; i < extraTypes.size(); ++i) {
-    BlockArgument outArg = outArgs[numDpsBefore + i];
-    epilogueOp.getCapturesMutable().append(outArg);
-    extraCaps.push_back(
-        epilogueBody.addArgument(outArg.getType(), outArg.getLoc()));
-  }
-
   // The loop index is the body's last argument for both pointwise and
   // `mo.mutable.store` consumers; rewire it to the store index.
-  SmallVector<StoreOp> srcStores = getOutputStores(srcBody);
-  StoreOp srcStore = srcStores.front();
+  StoreOp srcStore = getUniqueStore(srcBody);
   Value finalVal = srcStore.getValue();
-  // A store in a select keeps its place and its index, the select's argument;
-  // only its destination moves to the new capture. The whole stores are
-  // rebuilt at the store index below.
-  SmallVector<std::pair<Value, Value>> extraStores;
-  for (auto [store, extraCap] :
-       llvm::zip_equal(llvm::drop_begin(srcStores), extraCaps)) {
-    if (store->getBlock() != &srcBody)
-      store.getTensorMutable().assign(extraCap);
-    else
-      extraStores.push_back({extraCap, store.getValue()});
-  }
   // A `mo.mutable.store` consumer's buffer input is already an epilogue
   // capture; the store is rebuilt on it.
   Value storeTargetBuffer;
   if (isa<MO::ChainType>(src.getResult(0).getType()))
     storeTargetBuffer = srcStore.getTensor();
-  for (StoreOp store : srcStores)
-    if (store->getBlock() == &srcBody)
-      store.erase();
+  srcStore.erase();
   srcBody.getArguments().back().replaceAllUsesWith(storeTransform);
   srcBody.eraseArguments(0, srcBody.getNumArguments());
 
@@ -534,17 +460,10 @@ IterOpaqueOp fuseOutputOnce(const OutputFusionEdge &edge,
   rewriter.inlineBlockBefore(&srcBody, &epilogueBody, epilogueBody.end());
   rewriter.setInsertionPointToEnd(&epilogueBody);
   StoreOp::create(rewriter, storeLoc, cap, storeTransform, finalVal);
-  for (auto [extraCap, extraVal] : extraStores)
-    StoreOp::create(rewriter, storeLoc, extraCap, storeTransform, extraVal);
 
   // A `mo.mutable.store` consumer yields only an unused chain.
-  if (!storeTargetBuffer) {
-    SmallVector<Value> replacements{dstResult};
-    for (unsigned i = 0; i < extraTypes.size(); ++i)
-      replacements.push_back(dst->getResult(numDpsBefore + i));
-    src->replaceAllUsesWith(replacements);
-  }
-  return dst;
+  if (!storeTargetBuffer)
+    src->replaceAllUsesWith(ValueRange{dstResult});
 }
 
 } // namespace
@@ -579,8 +498,8 @@ unsigned fuseOutput(MO::GraphOp graphOp, const OutputFusionConfig &config) {
       [&](IterOpaqueOp op) { blocks.insert(op->getBlock()); });
 
   // Producers before consumers. Every block is sorted before anything fuses:
-  // fusion erases the consumer and can rebuild the producer (`growOutputs`),
-  // while the analysis holds a raw pointer to any op a nested block reads.
+  // fusion erases the consumer, while the analysis holds a raw pointer to any
+  // op a nested block reads.
   MO::ParametricTopologyAnalysis topo(graphOp);
   SmallVector<SmallVector<Operation *>> sortedBlocks;
   for (Block *block : blocks) {
@@ -601,7 +520,7 @@ unsigned fuseOutput(MO::GraphOp graphOp, const OutputFusionConfig &config) {
         continue;
       while (std::optional<OutputFusionEdge> edge =
                  findFusibleEdge(dst, config)) {
-        dst = fuseOutputOnce(*edge, rewriter);
+        fuseOutputOnce(*edge, rewriter);
         dst.setFusionInfoAttr(MOGG::createFusionInfo<MOGG::FusionEpilogueAttr>(
             dst.getContext(), {dst.getOperation(), edge->src.getOperation()},
             {static_cast<uint32_t>(edge->resultIdx)}));

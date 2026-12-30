@@ -26,7 +26,7 @@ These kernels use the traits. `kLegacyTileRegistrations` in
   (`mo.matmul`), `ReduceRMSNormTileTrainium`
   (`mo.composite.reduce.rms_norm`), and
   `ReduceRMSNormFusedResidualAddTrainium`
-  (`mo.composite.rms_norm_fused_residual_add`).
+  (`mo.trn_rms_norm_fused_residual_add`).
 - GPU, registered for sm_100a: `MatmulTileSM100` (`mo.matmul`), and the
   `tile_rms_norm` test kernels `RMSNormTileSM100` and `TileRMSNormStub`.
 
@@ -43,7 +43,7 @@ These kernels use the traits. `kLegacyTileRegistrations` in
 ## Code to revert
 
 Revert each item in `GraphCompiler/` and, where the overlay has a copy, in
-`plugins/internal-trainium/GraphCompiler/`.
+`plugins/internal/trainium/GraphCompiler/`.
 
 - The two access forms and four vocabulary rows in `KernelDeclAdaptor.h`,
   `KernelDeclAdaptor.cpp`, and `MOGGEnums.td`.

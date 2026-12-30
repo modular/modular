@@ -37,8 +37,14 @@ from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 
 from .layers.moe_gate import DeepSeekV2MoEGate
@@ -81,7 +87,7 @@ def _get_mlp(
 
 
 class DeepseekV2TextModel(
-    Module[[Tensor, PagedCacheValues, Tensor, Tensor], ModuleV3Outputs]
+    Module[[Tensor, PagedCacheValues, LogitRowsArg, Tensor], TailOutputs]
 ):
     """The DeepseekV2 language model.
 
@@ -167,9 +173,9 @@ class DeepseekV2TextModel(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the embedding and decoder stack over the tokens."""
         h = self.embed_tokens(tokens)
 
@@ -185,16 +191,19 @@ class DeepseekV2TextModel(
                 freqs_cis,
             )
 
-        last_token_indices = input_row_offsets[1:] - 1
-        last_token_h = F.gather(h, last_token_indices, axis=0)
-        last_logits = F.cast(
-            self.lm_head(self.norm(last_token_h)),
-            DType.float32,
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(
+                norm=self.norm,
+                project=self.lm_head,
+            ),
+            input_row_offsets=input_row_offsets,
         )
-        return ModuleV3Outputs(next_token_logits=last_logits)
 
 
-class DeepseekV2(Module[..., ModuleV3Outputs]):
+class DeepseekV2(Module[..., TailOutputs]):
     """Top-level DeepseekV2 wrapper that unflattens variadic KV cache args."""
 
     def __init__(
@@ -210,18 +219,21 @@ class DeepseekV2(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *variadic_args: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the model over its variadic graph inputs."""
         kv_collections = per_device_caches(self.kv_params, variadic_args)
         return self.language_model(
-            tokens, kv_collections[0], return_n_logits, input_row_offsets
+            tokens,
+            kv_collections[0],
+            logit_rows,
+            input_row_offsets,
         )
 
 
-class DeepseekV2Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class DeepseekV2Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """The DeepSeek-V2 decoder, registered for the ``DECODER`` role.
 
     It runs on one GPU.
@@ -235,12 +247,12 @@ class DeepseekV2Decoder(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the KV leaves, then runs the text model."""
         kv_collections = per_device_caches(self.kv_params, inputs.kv)
         return self.language_model(
             inputs.tokens,
             kv_collections[0],
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

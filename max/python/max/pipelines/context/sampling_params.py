@@ -321,10 +321,12 @@ class SamplingParams:
 
         # Handle special mappings from GenerationConfig
         if "do_sample" in defaults and defaults["do_sample"] is not None:
-            # If do_sample is False, set greedy defaults (unless user overrides)
+            # If do_sample is False, default to greedy (unless user overrides).
+            # top_k stays as published or unset: __post_init__ turns it into 1
+            # at temperature 0, and a request that sets a temperature must not
+            # inherit that 1.
             if not defaults["do_sample"]:
                 defaults["temperature"] = 0
-                defaults["top_k"] = 1
 
             # This isn't included in SamplingParams, therefore we should remove it.
             del defaults["do_sample"]

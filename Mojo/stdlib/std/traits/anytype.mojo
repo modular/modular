@@ -81,7 +81,7 @@ trait AnyType:
     a named destructor method:
 
     ```mojo
-    from std.pathlib import Path
+    from std.path import Path
 
     struct FileBuffer(not Deinitable):
         def __init__(out self, path: Path):

@@ -12,7 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
 from std.testing import assert_equal, assert_raises
 
 
@@ -92,8 +95,39 @@ def test_dims_out_of_range(ctx: DeviceContext) raises:
         )
 
 
+def test_config_out_of_range(ctx: DeviceContext) raises:
+    # The `execution_config=` overload has no range check of its own, so
+    # converting the config for the plugin is what rejects these. Only that
+    # check's message ends with the value.
+    with assert_raises(
+        contains="grid_dim.x must be in [1, Int32.max], but it is 0"
+    ):
+        ctx.enqueue_function[noop](
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(0, 1, 1), block_dim=(1, 1, 1)
+            )
+        )
+    with assert_raises(contains="block_dim.y must be in [1, Int32.max], but"):
+        ctx.enqueue_function[noop](
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(1, 1, 1), block_dim=(1, Int(Int32.max) + 1, 1)
+            )
+        )
+    with assert_raises(
+        contains="scratchpad usage must be in [0, UInt32.max], but it is -1"
+    ):
+        ctx.enqueue_function[noop](
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(1, 1, 1), block_dim=(1, 1, 1), shared_mem_bytes=-1
+            )
+        )
+
+
 def main() raises:
     with DeviceContext() as ctx:
         test_block_dim(ctx)
         test_grid_dim(ctx)
         test_dims_out_of_range(ctx)
+        # The legacy `DeviceContext` has no `execution_config=` overload.
+        comptime if not use_legacy_backend():
+            test_config_out_of_range(ctx)

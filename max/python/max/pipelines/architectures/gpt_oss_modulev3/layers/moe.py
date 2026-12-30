@@ -18,21 +18,29 @@ from __future__ import annotations
 from max import functional as F
 from max.dtype import DType
 from max.nn import Linear
+from max.nn.activation import GatedActivation
+from max.nn.common_layers.mesh_axis import TP
 from max.nn.common_layers.moe import MoEGate
 from max.nn.kernels import (
-    grouped_matmul_ragged,
     moe_create_indices,
+    moe_expert_ffn,
     moe_finalize,
+    moe_topk_router,
 )
 from max.nn.module import Module
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, NamedMapping
 
 from ..model_config import GptOssConfig
 
 
 class GptOssMoEGate(MoEGate):
-    """GptOss-style Gate module for MoE with bias support."""
+    """GptOss-style Gate module for MoE with bias support.
+
+    Routing runs in the ``moe.topk.router`` op, which a backend can replace
+    with its own kernel.
+    """
 
     def __init__(
         self,
@@ -68,21 +76,25 @@ class GptOssMoEGate(MoEGate):
             hidden_state: The hidden state of the model.
 
         Returns:
-            A tuple of the topk indices and scores with softmax applied.
+            A tuple of the top-k expert indices and their weights, a softmax
+            over the top-k logits.
         """
-        scores = self.gate_score(hidden_state)
-        topk_scores, topk_indices = F.top_k(
-            scores, k=self.num_experts_per_token, axis=-1
+        # A softmax over all experts, renormalized over the top k, equals
+        # GptOss's softmax over the top-k logits.
+        return moe_topk_router(
+            self.gate_score(hidden_state),
+            self.num_experts_per_token,
+            scoring="softmax",
+            norm_weights=True,
         )
-
-        # Apply softmax to top-k scores (matching GptOss behavior)
-        topk_scores = F.softmax(topk_scores)
-
-        return topk_indices, topk_scores
 
 
 class GptOssMoE(Module[[Tensor], Tensor]):
-    """GptOss-style MoE implementation with custom activation and biases."""
+    """GptOss-style MoE implementation with custom activation and biases.
+
+    Under tensor parallelism every device holds all experts, each split along
+    ``moe_dim``. The input must be replicated, and the output is replicated.
+    """
 
     def __init__(self, config: GptOssConfig):
         """Args: config: The configuration for the GPT OSS Model."""
@@ -99,7 +111,10 @@ class GptOssMoE(Module[[Tensor], Tensor]):
         self.moe_dim = config.intermediate_size
 
         self.alpha = 1.702
-        self.limit = 7.0
+        self.limit = config.swiglu_limit
+        self.activation = GatedActivation(
+            "swigluoai", alpha=self.alpha, limit=self.limit
+        )
 
         self._init_experts()
 
@@ -108,23 +123,26 @@ class GptOssMoE(Module[[Tensor], Tensor]):
         # This matches how the weights are stored in the checkpoint
         self.experts = ModuleList([])  # Empty list to maintain compatibility
 
-        # Create combined weight tensors for all experts
-        # Gate and up projections are combined into one tensor
-        self._experts_gate_up_proj_weight = Tensor.zeros(
-            shape=[self.num_experts, self.hidden_dim, 2 * self.moe_dim],
+        # Create combined weight tensors for all experts. The gate and up
+        # columns interleave, so an even split of the last axis keeps each
+        # gate/up pair on one device and lines it up with the rows of the down
+        # projection that device holds.
+        self._experts_gate_up_proj_weight = _shard(
+            Tensor.zeros(
+                shape=[self.num_experts, self.hidden_dim, 2 * self.moe_dim],
+            ),
+            (None, None, TP),
         )
-
-        # Down projection weights
-        self._experts_down_proj_weight = Tensor.zeros(
-            shape=[self.num_experts, self.moe_dim, self.hidden_dim],
+        self._experts_down_proj_weight = _shard(
+            Tensor.zeros(
+                shape=[self.num_experts, self.moe_dim, self.hidden_dim],
+            ),
+            (None, TP, None),
         )
-
-        # Bias terms for gate_up projection (combined)
-        self._experts_gate_up_proj_bias = Tensor.zeros(
-            shape=[self.num_experts, 2 * self.moe_dim],
+        self._experts_gate_up_proj_bias = _shard(
+            Tensor.zeros(shape=[self.num_experts, 2 * self.moe_dim]),
+            (None, TP),
         )
-
-        # Bias terms for down projection
         self._experts_down_proj_bias = Tensor.zeros(
             shape=[self.num_experts, self.hidden_dim],
         )
@@ -176,9 +194,7 @@ class GptOssMoE(Module[[Tensor], Tensor]):
             restore_token_order,
             expert_ids,
             expert_usage_stats,
-        ) = moe_create_indices(
-            F.cast(router_idx, DType.int32), self.num_experts
-        )
+        ) = moe_create_indices(router_idx, self.num_experts)
 
         permutated_states = F.gather(
             x,
@@ -188,53 +204,37 @@ class GptOssMoE(Module[[Tensor], Tensor]):
             axis=0,
         )
 
-        # Apply gate_up projection with bias
-        gate_up_output = grouped_matmul_ragged(
+        # One op runs the experts, so a backend can replace it with its own
+        # kernel. Its output is a partial sum under tensor parallelism, so the
+        # down bias goes through its own finalize, added after the
+        # all-reduce of the [seq_len, hidden_dim] output.
+        down_output = moe_expert_ffn(
             permutated_states,
             self.gate_up_proj,
-            expert_start_indices,
-            expert_ids,
-            expert_usage_stats,
-        )
-
-        # Apply bias based on expert assignment
-        # We need to gather the bias for each token based on which expert it was routed to
-        # router_idx contains the expert assignment for each token
-        expert_assignments = F.gather(router_idx, token_expert_order, axis=0)
-        bias_per_token = F.gather(
-            self.gate_up_proj_bias_stacked, expert_assignments, axis=0
-        )
-        gate_up_output += bias_per_token
-
-        # Split gate and up projections
-        gate = gate_up_output[:, 0::2]
-        up = gate_up_output[:, 1::2]
-
-        # Apply clamping (NOTE: This is specific to GptOss)
-        gate = F.min(gate, self.limit)
-        up = up.clip(min=-self.limit, max=self.limit)
-
-        # GptOss-style activation: gate * sigmoid(gate * alpha) * (up + 1)
-        glu = gate * F.sigmoid(gate * self.alpha)
-        gated_output = (up + 1.0) * glu
-
-        # Apply down projection
-        down_output = grouped_matmul_ragged(
-            gated_output,
             self.down_proj,
             expert_start_indices,
             expert_ids,
             expert_usage_stats,
+            activation=self.activation,
+            interleaved=True,
+            gate_up_bias=self.gate_up_proj_bias_stacked,
         )
 
-        # Apply bias based on expert assignment
-        # Use the same expert assignments we calculated earlier
+        expert_assignments = F.gather(router_idx, token_expert_order, axis=0)
         down_bias_per_token = F.gather(
             self.down_proj_bias_stacked, expert_assignments, axis=0
         )
-
-        down_output = down_output + down_bias_per_token
-
-        return moe_finalize(
+        routed_out = moe_finalize(
             down_output, restore_token_order, router_weight, x.dtype
         )
+        routed_out = F.transfer_to(
+            routed_out, DeviceMapping.replicated(routed_out.mesh)
+        )
+        routed_bias = moe_finalize(
+            down_bias_per_token, restore_token_order, router_weight, x.dtype
+        )
+        return routed_out + routed_bias
+
+
+def _shard(weight: Tensor, axes: tuple[str | None, ...]) -> Tensor:
+    return weight.to(NamedMapping(weight.mesh, axes))

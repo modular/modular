@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -40,12 +39,12 @@ _FP8_FP4_TESTS = [
 _EXTRA_CONSTRAINTS = {
     "test_scaled_matmul.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_scaled_matmul_pathological_bscale.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_scaled_fp8_quantization.mojo": select({
@@ -55,66 +54,29 @@ _EXTRA_CONSTRAINTS = {
     # PDL (griddepcontrol) needs SM90+.
     "test_scaled_fp8_quantization_pdl.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    "test_scaled_nvfp4_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_nvfp4_block_scales_interleave.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_scaled_mxfp8_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_scaled_nvfp4_quantization_async.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_nvfp4_quantization_near_zero.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_grouped_nvfp4_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_grouped_nvfp4_quantization_pdl.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_grouped_nvfp4_quantization_from_sources.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_grouped_nvfp4_row_amax_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_swiglu_block_scaled_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_scaled_nvfp4_quantization.mojo": ["//:sm10x_gpu"],
+    "test_nvfp4_block_scales_interleave.mojo": ["//:sm10x_gpu"],
+    "test_scaled_mxfp8_quantization.mojo": ["//:sm10x_gpu"],
+    "test_scaled_nvfp4_quantization_async.mojo": ["//:sm10x_gpu"],
+    "test_nvfp4_quantization_near_zero.mojo": ["//:sm10x_gpu"],
+    "test_grouped_nvfp4_quantization.mojo": ["//:sm10x_gpu"],
+    "test_grouped_nvfp4_quantization_pdl.mojo": ["//:sm10x_gpu"],
+    "test_grouped_nvfp4_quantization_from_sources.mojo": ["//:sm10x_gpu"],
+    "test_grouped_nvfp4_row_amax_quantization.mojo": ["//:sm10x_gpu"],
+    "test_swiglu_block_scaled_quantization.mojo": ["//:sm10x_gpu"],
     # The fused SiTU + MXFP8 kernel is CDNA4 (MI355X) only.
     "test_swiglu_quantize_mxfp8_amd.mojo": ["//:mi355_gpu"],
-    "test_rope_block_scaled_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_rms_norm_block_scaled_quantization.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_rope_block_scaled_quantization.mojo": ["//:sm10x_gpu"],
+    "test_rms_norm_block_scaled_quantization.mojo": ["//:sm10x_gpu"],
 }
 
 [
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": "3",
         },
@@ -129,7 +91,6 @@ _EXTRA_CONSTRAINTS = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = _DEPS,
@@ -147,7 +108,6 @@ _EXTRA_CONSTRAINTS = {
 mojo_test(
     name = "test_multistage_gemm_q.mojo.test",
     srcs = ["test_multistage_gemm_q.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     # KERN-2339: Bounds check reveals vectorized store bug: n=0, width=4 but valid range is [0, 2]
     enable_assertions = False,
     exec_properties = {
@@ -162,7 +122,6 @@ mojo_test(
 mojo_test(
     name = "test_repack_q4_0.mojo.test",
     srcs = ["test_repack_q4_0.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:nvidia_gpu"],
     deps = _DEPS,
@@ -171,7 +130,6 @@ mojo_test(
 mojo_test(
     name = "test_repack_gptq.mojo.test",
     srcs = ["test_repack_gptq.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:nvidia_gpu"],
     deps = _DEPS,

@@ -14,38 +14,70 @@
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
 # Checks:
-# 1. Reject an implicit copy of a payload binding of a `__union`.
-# TODO(MOCO-5454): A payload `var` requires an implicit copy until moving a
-# part out of a value is sound.
+# 1. Borrowed and guarded union payloads cannot move into `var` bindings.
+# 2. Aggregates with a custom deinitializer must stay intact.
 
 
 struct MoveOnly(Movable):
     pass
 
 
-__union MovePayload(Movable):
+union MovePayload(Movable):
     case value(MoveOnly)
 
 
-def moveonly_payload(var u: MovePayload):
-    match u^:
+def borrowed_payload(u: MovePayload):
+    match u:
         # CHECK: error: value of type 'MoveOnly' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
         # CHECK-NEXT: case .value(var value):
         case .value(var value):
             _ = value^
 
 
-__union TwoMoveOnly(Movable):
+union TwoMoveOnly(Movable):
     case two(MoveOnly, MoveOnly)
 
 
-def multi_moveonly_payload(var u: TwoMoveOnly):
+def guarded_moveonly_payload(var u: TwoMoveOnly, should_take: Bool):
     match u^:
         # CHECK: error: value of type 'MoveOnly' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
-        # CHECK-NEXT: case .two(var a, var b):
-        case .two(var a, var b):
+        # CHECK-NEXT: case .two(var a, var b) if should_take:
+        case .two(var a, var b) if should_take:
             _ = a^
             _ = b^
+        case _:
+            pass
+
+
+union CustomUnion(Movable):
+    case value(MoveOnly)
+
+    def __deinit__(deinit self):
+        pass
+
+
+def custom_union(var u: CustomUnion):
+    match u^:
+        # CHECK: error: value of type 'MoveOnly' cannot be implicitly copied
+        # CHECK-NEXT: case .value(var element):
+        case .value(var element):
+            _ = element^
+
+
+@fieldwise_init
+struct CustomStruct(Movable):
+    var value: MoveOnly
+
+    def __deinit__(deinit self):
+        pass
+
+
+def custom_struct(var s: CustomStruct):
+    match s^:
+        # CHECK: error: value of type 'MoveOnly' cannot be implicitly copied
+        # CHECK-NEXT: case CustomStruct(value=var element):
+        case CustomStruct(value=var element):
+            _ = element^
 
 
 def main():

@@ -12,17 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import BitSet
-from max.gpu.host import (
-    ExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-)
+from max.gpu.host import ExecutionConfig
+from ..status import HALError
 from . import (
     CoresExecutionConfig,
     ParticularCoresExecutionConfig,
     ThreadsPerCoreExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
 )
 from std.sys.defines import get_defined_int
 
@@ -41,10 +38,9 @@ comptime _MAX_THREADS_PER_CORE: Int = get_defined_int[
 struct CPUExecutionConfiguration(
     Copyable,
     CoresExecutionConfig,
+    Defaultable,
     ExecutionConfig,
     Movable,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
     ParticularCoresExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
@@ -72,19 +68,18 @@ struct CPUExecutionConfiguration(
     """The total number of hardware threads across all cores."""
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
-    var scratchpad_usage: Int
-    var enable_matrix_unit: Bool
-    """Intended for use with Intel AMX or ACE."""
+
+    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
+    # plugin's config type with it. Find a way to build that config without a
+    # default constructor.
+    @doc_hidden
+    def __init__(out self):
+        """Creates a configuration that enables no threads."""
+        self = Self(num_threads=0)
 
     def __init__[
         bit_mask_size: Int, //
-    ](
-        out self,
-        var thread_mask: BitSet[bit_mask_size],
-        *,
-        var scratchpad_usage: Int = 0,
-        var enable_matrix_unit: Bool = True,
-    ):
+    ](out self, var thread_mask: BitSet[bit_mask_size],):
         """The 'all members' constructor with reasonable defaults set.
 
         The thread mask is resized to `MAX_THREAD_COUNT`, dropping any bits set
@@ -95,14 +90,10 @@ struct CPUExecutionConfiguration(
 
         Args:
             thread_mask: The mask of threads to enable for the kernel launch.
-            scratchpad_usage: The near-compute scratchpad usage in bytes.
-            enable_matrix_unit: Whether to use the matrix units.
         """
         self.thread_mask = BitSet[Self.MAX_THREAD_COUNT](
             resized_from=thread_mask
         )
-        self.scratchpad_usage = scratchpad_usage
-        self.enable_matrix_unit = enable_matrix_unit
 
     def __init__(out self, *, thread_mask: BitSet[Self.MAX_THREAD_COUNT]):
         """Initializes the execution config with the given thread mask.
@@ -182,21 +173,28 @@ struct CPUExecutionConfiguration(
                     thread_mask.set(base + thread)
         self = Self(thread_mask^)
 
-    def get_near_compute_scratchpad_usage(self) -> Int:
-        """Gets the near-compute scratchpad usage configuration.
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        """Makes a `U` with this thread mask, which `U` must have.
+
+        Threads beyond `U`'s thread count are dropped.
+
+        Parameters:
+            U: The type of the destination configuration.
 
         Returns:
-            The amount of scratchpad used in bytes.
-        """
-        return self.scratchpad_usage
+            The destination configuration, filled in.
 
-    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
-        """Sets the near-compute scratchpad usage configuration.
-
-        Args:
-            usage: The amount of scratchpad to use in bytes.
+        Raises:
+            If `U` refuses the mask.
         """
-        self.scratchpad_usage = usage
+        comptime assert conforms_to(
+            U, ThreadMaskExecutionConfig
+        ), "the destination of `normalize_to` must take a thread mask"
+        var canonical = U()
+        canonical.set_thread_mask(self.thread_mask.copy())
+        return canonical^
 
     def get_num_threads(self) -> Int:
         """Gets the number of threads to use for the kernel launch.
@@ -320,19 +318,3 @@ struct CPUExecutionConfiguration(
     def request_all_threads(mut self):
         """Requests all threads to be used for the kernel launch."""
         self.thread_mask.set_all()
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        return self.enable_matrix_unit
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        self.enable_matrix_unit = usage

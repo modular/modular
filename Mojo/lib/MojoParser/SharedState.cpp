@@ -56,6 +56,7 @@
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -68,6 +69,8 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
+#include <array>
+#include <iterator>
 #include <string>
 
 #define DEBUG_TYPE "mojo-parser"
@@ -340,8 +343,10 @@ struct SharedState::Impl {
   /// The parser configuration used when loading bytecode.
   mlir::ParserConfig bytecodeParserContext;
 
-  /// The decl corresponding to the universal parametric closure trait.
-  ASTDecl *parametricClosureTrait = nullptr;
+  /// The decls corresponding to the universal parametric closure traits, in the
+  /// same order as `closureSelfConventions`. Populated lazily.
+  std::array<ASTDecl *, std::size(LIT::closureSelfConventions)>
+      parametricClosureTraits{};
 
   /// The capture values and decls associated with their enclosing nested
   /// function. This data structure is populated during the parsing of the FnOp
@@ -526,6 +531,20 @@ MojoInflightDiag SharedState::emitError(Location loc, const Twine &message) {
 /// Emit an error through the parser's logic.
 MojoInflightDiag SharedState::emitError(llvm::SMLoc loc, const Twine &message) {
   return diags.emitError(loc, message);
+}
+
+bool SharedState::checkExprTooDeep(llvm::SMLoc loc) {
+  if (exprNestingDepth <= frontendOptions.maxExprNestingDepth)
+    return false;
+  if (!exprTooDeepDiagnosed) {
+    auto diag = emitError(loc, "expression is nested too deeply; split it into "
+                               "smaller expressions");
+    diag.attachNote(loc) << "the nesting limit is "
+                         << size_t(frontendOptions.maxExprNestingDepth)
+                         << "; raise it with --max-expr-nesting-depth";
+  }
+  exprTooDeepDiagnosed = true;
+  return true;
 }
 
 /// Emit a warning.
@@ -979,13 +998,13 @@ static SmallString<64> makeBuiltinCacheKey(const SharedState::ImportPath &path,
 
 /// Lookup a builtin trait like `AnyType`, `Deinitable`, `Copyable`,
 /// `Movable` etc.  On error this returns null but does not print an error.
-TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
+TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc,
+                                              const ImportPath &path) {
   if (LLVM_UNLIKELY(!hasBuiltinModule())) {
     // I don't even know why we are allowing this
     return {};
   }
 
-  const auto path = ImportPath({"std", "prelude"});
   const SmallString<64> cacheKey = makeBuiltinCacheKey(path, traitName);
   if (auto it = impl->builtinTraitCache.find(cacheKey);
       it != impl->builtinTraitCache.end())
@@ -1003,6 +1022,10 @@ TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
     }
   }
   return nullptr;
+}
+
+TraitASTDecl *SharedState::lookupEnumLikeTrait(SMLoc loc) {
+  return lookupBuiltinTrait("EnumLike", loc, {"std", "builtin", "_enum"});
 }
 
 TraitType SharedState::lookupBuiltinTraitType(StringRef traitName, SMLoc loc) {
@@ -1088,11 +1111,6 @@ ASTType SharedState::getCachedBuiltinType(const ImportPath &path,
   return getTypeCheckErrorType();
 }
 
-ASTDecl *SharedState::getBuiltinCoroutineType(llvm::SMLoc loc) {
-  return getCachedBuiltinTypeDecl({"std", "builtin", "_coroutine"}, "Coroutine",
-                                  loc);
-}
-
 TraitASTDecl *SharedState::getBuiltinDevicePassableTrait(llvm::SMLoc loc) {
   ModuleASTDecl &devicePassableModule =
       importModule({"std", "builtin", "device_passable"},
@@ -1106,11 +1124,6 @@ TraitASTDecl *SharedState::getBuiltinDevicePassableTrait(llvm::SMLoc loc) {
     return {};
   }
   return cast<TraitASTDecl>(result.getIfSuccess()[0]);
-}
-
-ASTDecl *SharedState::getBuiltinRaisingCoroutineType(llvm::SMLoc loc) {
-  return getCachedBuiltinTypeDecl({"std", "builtin", "_coroutine"},
-                                  "RaisingCoroutine", loc);
 }
 
 ASTType SharedState::getStandardCollectionType(llvm::SMLoc loc,
@@ -1570,6 +1583,8 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
             })
             .Case([&](StructFieldOp field) {
               refWalker.walk(field.getType());
+              if (TypedAttr init = field.getInitValueAttr())
+                refWalker.walk(init);
               return mlir::success();
             })
             .Default([](auto) { return mlir::success(); });
@@ -1853,18 +1868,43 @@ static void adjustTokenEndPoint(SharedState &shared, SMLoc &loc) {
   loc = SMLoc::getFromPointer(loc.getPointer() + tokenSize);
 }
 
-TraitASTDecl *SharedState::getUniversalParametricClosureTrait() {
-  if (!impl->parametricClosureTrait) {
-    auto *closureTrait = IREmitter::createParametricClosureTrait(*this);
+/// Returns the slot `convention` occupies in `parametricClosureTraits`.
+static size_t closureTraitSlot(ArgConvention convention) {
+  auto it = llvm::find(closureSelfConventions, convention);
+  assert(it != std::end(closureSelfConventions) &&
+         "not a convention a closure's `self` may take");
+  return it - std::begin(closureSelfConventions);
+}
+
+TraitASTDecl *SharedState::getClosureTrait(ArgConvention convention) {
+  auto &slot = impl->parametricClosureTraits[closureTraitSlot(convention)];
+  if (!slot) {
+    auto *closureTrait =
+        IREmitter::createParametricClosureTrait(*this, convention);
     assert(closureTrait && "internal error: failed to create closure trait");
-    impl->parametricClosureTrait = closureTrait;
+    slot = closureTrait;
   }
 
-  return cast<TraitASTDecl>(impl->parametricClosureTrait);
+  return cast<TraitASTDecl>(slot);
+}
+
+/// Returns the convention of the existing closure trait decl that `symbol`
+/// names, or `nullopt` if it names something else.
+std::optional<ArgConvention>
+SharedState::getClosureTraitConvention(TraitSymbolAttr symbol) {
+  for (auto [slot, convention] : llvm::enumerate(closureSelfConventions)) {
+    if (ASTDecl *trait = impl->parametricClosureTraits[slot];
+        trait && trait->getSymbolRef() == symbol.getSymbol())
+      return convention;
+  }
+  return std::nullopt;
 }
 
 FnTypeGeneratorType SharedState::getClosureFnSig(TraitSymbolAttr closureInst) {
-  TraitASTDecl *traitDecl = getUniversalParametricClosureTrait();
+  std::optional<ArgConvention> convention =
+      getClosureTraitConvention(closureInst);
+  assert(convention && "internal error: unknown closure trait instance");
+  TraitASTDecl *traitDecl = getClosureTrait(*convention);
   ParameterEvaluator evaluator =
       *populateTraitBindingEvaluator(closureInst, traitDecl->getOp());
 
@@ -1880,12 +1920,13 @@ SharedState::getClosureFnSigWithoutSelf(TraitSymbolAttr closureInst) {
 }
 
 bool SharedState::isUniversalParametricClosureTrait(TraitSymbolAttr symbol) {
-  return getUniversalParametricClosureTrait()->getSymbolRef() ==
-         symbol.getSymbol();
+  return getClosureTraitConvention(symbol).has_value();
 }
 
 bool SharedState::isUniversalParametricClosureTrait(ASTDecl *trait) {
-  return trait == getUniversalParametricClosureTrait();
+  if (!trait)
+    return false;
+  return llvm::is_contained(impl->parametricClosureTraits, trait);
 }
 
 FnOp SharedState::getOrCreateFunctionThunk(Attribute key, CreateThunkFn create,
@@ -1940,6 +1981,22 @@ void SharedState::addCaptureToScope(ASTDecl &scope, ASTDecl *captureDecl,
 void SharedState::setDefaultCaptureForScope(ASTDecl &scope,
                                             CaptureConvention convention) {
   getImpl().captureConventionForScope[&scope] = convention;
+}
+
+void SharedState::moveCapturesToScope(ASTDecl &from, ASTDecl &to) {
+  Impl &impl = getImpl();
+  if (auto it = impl.capturesInScope.find(&from);
+      it != impl.capturesInScope.end()) {
+    llvm::MapVector<StringRef, Capture> captures = std::move(it->second);
+    impl.capturesInScope.erase(it);
+    impl.capturesInScope[&to] = std::move(captures);
+  }
+  if (auto it = impl.captureConventionForScope.find(&from);
+      it != impl.captureConventionForScope.end()) {
+    CaptureConvention convention = it->second;
+    impl.captureConventionForScope.erase(it);
+    impl.captureConventionForScope[&to] = convention;
+  }
 }
 
 CaptureConvention SharedState::defaultCaptureConventionInScope(ASTDecl &decl) {
@@ -2647,11 +2704,8 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
         if (cmpOp.getPred() == KGEN::CmpPredicate::NE) {
           // Splat a boolean 'true' value to the same width as the comparison.
           // This avoids us having to introspect the return type.
-          KGEN::SIMDAttr oneVal = KGEN::SIMDAttr::get(
-              KGEN::DTypeValue(true, DType::kBool),
-              SIMDType::get(
-                  /*size=*/1,
-                  DTypeConstantAttr::get(cmpOp.getContext(), DType::kBool)));
+          KGEN::SIMDAttr oneVal =
+              KGEN::SIMDAttr::getScalarBool(cmpOp.getContext(), true);
           auto oneVecVal =
               KGEN::SIMDSplatAttr::get(oneVal, cast<SIMDType>(resultType));
           cmp = ParamOperatorAttr::get(POC::Xor, cmp, oneVecVal);
@@ -2722,13 +2776,6 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
           POC::PtrBitcast, src, evaluator.getReboundType(bitcast.getType()));
   }
 
-  // FIXME(StringLiteral): Remove this operation.
-  if (auto strSize = dyn_cast<POP::StringSizeOp>(op)) {
-    if (auto str = findValue(strSize.getStr()))
-      return KGEN::CastFromBuiltinAttr::get(
-          POP::StringSizeAttr::get(str.getContext(), str));
-  }
-
   if (auto call = dyn_cast<LIT::CallOp>(op)) {
     TypedAttr callee = evaluator.getReboundAttribute(call.getCallee());
 
@@ -2778,9 +2825,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
     //   lit.load.consume %tmp
     // Which happens in ctors for builtin operations.  Ignore anything more
     // complex.
-    ASTDecl *decl = ASTType(eltType).getDecl(shared);
-    if (decl &&
-        ASTType(eltType).isTrivialRegisterType(decl->getLoc(), shared)) {
+    if (ASTDecl *decl = ASTType(eltType).getDecl(shared)) {
       // A struct with no fields never get initialized, so it has to start as a
       // pre-built value.
       auto *structDecl = dyn_cast<StructASTDecl>(decl);
@@ -2905,11 +2950,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
           LIT::MojoVersionPatchOp>(op)) {
     const ProjectVersion version = M::getMojoVersion();
     auto foldVersionOp = [&](int64_t number) -> TypedAttr {
-      return KGEN::SIMDAttr::get(
-          KGEN::DTypeValue(number, KGENDType::index),
-          SIMDType::get(
-              /*size=*/1,
-              DTypeConstantAttr::get(op.getContext(), KGENDType::index)));
+      return KGEN::SIMDAttr::getScalarIndex(op.getContext(), number);
     };
 
     if (isa<LIT::MojoVersionMajorOp>(op))

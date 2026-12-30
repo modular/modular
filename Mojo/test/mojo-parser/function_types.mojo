@@ -79,14 +79,6 @@ def take_int(var x: Int, var y: Int):
     pass
 
 
-__async def async_generic[T: AnyType](self: T) -> Int:
-    pass
-
-
-__async def specific_async(self: Int) -> Int:
-    pass
-
-
 # CHECK-LABEL: lit.fn @"test_conversion
 def test_conversion[p: Int](x: Int):
     # CHECK-NEXT: = <rebind(:{{.*}}[[CONVERTER1:@"[^"]*"]]<:!AnyType *(0,0), {{.*}}rebind({{.*}}generic_func{{.*}}<:!AnyType *(0,0), :!AnyType !Int{{.*}}>
@@ -148,9 +140,9 @@ def test_mut_fp():
     # Shouldn't need arg name.
     var b: def(mut: Int) thin -> None = take_mut
     var c: def(Int) thin -> Int = int_to_int
-    # thin and abi("C") can appear together on a function type, in either order.
-    var d: def(Int) thin abi("C") -> Int
-    var e: def(Int) abi("C") thin -> Int
+    # thin and abi(.c) can appear together on a function type, in either order.
+    var d: def(Int) thin abi(.c) -> Int
+    var e: def(Int) abi(.c) thin -> Int
 
 
 # // -----
@@ -274,8 +266,8 @@ def decorated_nested_origins_read_only(x: Int):
     pass
 
 
-@__nested_origins_read_only
-def checked_nested_origins_read_only(x: Int):
+@__unsafe_nested_origins_read_none
+def decorated_nested_origins_read_none(x: Int):
     pass
 
 
@@ -286,10 +278,10 @@ def explicit_nested_origins_read_only(x: Int)
     pass
 
 
-# CHECK-LABEL: lit.fn @"explicit_checked_nested_origins_read_only
-# CHECK-SAME: nested_origins_read_only
-def explicit_checked_nested_origins_read_only(x: Int)
-    __accesses("__nested_origins_read_only"):
+# CHECK-LABEL: lit.fn @"explicit_nested_origins_read_none
+# CHECK-SAME: no_nested_origin_access
+def explicit_nested_origins_read_none(x: Int)
+    __accesses("__unsafe_nested_origins_read_none"):
     pass
 
 
@@ -362,6 +354,35 @@ def shared_explicit_origin_access[origin: Origin](
     pass
 
 
+def duplicate_refined_origins[lhs_origin: Origin, rhs_origin: Origin](
+    lhs: Pointer[Int, lhs_origin], rhs: Pointer[Int, rhs_origin]
+) __accesses(none lhs_origin, none rhs_origin):
+    pass
+
+
+def specialize_duplicate_refined_origins[origin: Origin](
+    lhs: Pointer[Int, origin], rhs: Pointer[Int, origin]
+):
+    # Identical access sets remain valid when distinct parameters alias after
+    # specialization.
+    duplicate_refined_origins(lhs, rhs)
+
+
+def ignore_first[a: MutOrigin, b: MutOrigin](
+    lhs: Pointer[Int, a], rhs: Pointer[Int, b]
+) __accesses(none a):
+    pass
+
+
+# The bound function type must retain b's default write, even without the
+# original declaration available to the caller.
+# CHECK-LABEL: lit.fn @"bind_refined_origins
+def bind_refined_origins[origin: MutOrigin](ptr: Pointer[Int, origin]):
+    # CHECK: lit.call {{.*}}@"ignore_first
+    # CHECK-SAME: accesses[mut [[ROOT:[^:]+]]: [mut [[ROOT]]]]
+    ignore_first(ptr, ptr)
+
+
 struct RefinedAccessPoint:
     var x: Int
     var y: Int
@@ -380,6 +401,14 @@ def refined_field_accesses(
 def parenthesized_refined_field_access(
     mut nested: NestedRefinedAccessPoint
 ) __accesses(imm (nested.point).x):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"refined_element_access
+# CHECK-SAME: [idx
+def refined_element_access[origin: Origin, index: Int](
+    ref[origin._get_element[index]] value: Int
+) __accesses(imm origin._get_element[index]):
     pass
 
 
@@ -442,6 +471,7 @@ comptime ConstrainedNestedOriginsReadOnly = def[N: Int](
 def test_nested_origins_read_only_function_conversions():
     # A function with the read-only promise converts to an unrestricted type.
     comptime unrestricted: def(Int) thin = decorated_nested_origins_read_only
+    comptime unrestricted_none: def(Int) thin = decorated_nested_origins_read_none
     # The decorator and signature clause carry the same function-type promise.
     comptime decorated: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
@@ -449,13 +479,16 @@ def test_nested_origins_read_only_function_conversions():
     comptime explicit: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
     ) = explicit_nested_origins_read_only
-    # Either promise satisfies a function type requiring read-only accesses.
-    comptime checked_from_legacy: def(Int) thin __accesses(
-        "__nested_origins_read_only"
-    ) = decorated_nested_origins_read_only
-    comptime legacy_from_checked: def(Int) thin __accesses(
+    # No nested access is narrower than read-only access.
+    comptime none_as_read_only: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
-    ) = checked_nested_origins_read_only
+    ) = decorated_nested_origins_read_none
+    comptime decorated_none: def(Int) thin __accesses(
+        "__unsafe_nested_origins_read_none"
+    ) = decorated_nested_origins_read_none
+    comptime explicit_none: def(Int) thin __accesses(
+        "__unsafe_nested_origins_read_none"
+    ) = explicit_nested_origins_read_none
 
 
 # // -----

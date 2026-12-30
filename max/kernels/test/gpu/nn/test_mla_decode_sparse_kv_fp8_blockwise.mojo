@@ -193,8 +193,8 @@ def run_test[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=scale_block_size,
@@ -274,7 +274,7 @@ def run_test[
             d_indices=d_indices,
             indices_stride=top_k,
             topk_lengths=NonNullPointer[DType.int32](
-                rebind[Pointer[Int32, ImmutAnyOrigin]](
+                rebind[Pointer[Int32, ImmAnyOrigin]](
                     topk_lengths_device.unsafe_ptr().unsafe_bitcast[Int32]()
                 )
             ),

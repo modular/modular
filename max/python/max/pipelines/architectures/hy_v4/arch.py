@@ -17,7 +17,10 @@ from pathlib import Path
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextAndVisionContext, TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture
+from max.pipelines.lib import (
+    GraphRole,
+    SupportedArchitecture,
+)
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
 from .batch_processor import HYV4VLBatchProcessor

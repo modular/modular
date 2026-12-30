@@ -8,6 +8,7 @@ modular_cc_binary(
     dynamic_deps = [
         "@llvm-project//llvm:LLVM",
         "//MLRT:Driver/Compilation",
+        "//Mojo:TargetTraitsShared",
         "//Support:Globals",
     ],
     deps = [

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 #
-# A thin function pointer whose argument list is a `TypeList.splat[1, T]()`
+# A thin function pointer whose argument list is a `TypeList.Splat[1, T]()`
 # variadic pack is conceptually identical to one written with a single
 # non-variadic argument of type `T`. This checks that a plain, non-variadic
 # function is assignable to both forms, also when keyword-only arguments
@@ -47,11 +47,20 @@ def infers_pack[*Ts: AnyType](f: def(*args: *Ts, tag: Int) thin):
     print("inferred")
 
 
+def bumps_two(mut a: Int, mut b: Int):
+    a += 1
+    b += 10
+
+
+def forwards_mut_pack(mut *args: *TypeList.Splat[2, Int]()):
+    bumps_two(args[0], args[1])
+
+
 def main():
     var f1: def(Memory) thin = takes_one
-    var f2: def(*args: *TypeList.splat[1, Memory]()) thin = takes_one
+    var f2: def(*args: *TypeList.Splat[1, Memory]()) thin = takes_one
     var f3: def(
-        *args: *TypeList.splat[1, Memory](), var **kwargs: Int
+        *args: *TypeList.Splat[1, Memory](), var **kwargs: Int
     ) thin = takes_one_with_kwargs
 
     # CHECK: yes
@@ -64,14 +73,14 @@ def main():
     # Keyword-only arguments can follow the pack. They match the arguments
     # of the plain function by name.
     var f4: def(
-        *args: *TypeList.splat[2, Int](), tag: Int
+        *args: *TypeList.Splat[2, Int](), tag: Int
     ) thin = takes_two_then_tag
     # CHECK: 1 2 3
     f4(1, 2, tag=3)
 
     var f5: def(
         name: String,
-        *args: *TypeList.splat[2, Int](),
+        *args: *TypeList.Splat[2, Int](),
         tag: Int,
         var **kwargs: Int,
     ) thin = takes_all
@@ -80,3 +89,16 @@ def main():
 
     # CHECK: inferred
     infers_pack(takes_two_then_tag)
+
+    # The elements of a `mut` pack go to different `mut` arguments, so the
+    # writes must reach the arguments of the caller.
+    var f6: def(mut *args: *TypeList.Splat[2, Int]()) thin = bumps_two
+    var x = 1
+    var y = 2
+    f6(x, y)
+    # CHECK: 2 12
+    print(x, y)
+
+    forwards_mut_pack(x, y)
+    # CHECK: 3 22
+    print(x, y)

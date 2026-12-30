@@ -1180,7 +1180,6 @@ class Qwen3VLTokenizer(TextAndVisionTokenizer):
             log_probabilities=request.logprobs,
             log_probabilities_echo=request.echo,
             sampling_params=request.sampling_params,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             images=images,
             # Both: a clip's span is delimited by <|video_pad|>, and

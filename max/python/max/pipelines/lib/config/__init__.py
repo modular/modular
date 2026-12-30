@@ -27,7 +27,6 @@ from max.pipelines.lib.pipeline_runtime_config import (
 )
 from max.pipelines.lora import LoRAConfig
 from max.pipelines.modeling.config_enums import (
-    PipelineRole,
     RepoType,
     RopeType,
     SupportedEncoding,
@@ -67,7 +66,6 @@ __all__ = [
     "MAXModelConfigBase",
     "PipelineArgs",
     "PipelineConfig",
-    "PipelineRole",
     "ProfilingConfig",
     "PrometheusMetricsMode",
     "RepoType",

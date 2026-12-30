@@ -51,30 +51,37 @@ trait Movable:
 
     @stable(since="1.0")
     def __init__(out self, *, deinit move: Self):
-        """Create a new instance of the value by moving the value of another.
+        """Creates a new instance of the value by moving the value of another.
 
         Args:
             move: The value to move.
         """
         ...
 
-    comptime __move_ctor_is_trivial: Bool
-    """A flag (often compiler generated) to indicate whether the implementation
-    of move constructor is trivial.
+    comptime __unsafe_is_trivially_movable: Bool
+    """Indicates whether the move constructor is trivial.
 
-    The implementation of a move constructor is considered to be trivial if:
-    - The struct has a compiler-generated trivial move constructor because all
-      its fields have trivial move constructors.
+    The compiler generates this flag. It is `True` when the struct uses the
+    compiler-generated move constructor and all of its fields are trivially
+    movable. A trivial move copies the value's bits to a new location, with no
+    other side effects. Read it through `is_trivially_movable`.
 
-    In practice, it means the value can be moved by moving the bits from
-    one location to another without side effects.
+    Safety:
+
+    - Overriding this flag is unsafe. When it is `True`, the compiler and the
+      standard library can move the value's bits instead of calling its move
+      constructor. A move constructor with side effects, such as updating a
+      pointer to the value itself, then does not run.
     """
 
 
-# TODO(MOCO-4525): Remove `downcast`
-comptime IsTriviallyMovable[T: AnyType]: Bool = conforms_to(
-    T, TrivialRegisterPassable
-) or (conforms_to(T, Movable) and downcast[T, Movable].__move_ctor_is_trivial)
+comptime is_trivially_movable[T: AnyType]: Bool = (
+    True if conforms_to(T, TrivialRegisterPassable) else (
+        downcast[T, Movable].__unsafe_is_trivially_movable if conforms_to(
+            T, Movable
+        ) else False
+    )
+)
 """Indicates whether `T` is `Movable` with a trivial move initializer.
 
 A move initializer is trivial when the compiler generates it and all of

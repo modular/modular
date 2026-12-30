@@ -29,5 +29,5 @@ comptime Mapper[id: Int]: Aliased = Aliased(1)
 
 # CHECK-LABEL: lit.alias.decl *"Names`{{[^"]*}}": !lit.struct<#ParameterList
 # CHECK-NOT: bind_params
-# CHECK-SAME: rebind(:!Int {:scalar<index> 1}))]>)>
+# CHECK-SAME: store_to_mem(rebind(:!Int {:scalar<index> 1})))]>)>
 comptime Names = ParameterList.tabulate[2, Mapper]()

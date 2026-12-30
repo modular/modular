@@ -234,20 +234,27 @@ def test_builtin_call_loc() raises:
 def source_loc_with_debug() -> SourceLocation:
     var line: __mlir_type.index
     var col: __mlir_type.index
-    var file_name: __mlir_type.`!kgen.string`
-    line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var file_name: __mlir_type.`!kgen.pointer<scalar<si8>>`
+    var file_size: __mlir_type.index
+    line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=Int(0).__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         SIMDLength(mlir_value=line),
         SIMDLength(mlir_value=col),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )
 
 

@@ -30,6 +30,8 @@
 namespace M::KGEN::LIT {
 class ConformanceASTDecl;
 class DocString;
+class IREmitter;
+class StructFieldASTDecl;
 class TypeScopeASTDecl;
 
 struct UnresolvedWildcardImport {
@@ -863,8 +865,19 @@ public:
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override;
 
+  LogicalResult
+  resolveBodyWithPrologue(Lexer &lexer,
+                          llvm::function_ref<void(IREmitter &)> emitPrologue);
+
   /// If this is a method of a struct, trait, or extension, return its parent.
   TypeScopeASTDecl *tryGetMethodParentDecl() const;
+
+  /// Source headers can rule out a special initializer before type checking.
+  bool mayBeSpecialInitializer() const { return !ordinaryInitializer; }
+  void markOrdinaryInitializer() { ordinaryInitializer = true; }
+
+  bool mayBeImplicitInitializer() const { return !explicitInitializer; }
+  void markExplicitInitializer() { explicitInitializer = true; }
 
   /// Create unlisted declarations for the parameters and arguments represented
   /// only by this function's IR signature.
@@ -872,6 +885,15 @@ public:
 
   void setAllowLegacyAnyOriginCaptures() {
     allowLegacyAnyOriginCaptures = true;
+  }
+  void markClosureStorageMethod(StringAttr nestedSymbolPath) {
+    closureNestedSymbolPath = nestedSymbolPath;
+  }
+  bool isClosureStorageMethod() const {
+    return static_cast<bool>(closureNestedSymbolPath);
+  }
+  StringAttr getClosureNestedSymbolPath() const {
+    return closureNestedSymbolPath;
   }
 
   /// Returns true if `@__allow_legacy_any_origin_fields` is on this function
@@ -895,6 +917,16 @@ private:
 
   FnOp operation;
   bool allowLegacyAnyOriginCaptures = false;
+  StringAttr closureNestedSymbolPath;
+
+  /// Set by the declaration scan when an `__init__` argument list closes
+  /// without a top-level `copy` or `move` token. This rules out a special
+  /// initializer without resolving the signature; a clear bit is inconclusive.
+  bool ordinaryInitializer : 1 = false;
+
+  /// Set when the source initializer has no possible `@implicit` decorator.
+  /// Synthetic and imported declarations do not have this source hint.
+  bool explicitInitializer : 1 = false;
 };
 
 /// The AST representation of an anonymous function type.
@@ -1008,6 +1040,10 @@ public:
 
   /// Compute the `Self` type represented by this struct declaration.
   Type computeSelfType() const;
+
+  /// Return the stored field declarations in layout order without resolving
+  /// them. The struct's scope must already be populated.
+  SmallVector<StructFieldASTDecl *> getFieldDecls() const;
 
   /// Return this struct's parameter declarations in signature order.
   ArrayRef<ASTDecl *> getParamDecls() const { return paramDecls; }
@@ -1190,6 +1226,11 @@ public:
   StructASTDecl &getStructDecl() const {
     return cast<StructASTDecl>(*getParentDecl());
   }
+
+  /// Whether this field has a default value. The field needs to be body
+  /// resolved to get the default value from the IR.
+  bool hasDefaultValue() const { return hasDefault; }
+
   LogicalResult resolveSignature(Lexer &lexer) override;
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override { return success(); }
@@ -1201,6 +1242,10 @@ private:
   StructFieldASTDecl(SharedState &shared, StructFieldOp fieldOp,
                      llvm::SMLoc loc, ASTDecl *parentDecl, LexerCursor cursor,
                      LexerCursor endCursor, ssize_t indentation);
+
+  /// Set during signature resolution for fields in source files, or read from
+  /// the IR for fields imported from bytecode.
+  bool hasDefault;
 };
 
 /// A synthesized declaration for a member inherited through trait composition.

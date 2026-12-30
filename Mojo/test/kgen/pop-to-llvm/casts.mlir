@@ -192,4 +192,37 @@ kgen.func @simd_cast(
     !kgen.simd<2, f32>,
     !kgen.simd<2, f32>
 }
+
+// A cast to bool compares the value with zero. A float NaN gives true.
+// CHECK-LABEL: @cast_to_bool
+// CHECK-SAME: %[[SI32:[a-z0-9]+]]:
+// CHECK-SAME: %[[UI8:[a-z0-9]+]]:
+// CHECK-SAME: %[[F32:[a-z0-9]+]]:
+// CHECK-SAME: %[[F64:[a-z0-9]+]]:
+kgen.func @cast_to_bool(
+    %si32: !kgen.simd<1, si32>,
+    %ui8: !kgen.simd<4, ui8>,
+    %f32: !kgen.simd<1, f32>,
+    %f64: !kgen.simd<2, f64>) -> (
+    !kgen.simd<1, bool>,
+    !kgen.simd<4, bool>,
+    !kgen.simd<1, bool>,
+    !kgen.simd<2, bool>
+    ) {
+  // CHECK-NOT: llvm.trunc
+  // CHECK-NOT: llvm.fptoui
+  // CHECK-DAG: llvm.icmp "ne" %[[SI32]], %{{.*}} : i32
+  // CHECK-DAG: llvm.icmp "ne" %[[UI8]], %{{.*}} : vector<4xi8>
+  // CHECK-DAG: llvm.fcmp "une" %[[F32]], %{{.*}} : f32
+  // CHECK-DAG: llvm.fcmp "une" %[[F64]], %{{.*}} : vector<2xf64>
+  %0 = pop.cast %si32 : !kgen.simd<1, si32> to !kgen.simd<1, bool>
+  %1 = pop.cast %ui8 : !kgen.simd<4, ui8> to !kgen.simd<4, bool>
+  %2 = pop.cast %f32 : !kgen.simd<1, f32> to !kgen.simd<1, bool>
+  %3 = pop.cast %f64 : !kgen.simd<2, f64> to !kgen.simd<2, bool>
+  hlcf.return %0, %1, %2, %3 :
+    !kgen.simd<1, bool>,
+    !kgen.simd<4, bool>,
+    !kgen.simd<1, bool>,
+    !kgen.simd<2, bool>
+}
 }

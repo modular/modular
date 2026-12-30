@@ -21,7 +21,7 @@ from std.sys import align_of, size_of
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 
-__union Token(ImplicitlyCopyable, Writable):
+union Token(ImplicitlyCopyable, Writable):
     case eof()
     case word(String)
     case span(Int, Int)
@@ -41,7 +41,7 @@ struct Compared(Equatable, ImplicitlyCopyable):
         return True
 
 
-__union Key(Equatable):
+union Key(Equatable):
     case one(Compared)
     case many(Compared, Compared)
 
@@ -96,16 +96,16 @@ def test_none_payload() raises:
     # `Optional[NoneType](None)` builds an empty `Optional`.
     var some = Optional[NoneType](init_with=_make_none)
     match some:
-        case .Some(payload):
+        case .some(payload):
             comptime assert type_of(payload) == NoneType
             assert_equal(String(payload), "None")
-        case .None:
+        case .none:
             assert_true(False)
     match Optional[NoneType](init_with=_make_none):
-        case .Some(var payload):
+        case .some(var payload):
             comptime assert type_of(payload) == NoneType
             assert_equal(String(payload), "None")
-        case .None:
+        case .none:
             assert_true(False)
 
 
@@ -132,7 +132,7 @@ def test_optional_tuple_projection() raises:
     assert_equal(reg.value(), 6)
 
 
-__enum ValueCase(Copyable, Writable):
+enum ValueCase(Copyable, Writable):
     case empty
 
 
@@ -140,6 +140,18 @@ def test_enum_value_case() raises:
     comptime value = ValueCase.empty
     comptime assert type_of(value) == ValueCase
     assert_equal(String(materialize[value]()), "ValueCase.empty")
+
+
+union Number(ImplicitlyCopyable):
+    case empty()
+    case payload(Int)
+
+
+def test_union_guard_case() raises:
+    var subject = Number.payload(6)
+    guard case .payload(payload) = subject else:
+        raise Error("expected a payload")
+    assert_equal(payload, 6)
 
 
 def main() raises:

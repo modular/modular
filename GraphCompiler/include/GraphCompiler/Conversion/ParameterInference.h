@@ -51,16 +51,6 @@ struct InferredParameters {
   llvm::SmallVector<MojoValue> functionParameters;
 };
 
-/// Appends the kernel parameters (`P0`, `P1`, ...) implied by `moOp`'s
-/// `!mo.opaque` operand and result types, resolved through the kernel's
-/// `mogg.value_params` / `mogg.value_result_params` annotations. A kernel like
-/// `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]` names them nowhere
-/// else.
-void inferOpaqueParameters(
-    llvm::SmallVectorImpl<mlir::NamedAttribute> &forwardedParameters,
-    mlir::Operation *moOp, const KernelDeclFunctionAdaptor &function,
-    mlir::ArrayAttr inputParams);
-
 /// Fill and return the list of inferred parameters for the `kind` function of
 /// a struct kernel. Uses the stored struct-level and fn-level ParamDeclAttrs
 /// from the KernelDeclAdaptor. Non-const because `FnTypeGeneratorType`'s pog

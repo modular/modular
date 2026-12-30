@@ -2,6 +2,11 @@
 // COM: fuses into the same composite, in the input dtype.
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
+// The fusion needs a kernel for the composite on every GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @allreduce_add_rms_norm_quant_fp8 registration = "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 mo.graph @all_reduce_add_rms_norm_bf16<seq>(
   %in0: !mo.tensor<[seq, 8], bf16, gpu:0>,
   %in1: !mo.tensor<[seq, 8], bf16, gpu:1>,

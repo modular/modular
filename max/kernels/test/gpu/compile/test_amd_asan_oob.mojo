@@ -39,7 +39,7 @@ def bad_func[
     # `Int` is not device-passable; widen the fixed-width arg.
     var i = Int(i_dev)
     # Potential out of bounds access
-    ptr[i] = 42
+    ptr.unsafe_offset(i)[] = 42
 
 
 def test(ctx: DeviceContext, i: Int) raises:

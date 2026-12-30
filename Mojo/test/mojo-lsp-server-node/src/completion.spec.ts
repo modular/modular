@@ -1,4 +1,6 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { Document, LanguageServer } from "./harness";
 import {
@@ -101,6 +103,67 @@ import std.builtin.
     );
   });
 
+  // Import completion renders a sibling module's docstring without parsing the
+  // module, so check it matches what the parser would extract.
+  it("should document sibling modules and packages in imports", async function () {
+    let file = path.resolve(
+      "Mojo/test/mojo-lsp-server-node/data/import_docs/consumer.mojo"
+    );
+    let doc = new Document(server, `file://${file}`, `import d\n`);
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("import d").end);
+    assert.ok(completions);
+    let docs = Object.fromEntries(
+      completions
+        .filter((i) =>
+          [
+            "documented",
+            "undocumented",
+            "docs_pkg",
+            "dotted",
+            "same_line",
+          ].includes(i.label)
+        )
+        .map((i) => [i.label, (i.documentation as MarkupContent)?.value])
+    );
+    assert.deepStrictEqual(docs, {
+      documented:
+        "### module `documented`\n\n---\n\n###\nA documented module.\n\n" +
+        "Its description spans\ntwo lines.\n\n\n---\n\n###\n```mojo\n\n```",
+      undocumented: "### module `undocumented`\n\n---\n\n###\n```mojo\n\n```",
+      docs_pkg:
+        "### package `docs_pkg`\n\n---\n\n###\nA documented source " +
+        "package.\n\n\n---\n\n###\n```mojo\n\n```",
+      // A package is named after its whole directory name, periods included.
+      dotted:
+        "### package `dotted.pkg`\n\n---\n\n###\nA package with a " +
+        "period in its name.\n\n\n---\n\n###\n```mojo\n\n```",
+      // A string followed by more code on the same line isn't a docstring.
+      same_line: "### module `same_line`\n\n---\n\n###\n```mojo\n\n```",
+    });
+  });
+
+  it("should not document a module from an unterminated string", async function () {
+    // Written at test time, since the formatter can't parse this file.
+    let dir = fs.mkdtempSync(path.join(os.tmpdir(), "import_docs_"));
+    fs.writeFileSync(path.join(dir, "unterminated.mojo"), '"""Never closed.\n');
+    let doc = new Document(
+      server,
+      `file://${path.join(dir, "consumer.mojo")}`,
+      `import u\n`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("import u").end);
+    assert.ok(completions);
+    let item = completions.find((i) => i.label === "unterminated");
+    assert.strictEqual(
+      (item?.documentation as MarkupContent)?.value,
+      "### module `unterminated`\n\n---\n\n###\n```mojo\n\n```"
+    );
+  });
+
   it("should complete nested imports through source directories", async function () {
     let file = path.resolve(
       "Mojo/test/mojo-lsp-server-node/data/import_dir/consumer.mojo"
@@ -192,9 +255,9 @@ def function(arg: Foo):
         "__deinit__",
         "__init__",
         "__dunder__",
-        "__copy_ctor_is_trivial",
-        "__del__is_trivial",
-        "__move_ctor_is_trivial",
+        "__unsafe_is_trivially_copyable",
+        "__unsafe_is_trivially_deinitable",
+        "__unsafe_is_trivially_movable",
         "___another__",
         "__other",
       ]
@@ -278,6 +341,106 @@ def function(arg: Int):
     assert.ok(
       completions.some(
         (i) => i.label === "_mlir_value" && i.kind! == CompletionItemKind.Field
+      )
+    );
+  });
+
+  // Completion resolves only the declarations enclosing the cursor. These cover
+  // the cases where skipping the rest of the file could lose results.
+  it("should complete self members inside a method", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.
+
+def unrelated() -> Int:
+    return 0
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(
+      doc.findFirstRange("return self.").end
+    );
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete members of a type declared later", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first():
+    var p = Point(1, 2)
+    p.
+
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.x * self.x + self.y * self.y
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("    p.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete when a later function has errors", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first(arg: Int):
+    arg.
+
+def broken() -> Int:
+    return undefined_name +
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("arg.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "__add__" && i.kind! === CompletionItemKind.Function
       )
     );
   });

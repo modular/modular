@@ -30,9 +30,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import MHAKVCacheParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import (
     Gemma4Attention,
 )

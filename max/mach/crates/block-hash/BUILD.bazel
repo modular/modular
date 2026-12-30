@@ -1,0 +1,47 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test", "rust_library")
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Everything in the crate besides its Rust sources, for sibling crates whose
+# tests embed or read this crate's fixtures.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = [
+            "**/*.rs",
+            "BUILD.bazel",
+        ],
+    ),
+    visibility = ["//max/mach:__subpackages__"],
+)
+
+rust_library(
+    name = "block-hash",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "block-hash_test",
+    # The golden fixture is `include_str!`ed by the in-crate tests.
+    compile_data = ["testdata/blockhash_golden.json"],
+    crate = ":block-hash",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)

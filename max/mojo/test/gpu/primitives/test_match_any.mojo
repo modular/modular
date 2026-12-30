@@ -28,13 +28,13 @@ from std.testing import assert_equal, TestSuite
 def _match_any_probe[
     dtype: DType,
 ](
-    values: Pointer[Scalar[dtype], ImmutAnyOrigin],
+    values: Pointer[Scalar[dtype], ImmAnyOrigin],
     out_masks: Pointer[UInt64, MutAnyOrigin],
 ):
     var lane = Int(lane_id())
-    out_masks[unsafe_offset=lane] = match_any(values[unsafe_offset=lane]).cast[
-        DType.uint64
-    ]()
+    out_masks.unsafe_offset(lane)[] = match_any(
+        values.unsafe_offset(lane)[]
+    ).cast[DType.uint64]()
 
 
 def _check[

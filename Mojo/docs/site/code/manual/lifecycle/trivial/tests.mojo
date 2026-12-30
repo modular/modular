@@ -13,6 +13,9 @@
 # tests.mojo
 # Tests for trivial.mdx code examples and prose claims.
 #
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-16 (DOCS-3177: 1.3 check)
+#
 # The page demonstrates destruction through a file descriptor's deinitializer.
 # Closing a real descriptor can't be asserted, so `Descriptor` here records
 # into a list instead and the tests assert the recorded order.
@@ -45,7 +48,7 @@
 #   9. A non-trivial field, or a lifecycle method you write, makes a stage
 #      non-trivial.
 #      -> test_non_trivial_stages
-#  10. The predicates' definitions, including that `IsTriviallyMovable` holds
+#  10. The predicates' definitions, including that `is_trivially_movable` holds
 #      for `String`.
 #      -> test_trivially_copyable, test_trivially_movable,
 #         test_trivially_deinitable
@@ -54,8 +57,8 @@
 #  12. `append_bytes()` writes a trivially copyable value's bytes.
 #      -> test_append_bytes
 #
-# Compile-time claims, verified against the compiler on 2026-10-16, Mojo
-# 1.2.0.dev2026101520 (d2872eb2), and recorded with the diagnostic that fires.
+# Compile-time claims, verified against the compiler on 2026-12-16, Mojo
+# 1.3.0.dev2026121017 (07012fe3), and recorded with the diagnostic that fires.
 # CI builds this target with -Werror, so the warning can't run here either:
 #   C1. A `String` field in a register type: "all members of 'RegisterPassable'
 #       struct must themselves be 'RegisterPassable'". The same for a trivial
@@ -80,18 +83,18 @@
 from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 # --- Recording helper: an origin-erased handle to a list of events ---
 
-comptime Recorder = Pointer[List[String], MutUntrackedOrigin]
+comptime Recorder = Pointer[List[String], MutUnsafeUntrackedOrigin]
 
 
 def recorder(mut events: List[String]) -> Recorder:
-    return Pointer(to=events).unsafe_origin_cast[MutUntrackedOrigin]()
+    return Pointer(to=events).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def record(into: Recorder, var event: String):
@@ -108,7 +111,9 @@ def test_builtin_register_types() raises:
     assert_true(conforms_to(Bool, TrivialRegisterPassable))
     assert_true(conforms_to(SIMD[DType.float32, 4], TrivialRegisterPassable))
     assert_true(
-        conforms_to(Pointer[Int, MutUntrackedOrigin], TrivialRegisterPassable)
+        conforms_to(
+            Pointer[Int, MutUnsafeUntrackedOrigin], TrivialRegisterPassable
+        )
     )
     assert_true(conforms_to(Int, RegisterPassable))
     assert_false(conforms_to(String, RegisterPassable))
@@ -140,7 +145,7 @@ def test_register_type_capabilities() raises:
     assert_true(conforms_to(Descriptor, Movable))
     assert_false(conforms_to(Descriptor, Copyable))
     assert_false(conforms_to(Descriptor, TrivialRegisterPassable))
-    assert_false(IsTriviallyDeinitable[Descriptor])
+    assert_false(is_trivially_deinitable[Descriptor])
 
 
 def test_register_value_destroyed_at_last_use() raises:
@@ -192,9 +197,12 @@ def test_register_type_custom_copy() raises:
     assert_equal(original.fd, 3)
 
 
+# `mojo format` sorts the conformance list; keep the page's order.
+# fmt: off
 struct Lease(
-    not Deinitable else "call 'release()' to return the lease", RegisterPassable
+    RegisterPassable, not Deinitable else "call 'release()' to return the lease"
 ):
+# fmt: on
     var id: Int32
     var events: Recorder
 
@@ -275,8 +283,8 @@ struct Pixel(Copyable):
 
 
 def test_pixel_trivial_without_trait() raises:
-    assert_true(IsTriviallyCopyable[Pixel])
-    assert_true(IsTriviallyDeinitable[Pixel])
+    assert_true(is_trivially_copyable[Pixel])
+    assert_true(is_trivially_deinitable[Pixel])
     assert_false(conforms_to(Pixel, ImplicitlyCopyable))
     assert_false(conforms_to(Pixel, TrivialRegisterPassable))
 
@@ -300,11 +308,11 @@ struct TracedPixel(Copyable):
 
 
 def test_non_trivial_stages() raises:
-    assert_false(IsTriviallyCopyable[Label])
-    assert_false(IsTriviallyDeinitable[Label])
-    assert_false(IsTriviallyDeinitable[TracedPixel])
+    assert_false(is_trivially_copyable[Label])
+    assert_false(is_trivially_deinitable[Label])
+    assert_false(is_trivially_deinitable[TracedPixel])
     # Writing only a deinitializer leaves the generated copy trivial.
-    assert_true(IsTriviallyCopyable[TracedPixel])
+    assert_true(is_trivially_copyable[TracedPixel])
 
 
 # --- Check a lifecycle in generic code ---
@@ -330,35 +338,35 @@ struct SideEffects(Copyable, Movable):
 
 
 def test_trivially_copyable() raises:
-    assert_true(IsTriviallyCopyable[Trivial])
-    assert_true(IsTriviallyCopyable[SIMD[DType.float32, 4]])
+    assert_true(is_trivially_copyable[Trivial])
+    assert_true(is_trivially_copyable[SIMD[DType.float32, 4]])
     # `String` is `Copyable`, but copying owns heap storage.
-    assert_false(IsTriviallyCopyable[String])
-    assert_false(IsTriviallyCopyable[SideEffects])
+    assert_false(is_trivially_copyable[String])
+    assert_false(is_trivially_copyable[SideEffects])
 
 
 def test_trivially_movable() raises:
-    assert_true(IsTriviallyMovable[Trivial])
-    assert_true(IsTriviallyMovable[SIMD[DType.float32, 4]])
+    assert_true(is_trivially_movable[Trivial])
+    assert_true(is_trivially_movable[SIMD[DType.float32, 4]])
     # The page's claim: moving is trivial for most types, `String` included.
-    assert_true(IsTriviallyMovable[String])
-    assert_false(IsTriviallyMovable[SideEffects])
+    assert_true(is_trivially_movable[String])
+    assert_false(is_trivially_movable[SideEffects])
 
 
 def test_trivially_deinitable() raises:
-    assert_true(IsTriviallyDeinitable[Trivial])
-    assert_true(IsTriviallyDeinitable[SIMD[DType.float32, 4]])
+    assert_true(is_trivially_deinitable[Trivial])
+    assert_true(is_trivially_deinitable[SIMD[DType.float32, 4]])
     # `String` releases heap storage, so its deinitializer is not a no-op.
-    assert_false(IsTriviallyDeinitable[String])
-    assert_false(IsTriviallyDeinitable[SideEffects])
+    assert_false(is_trivially_deinitable[String])
+    assert_false(is_trivially_deinitable[SideEffects])
 
 
 def test_predicates_are_comptime() raises:
-    comptime assert IsTriviallyCopyable[Trivial]
-    comptime assert not IsTriviallyDeinitable[String]
+    comptime assert is_trivially_copyable[Trivial]
+    comptime assert not is_trivially_deinitable[String]
 
     var branch_taken: Bool
-    comptime if IsTriviallyMovable[Trivial]:
+    comptime if is_trivially_movable[Trivial]:
         branch_taken = True
     else:
         branch_taken = False
@@ -372,7 +380,7 @@ struct Header(Copyable):
 
 
 def append_bytes[T: Copyable](mut buffer: List[Byte], value: T):
-    comptime assert IsTriviallyCopyable[T], "'T' must be trivially copyable"
+    comptime assert is_trivially_copyable[T], "'T' must be trivially copyable"
     var bytes = Pointer(to=value).unsafe_bitcast[Byte]()
     for i in range(size_of[T]()):
         buffer.append(bytes.unsafe_offset(i)[])

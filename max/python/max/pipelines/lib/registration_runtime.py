@@ -132,9 +132,31 @@ class ConstantInputs:
 def allocate_static_buffers(
     input_types: tree.Tree[TensorType | BufferType], devices: Sequence[Device]
 ) -> tree.Tree[Buffer]:
-    """Allocates statically shaped CPU deployment buffers pinned to the GPU.
+    """Allocates a pinned host buffer for each static CPU input declaration.
 
-    A virtual export records the declarations without allocating the buffers.
+    Each buffer is a :attr:`~max.driver.Usage.STAGING` allocation for the
+    first device in ``devices``, with the declaration's shape and dtype. In
+    virtual device mode, the function allocates nothing and returns an
+    empty dict, so a virtual export records the declarations alone.
+
+    Args:
+        input_types: The tree of declarations, each a
+            :class:`~max.graph.TensorType` or :class:`~max.graph.BufferType`
+            on the CPU with positive static dimensions.
+        devices: The devices of the deployment. The first must be an
+            accelerator.
+
+    Returns:
+        A tree of the same structure as ``input_types``, with one
+        :class:`~max.driver.Buffer` per declaration, or an empty dict in
+        virtual device mode.
+
+    Raises:
+        ValueError: If ``devices`` is empty or its first device is the
+            host, a declaration is not a CPU :class:`~max.graph.TensorType`
+            or :class:`~max.graph.BufferType`, a dimension is not static or
+            not positive, or the driver returns an allocation that is not
+            pinned.
     """
     if is_virtual_device_mode():
         return {}
@@ -375,15 +397,6 @@ class DeploymentConfig:
         del runtime
         return self
 
-    def export_records(self, runtime: ModuleRuntime) -> Mapping[str, object]:
-        """Returns what an exporter records of the deployment, by name.
-
-        The serving pipeline model keeps them as its ``export_records``,
-        where an exporter reads them. The default records nothing.
-        """
-        del runtime
-        return {}
-
 
 class ExpertParallelDeploymentConfig(DeploymentConfig, abc.ABC):
     """A registered config whose decoder serves its experts across devices.
@@ -393,31 +406,10 @@ class ExpertParallelDeploymentConfig(DeploymentConfig, abc.ABC):
     result to :meth:`apply_runtime` as :attr:`ModuleRuntime.ep`.
     """
 
-    ep_dispatch_token_layout: ClassVar[str | None] = None
-    """How tokens reach the expert dispatch, when the decoder fixes it.
-    Registrations copy it onto the pipeline model. Exporters ask
-    :meth:`ep_dispatch_token_layout_for`, which returns it unless the
-    decoder's layout follows the backend."""
-
     expert_parallel_inputs: ClassVar[ExpertParallelInputs] = (
         ExpertParallelInputs()
     )
     """How the decoder's graph takes the exchange's buffers."""
-
-    @classmethod
-    def ep_dispatch_token_layout_for(cls, *, use_allreduce: bool) -> str | None:
-        """Returns how tokens reach the expert dispatch under a backend.
-
-        Exporters ask before any config is built, with the backend they
-        export for. The default is :attr:`ep_dispatch_token_layout` under
-        both backends; a decoder whose layout follows the backend overrides
-        this instead.
-
-        Args:
-            use_allreduce: Whether the export uses the allreduce backend.
-        """
-        del use_allreduce
-        return cls.ep_dispatch_token_layout
 
     @abc.abstractmethod
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

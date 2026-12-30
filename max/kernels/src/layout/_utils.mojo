@@ -69,4 +69,6 @@ def make_amd_buffer_resource(
     runtime register cost.
     """
     var size = _get_bounds(tensor)
-    return AMDBufferResource(readfirstlane(tensor.ptr), readfirstlane(size))
+    return AMDBufferResource(
+        readfirstlane(tensor.unsafe_ptr()), readfirstlane(size)
+    )

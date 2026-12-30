@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.dict import DictEntry
-from std.hash import Hasher
+from std.hash import Hasher, DefaultHashBuilder, HasherBuilder
 from std.random.random import random_si64, seed
 from std.sys import size_of
 
@@ -49,7 +49,7 @@ def bench_dict_init(mut b: Bencher) raises:
 # Benchmark Dict Insert
 # ===-----------------------------------------------------------------------===#
 def bench_dict_insert[size: Int](mut b: Bencher) raises:
-    """Insert 10 new items 100_000 times."""
+    """Inserts 10 new items 100_000 times."""
     var items = make_dict[size]()
 
     @inline(.always)
@@ -82,7 +82,7 @@ def bench_dict_lookup[size: Int](mut b: Bencher) raises:
 # Benchmark Dict contains
 # ===-----------------------------------------------------------------------===#
 def bench_dict_contains[size: Int](mut b: Bencher) raises:
-    """Check if the dict contains 10 keys 100_000 times."""
+    """Checks if the dict contains 10 keys 100_000 times."""
     var items = make_dict[size]()
 
     @inline(.always)
@@ -167,7 +167,7 @@ def bench_dict_insert_delete[size: Int](mut b: Bencher) raises:
 # Benchmark Dict Iteration
 # ===-----------------------------------------------------------------------===#
 def bench_dict_iter[size: Int](mut b: Bencher) raises:
-    """Iterate over all keys."""
+    """Iterates over all keys."""
     var items = make_dict[size]()
 
     @inline(.always)
@@ -189,7 +189,7 @@ def bench_dict_iter[size: Int](mut b: Bencher) raises:
 
 
 def bench_dict_build[size: Int](mut b: Bencher) raises:
-    """Build a dictionary of `size` entries from empty."""
+    """Builds a dictionary of `size` entries from empty."""
 
     @inline(.always)
     def call_fn():
@@ -202,7 +202,7 @@ def bench_dict_build[size: Int](mut b: Bencher) raises:
 
 
 def bench_dict_accumulate[size: Int](mut b: Bencher) raises:
-    """Tally a stream of `4 * size` draws over a keyspace of `size`.
+    """Tallies a stream of `4 * size` draws over a keyspace of `size`.
 
     This is the shape accumulating code has — word counts, grouping,
     histograms: the dictionary grows from empty while most draws land on a
@@ -232,7 +232,7 @@ def bench_dict_accumulate[size: Int](mut b: Bencher) raises:
 
 
 def bench_dict_popitem_drain[size: Int](mut b: Bencher) raises:
-    """Drain a dictionary entirely through `popitem`.
+    """Drains a dictionary entirely through `popitem`.
 
     `popitem` scans the insertion-order array backwards for a live slot, so a
     full drain is the shape that turns a failure to discard the dead tail into
@@ -253,7 +253,7 @@ def bench_dict_popitem_drain[size: Int](mut b: Bencher) raises:
 
 
 def bench_dict_update[size: Int](mut b: Bencher) raises:
-    """Merge a dictionary of `size` entries into an empty one."""
+    """Merges a dictionary of `size` entries into an empty one."""
     var other = make_dict[size]()
 
     @inline(.always)
@@ -266,7 +266,7 @@ def bench_dict_update[size: Int](mut b: Bencher) raises:
 
 
 def bench_dict_eq[size: Int](mut b: Bencher) raises:
-    """Compare two equal dictionaries, which probes every key."""
+    """Compares two equal dictionaries, which probes every key."""
     var left = make_dict[size]()
     var right = make_dict[size]()
 
@@ -282,15 +282,13 @@ def bench_dict_eq[size: Int](mut b: Bencher) raises:
 # ===-----------------------------------------------------------------------===#
 
 
-def total_bytes_used[
-    H: Hasher & Defaultable & Deinitable
-](items: Dict[Int, Int, H]) -> Int:
+def total_bytes_used[H: HasherBuilder](items: Dict[Int, Int, H]) -> Int:
     # The SIMD group width used internally by Dict's SwissTable.
     comptime _BENCH_GROUP_WIDTH: Int = 16
-    # ctrl bytes: capacity + GROUP_WIDTH for SIMD mirroring
+    # ctrl bytes: capacity + group_width for SIMD mirroring
     var ctrl_bytes = (items._reserved() + _BENCH_GROUP_WIDTH) * size_of[UInt8]()
     # slot storage: one DictEntry per capacity slot
-    var slot_bytes = items._reserved() * size_of[DictEntry[Int, Int, H]]()
+    var slot_bytes = items._reserved() * size_of[DictEntry[Int, Int]]()
     # struct overhead (includes _order List inline storage)
     var struct_bytes = size_of[Dict[Int, Int, H]]()
     return ctrl_bytes + slot_bytes + struct_bytes

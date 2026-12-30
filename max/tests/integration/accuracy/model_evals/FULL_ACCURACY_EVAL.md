@@ -4,9 +4,10 @@ One dispatch of
 [`fullAccuracyEval.yaml`](../../../../../.github/workflows/fullAccuracyEval.yaml)
 evaluates the complete accuracy eval suite against a build and produces one
 consolidated `results.json` plus a score table in the run's step summary.
-MiniMax M3 is the first profile. The suite runs only when dispatched; scheduled
-accuracy tracking runs in
-[`mcloudEvalConfig.yaml`](../../../../../.github/workflows/mcloudEvalConfig.yaml).
+MiniMax M3 is the first profile. The suite runs only when dispatched; nightly
+and weekly accuracy tracking runs in the
+[`modular-accuracy-eval`](../../../../../ci/accuracy_eval/README.md) Buildkite
+pipeline.
 
 ## Trigger a run
 

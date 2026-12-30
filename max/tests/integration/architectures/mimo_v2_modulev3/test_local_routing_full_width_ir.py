@@ -46,6 +46,7 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph
 from max.nn import _graph_ops as kernels
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -55,7 +56,6 @@ from max.pipelines.lib.module_registration import (
     decoder_input_types,
 )
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.executor import CompilingExecutor, set_default_executor
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
 from replica_probe import (
@@ -67,7 +67,8 @@ from replica_probe import (
     fused_allreduces,
     stage_replica_trace,
 )
-from transformers.configuration_utils import PretrainedConfig
+from test_common.mef_callables import mef_callable_bodies
+from transformers import PreTrainedConfig
 
 NUM_DEVICES = 4
 
@@ -144,10 +145,11 @@ def test_full_width_production_fuses_only_moe_attention_allreduces(
                 parameter.dtype, list(shape)
             )
         weights[name] = zeros[key]
-    staged, registry = _DecoderGraph(model).stage(
+    staged, registry = _DecoderGraph(model, derived_rows=LogitRows.LAST).stage(
         decoder_input_types(
             config.kv_params,
             config.devices[0],
+            derived_rows=LogitRows.LAST,
             input_layout=MiMoV2Decoder.input_layout,
         ),
         weights=weights,
@@ -172,14 +174,8 @@ def _assert_gate_cast_runs_at_init(ir_dir: Path) -> None:
     ``$init``, and ``$exec`` runs no such kernel and fuses no cast into the
     GEMV.
     """
-    (path,) = ir_dir.glob("*.mgp.mlir")
-    chunks: dict[str, list[str]] = {"$init": [], "$exec": []}
-    for chunk in re.split(r"(?m)^(?=\s*mef\.callable @)", path.read_text()):
-        header = re.match(r"\s*mef\.callable @[^(]*?(\$init|\$exec)\(", chunk)
-        if header:
-            chunks[header.group(1)].append(chunk)
-    assert chunks["$init"] and chunks["$exec"], "no init or exec callable"
-    init, exec_ = "".join(chunks["$init"]), "".join(chunks["$exec"])
+    bodies = mef_callable_bodies(ir_dir)
+    init, exec_ = bodies["$init"], bodies["$exec"]
     cast_kernel = 'dSummary = "mo.cast"'
     moe_layers = sum(first_four_layer_config().moe_layer_freq)
     assert init.count(cast_kernel) == moe_layers * NUM_DEVICES, (
@@ -220,7 +216,7 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _tiny_fixture_model(
-    hf: PretrainedConfig, monkeypatch: pytest.MonkeyPatch
+    hf: PreTrainedConfig, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[MiMoV2Decoder, MiMoV2Config]:
     """``hf``'s four layers on this module's mesh, without compiling."""
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
@@ -251,16 +247,15 @@ def test_replica_trace_loads_and_preserves_production_fusion(
     be realized host data, or an entry left as one of the model's own
     parameters fails that assertion.
     """
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
-    with set_default_executor(CompilingExecutor()):
-        model, config = _tiny_fixture_model(hf, monkeypatch)
-        staged, registry = stage_replica_trace(
-            MiMoReplicaTrace(model), list(config.devices)
-        )
-        assert all(value.real for value in registry.values())
-        ir = _load_post_fusion_ir(staged.graph, registry, tmp_path)
+    model, config = _tiny_fixture_model(hf, monkeypatch)
+    staged, registry = stage_replica_trace(
+        MiMoReplicaTrace(model), list(config.devices)
+    )
+    assert all(value.real for value in registry.values())
+    ir = _load_post_fusion_ir(staged.graph, registry, tmp_path)
     ops = allreduce_ops(ir)
     assert len(ops) == ALLREDUCES_PER_LAYER * len(config.layer_types), ops
     assert_allreduce_form(ir)

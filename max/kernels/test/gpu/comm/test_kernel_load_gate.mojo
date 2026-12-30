@@ -32,7 +32,7 @@ duplicated across the shared objects of a served process.
 import linalg.matmul.vendor.blas as vendor_blas
 
 from layout import TileTensor, row_major
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import Fork
 from std.testing import assert_true
 from std.time import global_perf_counter_ns, monotonic, sleep
 
@@ -247,7 +247,7 @@ def _assert_peer_arrived(
     flag_buf.enqueue_copy_to(host_flag)
     ctx.synchronize()
     assert_true(
-        host_flag.unsafe_ptr()[0] == 1,
+        host_flag.unsafe_ptr()[] == 1,
         (
             "peer never released the spin: its launch was stranded behind a"
             " kernel load parked on its worker"
@@ -307,13 +307,10 @@ def _run_round[call: Int](ctx0: DeviceContext[], ctx1: DeviceContext[]) raises:
     # collective can never complete. The loader's sleep holds that worker until
     # device 0 is saturated, landing the load mid-fan-out, before the peer has
     # launched: the window the gate has to survive. See DRIV-462.
-    var tg = TaskGroup()
-    # Resolved before the coroutine exists: a raise between the two would
-    # abandon it, and Coroutine is not implicitly destroyable.
     var loader_worker = task_id_for_device(Int(ctx1.device().id))
 
     @inline(.always)
-    __async def loader() {var} -> None:
+    def loader() {var}:
         sleep(LOADER_DELAY_SEC)
         comptime if call == _HANDLE_BRING_UP:
             _bring_up_vendor_handle_on_busy_device(ctx0, clock)
@@ -322,14 +319,11 @@ def _run_round[call: Int](ctx0: DeviceContext[], ctx1: DeviceContext[]) raises:
         else:
             _cold_load_onto_busy_device(ctx0, clock)
 
-    tg._create_task(loader(), desired_worker_id=loader_worker)
+    var fork = Fork(loader)
+    fork.start(desired_worker_id=loader_worker)
 
     var collective_error = _spin_and_release(ctx0, ctx1, flag, clock)
-    tg.wait()
-    # The coroutine reads the closure's captures, but `TaskGroup` drops the
-    # coroutine's origins (MOCO-771), so nothing else keeps `loader` alive
-    # until the task finishes.
-    _ = loader
+    fork.wait()
     clock.mark("loader: joined")
     if collective_error:
         raise collective_error.take()

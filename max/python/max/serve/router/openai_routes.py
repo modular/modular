@@ -111,15 +111,16 @@ from max.serve.pipelines.preprocess_cache_stats import (
     PreprocessedImageMask,
     preprocessed_image_probe,
 )
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.router._disconnect import raise_on_disconnect
 from max.serve.router._image_resolution import (
     MediaRef,
     _ImageFact,
-    _request_media_budget,
     charge_decoded_images,
     decode_and_validate_images,
     emit_media_facts,
     make_media_ref,
+    request_media_budget,
     resolve_image_from_url,
     validate_videos,
 )
@@ -234,6 +235,8 @@ def _in_stream_error(status_code: int, message: str) -> str:
 
 
 router = APIRouter(prefix="/v1")
+common_router = APIRouter(prefix="/v1")
+audio_router = APIRouter(prefix="/v1")
 logger = logging.getLogger("max.serve")
 _tracer = otel_trace.get_tracer("max.serve")
 
@@ -1869,6 +1872,8 @@ async def openai_parse_chat_completion_request(
     messages: list[TextGenerationRequestMessage] = []
     image_refs: list[MediaRef] = []
     video_refs: list[MediaRef] = []
+    # Media up to the last assistant message is history the client resent.
+    resent_images = resent_videos = 0
     for m in completion_request.messages:
         # ``CreateChatCompletionRequest.messages`` carries OpenAI's
         # ``ChatCompletionMessageParam`` TypedDicts (plus a MAX-specific
@@ -1988,18 +1993,26 @@ async def openai_parse_chat_completion_request(
                     reasoning_content=reasoning_content,
                 )
             )
+        if messages[-1].role == "assistant":
+            resent_images, resent_videos = len(image_refs), len(video_refs)
 
     # Counted before the count limits on purpose, and before the first byte
     # is fetched: an over-cap request is exactly the one the distribution
     # exists to size the cap against, and dropping it would hide the right
-    # tail that says the cap is set wrong. Mach counts at the same point
-    # (engine-server/src/service.rs), so one panel reads both engines. A
-    # request carrying none of a kind is not sampled, which is what keeps a
-    # text-only request silent across the whole family.
-    if image_refs:
-        METRICS.media_items_per_request(len(image_refs), "image")
-    if video_refs:
-        METRICS.media_items_per_request(len(video_refs), "video")
+    # tail that says the cap is set wrong. Mach counts the total at the same
+    # point (engine-server/src/service.rs), so one panel reads both engines;
+    # for Mach, the orchestrator records the turn split. A request carrying
+    # none of a kind is not sampled, which is what keeps a text-only request
+    # silent across the whole family.
+    turn = _conversation_turn(messages)
+    for kind, refs, resent in (
+        ("image", image_refs, resent_images),
+        ("video", video_refs, resent_videos),
+    ):
+        if refs:
+            METRICS.media_items_per_request(len(refs), kind, turn)
+        if len(refs) > resent:
+            METRICS.media_new_items_per_request(len(refs) - resent, kind, turn)
 
     # Reject over-limit requests before downloading any media.
     if (
@@ -2026,7 +2039,7 @@ async def openai_parse_chat_completion_request(
     # decoded media for the request stays within ``max_media_bytes`` (rather
     # than each item being capped independently). An over-budget download is
     # aborted before it is fully materialized (CENG-640).
-    budget = _request_media_budget(settings)
+    budget = request_media_budget(settings)
     resolve_image_tasks = [
         resolve_image_from_url(
             image_url, settings, budget=budget, media_kind="image"
@@ -2121,76 +2134,6 @@ def _convert_stop(stop: str | list[str] | None) -> list[str] | None:
     return stop
 
 
-def _get_target_endpoint(
-    request: Request, body_target_endpoint: str | None
-) -> str | None:
-    """Extract target_endpoint from header or body.
-
-    Header takes precedence over body parameter.
-    Uses the header name 'X-Target-Endpoint'.
-
-    Args:
-        request: FastAPI Request object
-        body_target_endpoint: target_endpoint from the request body
-
-    Returns:
-        target_endpoint value from header if present, otherwise from body
-    """
-    # Check for header first (takes precedence)
-    header_target_endpoint = request.headers.get("X-Target-Endpoint")
-    if header_target_endpoint:
-        return header_target_endpoint
-
-    # Fall back to body parameter
-    return body_target_endpoint
-
-
-_CACHE_SALT_MAX_LEN = 512
-
-
-def _get_cache_salt(
-    request: Request,
-    body_cache_salt: str | None,
-    use_client_cache_salt: bool,
-) -> str | None:
-    """Extract cache_salt from header or body.
-
-    Header takes precedence over body parameter.
-    Uses the header name 'X-Cache-Salt'. Not authenticated by MAX Serve --
-    a trusted gateway must set it from session identity, not raw clients.
-    Ignored entirely unless use_client_cache_salt is True.
-
-    Args:
-        request: FastAPI Request object
-        body_cache_salt: cache_salt from the request body
-        use_client_cache_salt: whether to honor cache_salt at all
-
-    Returns:
-        cache_salt value from header if present, otherwise from body,
-        or None if use_client_cache_salt is False
-
-    Raises:
-        HTTPException: if the header value exceeds _CACHE_SALT_MAX_LEN
-            (the body field enforces the same cap via its pydantic schema).
-    """
-    if not use_client_cache_salt:
-        return None
-
-    header_cache_salt = request.headers.get("X-Cache-Salt")
-    if header_cache_salt:
-        if len(header_cache_salt) > _CACHE_SALT_MAX_LEN:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"X-Cache-Salt header exceeds {_CACHE_SALT_MAX_LEN} "
-                    "characters."
-                ),
-            )
-        return header_cache_salt
-
-    return body_cache_salt
-
-
 _BOUNDED_TOOL_CHOICES = frozenset({"auto", "required", "none"})
 
 
@@ -2208,12 +2151,7 @@ def _record_request_feature_metrics(
     tools: list[TextGenerationRequestTool] | None,
     completion_request: CreateChatCompletionRequest,
 ) -> None:
-    """Counts the tool-calling and structured-output features a request asked for.
-
-    Takes the converted ``tools``, not ``completion_request.tools``: that one
-    is a lazily-validated pydantic ``Iterable``, truthy even when empty, and
-    iterating it here would consume it before the conversion runs.
-    """
+    """Counts the tool-calling and structured-output features a request asked for."""
     if tools:
         METRICS.tool_call_requests(
             _tool_choice_label(completion_request.tool_choice)
@@ -2636,11 +2574,8 @@ async def openai_create_chat_completion(
             response_format=response_format,
             sampling_params=sampling_params,
             logprobs=logprobs_count,
-            target_endpoint=_get_target_endpoint(
-                request, completion_request.target_endpoint
-            ),
             dkv_cache_hint=completion_request.dkv_cache_hint,
-            cache_salt=_get_cache_salt(
+            cache_salt=get_cache_salt(
                 request,
                 completion_request.cache_salt,
                 request.app.state.settings.use_client_cache_salt,
@@ -3054,7 +2989,7 @@ def _waveform_from_output(
     return content.samples, content.sample_rate
 
 
-@router.post("/audio/speech", response_model=None)
+@audio_router.post("/audio/speech", response_model=None)
 async def openai_create_speech(request: Request) -> Response:
     """Generates audio from text, returning a WAV body.
 
@@ -3835,11 +3770,8 @@ async def openai_create_completion(
                 ),
                 echo=echo,
                 sampling_params=sampling_params,
-                target_endpoint=_get_target_endpoint(
-                    request, completion_request.target_endpoint
-                ),
                 dkv_cache_hint=completion_request.dkv_cache_hint,
-                cache_salt=_get_cache_salt(
+                cache_salt=get_cache_salt(
                     request,
                     completion_request.cache_salt,
                     request.app.state.settings.use_client_cache_salt,
@@ -3905,7 +3837,7 @@ async def openai_create_completion(
         raise HTTPException(status_code=400, detail="Value error.") from e
 
 
-@router.get("/health")
+@common_router.get("/health")
 async def health() -> Response:
     """Health check."""
     return Response(status_code=200)
@@ -3937,7 +3869,7 @@ def _resolve_max_model_len(request: Request) -> int | None:
     return max_model_len
 
 
-@router.get("/models", response_model=None)
+@common_router.get("/models", response_model=None)
 async def openai_get_models(request: Request) -> ListModelsResponse:
     """Lists the models this server serves."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline
@@ -3968,7 +3900,7 @@ async def openai_get_models(request: Request) -> ListModelsResponse:
     return ListModelsResponse(object="list", data=model_list)
 
 
-@router.get("/models/{model_id}", response_model=None)
+@common_router.get("/models/{model_id}", response_model=None)
 async def openai_get_model(model_id: str, request: Request) -> Model:
     """Describes one served model."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline

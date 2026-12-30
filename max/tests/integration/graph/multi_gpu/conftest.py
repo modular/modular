@@ -24,6 +24,7 @@ from max.driver import (
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Signals
 
 
@@ -42,6 +43,15 @@ def clean_up_gpus() -> Generator[None, None, None]:
     for i in range(accelerator_count()):
         accelerator = Accelerator(i)
         accelerator.synchronize()
+
+
+@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
+def pure_collectives(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Runs a test with the pure collectives switch off, then on."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
+    return request.param
 
 
 def _build_symbolic_reducescatter_graph(

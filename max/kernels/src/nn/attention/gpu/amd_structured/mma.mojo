@@ -264,7 +264,7 @@ struct KVMmaOp[
     var reg_tile: TileTensor[
         Self.in_type,
         type_of(Self._reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -402,7 +402,7 @@ struct KVMmaOp[
     ](self) -> TileTensor[
         Self.in_type,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Sub-view of the reg tile for a given (bk_tile, k-group) pair.
@@ -451,10 +451,8 @@ struct KVMmaOp[
         comptime assert Self.in_type == .bfloat16, "load_v_bf16 is bf16 only"
 
         comptime _MmaTileLayout = MixedLayout[
-            Coord[
-                ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]
-            ].element_types,
-            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].element_types,
+            Coord[ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]].Ts,
+            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].Ts,
         ]
 
         # mla_kv_alias mode: V reads from K's swizzled SMEM, so V's
@@ -466,7 +464,7 @@ struct KVMmaOp[
         # `ds_read_tr16_b64` intrinsic with a swizzled per-lane address.
         # Mirrors `load_v_fp8_strip`'s swizzle path. No-swizzle case
         # keeps the original helper-based load.
-        comptime if case .Some(swizzle) = Self.swizzle:
+        comptime if case .some(swizzle) = Self.swizzle:
             # Per-lane element offset within a (4, 16) shared_b_tile
             # (inside a (16, 16) half of the (MMA_K, MMA_N) sub-tile).
             # Stride along the K-dim of the tile is `BK` elements.

@@ -69,6 +69,19 @@ module attributes {M.target_info = #M.target<triple = "nvptx64-nvidia-cuda", arc
 
 // -----
 
+// Rubin (sm_107) has the same native `cvt` as Hopper.
+// CHECK-LABEL: @sm_107_ocp
+// CHECK-NOT: llvm.call @__kgen_pop_cast_f32_to_f8e4m3fn
+// CHECK: cvt.rn.satfinite.e4m3x2.f32
+module attributes {M.target_info = #M.target<triple = "nvptx64-nvidia-cuda", arch="sm_107a", data_layout="">} {
+  kgen.func @sm_107_ocp(%x: !kgen.scalar<f32>) -> !kgen.scalar<f8e4m3fn> {
+    %0 = pop.cast %x : !kgen.scalar<f32> to !kgen.scalar<f8e4m3fn>
+    hlcf.return %0 : !kgen.scalar<f8e4m3fn>
+  }
+}
+
+// -----
+
 // sm_120 reaches them through software, so the snippet answers instead.
 // CHECK-LABEL: @sm_120_ocp
 // CHECK: llvm.call @__kgen_pop_cast_f32_to_f8e4m3fn

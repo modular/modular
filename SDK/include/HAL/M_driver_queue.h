@@ -321,8 +321,8 @@ typedef M_driver_status_t (*M_driver_queue_is_stream_func_ptr_t)(
  *   uint64 (a raw handle value, not an assigned id; used as the DLPack
  *   ``__dlpack__(stream=...)`` handle).
  * @return Standard Status Protocol,
- * - M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME if the property name is not valid,
- *   or M_DRIVER_STATUS_UNIMPLEMENTED if the plugin exposes no native handle.
+ * - M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME if the property name is not valid
+ *   or the plugin exposes no native handle.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
@@ -342,8 +342,10 @@ typedef M_driver_status_t (*M_driver_queue_property_func_ptr_t)(
  * @param[in] queue The queue to enqueue the callback on.
  * @param[in] fn The callback function.
  * @param[in] user_data Opaque pointer passed through to `fn` when it runs.
- * @return Standard Status Protocol. Backends without host-callback support
- *         report a non-success status.
+ * Optional: the `host_func` group. A plugin whose backend cannot run host
+ * code in queue order does not export it.
+ *
+ * @return Standard Status Protocol.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
@@ -352,6 +354,53 @@ M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
 
 typedef M_driver_status_t (*M_driver_queue_launch_host_func_func_ptr_t)(
     M_driver_queue_t queue, void (*fn)(void *), void *user_data);
+
+/**
+ * Query the numerical range of stream priorities supported by @p context.
+ *
+ * Lower numbers represent higher priorities on CUDA and HIP; @p least_priority
+ * receives the lowest priority and @p greatest_priority receives the highest.
+ * Optional: the `queue_priority` group. A plugin without stream priorities
+ * does not export it.
+ *
+ * @param[in] context The context to query.
+ * @param[out] least_priority Receives the least (lowest) supported priority.
+ * @param[out] greatest_priority Receives the greatest (highest) supported
+ *             priority.
+ * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
+ *         context is not valid.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t
+M_driver_context_queue_priority_range(M_driver_context_t context,
+                                      int32_t *least_priority,
+                                      int32_t *greatest_priority);
+
+typedef M_driver_status_t (*M_driver_context_queue_priority_range_func_ptr_t)(
+    M_driver_context_t context, int32_t *least_priority,
+    int32_t *greatest_priority);
+
+/**
+ * Create a queue for @p context with an explicit backend priority value.
+ *
+ * @p priority should lie within the range returned by
+ * M_driver_context_queue_priority_range; 0 is the default priority.
+ * Optional: the `queue_priority` group. A plugin without stream priorities
+ * does not export it.
+ *
+ * @param[in] context The context to create the queue for.
+ * @param[in] priority Backend-specific priority value.
+ * @param[out] queue Pointer to store the newly created queue.
+ * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
+ *         context is not valid.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t
+M_driver_queue_create_with_priority(M_driver_context_t context,
+                                    int32_t priority, M_driver_queue_t *queue);
+
+typedef M_driver_status_t (*M_driver_queue_create_with_priority_func_ptr_t)(
+    M_driver_context_t context, int32_t priority, M_driver_queue_t *queue);
 
 #ifdef __cplusplus
 }

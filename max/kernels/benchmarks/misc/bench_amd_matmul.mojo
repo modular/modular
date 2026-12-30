@@ -201,11 +201,11 @@ def _get_run_name[
     var m_str = String(shape_c[0], "_dynamic")
     var n_str = String(
         shape_c[1],
-        "_dynamic" if not shape_c.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_c.Ts[1].is_static_value else "",
     )
     var k_str = String(
         shape_a[1],
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
     )
     var transpose_b_str = String(
         "/transpose_b=", "True" if transpose_b else "False"

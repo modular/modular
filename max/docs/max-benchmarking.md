@@ -32,7 +32,7 @@ OpenAI-compatible APIs as follows:
 
 ```bash
 python benchmark_serving.py \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -64,7 +64,7 @@ names** instead of hyphenated names—for example, `--num-prompts` becomes
 
 ```sh
 benchmark_config:
-  model: google/gemma-3-27b-it
+  model: google/gemma-4-31B-it
   backend: modular
   endpoint: /v1/chat/completions
   dataset_name: sonnet
@@ -74,11 +74,11 @@ benchmark_config:
 To help you reproduce our own benchmarks, we've made some of our config files
 available in the [`configs`](../python/max/benchmark/configs/) directory. For
 example, copy our
-[`gemma-3-27b-sonnet-decode-heavy-prefix200.yaml`](https://github.com/modular/modular/tree/main/benchmark/configs)
-file from GitHub, and you can benchmark Gemma3-27B with this command:
+[`gemma-4-31b-sonnet-decode-heavy-prefix200.yaml`](https://github.com/modular/modular/tree/main/benchmark/configs)
+file from GitHub, and you can benchmark Gemma 4 31B with this command:
 
 ```sh
-max benchmark --config-file gemma-3-27b-sonnet-decode-heavy-prefix200.yaml
+max benchmark --config-file gemma-4-31b-sonnet-decode-heavy-prefix200.yaml
 ```
 
 ## Output

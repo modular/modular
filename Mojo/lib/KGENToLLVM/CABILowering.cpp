@@ -63,7 +63,12 @@ int64_t CABIInfo::getTypeABIAlign(mlir::Type type) const {
 }
 
 bool CABIInfo::isZeroSize(mlir::Type type) const {
-  return dataLayout.getTypeAllocSize(convertType(type)) == 0;
+  mlir::Type llvmType = convertType(type);
+  // Every target extension type passes through without coercion, so the C ABI
+  // never asks the data layout for its size.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return false;
+  return dataLayout.getTypeAllocSize(llvmType) == 0;
 }
 
 int64_t CABIInfo::getNaturalTypeABIAlign(mlir::Type type) const {
@@ -81,45 +86,9 @@ int64_t CABIInfo::getNaturalTypeABIAlign(mlir::Type type) const {
 
 SignatureClassification
 CABIInfo::computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
-                               mlir::Location loc, CABIRole role,
-                               size_t numFixedArgs) const {
+                               mlir::Location loc, size_t numFixedArgs) const {
   SignatureClassification result =
       classifySignature(argTypes, retType, loc, numFixedArgs);
-  // FIXME(MOCO-5129) - Here be dragons!
-  // Because we flatten single-element structs early on during LowerLIT, we
-  // can't distinguish between the C equivalents of passing 'char' vs 'struct {
-  // char; }'. These need to be lowered differently - 'i8 signext' vs 'i8'.
-  // As such we must be conservatively correct and strip extension attributes
-  // differently depending on Mojo's role:
-  if (role == CABIRole::Caller) {
-    // If we were to set an extension attr on the *return* we get back from C,
-    // our codegen would be able to assume it's extended when it may not have
-    // been:
-    //   %a = call signext i8 @some_c_fn()
-    //   %b = sext i8 to i64
-    // If, in C, we have defined struct { char c; } some_c_fn() { ... }
-    // then we have not in fact received a sign-extended integer! The code
-    // generator would essentially be able to elide the sext instruction.
-    result.ret.ext = IntExtKind::None;
-  } else {
-    // If we were to set extension attrs on the *arguments* of an exported
-    // function (i.e., we are defining the callee), our codegen could assume
-    // that arguments have been extended by the C-side caller when they may not
-    // have been:
-    //
-    //   define i32 @some_exported_fn(signext i8 %arg) {
-    //     %a = sext i8 to i32
-    //     ret i32 %a
-    //   }
-    //
-    // If a C program was in fact:
-    //   extern int some_exported_fn(struct { char; });
-    //
-    // Then it would not extend arguments before calling into Mojo. Our codegen
-    // would then be able to elide the extension incorrectly!
-    for (CoercionInfo &info : result.args)
-      info.ext = IntExtKind::None;
-  }
 
   // The LLVM type of an `@align` struct has tail padding to the size of the
   // struct, but its alignment is that of its members. Give the struct
@@ -295,7 +264,7 @@ M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
   case llvm::Triple::aarch64_32:
     // ARM64: Use AAPCS (Procedure Call Standard for ARM 64-bit)
     // Used on: Linux ARM64, macOS Apple Silicon, iOS
-    // isDarwin controls variadic HFA coercion (Darwin=GP-only va_list).
+    // isDarwin selects the rules of Apple's arm64 ABI.
     return std::make_unique<AAPCSABIInfo>(ctx, typeConverter,
                                           triple.isOSDarwin());
 
@@ -319,40 +288,6 @@ int64_t CabiUtils::getStructSize(mlir::LLVM::LLVMStructType type,
   // Use LLVMDataLayout which works with LLVM types.
   // This gives us the actual LLVM layout including padding from alignment.
   return dataLayout.getTypeStoreSize(type);
-}
-
-void CabiUtils::forEachMember(
-    mlir::Type type, int64_t offset, const LLVMDataLayout &dataLayout,
-    llvm::function_ref<void(mlir::Type, int64_t)> callback) {
-  // A type without size is not opened: an empty struct, a zero-length array,
-  // or an array of either.
-  if (dataLayout.getTypeAllocSize(type) == 0) {
-    callback(type, offset);
-    return;
-  }
-
-  if (auto arrayType = dyn_cast<mlir::LLVM::LLVMArrayType>(type)) {
-    mlir::Type elementType = arrayType.getElementType();
-    int64_t elementSize = dataLayout.getTypeAllocSize(elementType);
-    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
-      forEachMember(elementType, offset + i * elementSize, dataLayout,
-                    callback);
-    return;
-  }
-
-  if (auto structType = dyn_cast<mlir::LLVM::LLVMStructType>(type)) {
-    // The classifiers assume aligned fields, and the fields of a packed struct
-    // can be unaligned. Mojo does not emit a packed struct.
-    assert(!structType.isPacked() &&
-           "packed structs are not supported; their fields may be unaligned");
-    for (auto [fieldType, fieldOffset] :
-         llvm::zip_equal(structType.getBody(),
-                         dataLayout.getStructFieldOffsets(structType)))
-      forEachMember(fieldType, offset + fieldOffset, dataLayout, callback);
-    return;
-  }
-
-  callback(type, offset);
 }
 
 void CabiUtils::forEachMember(
@@ -406,8 +341,8 @@ void CabiUtils::forEachMember(
   // Other types have the same members as their LLVM type.
   mlir::Type llvmType = typeConverter.convertType(type);
   assert(llvmType && "C ABI type must convert to an LLVM type");
-  forEachMember(llvmType, offset,
-                static_cast<const LLVMDataLayout &>(typeConverter), callback);
+  typeConverter.forEachLeaf(llvmType, offset, /*openArrays=*/true,
+                            /*allowPacked=*/false, callback);
 }
 
 mlir::IntegerType CabiUtils::getIntegerTypeForSize(int64_t size,

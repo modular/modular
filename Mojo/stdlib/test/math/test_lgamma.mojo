@@ -226,8 +226,8 @@ def test_lgamma_bit_references() raises:
 
 @inline(.never)
 def _lgamma_runtime[
-    dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
+    dtype: DType, //
+](x: SIMD[dtype, _]) -> type_of(x) where dtype.is_floating_point():
     return lgamma(x)
 
 

@@ -586,7 +586,7 @@ class TestKernelRegistrationOverride:
         kernel_override_ops_path: Path,
         session: InferenceSession,
     ) -> None:
-        """User `mo.reduce.layer_norm` raises; built-in would normalize cleanly."""
+        """User `mo.composite.reduce.layer_norm` raises; built-in would normalize cleanly."""
         graph = self._build_layer_norm_graph([kernel_override_ops_path])
         model = session.load(graph)
 

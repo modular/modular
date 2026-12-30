@@ -100,7 +100,7 @@ def app() -> FastAPI:
     """An app serving the speech route against a mock audio worker."""
     app = FastAPI(title="MAX Serve Test")
     register_request(app)
-    app.include_router(openai_routes.router)
+    app.include_router(openai_routes.audio_router)
 
     app.state.handler = MockAudioHandler()
     app.state.task = PipelineTask.AUDIO_GENERATION

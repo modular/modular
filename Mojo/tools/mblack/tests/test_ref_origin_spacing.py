@@ -83,14 +83,14 @@ def test_ref_origin_untyped_param():
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref[AddressSpace.SHARED]self): pass\n"
+        "    def barriers(ref[AddressSpace.shared]self): pass\n"
     )
     expected = (
         "from std.memory.pointer import AddressSpace\n"
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref[AddressSpace.SHARED] self):\n"
+        "    def barriers(ref[AddressSpace.shared] self):\n"
         "        pass\n"
     )
     assert_mojo_format(source, expected)
@@ -103,14 +103,14 @@ def test_ref_origin_untyped_param_with_space():
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref[AddressSpace.SHARED] self): pass\n"
+        "    def barriers(ref[AddressSpace.shared] self): pass\n"
     )
     expected = (
         "from std.memory.pointer import AddressSpace\n"
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref[AddressSpace.SHARED] self):\n"
+        "    def barriers(ref[AddressSpace.shared] self):\n"
         "        pass\n"
     )
     assert_mojo_format(source, expected)
@@ -123,14 +123,14 @@ def test_ref_origin_untyped_param_with_extra_spaces():
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref [AddressSpace.SHARED] self): pass\n"
+        "    def barriers(ref [AddressSpace.shared] self): pass\n"
     )
     expected = (
         "from std.memory.pointer import AddressSpace\n"
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def barriers(ref[AddressSpace.SHARED] self):\n"
+        "    def barriers(ref[AddressSpace.shared] self):\n"
         "        pass\n"
     )
     assert_mojo_format(source, expected)
@@ -144,14 +144,14 @@ def test_out_address_space_in_initializer(space):
         "\n"
         "\n"
         "struct Foo:\n"
-        f"    def __init__(out{space}[AddressSpace.GENERIC] self): pass\n"
+        f"    def __init__(out{space}[AddressSpace.generic] self): pass\n"
     )
     expected = (
         "from std.memory.pointer import AddressSpace\n"
         "\n"
         "\n"
         "struct Foo:\n"
-        "    def __init__(out[AddressSpace.GENERIC] self):\n"
+        "    def __init__(out[AddressSpace.generic] self):\n"
         "        pass\n"
     )
     assert_mojo_format(source, expected)

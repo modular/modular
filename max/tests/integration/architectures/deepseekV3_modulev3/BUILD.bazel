@@ -1,0 +1,21 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# The safetensor name mapping the ModuleV3 DeepSeek-V3 checkpoint goes
+# through: the prefix remap, the dropped MTP layer and the dropped KV
+# scales, on the bf16, FP8 and NVFP4 dispatch paths.
+modular_py_test(
+    name = "test_weight_adapter",
+    srcs = ["test_weight_adapter.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
+        requirement("transformers"),
+    ],
+)

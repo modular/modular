@@ -14,7 +14,7 @@
 from max.gpu import block_idx, thread_idx, block_dim, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.primitives.id import (
     lane_id,
@@ -52,8 +52,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def coarsened_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Coarsened sum reduction kernel.
 
@@ -65,33 +65,37 @@ def coarsened_sum_reduction_kernel(
     var i = segment + thread_idx.x
 
     # Thread coarsening: each thread sums COARSE_FACTOR * 2 elements
-    var partial_sum = input[i]
+    var partial_sum = input.unsafe_offset(i)[]
     for c in range(1, COARSE_FACTOR * 2):
-        partial_sum += input[i + c * BLOCK_DIM]
+        partial_sum += input.unsafe_offset(i + c * BLOCK_DIM)[]
 
     # Warp-level reduction
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
-    @__address_space(.shared)
-    var partial_sums_s_storage = Array[Float32, BLOCK_DIM // WARP_SIZE](
-        uninitialized=True
-    )
-    var partial_sums_s = partial_sums_s_storage.unsafe_ptr()
+    comptime NUM_WARPS = BLOCK_DIM // WARP_SIZE
+    var partial_sums_s = unsafe_stack_allocation[
+        NUM_WARPS,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Store warp results to shared memory
     if lane_id() == 0:
-        partial_sums_s[warp_id()] = partial_sum
+        partial_sums_s.unsafe_offset(warp_id())[] = partial_sum
 
     barrier()
 
     # Final warp reduces across warp sums
     var warp_idx = warp_id()
     if warp_idx == 0:
-        partial_sum = partial_sums_s[thread_idx.x]
+        # Lanes without a warp sum still participate in the shuffle.
+        partial_sum = 0
+        if thread_idx.x < NUM_WARPS:
+            partial_sum = partial_sums_s.unsafe_offset(thread_idx.x)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
-            output[0] = partial_sum
+            output[] = partial_sum
 
 
 # ========================== TEST CODE ==========================
@@ -109,8 +113,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:
@@ -118,9 +122,9 @@ def main() raises:
     comptime N = BLOCK_DIM * COARSE_FACTOR * 2
 
     # Host memory allocation
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](1)
-    var h_ref = unsafe_alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
@@ -158,7 +162,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -175,10 +179,6 @@ def main() raises:
             ", rel=",
             rel,
         )
+        raise Error("GPU reduction does not match the CPU reference")
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()

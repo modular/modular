@@ -114,21 +114,6 @@ logit_verification_pipelines:
   # Likely as cosine distance and kl divergence drop below ~1e-5, they should
   # be migrated to being a robust pipelines.
 
-  bartowski/Meta-Llama-3.1-8B-Instruct-GGUF-q4_k:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "meta-llama/Llama-3.1-8B-Instruct"
-    compatible_with: [cpu]
-    encoding: q4_k
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama3.1-8b_q4_k_golden/1/13c75e9e445ecf05c1fbc0f2f9e73361062c2efbc62c01575278cfa4d0a64b2e/torch_llama3.1-8b_q4_k_golden.tar.gz"
-      json_file: "torch_llama3.1-8b_q4_k_golden.json"
-    # TODO(AIPIPE-135): Something is wildly wrong about our Q4_K
-    # pipeline.  We only pass with these sky-high tolerances --
-    # something is very wrong but at least we will be able to detect
-    # further regressions with this.
-    cos_dist_threshold: 0.62
-    kl_div_threshold: 2.6e-02
 
   meta-llama/Llama-3.1-8B-Instruct-bfloat16:
     config_params_override: {"prefer_module_v3": false}
@@ -156,92 +141,13 @@ logit_verification_pipelines:
     kl_div_threshold: 7.4e-3
     timeout: 1200
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    # This model does not run with torch and transformers.
-    # It only runs with vllm.
-    # For now compare to the bfloat16 goldens cause we have them.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama_golden/6/03d7f428e3fdd43f6436ff19c5c5f7245e7cb71deacd17e8b0d0bd8f35701daa/torch_llama_golden.tar.gz"
-      json_file: "torch_llama3_1_bfloat16_golden.json"
-    cos_dist_threshold: 9.7e-03
-    kl_div_threshold: 8.6e-2
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-float8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    # This model does not run with torch and transformers.
-    # It only runs with vllm.
-    # For now compare to the bfloat16 goldens cause we have them.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama_golden/6/03d7f428e3fdd43f6436ff19c5c5f7245e7cb71deacd17e8b0d0bd8f35701daa/torch_llama_golden.tar.gz"
-      json_file: "torch_llama3_1_bfloat16_golden.json"
-    cos_dist_threshold: 1.4e-02
-    kl_div_threshold: 1.2e-01
 
-  nvidia/Llama-3.1-8B-Instruct-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "nvidia/Llama-3.1-8B-Instruct-NVFP4"
-    compatible_with: [gpu]
-    encoding: float4_e2m1fnx2
-    tags: [nvidia-only, no-h100]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_8B_nvfp4/20260205_180241_nvidia-Llama-3.1-8B-Instruct-NVFP4_vllm.json.tar.gz"
-      json_file: "tmp/20260205_180241_nvidia-Llama-3.1-8B-Instruct-NVFP4_vllm.json"
-    cos_dist_threshold: 5.8e-04
-    kl_div_threshold: 3.0e-01
 
-  nvidia/Llama-3.1-405B-Instruct-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "nvidia/Llama-3.1-405B-Instruct-NVFP4"
-    compatible_with: [gpu]
-    encoding: float4_e2m1fnx2
-    tags: [nvidia-only, nvidia-multi, no-h100]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_405B_nvfp4/20260210_031603_nvidia-Llama-3.1-405B-Instruct-NVFP4_vllm.json.tar.gz"
-      json_file: "tmp/20260210_031603_nvidia-Llama-3.1-405B-Instruct-NVFP4_vllm.json"
-    cos_dist_threshold: 4.5e-04
-    kl_div_threshold: 1.4e-1
 
-  RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-multi, 8xb200]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_golden/1/58bcc105671be4a0fb59070924a231ab4fefd02879dd6e826d4d8f99ddfb962f/RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_golden.tar.gz"
-      json_file: "vllm_RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_float8_e4m3fn_golden.json"
-    cos_dist_threshold: 2.0e-05
-    kl_div_threshold: 1.0e-02
 
   # TODO: Unusually high KL divergence (~19) observed locally vs vLLM — investigate
   # whether autofp8 quantization differences between MAX and vLLM cause this drift.
-  modularai/Llama-3.1-405B-Instruct-autofp8:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "modularai/Llama-3.1-405B-Instruct-autofp8"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-multi, 8xb200, float8-support]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/modularai_Llama-3.1-405B-Instruct-autofp8_golden/1/4ff2923bf69375f3d62f9386a75ea63bbd71ebf3b7d6f5376759d3b5e3c650a5/modularai_Llama-3.1-405B-Instruct-autofp8_golden.tar.gz"
-      json_file: "vllm_modularai_Llama-3.1-405B-Instruct-autofp8_float8_e4m3fn_golden.json"
-    timeout: 3600
-    cos_dist_threshold: 3.8e-04
-    kl_div_threshold: 1.6e-01
 
   Qwen/Qwen3-VL-30B-A3B-Instruct:
     pre_submit_agents: []
@@ -411,7 +317,6 @@ logit_verification_pipelines:
     kl_div_threshold: 2.5e+00
 
   Qwen/Qwen3-Embedding-0.6B-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "Qwen/Qwen3-Embedding-0.6B"
     compatible_with: [gpu]
@@ -447,33 +352,7 @@ logit_verification_pipelines:
     tags: [nvidia-only]
     cos_dist_threshold: .6 # FIXME: Reduce to ~.0015 after MODELS-1490 is closed
 
-  hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4-gptq:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4"
-    compatible_with: [gpu]
-    encoding: gptq
-    tags: [nvidia-only]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama-gptq_golden/0/7e5b7b4d1764033be69e85e0badc9dca82c94c8d2def1216d317b149a621daef/torch_llama-gptq_golden.tar.gz"
-      json_file: "torch_llama-gptq_golden.json"
-    cos_dist_threshold: 1e-3
-    kl_div_threshold: 2.7e-3
 
-  hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4-gptq-no-perm-idx:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit"
-    compatible_with: [gpu]
-    encoding: gptq
-    tags: [nvidia-only, manual]  # pending huggingface/transformers#45488
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama-gptq_golden/0/7e5b7b4d1764033be69e85e0badc9dca82c94c8d2def1216d317b149a621daef/torch_llama-gptq_golden.tar.gz"
-      json_file: "torch_llama-gptq-no-perm-idx_golden.json"
-    absolute_tolerance: 1.0e-04
-    relative_tolerance: 2.0e00
-    cos_dist_threshold: 6.4e-04
-    kl_div_threshold: 5.5e-03
 
   # TODO(MODELS-812): Investigate deepseek timeout
   kathywu95/deepseek-v3-small-random-bfloat16:
@@ -556,15 +435,16 @@ logit_verification_pipelines:
     kl_div_threshold: 1.1e-02
 
   # MiniMax-M3 (dense-only layers) on a trimmed checkpoint, compared
-  # against goldens pregenerated from the mm-sglang MiniMax-M3 fork.
+  # against goldens pregenerated from the mm-sglang MiniMax-M3 fork. Run
+  # via //max_private/minimax_m3:verify_minimax_m3.
   minimax/minimax3-dense-only:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     post_submit_agents: []
     pipeline: "minimax/minimax3-dense-only"
     compatible_with: [gpu]
     encoding: float8_e4m3fn
     tags: [manual]
+    verify_target: //max_private/minimax_m3:verify_minimax_m3
     pregenerated_torch_goldens:
       tar_file: "s3://modular-ci-prod-artifact-bucket/artifacts/minimax_m3_dense_only_golden/1/916ae32aad3b2c036783d3451e9c897512734de1f4d71c95d0afdaaaa2aeddd4/minimax_m3_dense_only_golden.tar.gz"
       json_file: "torch_minimax_m3_dense_only_golden.json"
@@ -578,7 +458,6 @@ logit_verification_pipelines:
   # pipeline: cosine distance + KL divergence only. Needs the private arch, so
   # run via //max_private/minimax_m3:verify_minimax_m3
   # --pipeline=MiniMaxAI/MiniMax-M3-MXFP8. 8 GPUs (ep_size=8, dp=1).
-  # --compare-v2-v3 runs the Graph API model against the ModuleV3 one.
   MiniMaxAI/MiniMax-M3-MXFP8:
     pre_submit_agents: []
     post_submit_agents: []
@@ -589,11 +468,6 @@ logit_verification_pipelines:
     # The public driver cannot register this architecture; the wrapper pulls it
     # into the runfiles the generate_llm_logits child inherits.
     verify_target: //max_private/minimax_m3:verify_minimax_m3
-    # Registers the ModuleV3 MiniMax-M3 as `_ModuleV3` variants beside the
-    # Graph API one, selected explicitly below.
-    config_params_override:
-      prefer_module_v3: false
-      custom_architectures: ["minimax_m3_modulev3.variant"]
     pregenerated_torch_goldens:
       tar_file: "s3://modular-ci-prod-artifact-bucket/artifacts/MiniMaxAI_MiniMax-M3-MXFP8_golden/1/f6c729e886f1750f1c569f5d68bfcd300f5e5eca24507047fd11830dadfd9cae/MiniMaxAI_MiniMax-M3-MXFP8_golden.tar.gz"
       json_file: "sglang_MiniMaxAI_MiniMax-M3-MXFP8_float8_e4m3fn_golden.json"
@@ -630,77 +504,8 @@ logit_verification_pipelines:
     kl_div_threshold: 3.5e-01
     timeout: 3600
 
-  google/gemma-3-1b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-1b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only]  # TODO(KERN-3014): AMD MI355 compile crash.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-1b_golden/1/31d4f0ff8f50b9ab0f877d8765114f6bc4ae73677d2cd2d6ce658866fabf15d4/torch_gemma3-1b_golden.tar.gz"
-      json_file: "torch_gemma3-1b_bfloat16_golden.json"
-    cos_dist_threshold: 1.3e-3
-    kl_div_threshold: 1.0e-01
-
-  google/gemma-3-12b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-12b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only]  # TODO(KERN-3014): AMD MI355 compile crash.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-multimodal_golden/1/06d0fa8ed540ae7141a42c432af1661c85d31f8584d017345992df7a52c21ccb/torch_gemma3-multimodal_golden.tar.gz"
-      json_file: "torch_gemma3-multimodal_bfloat16_golden.json"
-    absolute_tolerance: 1.0e-04
-    relative_tolerance: 2.0
-    cos_dist_threshold: 3.0e-02
-    kl_div_threshold: 0.35
-
-  google/gemma-3-27b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-27b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-multi]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-27b_golden/0/d4747c90804cbfb6ee4ee06ec15c042dd436558354cfae819e0203d1c3610b38/torch_gemma3-27b_golden.tar.gz"
-      json_file: "torch_gemma3-27b_bfloat16_golden.json"
-    cos_dist_threshold: 1.9e-02
-    kl_div_threshold: 6.9e-01
-
-  RedHatAI/gemma-3-27b-it-FP8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/gemma-3-27b-it-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_gemma3-27b_golden/1/1a619d49187cdce335f4492acab40fd950922748e6631c0478572344ff295efc/vllm_gemma3-27b_golden.tar.gz"
-      json_file: "vllm_gemma3-27b_float8-dynamic_golden.json"
-    cos_dist_threshold: 3.6e-2
-    kl_div_threshold: 1.4e0
-
-  # Multi-GPU variant
-  RedHatAI/gemma-3-27b-it-FP8-dynamic-multi:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/gemma-3-27b-it-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support, nvidia-multi]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_gemma3-27b_golden/1/1a619d49187cdce335f4492acab40fd950922748e6631c0478572344ff295efc/vllm_gemma3-27b_golden.tar.gz"
-      json_file: "vllm_gemma3-27b_float8-dynamic_golden.json"
-    cos_dist_threshold: 2.3e-2
-    kl_div_threshold: 9.0e-1
-
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   google/gemma-4-26B-A4B-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "google/gemma-4-26B-A4B-it"
     compatible_with: [gpu]
@@ -709,7 +514,6 @@ logit_verification_pipelines:
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   nvidia/Gemma-4-26B-A4B-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "nvidia/Gemma-4-26B-A4B-NVFP4"
     compatible_with: [gpu]
@@ -719,7 +523,6 @@ logit_verification_pipelines:
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   google/gemma-4-31B-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "google/gemma-4-31B-it"
     compatible_with: [gpu]
@@ -754,18 +557,6 @@ logit_verification_pipelines:
     cos_dist_threshold: 1e3
     kl_div_threshold: 5.0e-01
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-only, no-h100, float8-support, manual]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_8B_fp8_bf16_lora/1/6db6cad8339db70f2975e9a610d79a8a57ba9b8c43a949d8008b95a0faf22f28/vllm_llama_3_1_8B_fp8_bf16_lora.tar.gz"
-      json_file: "vllm_llama3_1_8B_float8_dyanmic_bf16_lora_golden.json" # spellchecker:disable-line
-    cos_dist_threshold: 1.41e-01
-    kl_div_threshold: 7.1e-01
 
   # ========== Pixel Generation Pipelines ==========
 
@@ -867,19 +658,3 @@ logit_verification_pipelines:
     ssim_threshold: 0.84
     lpips_threshold: 0.04
     timeout: 3600
-
-  # ========== Wan T2V Pipelines ==========
-
-  Wan-AI/Wan2.1-T2V-14B-Diffusers-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only, no-h100, video-generation]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/Wan-AI_Wan2.1-T2V-14B-Diffusers_golden/1/5bf1a41a1d45d1c9707428c8b410a7db128cf43dee97de628b1a82786e71abed/Wan-AI_Wan2.1-T2V-14B-Diffusers_golden.tar.gz"
-      json_file: "torch_Wan-AI_Wan2.1-T2V-14B-Diffusers_bfloat16_golden.json"
-    ssim_threshold: 0.60
-    lpips_threshold: 0.28
-    timeout: 7200

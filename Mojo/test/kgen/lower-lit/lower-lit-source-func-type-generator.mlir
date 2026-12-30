@@ -43,7 +43,7 @@ lit.fn @ref_arg(%arg0: !lit.ref<index, mut #lit.any.origin>) {
 // component keeps the type-domain form (`index`).
 lit.struct.decl @Int register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.generator @takes_int
 // CHECK: } <{{.*}}sourceFuncTypeGenerator = #kgen.type<(!kgen.typevalue<#kgen.genref<@Int>>) -> (), (index) -> ()> : !kgen.type

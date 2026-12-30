@@ -18,13 +18,13 @@ from std.iter import empty
 
 def test_empty() raises:
     var it = empty[Int]()
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
 def test_empty_owned() raises:
     var it = iter(empty[Int]())
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 

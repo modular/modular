@@ -197,8 +197,8 @@ def assert_almost_equal[
     """
     for i in range(num_elements):
         std.testing.assert_almost_equal(
-            x[i],
-            y[i],
+            x.unsafe_offset(i)[],
+            y.unsafe_offset(i)[],
             msg=String(t"{msg} at {_format_index(i, shape)}"),
             atol=atol,
             rtol=rtol,
@@ -254,8 +254,8 @@ def assert_equal[
     """
     for i in range(num_elements):
         std.testing.assert_equal(
-            x[i],
-            y[i],
+            x.unsafe_offset(i)[],
+            y.unsafe_offset(i)[],
             msg=String(t"{msg} at {_format_index(i, shape)}"),
             location=location.or_else(call_location()),
         )

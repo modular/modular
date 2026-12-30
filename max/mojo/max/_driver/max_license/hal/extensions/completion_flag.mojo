@@ -10,25 +10,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.collections import OptionalReg
-from std.ffi import _DLHandle
 from std.memory import MaybeUninit
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     DeviceHandle,
     FlagHandle,
     HALFunction,
+    HALSymbolGroup,
     OutParam,
     PluginResultCode,
     QueueHandle,
-    RawPluginComponent,
 )
-from ..status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
+from ..status import HALError
 
 
-__enum FlagCondition(Equatable, ImplicitlyCopyable):
+enum FlagCondition(Equatable, ImplicitlyCopyable):
     """A comparison a queue wait applies to a flag's value."""
 
     case geq
@@ -89,23 +87,109 @@ struct FlagConditionSet(Equatable, TrivialRegisterPassable):
         return (self.mask & cond.bit()) != 0
 
 
-trait CompletionFlagV1(TrivialRegisterPassable):
-    """A 64-bit flag the host signals and a queue waits on.
+struct RawPluginCompletionFlag(HALSymbolGroup):
+    """The `completion_flag` group of `M_driver_flag.h` (CUDA, HIP, Metal).
 
-    A flag starts at 0 and never decreases without a reset. A wait with a
-    condition the plugin doesn't report fails with `STATUS_UNIMPLEMENTED`.
+    A flag is a 64-bit value that the host or one queue signals and a queue
+    or the host reads. It starts at 0 and never decreases without a reset. A
+    wait with a condition the plugin doesn't report fails with
+    `STATUS_UNSUPPORTED`.
+
+    A vendor set that lists this group also declares its comptime
+    `FlagConditions` (GEQ at minimum) for `comptime assert` checks.
+    `conditions()` reports the loaded plugin's fixed set, which can differ
+    for an out-of-tree plugin.
     """
 
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def create(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError -> FlagHandle:
-        ...
+    comptime manifest_group = "completion_flag"
+    comptime manifest_required = False
 
-    def destroy(
-        self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
+    var flag_create: HALFunction[
+        "M_driver_flag_create",
+        def(
+            context: ContextHandle, out_flag: OutParam[FlagHandle, _]
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var flag_destroy: HALFunction[
+        "M_driver_flag_destroy",
+        def(
+            context: ContextHandle, flag: FlagHandle
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var flag_signal: HALFunction[
+        "M_driver_flag_signal",
+        def(flag: FlagHandle, value: UInt64) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var flag_load: HALFunction[
+        "M_driver_flag_load",
+        def(
+            flag: FlagHandle, out_value: OutParam[UInt64, _]
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var flag_conditions: HALFunction[
+        "M_driver_flag_conditions",
+        def(
+            device: DeviceHandle, out_mask: OutParam[UInt32, _]
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var queue_wait_flag: HALFunction[
+        "M_driver_queue_wait_flag",
+        def(
+            queue: QueueHandle,
+            flag: FlagHandle,
+            value: UInt64,
+            condition: UInt32,
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var queue_signal_flag: HALFunction[
+        "M_driver_queue_signal_flag",
+        def(
+            queue: QueueHandle, flag: FlagHandle, value: UInt64
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+
+    # `create`, `destroy` and `conditions` take origin-carrying handles, so
+    # the context or device they belong to stays alive across each call.
+    # Status messages are driver-scoped, hence the `RawDriver` argument.
+    def create[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+    ) raises HALError -> FlagHandle:
+        """Creates a flag, initialized to 0, that `context` owns."""
+        var flag = MaybeUninit[FlagHandle]()
+        raise_on_error(
+            driver,
+            self.flag_create.get()(
+                rebind[ContextHandle](context), OutParam[FlagHandle](to=flag)
+            ),
+            "create completion flag",
+        )
+        return flag.unsafe_assume_init()
+
+    def destroy[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        flag: FlagHandle,
     ) raises HALError:
-        ...
+        """Destroys `flag`, which `context` created."""
+        raise_on_error(
+            driver,
+            self.flag_destroy.get()(rebind[ContextHandle](context), flag),
+            "destroy completion flag",
+        )
 
     def signal(
         self, driver: RawDriver, flag: FlagHandle, value: UInt64
@@ -121,17 +205,41 @@ trait CompletionFlagV1(TrivialRegisterPassable):
         Raises:
             If the plugin rejects the signal.
         """
-        ...
+        raise_on_error(
+            driver,
+            self.flag_signal.get()(flag, value),
+            "signal completion flag",
+        )
 
     def load(
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
-        ...
+        """Returns `flag`'s current value."""
+        var value = MaybeUninit[UInt64]()
+        raise_on_error(
+            driver,
+            self.flag_load.get()(flag, OutParam[UInt64](to=value)),
+            "load completion flag",
+        )
+        return value.unsafe_assume_init()
 
-    def conditions(
-        self, driver: RawDriver, device: DeviceHandle
+    def conditions[
+        device_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        device: Pointer[DeviceHandle.T, device_origin],
     ) raises HALError -> FlagConditionSet:
-        ...
+        """Returns the wait conditions the loaded plugin supports."""
+        var mask = MaybeUninit[UInt32]()
+        raise_on_error(
+            driver,
+            self.flag_conditions.get()(
+                rebind[DeviceHandle](device), OutParam[UInt32](to=mask)
+            ),
+            "query completion flag conditions",
+        )
+        return FlagConditionSet(mask=mask.unsafe_assume_init())
 
     def wait(
         self,
@@ -154,160 +262,54 @@ trait CompletionFlagV1(TrivialRegisterPassable):
         Raises:
             If the plugin refuses the wait.
         """
-        ...
-
-
-def _raise_on_error(
-    driver: RawDriver, status: PluginResultCode, what: StaticString
-) raises HALError:
-    if status != STATUS_SUCCESS:
-        var err = driver.get_status_message(status)
-        raise HALError(
-            err.status, message=String(t"failed to {what}: {err.message}")
-        )
-
-
-def load_optional[
-    T: RawPluginComponent
-](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
-    """Resolves a capability group, or None when `lib` lacks any of its symbols.
-
-    Parameters:
-        T: The group.
-
-    Args:
-        lib: The plugin library.
-        so_path: The plugin's path, for error messages.
-
-    Returns:
-        The group, or None.
-
-    Raises:
-        If loading fails for a reason other than a missing symbol.
-    """
-    try:
-        return T(lib, so_path)
-    except e:
-        if e.status == STATUS_UNKNOWN_SYMBOL:
-            return None
-        raise e^
-
-
-struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
-    """Core entry points of `M_driver_flag.h`, shared by CUDA, HIP and Metal."""
-
-    var flag_create: HALFunction[
-        "M_driver_flag_create",
-        def(
-            context: ContextHandle, out_flag: OutParam[FlagHandle, _]
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-    var flag_destroy: HALFunction[
-        "M_driver_flag_destroy",
-        def(
-            context: ContextHandle, flag: FlagHandle
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-    var flag_signal: HALFunction[
-        "M_driver_flag_signal",
-        def(flag: FlagHandle, value: UInt64) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-    var flag_load: HALFunction[
-        "M_driver_flag_load",
-        def(
-            flag: FlagHandle, out_value: OutParam[UInt64, _]
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-    var flag_conditions: HALFunction[
-        "M_driver_flag_conditions",
-        def(
-            device: DeviceHandle, out_mask: OutParam[UInt32, _]
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-    var queue_wait_flag: HALFunction[
-        "M_driver_queue_wait_flag",
-        def(
-            queue: QueueHandle,
-            flag: FlagHandle,
-            value: UInt64,
-            condition: UInt32,
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-
-    def create(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError -> FlagHandle:
-        var flag = MaybeUninit[FlagHandle]()
-        _raise_on_error(
-            driver,
-            self.flag_create.get()(context, OutParam[FlagHandle](to=flag)),
-            "create completion flag",
-        )
-        return flag.unsafe_assume_init()
-
-    def destroy(
-        self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
-    ) raises HALError:
-        _raise_on_error(
-            driver,
-            self.flag_destroy.get()(context, flag),
-            "destroy completion flag",
-        )
-
-    def signal(
-        self, driver: RawDriver, flag: FlagHandle, value: UInt64
-    ) raises HALError:
-        _raise_on_error(
-            driver,
-            self.flag_signal.get()(flag, value),
-            "signal completion flag",
-        )
-
-    def load(
-        self, driver: RawDriver, flag: FlagHandle
-    ) raises HALError -> UInt64:
-        var value = MaybeUninit[UInt64]()
-        _raise_on_error(
-            driver,
-            self.flag_load.get()(flag, OutParam[UInt64](to=value)),
-            "load completion flag",
-        )
-        return value.unsafe_assume_init()
-
-    def conditions(
-        self, driver: RawDriver, device: DeviceHandle
-    ) raises HALError -> FlagConditionSet:
-        var mask = MaybeUninit[UInt32]()
-        _raise_on_error(
-            driver,
-            self.flag_conditions.get()(device, OutParam[UInt32](to=mask)),
-            "query completion flag conditions",
-        )
-        return FlagConditionSet(mask=mask.unsafe_assume_init())
-
-    def wait(
-        self,
-        driver: RawDriver,
-        queue: QueueHandle,
-        flag: FlagHandle,
-        value: UInt64,
-        cond: FlagCondition,
-    ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.queue_wait_flag.get()(queue, flag, value, cond.bit()),
             "wait on completion flag",
         )
 
+    def queue_signal(
+        self,
+        driver: RawDriver,
+        queue: QueueHandle,
+        flag: FlagHandle,
+        value: UInt64,
+    ) raises HALError:
+        """Makes `queue` set `flag` to `value` after its earlier work completes.
 
-trait CompletionFlagResetV1(TrivialRegisterPassable):
-    """Resets a flag to 0 in place."""
+        A host load or queue wait that sees `value` also sees that work's
+        writes. Don't capture the signal for replay: a replay writes the same
+        value again, after the flag has moved past it.
+
+        Args:
+            driver: The driver, for status messages.
+            queue: The queue that signals.
+            flag: The flag to set. Only this queue signals it.
+            value: The new value, not lower than an earlier one. Keep it below
+                2^63: HIP compares flag values as signed.
+
+        Raises:
+            If the plugin refuses the signal.
+        """
+        raise_on_error(
+            driver,
+            self.queue_signal_flag.get()(queue, flag, value),
+            "queue signal completion flag",
+        )
+
+
+struct RawPluginCompletionFlagReset(HALSymbolGroup):
+    """The `completion_flag_reset` group: `M_driver_flag_reset` (CUDA, HIP,
+    Metal)."""
+
+    comptime manifest_group = "completion_flag_reset"
+    comptime manifest_required = False
+
+    var flag_reset: HALFunction[
+        "M_driver_flag_reset",
+        def(flag: FlagHandle) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
 
     def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
         """Sets `flag` back to 0, keeping its handle.
@@ -322,11 +324,25 @@ trait CompletionFlagResetV1(TrivialRegisterPassable):
         Raises:
             If the plugin fails.
         """
-        ...
+        raise_on_error(
+            driver, self.flag_reset.get()(flag), "reset completion flag"
+        )
 
 
-trait CompletionFlagAddressV1(TrivialRegisterPassable):
-    """Exposes a flag's device-visible 64-bit slot."""
+struct RawPluginCompletionFlagAddress(HALSymbolGroup):
+    """The `completion_flag_address` group: `M_driver_flag_device_address`
+    (CUDA, HIP)."""
+
+    comptime manifest_group = "completion_flag_address"
+    comptime manifest_required = False
+
+    var flag_device_address: HALFunction[
+        "M_driver_flag_device_address",
+        def(
+            flag: FlagHandle, out_address: OutParam[UInt64, _]
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
 
     def device_address(
         self, driver: RawDriver, flag: FlagHandle
@@ -343,42 +359,8 @@ trait CompletionFlagAddressV1(TrivialRegisterPassable):
         Raises:
             If the plugin fails.
         """
-        ...
-
-
-struct RawPluginCompletionFlagReset(CompletionFlagResetV1, RawPluginComponent):
-    """`M_driver_flag_reset` (CUDA, HIP, Metal)."""
-
-    var flag_reset: HALFunction[
-        "M_driver_flag_reset",
-        def(flag: FlagHandle) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-
-    def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
-        _raise_on_error(
-            driver, self.flag_reset.get()(flag), "reset completion flag"
-        )
-
-
-struct RawPluginCompletionFlagAddress(
-    CompletionFlagAddressV1, RawPluginComponent
-):
-    """`M_driver_flag_device_address` (CUDA, HIP)."""
-
-    var flag_device_address: HALFunction[
-        "M_driver_flag_device_address",
-        def(
-            flag: FlagHandle, out_address: OutParam[UInt64, _]
-        ) thin abi("C") -> PluginResultCode,
-        required=True,
-    ]
-
-    def device_address(
-        self, driver: RawDriver, flag: FlagHandle
-    ) raises HALError -> UInt64:
         var address = MaybeUninit[UInt64]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_device_address.get()(flag, OutParam[UInt64](to=address)),
             "get completion flag address",

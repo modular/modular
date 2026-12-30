@@ -45,7 +45,7 @@ modular_py_binary(
         ":config",
     ],
     env = {
-        "PIPELINES_TESTDATA": "$(location :config)",
+        "PIPELINES_TESTDATA": "$(rootpath :config)",
     },
     deps = [
         ":_graph_defs",
@@ -72,7 +72,7 @@ modular_py_test(
         ":precompiled_mef",
     ],
     env = {
-        "PIPELINES_TESTDATA": "$(location :config)",
+        "PIPELINES_TESTDATA": "$(rootpath :config)",
         "MEF_RLOCATION": "$(rlocationpath :precompiled_mef)",
         "MODULAR_TORCH_MEMORY_PERCENT": "0.6",
     },
@@ -101,7 +101,7 @@ modular_py_test(
     name = "test_tokenizer",
     srcs = ["test_tokenizer.py"],
     deps = [
-        "//max/python/max/pipelines/architectures/gpt_oss",
+        "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
     ],

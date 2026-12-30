@@ -370,7 +370,7 @@ class MambaPrefill(MambaBase):
         last_h = F.gather(h, last_indices, axis=0)
 
         # Output projection via tied embedding weight
-        logits = (last_h @ self.embedding.weight.T).cast(DType.float32)
+        logits = last_h @ self.embedding.weight.T
 
         return (logits, *all_states)
 
@@ -405,6 +405,6 @@ class MambaStep(MambaBase):
         h = h + residual
         h = rms_norm(h, self.norm.weight, self.norm.eps)
 
-        logits = (h @ self.embedding.weight.T).cast(DType.float32)
+        logits = h @ self.embedding.weight.T
 
         return (logits, *updated)

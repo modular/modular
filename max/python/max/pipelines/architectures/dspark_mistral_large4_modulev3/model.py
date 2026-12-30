@@ -14,30 +14,36 @@
 
 The drafter ships inside the target's checkpoint, so its geometry comes from
 the checkpoint's ``params.json`` (the ``mtp`` block) and its weights are the
-checkpoint's ``mtp_dspark.*`` tensors. Nothing here reads a draft checkpoint of
-its own: ``--self-draft --speculative-method dspark`` names this architecture
-from the target's ``checkpoint_drafts``.
+checkpoint's ``mtp_dspark.*`` tensors, which the draft architecture's rules
+name. Nothing here reads a draft checkpoint of its own: ``--self-draft
+--speculative-method dspark`` names this architecture from the target's
+``checkpoint_drafts``, and the draft checkpoint is the target's.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParamInterface, KVCacheParams
-from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    CheckpointRole,
+    KVCacheConfig,
+    MAXModelConfig,
+    PipelineConfig,
+    WeightEntry,
+    WeightTransform,
+)
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.speculative import DrafterExport
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from ..mistral_large4_modulev3.checkpoint import (
@@ -45,11 +51,9 @@ from ..mistral_large4_modulev3.checkpoint import (
     params_json_candidates,
 )
 from ..mistral_large4_modulev3.dspark import (
-    DSPARK_MODULE_PREFIX,
     DSparkDrafter,
     DSparkDrafterConfig,
     build_dspark_kv_params,
-    convert_dspark_state_dict,
 )
 from ..mistral_large4_modulev3.model_config import (
     MistralLarge4NormalizedConfig,
@@ -142,8 +146,6 @@ class DSparkMistralLarge4DraftConfig:
 
     module: DSparkDrafterConfig
     """The drafter module's own geometry."""
-    drafter_export: DrafterExport
-    """What the graph bakes in of the drafter, for an export's sidecar."""
 
     @property
     def hidden_size(self) -> int:
@@ -206,7 +208,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -218,6 +220,11 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         under speculation, which the block adapter's record for the drafter
         claims per device; a leaf built without them is two slots short and the
         engine refuses the export's arity.
+
+        Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the drafter's window, which the checkpoint's ``mtp.ragged_attention``
+        declares.
 
         Args:
             huggingface_config: The target's config, unread: the drafter's
@@ -240,6 +247,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
             config=draft,
             speculative=speculative,
             data_parallel_degree=(pipeline_config.model.data_parallel_degree),
+            artifact_export=pipeline_config.artifact_export,
         )
         if leaf.speculative_method is None:
             raise ValueError(
@@ -255,8 +263,8 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     ) -> tuple[DSparkDrafter, DSparkMistralLarge4DraftConfig]:
         """Builds the drafter for the target checkpoint ``context`` names.
 
-        The module holds no weights: it compiles with those
-        :meth:`checkpoint_weights` returns. It embeds and projects through the
+        The module holds no weights: its graph names them through
+        :meth:`weight_entries`. It embeds and projects through the
         target's embedding and head, which its proposer reads.
 
         Raises:
@@ -301,35 +309,17 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         mesh = DeviceMesh(tuple(devices), (len(devices),), (axis,))
         with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
             drafter = DSparkDrafter(draft_config)
-        return drafter, DSparkMistralLarge4DraftConfig(
-            module=draft_config,
-            drafter_export=DrafterExport(
-                directory=checkpoint_dir(pipeline_config),
-                target_layer_ids=list(draft_config.target_layers),
-                num_speculative_tokens=speculative.draft_width,
-                spec_block_size=draft_config.depth,
-            ),
-        )
+        return drafter, DSparkMistralLarge4DraftConfig(module=draft_config)
 
     @classmethod
-    def checkpoint_weights(
+    def weight_entries(
         cls, context: ModelLoadContext, config: DSparkMistralLarge4DraftConfig
-    ) -> dict[str, Any]:
-        """Returns the checkpoint's ``mtp_dspark.*`` weights, by module name.
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the drafter's weights.
 
-        The checkpoint's own tensors are materialized here: the fused module
-        compiles with these values, and a ``Weights`` handle is a name rather
-        than something the compile can bind. Only the drafter's own namespace
-        is materialized -- a self-drafting pairing would otherwise touch every
-        tensor of the target checkpoint.
+        The draft checkpoint is the target's, whose ``mtp_dspark.*`` block
+        the draft architecture's rules name.
         """
-        return dict(
-            convert_dspark_state_dict(
-                {
-                    name: value.data()
-                    for name, value in context.weights.items()
-                    if name.startswith(DSPARK_MODULE_PREFIX)
-                },
-                num_layers=config.module.num_layers,
-            )
-        )
+        del config
+        assert isinstance(context.adapter, WeightTransform)
+        return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]

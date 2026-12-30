@@ -10,77 +10,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Request-handling registration parity between graph and ModuleV3 arches.
+"""Request-handling registration contracts of ModuleV3 arches.
 
-The ModuleV3 arch must default the same serving-layer request-handling
-features as its graph counterpart: tool-call parsing, reasoning parsing, and
-the structured-output (constrained decoding) backend. The parsers live at the
-serving layer, where most pairs share them; GLM-5.3-Flash's arch registers its
-own copies of the GLM-5.x parsers.
+A ModuleV3 arch defaults the serving-layer request-handling features: tool-call
+parsing, reasoning parsing, and the structured-output (constrained decoding)
+backend. The parsers themselves live at the serving layer and are shared; only
+the ``SupportedArchitecture`` defaults differ per registration. The Gemma 4
+comparison with its graph-API registration lives with the graph-API tests in
+max_private.
 """
 
 from __future__ import annotations
 
-import json
-
-import pytest
-from max.pipelines.architectures.deepseekV3_2.arch import deepseekV3_2_arch
 from max.pipelines.architectures.deepseekV3_2_modulev3.arch import (
     deepseekV3_2_modulev3_arch,
 )
-from max.pipelines.architectures.gemma4.arch import (
-    gemma4_arch,
-    gemma4_unified_arch,
-)
 from max.pipelines.architectures.gemma4_modulev3.arch import (
     gemma4_modulev3_arch,
-    gemma4_unified_modulev3_arch,
-)
-from max.pipelines.architectures.glm5_1.tool_parser import (
-    GlmToolParser as Glm51ToolParser,
-)
-from max.pipelines.architectures.glm5_next.arch import (
-    glm5_next_arch,
 )
 from max.pipelines.lib import reasoning, tool_parsing
-from max.pipelines.lib.registry import SupportedArchitecture
-
-
-@pytest.mark.parametrize(
-    ("graph_arch", "modulev3_arch"),
-    [
-        pytest.param(gemma4_arch, gemma4_modulev3_arch, id="gemma4"),
-        pytest.param(
-            gemma4_unified_arch,
-            gemma4_unified_modulev3_arch,
-            id="gemma4_unified",
-        ),
-        pytest.param(
-            deepseekV3_2_arch,
-            deepseekV3_2_modulev3_arch,
-            id="deepseekV3_2",
-        ),
-    ],
-)
-def test_request_handling_parity(
-    graph_arch: SupportedArchitecture,
-    modulev3_arch: SupportedArchitecture,
-) -> None:
-    """ModuleV3 registrations mirror the graph arch's request-handling defaults."""
-    assert modulev3_arch.tool_parser == graph_arch.tool_parser
-    assert modulev3_arch.reasoning_parser == graph_arch.reasoning_parser
-    assert (
-        modulev3_arch.default_structured_output_backend
-        == graph_arch.default_structured_output_backend
-    )
 
 
 def test_gemma4_modulev3_default_parsers_are_registered() -> None:
     """Importing the ModuleV3 arch registers the parsers it names.
 
-    Parser registration is an import side effect (the gemma4 package's
-    ``__init__`` imports ``tool_parser``/``reasoning``); a missing import
-    would surface as "Unknown ... parser" per request at serve time.
+    Parser registration is an import side effect (the gemma4_modulev3
+    package's ``__init__`` imports ``tool_parser``/``reasoning``); a
+    missing import would surface as "Unknown ... parser" per request at
+    serve time.
     """
     assert isinstance(gemma4_modulev3_arch.tool_parser, str)
     assert (
@@ -93,62 +50,20 @@ def test_gemma4_modulev3_default_parsers_are_registered() -> None:
     )
 
 
-def test_deepseekv3_2_modulev3_registration_parity() -> None:
-    """The V3.2 ModuleV3 arch mirrors the graph arch's serving contract.
+def test_deepseekv3_2_modulev3_registration_contract() -> None:
+    """The V3.2 ModuleV3 arch keeps the serving contract the graph arch set.
 
-    Importing it here also exercises the package's import graph: the arch is
-    registered lazily, so a bad import would otherwise only surface the first
-    time someone tries to serve the model.
+    The graph arch is gone; pin the fields the serving layer reads so a
+    drift in the ModuleV3 registration surfaces here instead of at serve
+    time.
     """
     assert deepseekV3_2_modulev3_arch.name == "DeepseekV32ForCausalLM_ModuleV3"
-    assert (
-        deepseekV3_2_modulev3_arch.default_encoding
-        == deepseekV3_2_arch.default_encoding
-    )
-    assert (
-        deepseekV3_2_modulev3_arch.supported_encodings
-        == deepseekV3_2_arch.supported_encodings
-    )
-    # Sparse MLA shards the same way the graph arch does; a V3 port that
-    # silently dropped multi-GPU would not fit the model on any node.
+    assert deepseekV3_2_modulev3_arch.default_encoding == "float8_e4m3fn"
+    assert deepseekV3_2_modulev3_arch.supported_encodings == {"float8_e4m3fn"}
+    # Sparse MLA shards across devices; a registration that lost that
+    # would not fit the model on any node.
     assert deepseekV3_2_modulev3_arch.multi_gpu_supported
-    assert (
-        deepseekV3_2_modulev3_arch.example_repo_ids
-        == deepseekV3_2_arch.example_repo_ids
-    )
-
-
-def test_glm5_next_parsers_are_its_own() -> None:
-    """The ModuleV3 arch registers its own copies of the GLM-5.x parsers.
-
-    They read the format GLM-5.1's "glm45" parsers do, under a name of their
-    own, so neither registration replaces the other's.
-    """
-    assert glm5_next_arch.tool_parser == "glm5_next"
-    assert glm5_next_arch.reasoning_parser == "glm5_next"
-    tool_parser_cls = tool_parsing.get_parser_cls("glm5_next")
-    assert tool_parser_cls is not None
-    assert tool_parser_cls.__module__.endswith("glm5_next.tool_parser")
-    reasoning_cls = reasoning.get_parser_cls("glm5_next")
-    assert reasoning_cls is not None
-    assert reasoning_cls.__module__.endswith("glm5_next.reasoning")
-    response = (
-        "Checking.<tool_call>get_weather"
-        "<arg_key>city</arg_key><arg_value>Paris</arg_value>"
-        "<arg_key>days</arg_key><arg_value>3</arg_value>"
-        "</tool_call>"
-    )
-    parsed = []
-    for parser_cls in (tool_parser_cls, Glm51ToolParser):
-        result = parser_cls().parse_complete(response)
-        parsed.append(
-            (
-                result.content,
-                [(c.name, json.loads(c.arguments)) for c in result.tool_calls],
-            )
-        )
-    assert parsed[0] == parsed[1]
-    assert parsed[0] == (
-        "Checking.",
-        [("get_weather", {"city": "Paris", "days": 3})],
-    )
+    assert deepseekV3_2_modulev3_arch.example_repo_ids == [
+        "deepseek-ai/DeepSeek-V3.2",
+        "deepseek-ai/DeepSeek-V3.2-Exp",
+    ]

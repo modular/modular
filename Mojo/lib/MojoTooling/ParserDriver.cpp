@@ -91,10 +91,7 @@ const KGEN::CompilationOptions &MojoParserContext::getCompilationOptions() {
 // Driver
 //===----------------------------------------------------------------------===//
 
-/// Return the package name to use for the given Mojo source package directory.
-/// A directory's whole name is the package name: any periods in it belong to
-/// the name itself (importable via an escaped identifier), not an extension.
-static std::string getNameForSourcePackage(const std::filesystem::path &path) {
+std::string M::getNameForSourcePackage(const std::filesystem::path &path) {
   // FIXME: This is kind of a huge hack, but works around the fact that the
   // Mojo standard library was open sourced with a different package name than
   // the directory, and our tools aren't ready to support that yet. Until we can
@@ -264,6 +261,63 @@ ASTDecl *MojoParserContext::parseFileForLSP(unsigned fileId) {
   ASTDecl *moduleDecl = buildModuleDecl(filepath, sourceBuf, impl->sharedState);
   resolveForLSP(*impl->sharedState.declResolver, *moduleDecl);
   resolveSignaturesForLSP(*impl->sharedState.declResolver);
+
+  return moduleDecl;
+}
+
+/// Returns true if `decl`'s source span may contain `cursorPtr` (conservative
+/// when source cursor bounds are unavailable).
+static bool declMayContainCursor(const ASTDecl &decl, const char *cursorPtr,
+                                 const char *bufStart, const char *bufEnd) {
+  LexerCursor startCursor = decl.getDeclStartCursor();
+  const char *endPtr = decl.getEndCursorState();
+  if (startCursor.isInvalid() || !endPtr)
+    return true;
+
+  // A cursor's state points past its current token, so a declaration that
+  // runs to the end of the file has an end state one past the EOF token at
+  // `bufEnd`, i.e. `bufEnd + 1`. Treat that as a valid bound.
+  const char *startPtr = startCursor.getToken().getSpelling().data();
+  if (startPtr < bufStart || startPtr > bufEnd || endPtr < bufStart ||
+      endPtr > bufEnd + 1)
+    return true;
+
+  return startPtr <= cursorPtr && cursorPtr <= endPtr;
+}
+
+ASTDecl *MojoParserContext::parseFileForCompletion(unsigned fileId,
+                                                   uint64_t cursorOffset) {
+  CompilerTimeTraceScope traceScope("parseFileForCompletion");
+  llvm::SourceMgr &sourceMgr = getSourceMgr();
+
+  const llvm::MemoryBuffer *sourceBuf = sourceMgr.getMemoryBuffer(fileId);
+  StringRef filepathStr = sourceBuf->getBufferIdentifier();
+  std::filesystem::path filepath(filepathStr.str());
+
+  const char *bufStart = sourceBuf->getBufferStart();
+  const char *bufEnd = sourceBuf->getBufferEnd();
+  const char *cursorPtr =
+      bufStart + std::min<size_t>(cursorOffset, sourceBuf->getBufferSize());
+
+  ASTDecl *moduleDecl = buildModuleDecl(filepath, sourceBuf, impl->sharedState);
+  DeclResolver &resolver = *impl->sharedState.declResolver;
+
+  std::deque<ASTDecl *> worklist({moduleDecl});
+  while (!worklist.empty()) {
+    ASTDecl *declIt = worklist.back();
+    worklist.pop_back();
+
+    (void)resolver.resolveBody(*declIt, declIt->getLoc());
+
+    for (auto &[_, decls] : declIt->getDeclsInScope()) {
+      for (ASTDecl *child : decls) {
+        if (child->getParentDecl() != declIt)
+          continue;
+        if (declMayContainCursor(*child, cursorPtr, bufStart, bufEnd))
+          worklist.push_front(child);
+      }
+    }
+  }
 
   return moduleDecl;
 }

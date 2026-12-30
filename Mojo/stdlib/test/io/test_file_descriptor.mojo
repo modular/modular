@@ -72,7 +72,7 @@ def test_isatty_with_invalid_fd() raises:
 
 def _make_pipe() raises -> Tuple[c_int, c_int]:
     var fds = [c_int(-1), c_int(-1)]
-    if pipe(fds.unsafe_ptr()) != 0:
+    if pipe(fds.ptr()) != 0:
         raise Error("pipe failed err: ", String(get_errno()))
     return (fds[0], fds[1])
 
@@ -107,7 +107,7 @@ def test_close_closes_fd() raises:
     assert_true(was_open)
     assert_false(_is_open(write_fd))
     # A second close fails with EBADF, so `close()` closed it exactly once.
-    with assert_raises():
+    with assert_raises[IOError]():
         RawFileDescriptor(write_fd).close()
     RawFileDescriptor(read_fd).close()
 
@@ -231,7 +231,7 @@ def test_from_borrowed_raises_on_invalid_fd() raises:
     except e:
         dup_error = String(e)
     # Nothing owns descriptor 9999, so closing it fails too.
-    with assert_raises():
+    with assert_raises[IOError]():
         owner^.close()
     assert_equal(
         dup_error, String(IOError(errno=ErrNo.EBADF, operation="fcntl"))

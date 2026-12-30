@@ -58,3 +58,13 @@ def test_squeeze__fails_on_axis_out_of_bounds(
     with Graph("reshape", input_types=[input_type]) as graph:
         with pytest.raises(IndexError):
             ops.squeeze(graph.inputs[0].tensor, axis)
+
+
+@pytest.mark.parametrize("axis", [-1, 0])
+@given(input_type=tensor_types(shapes=shapes(min_rank=0, max_rank=0)))
+def test_squeeze__fails_on_rank_zero_input(
+    input_type: TensorType, axis: int
+) -> None:
+    with Graph("reshape", input_types=[input_type]) as graph:
+        with pytest.raises(IndexError):
+            ops.squeeze(graph.inputs[0].tensor, axis)

@@ -14,15 +14,12 @@
 
 from __future__ import annotations
 
-import enum
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
 from typing import ClassVar
 
 from max import functional as F
 from max import tree
 from max.dtype import DType
-from max.graph import TensorValue, ops
 from max.nn import (
     Embedding,
     Module,
@@ -32,7 +29,9 @@ from max.nn import (
 )
 from max.nn.common_layers.kv_cache import kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import replica_scorer
 from max.nn.common_layers.mesh_axis import DP
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.rotary_embedding import (
     RotaryEmbedding,
 )
@@ -40,12 +39,21 @@ from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams, PagedCacheValues
 from max.nn.norm import rms_norm
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
-from max.pipelines.lib.utils import split_replicated_batch
+from max.nn.outputs import LogitRows, TapSpec
+from max.nn.parallelism import ParallelismMode
+from max.pipelines.lib.data_parallel import DataParallelBatch, split_replicas
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TailRows,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs, VisionInputs
+from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
 from .layers.attention import MiMoV2Attention
 from .layers.moe import (
@@ -54,29 +62,6 @@ from .layers.moe import (
     MiMoV2MoE,
 )
 from .model_config import FULL, SLIDING, MiMoV2Config
-
-
-class ParallelismMode(enum.Enum):
-    """How one decoder block shards its attention and its MoE.
-
-    Each mode picks the attention sharding, the MoE class and the residual
-    collectives of a block.
-    """
-
-    TP_TP = "tp_tp"
-    """TP attention + channel-sharded experts, one allreduce per residual
-    add. The single-device and default multi-device mode."""
-
-    TP_EP = "tp_ep"
-    """TP attention + whole experts per device on the allreduce EP
-    backend. The residual collectives are TP_TP's: the combine emits each
-    device's partial top-k sum and the residual add's allreduce completes
-    it."""
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE, no residual collectives. Each one-device
-    replica attends its own rows and dispatches them to the global expert
-    set through the P2P EP backend."""
 
 
 def select_parallelism_mode(
@@ -131,12 +116,11 @@ class MiMoV2RMSNorm(RMSNorm):
 
 
 class MiMoV2DecoderLayer(Module[..., Tensor]):
-    """Pre-norm attention and MLP (dense or MoE), per the parallelism mode.
+    """Pre-norm attention followed by a dense MLP or MoE.
 
-    The residual collectives are the placement conversions: an attention or
-    MoE output that lands as a partial sum reduces through its ``.to`` cast
-    back to the residual's mapping, which is a no-op once every shard is
-    already complete (data parallelism).
+    The feed-forward layer declares its accepted input mappings.
+    ``moe_forward`` restores the input mapping so each rank can add its
+    feed-forward output to the corresponding residual.
     """
 
     def __init__(
@@ -162,14 +146,15 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         """Runs the layer.
 
         Args:
-            h: The replicated residual stream, ``[tokens, hidden]``.
+            h: The residual stream, ``[tokens, hidden]``, replicated for TP
+                attention or sharded by token for DP attention.
             kv_collections: The layer's KV group, one per device.
             freqs_cis: The group's RoPE table, replicated.
-            input_row_offsets: Ragged sequence boundaries, replicated.
+            input_row_offsets: Ragged sequence boundaries for this rank's requests.
             ep: The exchange's buffers, when the MoE runs expert-parallel.
 
         Returns:
-            The layer's output, replicated.
+            The layer's output on the input mapping.
         """
         h = h + self.self_attn(
             h,
@@ -178,25 +163,23 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
             input_row_offsets,
             norm=self.input_layernorm,
         ).to(h.mapping)
-        mlp_out: Tensor
-        if isinstance(self.mlp, MiMoV2ExpertParallelMoE):
-            # The shared compiled body resolves each layer's weights and
-            # its EP buffers per call.
-            mlp_out = as_subgraph(self.mlp, name="mimo_v2_moe")(
-                self.post_attention_layernorm(h), ep
-            )
-        elif isinstance(self.mlp, MiMoV2MoE):
-            # Every MoE layer shares one compiled body; each call resolves
-            # its own layer's weights. The one dense layer runs inline.
-            mlp_out = as_subgraph(self.mlp, name="mimo_v2_moe")(
-                self.post_attention_layernorm(h)
-            )
-        else:
-            mlp_out = self.mlp(self.post_attention_layernorm(h))
-        return h + mlp_out.to(h.mapping)
+        # Every MoE layer shares one compiled body; each call resolves its
+        # own layer's weights. The one dense layer runs inline.
+        block: Callable[..., Tensor] = (
+            as_subgraph(self.mlp, name="mimo_v2_moe")
+            if isinstance(self.mlp, MiMoV2MoE)
+            else self.mlp
+        )
+        norm_h = self.post_attention_layernorm(h)
+        # The EP MoE's shared body takes its exchange buffers per call.
+        args: tuple[object, ...] = (
+            (ep,) if isinstance(self.mlp, MiMoV2ExpertParallelMoE) else ()
+        )
+        mlp_out = moe_forward(self.mlp, norm_h, *args, call=block)
+        return h + mlp_out
 
 
-class _MiMoV2(Module[..., ModuleV3Outputs]):
+class _MiMoV2(Module[..., TailOutputs]):
     """MiMo-V2.6-Flash: 48 hybrid SWA/full decoder layers and an untied head.
 
     Weight names are the checkpoint's without ``model.``, as the weight
@@ -213,8 +196,8 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
     replica attends its own rows while the MoE stays expert-parallel over
     every device (DISTINF-787).
 
-    Hidden states are not returned: the ModuleV3 outputs hold one copy, and
-    the graph-API model's per-device taps are a speculative-decode concern.
+    Taps are declared, not refused: the spec target captures the layers its
+    drafter names.
     """
 
     def __init__(
@@ -222,11 +205,6 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         config: MiMoV2Config,
         ep_config: EPConfig | None = None,
     ) -> None:
-        if config.return_hidden_states != ReturnHiddenStates.NONE:
-            raise NotImplementedError(
-                "MiMo-V2 on ModuleV3 returns no hidden states; the "
-                "speculative lane owns them"
-            )
         self.mode = select_parallelism_mode(
             len(config.devices),
             config.data_parallel_degree,
@@ -268,6 +246,13 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                 "MiMo-V2 fused chunked QKV preparation is not supported "
                 "with data-parallel attention."
             )
+        if self.dp_attention and any(
+            tap.rows is LogitRows.VERIFY for tap in config.taps
+        ):
+            raise ValueError(
+                "data-parallel MiMo-V2 cuts each replica's frame as last "
+                "rows, so it serves no verify-rows tap"
+            )
         # Both directions of the wiring: an EP mode without its EP config
         # would silently build the tensor-parallel MoE, and an EP config
         # without an EP mode is a wiring error too. DP
@@ -294,10 +279,8 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                 "An EP config arrives without an EP parallelism "
                 f"mode: mode={self.mode}, ep_config={config.ep_config}"
             )
-        # The allreduce backend completes each token's top-k sum in the
-        # residual allreduce, which only a replicated stream has; the P2P
-        # backend needs each token on one device, which only DP attention
-        # gives.
+        # The allreduce backend sums contributions for the same tokens on
+        # every rank. The P2P backend takes each token from its DP replica.
         if ep_config is not None and (
             ep_config.use_allreduce == self.dp_attention
         ):
@@ -309,13 +292,9 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
             )
         self.ep_config = ep_config
         self.devices = config.devices
-        # Annotated, not inferred: the NONE guard above narrows the right
-        # side to the literal, and an inferred-literal attribute would make
-        # the spec target's SELECTED_LAYERS widening an error.
-        self.return_logits: ReturnLogits = config.return_logits
-        self.return_hidden_states: ReturnHiddenStates = (
-            config.return_hidden_states
-        )
+        self.taps = config.taps
+        self.logit_row_kind = config.logit_row_kind
+        self.data_parallel_degree = config.data_parallel_degree
 
         assert isinstance(config.kv_params, MultiKVCacheParams)
         self.kv_params = config.kv_params
@@ -419,26 +398,36 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         self.layers = ModuleList(layers)
         self._layer_groups = list(config.layer_types)
 
-    def _logits(self, h: Tensor) -> Tensor:
-        logits = self.lm_head(self.norm(h))
-        # Gather the vocabulary before selecting the sampler's device.
-        logits = F.allgather(logits, tensor_axis=-1)
-        return logits.cast(DType.float32)
+    def _project(self, rows: Tensor) -> Tensor:
+        """Projects normed rows to logits over the whole vocabulary."""
+        return F.allgather(self.lm_head(rows), tensor_axis=-1)
+
+    def _head(self) -> LogitsHead:
+        return LogitsHead(
+            norm=self.norm,
+            project=self._project,
+            replica=replica_scorer(self.lm_head.weight),
+        )
 
     def _place(
         self, tokens: Tensor, input_row_offsets: Tensor
     ) -> tuple[Tensor, Tensor]:
-        """Replicates the single-device tokens and offsets across the mesh."""
+        """Replicates the single-device tokens across the mesh.
+
+        Offsets the driver already placed on the mesh pass through.
+        """
         mesh = self.norm.weight.mesh
-        if mesh.num_devices > 1:
-            # Device graph capture records each device's stream on its own,
-            # and a peer copy makes one stream wait on another, which
-            # invalidates the capture. The collective syncs on the devices.
-            return (
-                F.distributed_broadcast(tokens, mesh),
-                F.distributed_broadcast(input_row_offsets, mesh),
-            )
-        return tokens.to(mesh), input_row_offsets.to(mesh)
+        # Device graph capture records each device's stream on its own, and
+        # a peer copy makes one stream wait on another, which invalidates
+        # the capture. The collective syncs on the devices.
+        place = (
+            (lambda t: F.distributed_broadcast(t, mesh))
+            if mesh.num_devices > 1
+            else (lambda t: t.to(mesh))
+        )
+        if input_row_offsets.is_distributed:
+            return place(tokens), input_row_offsets
+        return place(tokens), place(input_row_offsets)
 
     def _split_replica_batch(
         self,
@@ -462,93 +451,39 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         """
         assert host_row_offsets is not None
         assert data_parallel_splits is not None
-        mesh = self.norm.weight.mesh
-        batch_placement = tuple(
-            Sharded(0) if name == "dp" else Replicated()
-            for name in mesh.axis_names
+        batch = DataParallelBatch(
+            # The split slices bounds in int64, so the host offsets
+            # cross as int64.
+            host_input_row_offsets=host_row_offsets.cast(DType.int64),
+            splits=data_parallel_splits,
         )
-        return split_replicated_batch(
-            h,
-            input_row_offsets,
-            # The split helper slices bounds in int64, so the host offsets
-            # cross as int64, as MiniMax-M2's graph passes them.
-            host_row_offsets.cast(DType.int64),
-            data_parallel_splits,
-            DeviceMapping(mesh, batch_placement),
-        )
+        return split_replicas(h, input_row_offsets, batch)
 
-    def _gather_trailing_rows(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        *,
-        per_replica: bool,
-        distance: Tensor | None = None,
+    def _embed(
+        self, tokens: Tensor, vision: VisionInputs[Tensor] | None
     ) -> Tensor:
-        """Gathers each request's trailing rows from the ragged batch.
+        """Embeds the tokens, with the media rows at their placeholders.
 
-        ``distance`` counts back from each request's last row: a ``[count]``
-        range gathers the trailing ``count`` rows, ``None`` the last row
-        alone. Under data parallelism ``input_row_offsets`` is rebased into
-        each replica's local frame, so its values address only that
-        replica's own rows; the gather runs per shard, never through the
-        auto-sharded ``F.gather``, which would reshard the offsets across
-        replicas. With replicated (TP) rows the offsets are replicated on
-        the mesh, so the plain gather places itself.
-
-        Args:
-            h: The rows to gather from.
-            input_row_offsets: Ragged offsets of ``h``'s batch.
-            per_replica: Whether the offsets are rebased per replica.
-            distance: How far back each gathered row sits from its
-                request's last row, as a ``[count]`` range the caller
-                traces; ``None`` gathers the last row alone.
+        It runs before the replica split, because the scatter indices
+        address the whole batch.
         """
-        if not per_replica:
-            if distance is None:
-                return F.gather(h, input_row_offsets[1:] - 1, axis=0)
-            indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-                (-1,)
-            )
-            return F.gather(h, indices, axis=0)
-
-        def _last(h: TensorValue, offsets: TensorValue) -> TensorValue:
-            return ops.gather(h, offsets[1:] - 1, axis=0)
-
-        def _trailing(
-            h: TensorValue, offsets: TensorValue, dist: TensorValue
-        ) -> TensorValue:
-            indices = (ops.unsqueeze(offsets[1:], -1) - dist).reshape((-1,))
-            return ops.gather(h, indices, axis=0)
-
-        # The rule-less bodies run on each device's own rows; the result
-        # keeps h's placements, so the head can gather it onto the mesh.
-        rows = (
-            F.functional(_last)(h, input_row_offsets)
-            if distance is None
-            else F.functional(_trailing)(h, input_row_offsets, distance)
+        h = self.embed_tokens(tokens)
+        if vision is None:
+            return h
+        return F_merge_multimodal_embeddings(
+            h, vision.embeddings, vision.scatter_indices
         )
-        return rows.rebind_mapping(h.mapping)
 
     def _forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *kv_inputs: Tensor,
         ep: EPBuffers | None = None,
-    ) -> ModuleV3Outputs:
+        vision: VisionInputs[Tensor] | None = None,
+    ) -> TailOutputs:
         """Runs the language graph over tokens and its KV inputs."""
-        if self.return_logits == ReturnLogits.VARIABLE:
-            # Only `verify` builds the variable-logits range, from a host
-            # count. This graph's count would land on the device, which
-            # `F.range` rejects.
-            raise NotImplementedError(
-                "MiMo-V2 returns a variable number of logits only from its"
-                " speculative verify pass"
-            )
-        del return_n_logits
-        row_offsets = input_row_offsets
         # Under DP attention the two batch-split tensors sit between the
         # batch inputs and the KV leaves, as the symbolic inputs declare
         # them: peel them before the KV tree.
@@ -564,7 +499,7 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         kv_by_group = {SLIDING: list(sliding_kv), FULL: list(full_kv)}
 
-        h = self.embed_tokens(tokens)
+        h = self._embed(tokens, vision)
         if self.dp_attention:
             # The forward and the spec target's verify split through the
             # same helper, so the two cannot drift.
@@ -575,68 +510,35 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
             group: rope.freqs_cis.cast(h.dtype).to(h.mesh)
             for group, rope in self.ropes.items()
         }
+        rec = TapRecorder(self.taps)
         for i, layer in enumerate(self.layers):
             group = self._layer_groups[i]
-            h = layer(
-                h,
-                kv_by_group[group],
-                freqs_cis[group],
-                input_row_offsets,
-                ep,
+            h = rec(
+                i,
+                layer(
+                    h,
+                    kv_by_group[group],
+                    freqs_cis[group],
+                    input_row_offsets,
+                    ep,
+                ),
             )
-
-        # One projection and one gather serve both outputs when ALL logits
-        # are requested: the head runs once on the full hidden states and
-        # the last rows are gathered for the sampler. For LAST_TOKEN the
-        # head runs once on just the rows the sampler needs. The gather
-        # runs per shard: under data parallelism each replica's row
-        # offsets are rebased into its own rows, so the auto-sharded
-        # F.gather would reshard the offsets across replicas.
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        last: Tensor
-        if self.return_logits == ReturnLogits.ALL:
-            if self.dp_attention:
-                # The rows are sharded along the same axis the head's
-                # weight shards on, and `logits` covers every replica while
-                # `local_shards[0]` holds only replica 0's -- the echo path
-                # would read truncated rows against whole-batch offsets.
-                raise NotImplementedError(
-                    "MiMo-V2 returns ALL logits from one sharded batch only"
-                    " on a tensor-parallel build; request last-token logits"
-                    " under data parallelism"
-                )
-            all_logits = self._logits(h)
-            last = self._gather_trailing_rows(
-                all_logits, input_row_offsets, per_replica=False
-            ).local_shards[0]
-            logits = all_logits.local_shards[0]
-            offsets = row_offsets
-        else:
-            last_rows = self._gather_trailing_rows(
-                h, input_row_offsets, per_replica=self.dp_attention
-            )
-            if self.dp_attention:
-                # The head runs on the mesh, so the per-replica rows gather
-                # onto it first, as the DeepSeek ModuleV3 port does under
-                # data parallelism; the sampler reads one shard's logits.
-                last_rows = F.allgather(last_rows)
-                last = self._logits(last_rows).local_shards[0]
-            else:
-                last = self._logits(last_rows).local_shards[0]
-        return ModuleV3Outputs(
-            next_token_logits=last, logits=logits, logit_offsets=offsets
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            self._head(),
+            rows=TailRows(self.logit_row_kind, self.data_parallel_degree),
+            input_row_offsets=input_row_offsets,
         )
 
 
 class _MiMoV2SpecTarget(_MiMoV2):
     """MiMo-V2 as a speculative target: a verify pass, not a forward.
 
-    The base module returns neither variable logits nor hidden states: its
-    ``F.range`` count would land on the device, and its per-device taps are a
-    speculative-decode concern. Both are built here instead, where the verify
-    hands the count in from the host and the taps reach the drafter's ``fc``
-    without leaving the graph.
+    The base forward serves last-token logits; the verify pass scores the
+    verify rows it builds in the graph and captures the taps the drafter
+    declared, which reach its ``fc`` without leaving the graph.
 
     Under data-parallel attention the verify splits the merged batch over
     the one-device replicas with the base forward's split helper, and the
@@ -659,58 +561,159 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 "MiMo-V2 DFlash: the target captures its taps in layer order;"
                 f" got target_layer_ids {config.target_layer_ids}."
             )
-        # Build with the base's narrow ABI and widen after: the base module
-        # refuses hidden states at build, and the verify pass is the only
-        # consumer of the wide ones. The base's NONE guard narrows the
-        # attributes to the literal, so the widening needs the cast comments.
-        super().__init__(
-            replace(
-                config,
-                return_logits=ReturnLogits.LAST_TOKEN,
-                return_hidden_states=ReturnHiddenStates.NONE,
-            ),
-            ep_config,
-        )
-        self.return_logits = ReturnLogits.VARIABLE
-        self.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+        super().__init__(config, ep_config)
         self.target_layer_ids = list(config.target_layer_ids)
-        self._target_layers = set(self.target_layer_ids)
+        # One tap per layer, each its own output, so the drafter reads the
+        # layers apart rather than concatenated.
+        self._spec_taps = tuple(
+            TapSpec((layer,), rows=LogitRows.ALL, per_device=True)
+            for layer in self.target_layer_ids
+        )
 
     def verify(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        return_n_logits: Tensor | int,
         input_row_offsets: Tensor,
         kv_by_group: Mapping[str, Sequence[PagedCacheValues]],
         ep: EPBuffers | None = None,
-        host_merged_offsets: Tensor | None = None,
-        data_parallel_splits: Tensor | None = None,
-    ) -> tuple[Tensor, list[Tensor]]:
+        verify_lengths: Tensor | None = None,
+        merged_live_ends: Tensor | None = None,
+        vision: VisionInputs[Tensor] | None = None,
+    ) -> TailOutputs:
         """Runs the target over the merged rows, at verify width.
+
+        Without data parallelism; :meth:`replica_verify` serves it.
 
         Args:
             tokens: The single-device merged tokens, ``[merged_seq_len]``.
-            return_n_logits: How many trailing rows of each request score
-                logits; a host tensor, as the logit range needs.
-            input_row_offsets: The single-device ragged offsets.
+            return_n_logits: The rows each request keeps, ``K + 1``.
+            input_row_offsets: The ragged offsets, on one device or placed
+                on the mesh.
             kv_by_group: The target's caches, one per device per KV group,
                 keyed ``sliding_attention`` and ``full_attention``.
             ep: The exchange's buffers, when the routed experts serve
                 expert parallelism.
-            host_merged_offsets: The merged offsets on the host, under data
-                parallelism; the split helper slices its bounds in int64.
-            data_parallel_splits: Per-replica batch boundaries, under data
-                parallelism.
+            verify_lengths: Each row's own draft count, when the step
+                verifies a different number of drafts per row.
+            merged_live_ends: Each row's live end in the merged frame,
+                when the merge can park filler behind it.
+            vision: The media rows and their positions in the merged rows.
+                Only a step that verifies no drafts carries them, so the
+                positions the scheduler gave for the prompt rows hold.
 
         Returns:
-            The ``[batch * count, vocab]`` float32 logits and the residual
-            stream after each tapped layer, in layer order. The logits are
-            replicated over the whole batch; the taps are replicated over
-            tensor parallelism and sharded per replica under data
-            parallelism.
+            The ``[batch * count, vocab]`` float32 logits and, one tap per
+            tapped layer in layer order, the residual stream after it. Both
+            are replicated over tensor parallelism.
+        """
+        h, offsets, global_offsets, rec = self._verify_stream(
+            tokens, input_row_offsets, kv_by_group, ep, None, None, vision
+        )
+        logit_rows = verify_rows(
+            global_offsets,
+            return_n_logits,
+            lengths=verify_lengths,
+            live_ends=merged_live_ends,
+            broadcast_range=verify_lengths is not None,
+        )
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            self._head(),
+            rows=TailRows(LogitRows.VERIFY, 1),
+            input_row_offsets=offsets,
+        )
+
+    def replica_verify(
+        self,
+        tokens: Tensor,
+        return_n_logits: Tensor | int,
+        input_row_offsets: Tensor,
+        kv_by_group: Mapping[str, Sequence[PagedCacheValues]],
+        ep: EPBuffers | None,
+        host_merged_offsets: Tensor,
+        data_parallel_splits: Tensor,
+        verify_lengths: Tensor | None,
+        merged_live_ends: Tensor | None,
+        data_parallel_degree: int,
+        vision: VisionInputs[Tensor] | None = None,
+    ) -> TailOutputs:
+        """Runs the target over the merged rows under data parallelism.
+
+        Each replica verifies its own rows against its own cache, and the
+        head split over every device hands each replica only its own rows'
+        logits
+        (:func:`~max.nn.common_layers.lm_head.vocab_parallel_logits`).
+
+        Args:
+            tokens: As :meth:`verify` takes them.
+            return_n_logits: As :meth:`verify` takes them.
+            input_row_offsets: As :meth:`verify` takes them.
+            kv_by_group: As :meth:`verify` takes them.
+            ep: As :meth:`verify` takes them.
+            host_merged_offsets: The merged offsets on the host; the split
+                helper slices its bounds in int64.
+            data_parallel_splits: Per-replica batch boundaries.
+            verify_lengths: As :meth:`verify` takes them.
+            merged_live_ends: As :meth:`verify` takes them.
+            data_parallel_degree: The replicas the batch splits across.
+            vision: As :meth:`verify` takes them.
+
+        Returns:
+            Each replica's ``[replica rows * count, vocab]`` float32 logits
+            on its device, in ``replica_logits``, and one tap per tapped
+            layer, sharded per replica.
+        """
+        h, offsets, global_offsets, rec = self._verify_stream(
+            tokens,
+            input_row_offsets,
+            kv_by_group,
+            ep,
+            host_merged_offsets,
+            data_parallel_splits,
+            vision,
+        )
+        logit_rows = verify_rows(
+            global_offsets,
+            return_n_logits,
+            lengths=verify_lengths,
+            live_ends=merged_live_ends,
+            splits=data_parallel_splits,
+            degree=data_parallel_degree,
+            mesh=h.mesh,
+            local_offsets=offsets,
+            broadcast_range=verify_lengths is not None,
+        )
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            self._head(),
+            rows=TailRows(LogitRows.VERIFY, data_parallel_degree),
+            input_row_offsets=offsets,
+        )
+
+    def _verify_stream(
+        self,
+        tokens: Tensor,
+        input_row_offsets: Tensor,
+        kv_by_group: Mapping[str, Sequence[PagedCacheValues]],
+        ep: EPBuffers | None,
+        host_merged_offsets: Tensor | None,
+        data_parallel_splits: Tensor | None,
+        vision: VisionInputs[Tensor] | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor, TapRecorder]:
+        """Returns the last layer's rows at verify width.
+
+        Under data parallelism each replica keeps its own rows. Also returns
+        their offsets, the merged batch's offsets, and the recorder of the
+        tapped layers' residual streams.
         """
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
-        h = self.embed_tokens(tokens)
+        h = self._embed(tokens, vision)
+        global_offsets = input_row_offsets
         if self.dp_attention:
             assert host_merged_offsets is not None
             assert data_parallel_splits is not None
@@ -723,43 +726,20 @@ class _MiMoV2SpecTarget(_MiMoV2):
             group: rope.freqs_cis.cast(h.dtype).to(h.mesh)
             for group, rope in self.ropes.items()
         }
-        taps: list[Tensor] = []
+        rec = TapRecorder(self._spec_taps)
         for i, layer in enumerate(self.layers):
             group = self._layer_groups[i]
-            h = layer(
-                h,
-                kv_by_group[group],
-                freqs_cis[group],
-                input_row_offsets,
-                ep,
+            h = rec(
+                i,
+                layer(
+                    h,
+                    kv_by_group[group],
+                    freqs_cis[group],
+                    input_row_offsets,
+                    ep,
+                ),
             )
-            if i in self._target_layers:
-                taps.append(h)
-        # The count is a host tensor, so `F.range` takes it; a device count
-        # it would reject. Each request scores its trailing `count` rows.
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        # The base forward's own trailing-rows gather, at the verify's
-        # distance: rebased per replica under data parallelism, where the
-        # replicas' rows then gather onto the whole batch as the base's
-        # last rows do.
-        rows = self._gather_trailing_rows(
-            h,
-            input_row_offsets,
-            per_replica=self.dp_attention,
-            distance=distance,
-        )
-        if self.dp_attention:
-            rows = F.allgather(rows)
-        logits = self._logits(rows)
-        return logits, taps
+        return h, input_row_offsets, global_offsets, rec
 
     def draft_logits(self, h: Tensor) -> Tensor:
         """The target's head over the drafter's own final-norm output.
@@ -767,8 +747,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         The drafter normalizes its block before this head reads it, so the
         target's final norm must not run again.
         """
-        logits = self.lm_head(h)
-        return F.allgather(logits, tensor_axis=-1).cast(DType.float32)
+        return self._project(h)
 
 
 class MiMoV2Decoder(_MiMoV2SpecTarget):
@@ -782,23 +761,30 @@ class MiMoV2Decoder(_MiMoV2SpecTarget):
 
     graph_name: ClassVar[str] = "MiMoV2"
     supports_data_parallel: ClassVar[bool] = True
+    consumes_vision: ClassVar[bool] = True
+    # A config with no ``vision_config`` builds no tower, so its graph takes
+    # no ``vision`` input and keeps its layout.
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "data_parallel_splits",
         "host_input_row_offsets",
         "kv",
+        "vision",
         "ep",
     )
 
     def __init__(self, config: MiMoV2Config) -> None:
-        if config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
+        # The drafter's layers come from the speculative config, so a tap
+        # alone leaves the ordinary decoder.
+        if config.target_layer_ids:
             super().__init__(config, config.ep_config)
         else:
             _MiMoV2.__init__(self, config, config.ep_config)
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the shared semantic batch in the existing physical order."""
         split_inputs: tuple[Tensor, ...] = ()
         if self.dp_attention:
@@ -810,9 +796,10 @@ class MiMoV2Decoder(_MiMoV2SpecTarget):
             )
         return self._forward(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             *split_inputs,
             *tree.leaves(inputs.kv),
             ep=inputs.ep,
+            vision=inputs.vision,
         )

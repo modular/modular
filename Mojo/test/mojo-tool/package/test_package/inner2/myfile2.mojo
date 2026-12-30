@@ -13,5 +13,5 @@
 
 
 @export
-def bar() abi("Mojo"):
+def bar() abi(.mojo):
     return

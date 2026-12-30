@@ -21,7 +21,6 @@ from max.benchmark.benchmark_shared.metrics import (
     PixelGenAggregates,
     RatePercentileMetrics,
     StandardPercentileMetrics,
-    TextGenAggregates,
     build_result_groups,
 )
 from max.benchmark.benchmark_shared.model_csv import columns_for_type
@@ -44,7 +43,6 @@ def _text_result(**kwargs: object) -> BenchmarkResult:
         "steady_state_detected": True,
         "steady_state_window_count": 3,
         "steady_state_mode": "mad",
-        "num_outliers_rejected": 2,
         "text_data": make_text_aggregates(
             latency_ms=StandardPercentileMetrics(
                 [0.114, 0.115], scale_factor=1000.0, unit="ms"
@@ -111,7 +109,6 @@ def test_text_groups_cover_expected_sections() -> None:
 
     assert groups.diagnostics is not None
     assert groups.diagnostics.steady_state_detected is True
-    assert groups.diagnostics.num_outliers_rejected == 2
 
 
 def test_request_mix_group_holds_the_mix_rates() -> None:
@@ -147,19 +144,8 @@ def test_pixel_groups_have_no_text_only_sections() -> None:
 
 def test_diagnostics_omits_empty_per_request_errors() -> None:
     result = _text_result(
-        text_data=TextGenAggregates(
-            duration=60.0,
-            completed=2,
-            failures=1,
-            request_throughput=0.03,
-            total_input=10,
-            total_output=10,
-            nonempty_response_chunks=10,
-            errors=["", "boom", ""],
-            max_input=5,
-            max_output=5,
-            max_total=10,
-            global_cached_token_rate=0.0,
+        text_data=make_text_aggregates(
+            completed=2, failures=1, errors=["", "boom", ""]
         )
     )
     assert result.result_groups is not None

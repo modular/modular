@@ -46,7 +46,7 @@ comptime MX_BLOCK = 32
 comptime E8M0_BIAS = 127
 
 
-def _fill_random_fp8(buf: HostBuffer[.uint8], n: Int):
+def _fill_random_fp8(mut buf: HostBuffer[.uint8], n: Int):
     """Fills with E4M3 bytes in a modest magnitude band.
 
     Avoids 0x7F / 0xFF (E4M3 NaN) and keeps the exponent small enough that the
@@ -590,7 +590,7 @@ def main() raises:
     seed(0)
     with DeviceContext() as ctx:
         comptime assert (
-            ctx.default_device_info == MI355X
+            ctx.default_device_info == MI355X.gpu_info()
         ), "the preb fused-SwiGLU epilogue is MI355X-only"
         print("fused SwiGLU + MXFP8 epilogue")
         # WN=64: one warp owns a 32-column E8M0 block (butterfly only).

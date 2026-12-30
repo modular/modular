@@ -769,6 +769,59 @@ void ForOp::getCanonicalizationPatterns(RewritePatternSet &results,
 }
 
 //===----------------------------------------------------------------------===//
+// MatchOp
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// Erase case regions that only hold `hlcf.match.next` forwarding their block
+/// arguments unchanged: the previous case can feed the next one directly. The
+/// verifier requires one case, so one is kept, unless the else region only
+/// yields: then the match is replaced by the yielded values.
+struct RemovePassThroughCases : OpRewritePattern<MatchOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(MatchOp op, PatternRewriter &b) const override {
+    auto isPassThrough = [](Region &region) {
+      auto next = dyn_cast<MatchNextOp>(region.front().front());
+      return next && llvm::equal(next.getOperands(), region.getArguments());
+    };
+    SmallVector<Region *> kept;
+    for (Region &region : op.getCaseRegions())
+      if (!isPassThrough(region))
+        kept.push_back(&region);
+    if (kept.empty()) {
+      Block &elseBlock = op.getElseRegion().front();
+      if (elseBlock.getNumArguments() == 0 &&
+          llvm::hasSingleElement(elseBlock)) {
+        if (auto yield = dyn_cast<YieldOp>(elseBlock.front())) {
+          b.replaceOp(op, yield.getOperands());
+          return success();
+        }
+      }
+      kept.push_back(&op.getCaseRegions().back());
+    }
+    if (kept.size() == op.getCaseRegions().size())
+      return b.notifyMatchFailure(op.getLoc(), "no case to erase");
+
+    auto newOp = MatchOp::create(b, op.getLoc(), op.getResultTypes(),
+                                 /*caseRegionsCount=*/kept.size());
+    newOp->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+    b.inlineRegionBefore(op.getElseRegion(), newOp.getElseRegion(),
+                         newOp.getElseRegion().end());
+    for (auto [src, dst] : llvm::zip(kept, newOp.getCaseRegions()))
+      b.inlineRegionBefore(*src, dst, dst.end());
+    b.replaceOp(op, newOp.getResults());
+    return success();
+  }
+};
+} // namespace
+
+void MatchOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                          MLIRContext *ctx) {
+  results.insert<RemovePassThroughCases>(ctx);
+}
+
+//===----------------------------------------------------------------------===//
 // ComptimeIfOp
 //===----------------------------------------------------------------------===//
 

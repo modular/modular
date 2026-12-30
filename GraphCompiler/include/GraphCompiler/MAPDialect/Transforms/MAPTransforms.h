@@ -29,12 +29,17 @@ namespace M::MAP {
 
 class IterElementwiseOp;
 
+/// Whether `user` reads a raised view in place, through a stride view
+/// `FuseContiguousViews` builds: every MAP kernel does.
+/// `RaiseBackContiguousViews` raises a slice only when all its readers do.
+bool readsViewsInPlace(mlir::Operation *user);
+
 /// Whether `RaiseBackContiguousViews` turns `op` into zero-copy views, so it
-/// never runs as a kernel.
+/// never runs as a kernel: a view chain whose readers allow it.
 bool isRaisableViewChain(IterElementwiseOp op);
 
 /// The dimension a contiguous slice of an input of shape `inDims` cuts, as
-/// `mogg.slice` lowers it: the first dim of size other than 1, or the rank if
+/// `mogg.slice` defines it: the first dim of size other than 1, or the rank if
 /// there is none.
 int64_t findContiguousSliceDim(llvm::ArrayRef<int64_t> inDims);
 

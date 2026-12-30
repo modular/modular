@@ -33,16 +33,18 @@ from max._core.dialects import kgen
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import AlgebraicDim, DimLike
-from max.nn import Module
+from max.nn import Linear, Module
 from max.nn._graph_ops import _is_apple_gpu
 from max.nn.common_layers import quant_ops
-from max.nn.common_layers.mesh_axis import TP
+from max.nn.common_layers.stored_experts import (
+    StackedExpertWeights,
+    StoredExperts,
+)
 from max.nn.quant_config import ceildiv
-from max.tensor import Tensor
+from max.tensor import Tensor, defaults
 from max.tensor.sharding import (
     AxisAssignment,
     DeviceMapping,
-    NamedMapping,
     Partial,
     Replicated,
     Sharded,
@@ -57,7 +59,11 @@ from .kernels import (
     quantize_dynamic_scaled_float8_grouped_mx,
     quantize_dynamic_scaled_float8_grouped_mx_gather,
 )
-from .quantization import linear_for
+from .quantization import (
+    ConcatenatedFp8Linear,
+    DeepseekV4Fp8Linear,
+    linear_for,
+)
 
 __all__ = [
     "DeepseekV4Gate",
@@ -93,14 +99,29 @@ def _clamped_swiglu(gate: Tensor, up: Tensor, swiglu_limit: float) -> Tensor:
 
 
 class DeepseekV4SharedExpert(Module[[Tensor], Tensor]):
-    """The fp8 shared expert; the adapter stacks ``w1``/``w3`` into ``w13``."""
+    """The fp8 shared expert; ``w1``/``w3`` stack into ``w13``.
+
+    The rules path keeps the checkpoint's own ``w1``/``w3`` leaves and
+    concatenates them in the graph; the converter path reads the stacked
+    ``w13`` the adapter built.
+    """
+
+    w13: ConcatenatedFp8Linear | Linear | DeepseekV4Fp8Linear
 
     def __init__(self, config: DeepseekV4Config) -> None:
         super().__init__()
         self.swiglu_limit = config.swiglu_limit
         self.intermediate = config.moe_intermediate_size
         hidden = config.hidden_size
-        self.w13 = linear_for(config, hidden, 2 * self.intermediate)
+        if config.raw_checkpoint_weights and config.quant_config is not None:
+            self.w13 = ConcatenatedFp8Linear(
+                hidden,
+                ("w1", self.intermediate),
+                ("w3", self.intermediate),
+                config.quant_config,
+            )
+        else:
+            self.w13 = linear_for(config, hidden, 2 * self.intermediate)
         self.w2 = linear_for(config, self.intermediate, hidden)
 
     def forward(self, x: Tensor) -> Tensor:
@@ -187,25 +208,13 @@ class _PackedExpertWeight(Module[..., None]):
 
     def shard_experts(self) -> None:
         """Whole experts per device, along axis 0 of both stacks."""
-        mesh = self.weight.mesh
-        experts = NamedMapping(mesh, (TP, None, None))
-        self.weight = self.weight.to(experts)
-        self.weight_scale = self.weight_scale.to(experts)
+        pair = self.packed()
+        pair.shard_experts(self.weight.mesh)
+        self.weight, self.weight_scale = pair.weight, pair.weight_scale
 
-
-def _interleaved_scales(weight_scale: Tensor) -> Tensor:
-    """``[E, N, K/32]`` -> ``[E, N/128, K/128, 32, 4, 4]``, the SF-atom layout."""
-    n_experts, out_dim, blocks = (int(d) for d in weight_scale.shape)
-    per_expert = weight_scale.split([1] * n_experts, axis=0)
-    return F.stack(
-        [
-            quant_ops.block_scales_interleave(
-                e.reshape([out_dim, blocks]), FP4_WEIGHT_BLOCK
-            )
-            for e in per_expert
-        ],
-        axis=0,
-    )
+    def packed(self) -> StackedExpertWeights:
+        """Returns the pair, stacked by expert id."""
+        return StackedExpertWeights(self.weight, self.weight_scale)
 
 
 def _quantize_rows_for_w4a8(
@@ -260,15 +269,14 @@ class _RoutedSpec:
 
 def _grouped(
     x: Tensor,
-    weight: Tensor,
-    weight_scale: Tensor,
+    proj: StackedExpertWeights,
     a_offsets: Tensor,
     scale_offsets: Tensor,
     scale_rows: DimLike,
     expert_ids: Tensor,
     row_index: Tensor | None = None,
 ) -> Tensor:
-    n_experts = int(weight.shape[0])
+    n_experts = int(proj.weight.shape[0])
     quantized, a_scales = _quantize_rows_for_w4a8(
         x, a_offsets, scale_offsets, scale_rows, row_index
     )
@@ -278,9 +286,9 @@ def _grouped(
     )
     return quant_ops.grouped_matmul_block_scaled(
         quantized,
-        weight,
+        proj.weight,
         a_scales,
-        _interleaved_scales(weight_scale),
+        proj.interleaved(),
         a_offsets,
         scale_offsets,
         expert_ids,
@@ -346,17 +354,17 @@ def _routed_body(
     a_offsets = a_offsets[0 : n_local + 1]
     scale_offsets = scale_offsets[0:n_local]
     expert_ids = expert_ids[0:n_local]
+    gate_up_proj = StackedExpertWeights(gate_up, gate_up_scale)
+    down_proj = StackedExpertWeights(down, down_scale)
 
     def grouped(
         h: Tensor,
-        weight: Tensor,
-        scale: Tensor,
+        proj: StackedExpertWeights,
         row_index: Tensor | None = None,
     ) -> Tensor:
         return _grouped(
             h,
-            weight,
-            scale,
+            proj,
             a_offsets,
             scale_offsets,
             padded,
@@ -365,7 +373,7 @@ def _routed_body(
         )
 
     # The slots' token rows are read in place by the quantize, not gathered.
-    gate_up_out = grouped(x, gate_up, gate_up_scale, slot_token)
+    gate_up_out = grouped(x, gate_up_proj, slot_token)
     # Slices, not ``split``: casting both outputs of a split lets the graph
     # compiler hoist one float32 cast over the whole GEMM output, a kernel of
     # its own; sliced, the SwiGLU fuses into the down quantize.
@@ -373,7 +381,7 @@ def _routed_body(
     up = gate_up_out[:, spec.inter :]
     h = _clamped_swiglu(gate, up, spec.swiglu_limit)
     h = h * slot_weight.unsqueeze(-1)
-    down_out = grouped(h, down, down_scale)
+    down_out = grouped(h, down_proj)
 
     out = F.gather(down_out, restore, axis=0).cast(DType.float32)
     # ``where``, not a multiply: masked rows hold whatever the GEMM left.
@@ -417,6 +425,10 @@ class DeepseekV4RoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
     ``scale_offsets``, the trailing masked group): see the V2 class. Under
     tensor parallelism each device holds a run of whole experts, as in V2's
     ``shard_experts``.
+
+    The rules path declares each expert's tensors as stored and the graph
+    stacks them by expert id; the converter path reads the adapter's
+    stacked leaves.
     """
 
     def __init__(self, config: DeepseekV4Config) -> None:
@@ -430,20 +442,48 @@ class DeepseekV4RoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
             inter=config.moe_intermediate_size,
             swiglu_limit=config.swiglu_limit,
         )
-        self.gate_up_proj = _PackedExpertWeight(
-            self.n_experts, 2 * self.spec.inter, self.spec.hidden
-        )
-        self.down_proj = _PackedExpertWeight(
-            self.n_experts, self.spec.hidden, self.spec.inter
-        )
-        n = self.gate_up_proj.weight.mesh.num_devices
+        self.raw_checkpoint_weights = config.raw_checkpoint_weights
+        if self.raw_checkpoint_weights:
+            # The rules rename the checkpoint's scale sibling. The leaves are on
+            # the host, so the model mesh comes from the construction context.
+            self.checkpoint = StoredExperts(
+                self.n_experts,
+                self.spec.hidden,
+                self.spec.inter,
+                scale_name="weight_scale",
+            )
+            self.mesh = defaults()[1]
+        else:
+            self.gate_up_proj = _PackedExpertWeight(
+                self.n_experts, 2 * self.spec.inter, self.spec.hidden
+            )
+            self.down_proj = _PackedExpertWeight(
+                self.n_experts, self.spec.hidden, self.spec.inter
+            )
+            self.mesh = self.gate_up_proj.weight.mesh
+        n = self.mesh.num_devices
         if n > 1:
             if self.n_experts % n:
                 raise ValueError(
                     f"{self.n_experts} experts do not split across {n} devices"
                 )
-            self.gate_up_proj.shard_experts()
-            self.down_proj.shard_experts()
+            if not self.raw_checkpoint_weights:
+                self.gate_up_proj.shard_experts()
+                self.down_proj.shard_experts()
+
+    def _stack(self, parts: tuple[str, ...]) -> StackedExpertWeights:
+        """Returns the experts' stack by expert id, whole experts per device."""
+        stacked = self.checkpoint.stack(parts)
+        stacked.shard_experts(self.mesh)
+        return stacked
+
+    def _stacked(self, parts: tuple[str, ...]) -> tuple[Tensor, Tensor]:
+        """Returns the stacked ``(weight, weight_scale)`` pair from the leaves.
+
+        Weight-only, so compilation hoists the stacks into init.
+        """
+        stacked = self._stack(parts)
+        return stacked.weight, stacked.weight_scale
 
     def forward(self, x: Tensor, weights: Tensor, indices: Tensor) -> Tensor:
         """``[T, hidden]``, ``[T, k]``, ``[T, k]`` -> ``[T, hidden]``.
@@ -451,16 +491,23 @@ class DeepseekV4RoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
         ``x.dtype`` on one device. With the experts split, a float32 partial
         sum over the devices, as the reference's ``y`` before its all-reduce.
         """
-        n = self.gate_up_proj.weight.mesh.num_devices
+        if self.raw_checkpoint_weights:
+            gate_up = self._stack(("w1", "w3"))
+            down = self._stack(("w2",))
+        else:
+            gate_up = self.gate_up_proj.packed()
+            down = self.down_proj.packed()
+        mesh = gate_up.weight.mesh
+        n = mesh.num_devices
         local = self.n_experts // n
         out = _routed(
             x,
             weights,
             indices,
-            self.gate_up_proj.weight,
-            self.gate_up_proj.weight_scale,
-            self.down_proj.weight,
-            self.down_proj.weight_scale,
+            gate_up.weight,
+            gate_up.weight_scale,
+            down.weight,
+            down.weight_scale,
             PerShard(range(0, self.n_experts, local)),
             self.spec,
         )

@@ -135,10 +135,10 @@ int main() {
 
   // --- Step 1: Capture ---
   //
-  // M_captureModelSync runs the model once and records the execution as a
-  // device graph. The graph_key (a uint64_t) identifies this captured graph
-  // for later replay. The function returns output tensors that are updated
-  // in-place on each subsequent replay.
+  // M_captureModelSync records the model's device work as a device graph
+  // without running it. The graph_key (a uint64_t) identifies this captured
+  // graph for later replay. The function returns output tensors that hold no
+  // results until the first replay, which updates them in place.
   //
   // Note: Device graph capture requires CUDA or HIP. If the accelerator does
   // not support it (e.g. Apple Metal on macOS), capture will fail.
@@ -160,35 +160,26 @@ int main() {
   printf("  Captured graph with key=%llu, %zu output(s)\n\n",
          (unsigned long long)graphKey, numOutputs);
 
-  // Read capture-time results (copy to host for printing).
+  // --- Step 2: Replay ---
+  //
+  // M_replayModelSync executes the captured graph with near-zero launch
+  // overhead. The same input tensors must be used (same buffer addresses).
+  // Results appear in the output tensors returned by M_captureModelSync.
+
+  printf("Step 2: Replaying captured graph...\n");
+
+  M_replayModelSync(context, model, &graphKey, 1, inputs, 2, status);
+  CHECK(status, "replaying device graph", cleanup_captured);
+
   M_AsyncTensor *outputOnHost =
       M_copyTensorToDevice(capturedOutputs[0], host, status);
-  CHECK(status, "copying output to host", cleanup_captured);
-
+  CHECK(status, "copying replay output to host", cleanup_captured);
   const float *data = (const float *)M_getTensorData(outputOnHost);
   printf("  Input 1: ");
   printTensor(vector1, 8);
   printf("  Input 2: ");
   printTensor(vector2, 8);
   printf("  Output:  ");
-  printTensor(data, 8);
-  M_freeTensor(outputOnHost);
-
-  // --- Step 2: Replay ---
-  //
-  // M_replayModelSync re-executes the captured graph with near-zero launch
-  // overhead. The same input tensors must be used (same buffer addresses).
-  // Results appear in the output tensors returned by M_captureModelSync.
-
-  printf("\nStep 2: Replaying captured graph...\n");
-
-  M_replayModelSync(context, model, &graphKey, 1, inputs, 2, status);
-  CHECK(status, "replaying device graph", cleanup_captured);
-
-  outputOnHost = M_copyTensorToDevice(capturedOutputs[0], host, status);
-  CHECK(status, "copying replay output to host", cleanup_captured);
-  data = (const float *)M_getTensorData(outputOnHost);
-  printf("  Replay output: ");
   printTensor(data, 8);
   M_freeTensor(outputOnHost);
 

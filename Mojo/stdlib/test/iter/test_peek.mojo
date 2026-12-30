@@ -18,8 +18,8 @@ from std.testing import *
 def test_empty_peek() raises:
     var list = List[Int]()
     var iter = peekable(list)
-    with assert_raises():
-        _ = next(iter)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(iter)
     assert_false(iter.peek())
 
 
@@ -35,8 +35,8 @@ def test_peekable_with_peeking() raises:
     assert_equal(iter.peek()[][], 3)
     assert_equal(next(iter), 3)
 
-    with assert_raises():
-        _ = next(iter)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(iter)
     assert_false(iter.peek())
 
 
@@ -46,8 +46,8 @@ def test_peekable_without_peeking() raises:
     assert_equal(next(iter), 1)
     assert_equal(next(iter), 2)
     assert_equal(next(iter), 3)
-    with assert_raises():
-        _ = next(iter)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(iter)
     assert_false(iter.peek())
 
 
@@ -85,7 +85,7 @@ def test_peekable_owned() raises:
     assert_equal(next(iter), 1)
     assert_equal(next(iter), 2)
     assert_equal(next(iter), 3)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(iter)
 
 

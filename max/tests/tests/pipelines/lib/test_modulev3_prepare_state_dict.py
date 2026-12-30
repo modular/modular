@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
+from unittest.mock import NonCallableMock
 
 import numpy as np
 import pytest
@@ -25,12 +26,14 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
 from max.nn import Linear
+from max.nn.outputs import LogitRows
 from max.pipelines.lib import (
     GraphRole,
     ModelInputs,
     ModelOutputs,
     ModuleV3PipelineModelWithKVCache,
 )
+from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 from max.pipelines.weights import AUTO_CAST_ENV_VAR
 from max.tensor import default_device
 
@@ -43,6 +46,8 @@ class _Module:
 
 
 class _Model(ModuleV3PipelineModelWithKVCache[Any]):
+    logit_row_kind = LogitRows.ALL
+
     configured_from: dict[str, Any]
 
     def _create_model_config(self, state_dict: dict[str, Any]) -> Any:
@@ -68,6 +73,10 @@ def test_the_decoder_takes_the_weights_the_config_prepared() -> None:
     model = object.__new__(_Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = NonCallableMock(
+        model=NonCallableMock(data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
+    )
     # What `_load_state_dict` keeps for `graph_specs`.
     model._checkpoint = {"weight": "stored"}
 
@@ -80,6 +89,8 @@ def test_the_decoder_takes_the_weights_the_config_prepared() -> None:
 
 class _BFloat16Model(ModuleV3PipelineModelWithKVCache[Any]):
     """A bfloat16 module whose checkpoint stores float32 weights."""
+
+    logit_row_kind = LogitRows.ALL
 
     def _create_model_config(self, state_dict: dict[str, Any]) -> Any:
         return SimpleNamespace(dtype=DType.bfloat16)
@@ -110,9 +121,9 @@ def _decoder_weight(specs: dict[str, Any], name: str) -> WeightData:
     """The decoder spec's checkpoint weight, narrowed for mypy."""
     weights = specs[GraphRole.DECODER].weights
     assert weights is not None
-    # GraphSpec.weights is typed as Mapping[str, DLPackArray]; graph_specs
-    # hands it the checkpoint's WeightData objects unchanged.
-    return cast(WeightData, weights[name])
+    weight = weights[name]
+    assert isinstance(weight, WeightData)
+    return weight
 
 
 def test_float32_checkpoint_loads_into_bfloat16_module(
@@ -128,6 +139,10 @@ def test_float32_checkpoint_loads_into_bfloat16_module(
     model = object.__new__(_BFloat16Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = NonCallableMock(
+        model=NonCallableMock(data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
+    )
     model._checkpoint = _float32_checkpoint()
 
     with caplog.at_level(logging.WARNING, logger="max.nn._weight_utils"):
@@ -149,6 +164,10 @@ def test_auto_cast_env_var_turns_the_cast_off(
     model = object.__new__(_BFloat16Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = NonCallableMock(
+        model=NonCallableMock(data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
+    )
     model._checkpoint = _float32_checkpoint()
 
     with caplog.at_level(logging.WARNING, logger="max.nn._weight_utils"):

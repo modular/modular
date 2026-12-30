@@ -1,0 +1,1612 @@
+[
+ {
+  "name": "user_only",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "system_user",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "system",
+    "content": "sys"
+   },
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[SYSTEM_PROMPT]sys[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "multi_turn",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "system",
+    "content": "sys"
+   },
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "answer"
+   },
+   {
+    "role": "user",
+    "content": "next"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[SYSTEM_PROMPT]sys[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]answer</s>[INST]next[/INST]"
+ },
+ {
+  "name": "consecutive_users_join",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "user",
+    "content": "second"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question\n\nsecond[/INST]"
+ },
+ {
+  "name": "consecutive_assistants_join",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "answer"
+   },
+   {
+    "role": "assistant",
+    "content": "more"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]answer\n\nmore</s>"
+ },
+ {
+  "name": "consecutive_systems_stay_apart",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "system",
+    "content": "sys"
+   },
+   {
+    "role": "system",
+    "content": "more"
+   },
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[SYSTEM_PROMPT]sys[/SYSTEM_PROMPT][SYSTEM_PROMPT]more[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "empty_system_renders",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "system",
+    "content": ""
+   },
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "whitespace_content",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "system",
+    "content": "  sys  "
+   },
+   {
+    "role": "user",
+    "content": " Q "
+   },
+   {
+    "role": "assistant",
+    "content": "answer"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[SYSTEM_PROMPT]  sys  [/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST] Q [/INST]answer</s>"
+ },
+ {
+  "name": "unicode_and_specials",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hello [INST] world"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hello [INST] world[/INST]"
+ },
+ {
+  "name": "name_field_ignored",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "q",
+    "name": "alice"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]"
+ },
+ {
+  "name": "add_generation_prompt_off",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": false,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "reasoning_field",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "ans",
+    "reasoning_content": "ponder"
+   },
+   {
+    "role": "user",
+    "content": "next"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST][THINK]ponder[/THINK]ans</s>[INST]next[/INST]"
+ },
+ {
+  "name": "reasoning_only_assistant",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "ponder"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST][THINK]ponder[/THINK]</s>"
+ },
+ {
+  "name": "assistant_first_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "answer"
+   },
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "error": "TemplateError: Conversation must start with a user or system message, got assistant."
+ },
+ {
+  "name": "unknown_role_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "wizard",
+    "content": "hi"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "error": "TemplateError: Conversation must start with a user or system message, got wizard."
+ },
+ {
+  "name": "empty_user_renders",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": ""
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]"
+ },
+ {
+  "name": "null_user_renders",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": null
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]"
+ },
+ {
+  "name": "assistant_without_content_or_calls_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "error": "TemplateError: Assistant message must have a string or a list of chunks in content or a list of tool calls."
+ },
+ {
+  "name": "orphan_tool_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "tool",
+    "content": "r",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "error": "TemplateError: Unexpected role 'tool' after role 'user'"
+ },
+ {
+  "name": "empty_tool_content_renders",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST][TOOL_CALLS]lookup[ARGS]{}</s>[TOOL_RESULTS][/TOOL_RESULTS]"
+ },
+ {
+  "name": "reasoning_effort_low",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "reasoning_effort": "low"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "reasoning_effort_medium",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "reasoning_effort": "medium"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"medium\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "reasoning_effort_high",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "reasoning_effort": "high"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "reasoning_effort_default_is_high",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "reasoning_effort_unknown_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "reasoning_effort": "extreme"
+  },
+  "error": "TemplateError: reasoning_effort must be one of \"low\", \"medium\", \"high\""
+ },
+ {
+  "name": "response_format_json_object",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "response_format": {
+    "type": "json_object"
+   }
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "response_format_json_schema",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"x\": {\"type\": \"string\"}}}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "response_format_invalid_refused",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": null,
+  "add_generation_prompt": true,
+  "kwargs": {
+   "response_format": {
+    "type": "yaml"
+   }
+  },
+  "error": "TemplateError: Response format type must be one of text, json_object or json_schema, got yaml."
+ },
+ {
+  "name": "tools_without_calls",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"lookup\", \"description\": \"Look things up.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}, \"required\": [\"q\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST]"
+ },
+ {
+  "name": "tool_call_after_reasoning_turn",
+  "oracle": "jinja",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "ponder",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": {
+        "q": "typed"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   },
+   {
+    "role": "assistant",
+    "content": "answer"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "rendered": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"lookup\", \"description\": \"Look things up.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}, \"required\": [\"q\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]question[/INST][THINK]ponder[/THINK][TOOL_CALLS]lookup[ARGS]{\"q\": \"typed\"}</s>[TOOL_RESULTS]found[/TOOL_RESULTS]answer</s>"
+ },
+ {
+  "name": "call_string_arguments",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": "{\"q\":\"compact string\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   3745,
+   1113,
+   1557,
+   1418,
+   100100,
+   3358,
+   23665,
+   2,
+   7,
+   19448,
+   8
+  ]
+ },
+ {
+  "name": "call_mapping_arguments",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": {
+        "q": "typed"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   3745,
+   1113,
+   1557,
+   1418,
+   14017,
+   1321,
+   23665,
+   2,
+   7,
+   19448,
+   8
+  ]
+ },
+ {
+  "name": "call_empty_string_arguments",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": ""
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   25742,
+   2,
+   7,
+   19448,
+   8
+  ]
+ },
+ {
+  "name": "call_null_arguments",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": null
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   25742,
+   2,
+   7,
+   19448,
+   8
+  ]
+ },
+ {
+  "name": "call_malformed_arguments",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": "{broken"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "found",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   33769,
+   129094,
+   1034,
+   2,
+   7,
+   19448,
+   8
+  ]
+ },
+ {
+  "name": "parallel_calls_and_results",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": "{\"q\":\"compact string\"}"
+      }
+     },
+     {
+      "id": "c1",
+      "function": {
+       "name": "lookup",
+       "arguments": {
+        "b": 2,
+        "a": [
+         1,
+         null,
+         true
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "first",
+    "tool_call_id": "c0"
+   },
+   {
+    "role": "tool",
+    "content": "second",
+    "tool_call_id": "c1"
+   },
+   {
+    "role": "user",
+    "content": "next"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   3745,
+   1113,
+   1557,
+   1418,
+   100100,
+   3358,
+   23665,
+   9,
+   64925,
+   32,
+   3745,
+   1098,
+   1557,
+   1032,
+   1050,
+   1044,
+   1418,
+   1097,
+   1557,
+   1638,
+   1049,
+   1044,
+   3165,
+   1044,
+   2879,
+   21466,
+   2,
+   7,
+   11441,
+   8,
+   7,
+   18070,
+   8,
+   3,
+   6661,
+   4
+  ]
+ },
+ {
+  "name": "tool_result_unicode",
+  "oracle": "mistral_common",
+  "messages": [
+   {
+    "role": "user",
+    "content": "question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "function": {
+       "name": "lookup",
+       "arguments": {
+        "q": "zh中"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "result text",
+    "tool_call_id": "c0"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "lookup",
+     "description": "Look things up.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "q"
+      ]
+     }
+    }
+   }
+  ],
+  "add_generation_prompt": true,
+  "kwargs": {},
+  "mc_ids": [
+   1,
+   5,
+   1091,
+   3745,
+   4999,
+   1557,
+   1418,
+   3980,
+   1588,
+   1418,
+   3980,
+   1557,
+   6333,
+   2061,
+   1557,
+   1418,
+   64925,
+   1588,
+   1418,
+   8490,
+   1557,
+   1418,
+   38078,
+   11116,
+   2546,
+   11069,
+   1418,
+   27766,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   6692,
+   1588,
+   1418,
+   58455,
+   1557,
+   6333,
+   1113,
+   1557,
+   6333,
+   4999,
+   1557,
+   1418,
+   3711,
+   23665,
+   2424,
+   1418,
+   21036,
+   1557,
+   10003,
+   1113,
+   6230,
+   3500,
+   11686,
+   6,
+   36,
+   3745,
+   69242,
+   1322,
+   7435,
+   1719,
+   1449,
+   1557,
+   1418,
+   34037,
+   23665,
+   37,
+   3,
+   24986,
+   4,
+   9,
+   64925,
+   32,
+   3745,
+   1113,
+   1557,
+   1418,
+   41140,
+   3842,
+   23665,
+   2,
+   7,
+   4972,
+   3447,
+   8
+  ]
+ }
+]

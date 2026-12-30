@@ -21,7 +21,7 @@ from std.testing import assert_equal
 
 
 comptime Vecs[width: Int, T: Splatted] = Tuple[
-    *TypeList.splat[Trait=AnyType, T.N, SIMD[DType.float32, width]]()
+    *TypeList.Splat[Trait=AnyType, T.N, SIMD[DType.float32, width]]()
 ]
 
 
@@ -60,7 +60,7 @@ def total_of[T: Splatted](t: T) -> Float32:
 # The same shape built by mapping an associated `TypeList`.
 comptime _Vec[width: Int, T: AnyType]: AnyType = SIMD[DType.float32, width]
 comptime MappedVecs[width: Int, T: Mapped] = Tuple[
-    *T.Types.map[_Vec[width, _]]()
+    *T.Types.Map[_Vec[width, _]]()
 ]
 
 
@@ -74,7 +74,7 @@ trait Mapped:
 
 @fieldwise_init
 struct One(Mapped):
-    comptime Types = TypeList.of[Trait=AnyType, Int]()
+    comptime Types = TypeList.Of[Trait=AnyType, Int]()
     comptime __types = Self.Types.values
 
     def first[width: Int](self, operands: MappedVecs[width, Self]) -> Float32:

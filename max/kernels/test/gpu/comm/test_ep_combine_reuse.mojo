@@ -33,7 +33,6 @@ round. Each round's output must equal a host reference exactly.
 """
 
 from std.sys import size_of
-from std.memory.alloc import unsafe_alloc
 from std.time import global_perf_counter_ns
 
 from comm.sync import enable_p2p
@@ -112,8 +111,8 @@ def reuse_expert_scale_kernel(
     """One block per local expert scales that expert's received rows in place.
     """
     var e_l = block_idx.x
-    var lo = Int(row_offsets_p[e_l])
-    var hi = Int(row_offsets_p[e_l + 1])
+    var lo = Int(row_offsets_p.unsafe_offset(e_l)[])
+    var hi = Int(row_offsets_p.unsafe_offset(e_l + 1)[])
     var s = expert_scale(Int(my_rank) * N_LOCAL + e_l)
     for r in range(lo, hi):
         for h in range(thread_idx.x, HIDDEN, 256):
@@ -124,12 +123,12 @@ def reuse_expert_scale_kernel(
 def reuse_swap_rows_kernel(src_info_p: MutPointer[Int32, MutAnyOrigin]):
     """Planted fault: swaps the routing of the first two received rows, so the
     combine delivers each to the other's (token, k) slot."""
-    var a0 = src_info_p[0]
-    var a1 = src_info_p[1]
-    src_info_p[0] = src_info_p[2]
-    src_info_p[1] = src_info_p[3]
-    src_info_p[2] = a0
-    src_info_p[3] = a1
+    var a0 = src_info_p[]
+    var a1 = src_info_p.unsafe_offset(1)[]
+    src_info_p[] = src_info_p.unsafe_offset(2)[]
+    src_info_p.unsafe_offset(1)[] = src_info_p.unsafe_offset(3)[]
+    src_info_p.unsafe_offset(2)[] = a0
+    src_info_p.unsafe_offset(3)[] = a1
 
 
 def reuse_delay_kernel(ns: UInt64):
@@ -140,7 +139,7 @@ def reuse_delay_kernel(ns: UInt64):
 
 
 def pick_experts(
-    topk: MutPointer[Int32, MutUntrackedOrigin],
+    topk: MutPointer[Int32, _],
     rows: Int,
     mode: Int,
     rank: Int,
@@ -177,9 +176,9 @@ def pick_experts(
                     pick = Int(r % UInt64(N_LOCAL))
                 clash = False
                 for j in range(k):
-                    if Int(topk[t * TOP_K + j]) == pick:
+                    if Int(topk.unsafe_offset(t * TOP_K + j)[]) == pick:
                         clash = True
-            topk[t * TOP_K + k] = Int32(pick)
+            topk.unsafe_offset(t * TOP_K + k)[] = Int32(pick)
 
 
 def main() raises:
@@ -257,32 +256,24 @@ def main() raises:
         ctxs[i].synchronize()
 
     var d_recv_ptrs = Array[MutPointer[UInt8, MutAnyOrigin], N_RANKS](
-        uninitialized=True
+        fill_with=lambda i {ref}: d_recv[i].unsafe_ptr().as_unsafe_any_origin()
     )
     var d_recv_count_ptrs = Array[MutPointer[UInt64, MutAnyOrigin], N_RANKS](
-        uninitialized=True
-    )
-    var c_send_ptrs = unsafe_alloc[UInt64](N_RANKS)
-    var c_recv_ptrs = unsafe_alloc[UInt64](N_RANKS)
-    var c_recv_count_ptrs = unsafe_alloc[UInt64](N_RANKS)
-    for i in range(N_RANKS):
-        d_recv_ptrs[i] = d_recv[i].unsafe_ptr().as_unsafe_any_origin()
-        d_recv_count_ptrs[i] = (
+        fill_with=lambda i {ref}: (
             d_recv_count[i].unsafe_ptr().as_unsafe_any_origin()
         )
+    )
+    var c_send_ptrs = List(length=N_RANKS, fill=UInt64(0))
+    var c_recv_ptrs = List(length=N_RANKS, fill=UInt64(0))
+    var c_recv_count_ptrs = List(length=N_RANKS, fill=UInt64(0))
+    for i in range(N_RANKS):
         c_send_ptrs[i] = UInt64(Int(c_send[i].unsafe_ptr()))
         c_recv_ptrs[i] = UInt64(Int(c_recv[i].unsafe_ptr()))
         c_recv_count_ptrs[i] = UInt64(Int(c_recv_count[i].unsafe_ptr()))
     var c_ptrs_layout = row_major[N_RANKS]()
-    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
-        ptr=c_send_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
-    )
-    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
-        ptr=c_recv_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
-    )
-    var c_recv_count_tt = TileTensor[
-        .uint64, type_of(c_ptrs_layout), ImmutAnyOrigin
-    ](ptr=c_recv_count_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout)
+    var c_send_tt = TileTensor(c_send_ptrs, c_ptrs_layout).as_imm()
+    var c_recv_tt = TileTensor(c_recv_ptrs, c_ptrs_layout).as_imm()
+    var c_recv_count_tt = TileTensor(c_recv_count_ptrs, c_ptrs_layout).as_imm()
     var counters_layout = row_major[counters_size]()
     var out_tt_layout = row_major((Idx[MAX_RECV], Idx[HIDDEN]))
     var row_offsets_layout = row_major[N_LOCAL + 1]()
@@ -333,14 +324,14 @@ def main() raises:
         var tok_layout = row_major((rows, Idx[HIDDEN]))
         var topk_layout = row_major(rows, Idx[TOP_K])
         ctxs[d].enqueue_function[dispatch_async](
-            TileTensor[input_type, type_of(tok_layout), ImmutAnyOrigin](
+            TileTensor[input_type, type_of(tok_layout), ImmAnyOrigin](
                 ptr=r_tok[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * HIDDEN)
                 .as_unsafe_any_origin(),
                 layout=tok_layout,
             ),
-            TileTensor[.int32, type_of(topk_layout), ImmutAnyOrigin](
+            TileTensor[.int32, type_of(topk_layout), ImmAnyOrigin](
                 ptr=r_topk[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * TOP_K)
@@ -408,7 +399,7 @@ def main() raises:
     ) raises {mut r_w, mut r_out, mut counters, mut d_out, mut src_info, imm}:
         var w_layout = row_major((rows, Idx[TOP_K]))
         var o_layout = row_major((rows, Idx[HIDDEN]))
-        var w_tt = TileTensor[.float32, type_of(w_layout), ImmutAnyOrigin](
+        var w_tt = TileTensor[.float32, type_of(w_layout), ImmAnyOrigin](
             ptr=r_w[d]
             .unsafe_ptr()
             .unsafe_offset(rnd * MAX_TOK * TOP_K)
@@ -471,19 +462,24 @@ def main() raises:
     # Routings 0-2 are checked; the last pass is the planted fault (uniform
     # routing, 13 rows a rank), which must fail the check.
     var mode_names = ["uniform", "skewed", "rank0", "planted fault"]
-    var host_topk = unsafe_alloc[Int32](ROUNDS * MAX_TOK * TOP_K)
-    var host_tok = unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-    var host_w = unsafe_alloc[Float32](ROUNDS * MAX_TOK * TOP_K)
+    var host_topk = List(length=ROUNDS * MAX_TOK * TOP_K, fill=Int32(0))
+    var host_tok = List(
+        length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+    )
+    var host_w = List(length=ROUNDS * MAX_TOK * TOP_K, fill=Float32(0))
     # Expected and returned outputs per rank, for the check.
-    var host_exp = List[MutPointer[Scalar[input_type], MutUntrackedOrigin]]()
-    var host_got = List[MutPointer[Scalar[input_type], MutUntrackedOrigin]]()
-    for _ in range(N_RANKS):
-        host_exp.append(
-            unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-        )
-        host_got.append(
-            unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-        )
+    var host_exp = List[List[Scalar[input_type]]](
+        length=N_RANKS,
+        fill_with=lambda _i: List(
+            length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+        ),
+    )
+    var host_got = List[List[Scalar[input_type]]](
+        length=N_RANKS,
+        fill_with=lambda _i: List(
+            length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+        ),
+    )
 
     var total_bad = 0
     var case_id = 0
@@ -497,7 +493,9 @@ def main() raises:
             # Host inputs and expected outputs for every round of this case.
             for d in range(N_RANKS):
                 for rnd in range(ROUNDS):
-                    var tk = host_topk.unsafe_offset(rnd * MAX_TOK * TOP_K)
+                    var tk = host_topk.unsafe_ptr().unsafe_offset(
+                        rnd * MAX_TOK * TOP_K
+                    )
                     pick_experts(
                         tk, rows, 0 if planted else mode, d, rnd, case_id
                     )
@@ -509,7 +507,9 @@ def main() raises:
                         for k in range(TOP_K):
                             var w = router_weight(t, k, rnd)
                             host_w[(rnd * MAX_TOK + t) * TOP_K + k] = w
-                            c_t += w * expert_scale(Int(tk[t * TOP_K + k]))
+                            c_t += w * expert_scale(
+                                Int(tk.unsafe_offset(t * TOP_K + k)[])
+                            )
                         for h in range(HIDDEN):
                             var x = token_value(d, rnd, case_id, t, h)
                             var i = (rnd * MAX_TOK + t) * HIDDEN + h
@@ -610,15 +610,6 @@ def main() raises:
                 "PASS" if case_bad == 0 else "FAIL",
             )
 
-    host_topk.unsafe_free()
-    host_tok.unsafe_free()
-    host_w.unsafe_free()
-    for d in range(N_RANKS):
-        host_exp[d].unsafe_free()
-        host_got[d].unsafe_free()
-    c_send_ptrs.unsafe_free()
-    c_recv_ptrs.unsafe_free()
-    c_recv_count_ptrs.unsafe_free()
     if total_bad != 0:
         raise Error("EP combine reuse test failed: ", total_bad, " mismatches")
     print("EP combine reuse test passed:", case_id, "cases")

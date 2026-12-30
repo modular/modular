@@ -24,7 +24,7 @@
 # INVALID: Metal Compiler failed to compile metallib.
 # INVALID: invalid version number in 'MACOSX_DEPLOYMENT_TARGET=
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MetalM1
 from max.gpu.host.compile import _compile_code
 
 
@@ -36,7 +36,7 @@ def main():
     print(
         _compile_code[
             kernel,
-            emission_kind="object",
-            target=get_gpu_target["metal:1"](),
+            emission_kind=.object,
+            target=MetalM1,
         ]()
     )

@@ -45,21 +45,19 @@ def _skip_legacy_path(
 
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("out_dtype", OUT_DTYPES)
-@pytest.mark.parametrize("shape", SHAPES)
-def test_dequant_rank2_scales(
-    fmt: impl.Format, shape: tuple[int, int], out_dtype: DType
-) -> None:
+def test_dequant_rank2_scales(fmt: impl.Format, out_dtype: DType) -> None:
     _skip_legacy_path(fmt, out_dtype, interleaved=False)
-    impl.check_dequant(Accelerator(), fmt, shape, out_dtype)
+    device = Accelerator()
+    for shape in SHAPES:
+        impl.check_dequant(device, fmt, shape, out_dtype)
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("out_dtype", OUT_DTYPES)
-@pytest.mark.parametrize("shape", [*SHAPES, (200, 320)])
-def test_dequant_interleaved_scales(
-    fmt: impl.Format, shape: tuple[int, int], out_dtype: DType
-) -> None:
-    impl.check_dequant(Accelerator(), fmt, shape, out_dtype, interleaved=True)
+def test_dequant_interleaved_scales(fmt: impl.Format, out_dtype: DType) -> None:
+    device = Accelerator()
+    for shape in (*SHAPES, (200, 320)):
+        impl.check_dequant(device, fmt, shape, out_dtype, interleaved=True)
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -75,12 +73,12 @@ def test_dequant_large(
         (4096, 4096),
         out_dtype,
         interleaved=interleaved,
+        static_shape=True,
     )
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
-@pytest.mark.parametrize("shape", [(3, 8, 64), (2, 130, 96)])
-def test_dequant_rank3_weights(
-    fmt: impl.Format, shape: tuple[int, int, int]
-) -> None:
-    impl.check_dequant(Accelerator(), fmt, shape, DType.float32)
+def test_dequant_rank3_weights(fmt: impl.Format) -> None:
+    device = Accelerator()
+    for shape in ((3, 8, 64), (2, 130, 96)):
+        impl.check_dequant(device, fmt, shape, DType.float32)

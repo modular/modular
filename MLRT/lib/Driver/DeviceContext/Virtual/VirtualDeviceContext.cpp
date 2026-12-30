@@ -346,7 +346,8 @@ ErrorOrSuccess VirtualDeviceContext::memFree(void *ptr, Device::FreeKind kind) {
 }
 
 ErrorOrSuccess VirtualDeviceContext::memWrap(void **devPtr, void *hostPtr,
-                                             size_t byteSize) {
+                                             size_t byteSize,
+                                             HostRegisterFlags flags) {
   RETURN_ERROR("VirtualDevice does not support wrapping host memory");
 }
 

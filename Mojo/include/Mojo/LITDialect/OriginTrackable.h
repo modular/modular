@@ -35,8 +35,45 @@ private:
   llvm::DenseSet<const void *> typesAndAttrsWithoutOrigins;
 };
 
-/// Return true unless the origin model proves that two origins are disjoint.
-bool originsOverlap(TypedAttr lhs, TypedAttr rhs);
+/// Visit the grants for each embedded origin before coalescing aliases.
+/// Pass a null evaluator when the function type is already bound.
+/// A null set denotes an unrefined origin with its default mutability.
+LogicalResult visitBoundOriginAccesses(
+    FuncType formal, ParameterEvaluator *evaluator, size_t depth,
+    llvm::function_ref<void(size_t, TypedAttr, OriginAccessSetAttr)> visit);
+
+/// A single origin decomposed into its root and the path to the accessed
+/// storage. Expand origin unions before comparing individual accesses.
+class OriginPath {
+public:
+  explicit OriginPath(TypedAttr origin);
+  TypedAttr getRoot() const { return root; }
+
+  /// Access distinguishes named interiors; invalidation treats the owner
+  /// and all its interiors as a single unit.
+  enum class Comparison { Access, Invalidation };
+
+  /// Return whether the paths may overlap under the same root. If this
+  /// returns true, `disjointIf` receives a condition sufficient to prove
+  /// disjointness, or null if comparing the paths offers no such condition.
+  bool mayOverlap(const OriginPath &other, Comparison comparison,
+                  TypedAttr *disjointIf = nullptr) const;
+
+private:
+  struct Projection {
+    enum Kind { Field, Element, Interior } kind;
+    TypedAttr value;
+  };
+  TypedAttr root;
+  SmallVector<Projection, 2> projections;
+};
+
+/// Return whether two origins may overlap. Compare projections from a common
+/// root, considering every member of a union. Distinct roots and
+/// `#lit.any.origin` may alias unless `rootsMayOverlap` says otherwise.
+bool originsOverlap(
+    TypedAttr lhs, TypedAttr rhs,
+    llvm::function_ref<bool(TypedAttr, TypedAttr)> rootsMayOverlap = {});
 
 /// Return true if `origin` is `root` or is projected from it.
 ///
@@ -53,6 +90,11 @@ bool isSpecializedOriginWithin(TypedAttr origin, TypedAttr root);
 
 /// Return the implicit argument-origin declaration at the root of `origin`.
 ImplicitOriginRefAttr getImplicitAccessRoot(TypedAttr origin);
+
+/// Return true if a value of type `type` can refer into the interior of
+/// another value: storage, such as a `List`'s elements or an `Optional`'s
+/// payload, that any mutation of its owner may replace or free.
+bool typeMentionsInteriorOrigins(Type type, CachedOriginFinder &originFinder);
 
 /// One effective origin access made through a call argument.
 struct EffectiveCallAccess {
@@ -90,7 +132,8 @@ struct EffectiveCallAccess {
 /// access set replaces the default access to `b` with the second entry.
 class EffectiveCallAccesses {
 public:
-  EffectiveCallAccesses(Operation &call, CachedOriginFinder &originFinder);
+  EffectiveCallAccesses(Operation &call, CachedOriginFinder &originFinder,
+                        FuncType formal = {});
 
   ArrayRef<EffectiveCallAccess> getAccesses() const { return accesses; }
 
@@ -265,6 +308,9 @@ enum class OverallOpValueEffect {
   /// This is HLCF::MatchOp.
   matchOp,
 
+  /// This is LIT::AccessScopeOp.
+  accessScopeOp,
+
   /// This is HLCF::LoopOp.
   loopOp,
 
@@ -273,6 +319,10 @@ enum class OverallOpValueEffect {
 };
 
 /// Operand, result, and origin effects produced by `OperationEffects::analyze`.
+///
+/// These are normalized semantic effects. Calls with refined access sets emit
+/// the same memory and origin effects as other operations, so consumers do not
+/// need a call-specific or custom-access case.
 struct OperationEffects {
   SmallVector<std::pair<Value, OperandEffect>> operands;
   SmallVector<ResultEffect> results;

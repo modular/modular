@@ -59,7 +59,7 @@ def _check_scheduler_constraints[
     ), "Currently SplitK only supports Deterministic reduction"
 
     comptime assert splits <= UInt32(
-        H100.sm_count
+        H100.gpu_info().sm_count
     ), "splits must be less than or equal to the number of SMs"
 
     comptime assert splits <= UInt32(
@@ -77,7 +77,7 @@ def _view_row_major[
     tensor: TileTensor,
     offset: Int,
 ) -> tensor.OffsetViewType[
-    TypeList.of[Scalar[tensor.linear_idx_type]](),
+    TypeList.Of[Scalar[tensor.linear_idx_type]](),
     _StaticLayout[
         shape_types=_IntToComptimeInt[*new_shape],
         stride_types=_RowMajor[*_IntToComptimeInt[*new_shape]],
@@ -134,8 +134,7 @@ def _view_row_major[
     }
 
 
-@fieldwise_init
-struct ReductionMode(EnumLike, TrivialRegisterPassable):
+enum ReductionMode(Equatable, TrivialRegisterPassable):
     """Reduction strategy for split-K partial accumulations.
 
     `Deterministic` serializes CTA reductions using named-barrier semaphores
@@ -143,42 +142,11 @@ struct ReductionMode(EnumLike, TrivialRegisterPassable):
     higher throughput at the cost of non-deterministic floating-point output.
     """
 
-    var _value: Int32
-
     # CTAs perform reduction in a serialized fashion so we will have deterministic numeric behavior
-    comptime Deterministic = Self(0)
+    case Deterministic
 
     # CTAs perform reduction atomically but we will have nondeterministic numeric behavior
-    comptime Nondeterministic = Self(1)
-
-    comptime _enum_case_names = ParameterList.of[
-        "Deterministic".value,
-        "Nondeterministic".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "ReductionMode has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
+    case Nondeterministic
 
 
 # ===----------------------------------------------------------------------=== #
@@ -197,7 +165,7 @@ struct SplitKTileScheduler[
     cluster_shape: Tuple[Int, Int],
     raster_order: RasterOrder,
     reduction_mode: ReductionMode = ReductionMode.Deterministic,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Tile scheduler for split-K GPU matmul reductions on SM90.
 
     Partitions the K dimension into `splits` independent chunks, each processed
@@ -513,14 +481,18 @@ struct SplitKTileScheduler[
 
         if cluster_size == 1:
             if dyn_raster_order == RasterOrder.AlongN:
-                launch_grid_shape[1] = H100.sm_count
+                launch_grid_shape[1] = H100.gpu_info().sm_count
             else:
-                launch_grid_shape[0] = H100.sm_count
+                launch_grid_shape[0] = H100.gpu_info().sm_count
         else:
             if dyn_raster_order == RasterOrder.AlongN:
-                launch_grid_shape[1] = H100.sm_count // dyn_cluster_shape[0]
+                launch_grid_shape[1] = (
+                    H100.gpu_info().sm_count // dyn_cluster_shape[0]
+                )
             else:
-                launch_grid_shape[0] = H100.sm_count // dyn_cluster_shape[1]
+                launch_grid_shape[0] = (
+                    H100.gpu_info().sm_count // dyn_cluster_shape[1]
+                )
 
         return launch_grid_shape
 
@@ -870,7 +842,9 @@ struct SplitKTileScheduler[
                             + warp_group_thread_idx
                         )
                         _ = Atomic.fetch_add(
-                            work_space_tile_reshaped.ptr.unsafe_offset(offset),
+                            work_space_tile_reshaped.unsafe_ptr().unsafe_offset(
+                                offset
+                            ),
                             c_reg_tile.load[width=1]((mma_id, i)),
                         )
                     else:

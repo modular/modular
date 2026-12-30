@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -8,6 +7,14 @@ exports_files(["test_external_and_static_shared_mem.mojo"])
 
 _FILECHECK_TESTS = [
     "test_memory.mojo",
+    "test_tma_ops.mojo",
+]
+
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_prefetch.mojo",
+    "test_shared_mem_barrier.mojo",
     "test_tma_ops.mojo",
 ]
 
@@ -27,6 +34,8 @@ _OTHER_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
+    # 16-byte async buffer/global_load_lds is gfx950-only.
+    "test_async_load_to_lds.mojo": ["//:mi355_gpu"],
     "test_apple_edge_masked_load.mojo": ["//:apple_gpu"],
     "test_prefetch_nvidia.mojo": ["//:nvidia_gpu"],
     "test_tma_cache_hint.mojo": ["//:nvidia_gpu"],
@@ -35,8 +44,8 @@ _EXTRA_CONSTRAINTS = {
 mojo_filecheck_test(
     name = "test_shared_mem_barrier.mojo.test",
     srcs = ["test_shared_mem_barrier.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
+    override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target",
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
     deps = [
@@ -51,7 +60,7 @@ mojo_filecheck_test(
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = [
@@ -67,7 +76,6 @@ mojo_filecheck_test(
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": "1",
         },
@@ -90,7 +98,6 @@ mojo_filecheck_test(
 mojo_test(
     name = "test_buffer_io.mojo.test",
     srcs = ["test_buffer_io.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:amd_gpu"],
     deps = [
@@ -103,7 +110,6 @@ mojo_test(
 mojo_test(
     name = "test_ldmatrix_fp8.mojo.test",
     srcs = ["test_ldmatrix_fp8.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:h100_gpu"],
     deps = [
@@ -126,7 +132,6 @@ _B200_EXTRA_DEPS = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _B200_GPU_MEMORY.get(src, "1"),
         },
@@ -147,7 +152,6 @@ _B200_EXTRA_DEPS = {
 mojo_test(
     name = "test_tma_gather4.mojo.test",
     srcs = ["test_tma_gather4.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {"test.resources:gpu-memory": "1"},
     tags = ["gpu"],
     target_compatible_with = ["//:b200_gpu"],
@@ -163,11 +167,10 @@ mojo_test(
 mojo_test(
     name = "test_tma_block_reduce.mojo.test",
     srcs = ["test_tma_block_reduce.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = select({
         "//:h100_gpu": [],
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
@@ -180,7 +183,6 @@ mojo_test(
 mojo_filecheck_test(
     name = "test_tma.mojo.test",
     srcs = ["test_tma.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:h100_gpu"],
     deps = [
@@ -198,10 +200,10 @@ _GLOB_GPU_MEMORY = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GLOB_GPU_MEMORY.get(src, "1"),
         },
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [

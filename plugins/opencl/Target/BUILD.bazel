@@ -1,0 +1,241 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("//bazel:api.bzl", "modular_cc_test", "modular_shared_library")
+load("//plugins/opencl/bazel:spirv_fixture.bzl", "spirv_fixture")
+
+package(default_visibility = ["//plugins/opencl:__subpackages__"])
+
+# The driver's device filter. Each device setting carries both constraint
+# values, so it specializes `any_opencl_device` and `select` picks it without
+# ambiguity; `any_opencl_device` alone matches only a device with no arm.
+config_setting(
+    name = "any_opencl_device",
+    constraint_values = ["//plugins/opencl:opencl_accelerator"],
+)
+
+[
+    config_setting(
+        name = device + "_device",
+        constraint_values = [
+            "//plugins/opencl:opencl_accelerator",
+            "//plugins/opencl:" + device,
+        ],
+    )
+    for device in [
+        "bmg_g21",
+        "intel_cpu",
+        "pocl_cpu",
+    ]
+]
+
+# The driver runtime plugin, `dlopen`'d through `MODULAR_DRIVER_PLUGINS`.
+modular_shared_library(
+    name = "OpenCLDriverPlugin",
+    srcs = glob([
+        "lib/OpenCLDriver/*.cpp",
+        "lib/OpenCLDriver/*.h",
+    ]),
+    # The macro defaults this to ["include"]; this package exports no headers.
+    includes = [],
+    # The driver exposes only the device the build targets, so a host with
+    # several runtimes installed still yields one device per build. A build
+    # with no OpenCL platform, such as CI's, exposes every device it can name.
+    # An OpenCL platform with no arm here fails the build in Arch.cpp rather
+    # than exposing every device.
+    # MODULAR_OPENCL_DEVICE_FILTER: 0 exposes every device, 1 exposes the
+    # devices of MODULAR_OPENCL_DEVICE_ARCH, 2 is a device with no arm here.
+    local_defines = select({
+        ":bmg_g21_device": [
+            "MODULAR_OPENCL_DEVICE_FILTER=1",
+            'MODULAR_OPENCL_DEVICE_ARCH=\\"bmg-g21\\"',
+        ],
+        ":intel_cpu_device": [
+            "MODULAR_OPENCL_DEVICE_FILTER=1",
+            'MODULAR_OPENCL_DEVICE_ARCH=\\"intel-cpu\\"',
+        ],
+        ":pocl_cpu_device": [
+            "MODULAR_OPENCL_DEVICE_FILTER=1",
+            'MODULAR_OPENCL_DEVICE_ARCH=\\"pocl-cpu\\"',
+        ],
+        ":any_opencl_device": ["MODULAR_OPENCL_DEVICE_FILTER=2"],
+        "//conditions:default": ["MODULAR_OPENCL_DEVICE_FILTER=0"],
+    }),
+    deps = [
+        # Declares the `M_driver_*` C API this plugin implements.
+        "//SDK:HAL",
+        # `standardStatusMessages` and `M::Target::copyStatusMessage`, used by
+        # `M_driver_status_message()` in M_driver_common.cpp.
+        "//Target:Support",
+        # Headers only. No OpenCL library is linked: the driver opens the
+        # runtime at run time, so it builds on a host with none installed.
+        "@opencl_headers",
+    ],
+)
+
+modular_cc_test(
+    name = "OpenCLDriverPluginTest",
+    size = "small",
+    srcs = [
+        # Context.h lets the event cases read a HAL event's marker and the
+        # memory cases a handle's USM pointer; it and the headers it includes
+        # are declarations only.
+        "lib/OpenCLDriver/Arch.h",
+        "lib/OpenCLDriver/Context.h",
+        "lib/OpenCLDriver/Device.h",
+        "lib/OpenCLDriver/OpenCLApi.h",
+        "lib/OpenCLDriver/SpirvReflect.h",
+        "lib/OpenCLDriver/Status.h",
+        "lib/OpenCLDriver/Usm.h",
+        "test/Fixture.h",
+        "test/OpenCLDriverPluginTest.cpp",
+    ],
+    data = [
+        ":OpenCLDriverPlugin",
+        ":generic_table_spv",
+        ":struct_arg_spv",
+        ":vadd_spv",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "opencl@$(rootpath :OpenCLDriverPlugin)",
+        "OPENCL_SPIRV_VADD": "$(rootpath :vadd_spv)",
+        "OPENCL_SPIRV_GENERIC_TABLE": "$(rootpath :generic_table_spv)",
+        "OPENCL_SPIRV_STRUCT_ARG": "$(rootpath :struct_arg_spv)",
+    },
+    # A remote executor has no OpenCL runtime, and a sandbox hides a library
+    # opened by absolute path. Either turns the device cases into silent skips.
+    # `manual` keeps it out of `//...`; run it through `:device_tests`.
+    tags = [
+        "local",
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+    deps = [
+        # Fixture.h needs the HAL's `M_driver_*_func_ptr_t` typedefs and the
+        # symbol list to give each `dlsym` result a type. Headers only: the
+        # entry points themselves come from the plugin `.so` at runtime, not
+        # from this dep.
+        "//SDK:HAL",
+        "//Target:HALSymbolGroup",
+        # Status.h maps `cl_int` codes, and the event-ownership case calls the
+        # runtime through dlsym. Headers only.
+        "@opencl_headers",
+    ],
+)
+
+# SPIR-V from this repository's LLVM. `OpenCLDriverPluginTest` launches it to
+# prove the runtimes accept what the compiler emits. SPIR-V is an optional LLVM
+# target, absent from llc, so the fixtures use spirv-llc: llc with the SPIR-V
+# target registered.
+spirv_fixture(
+    name = "vadd_spv",
+    src = "test/fixtures/vadd.ll",
+)
+
+# Generic pointers, a helper taking one, and a program-scope CrossWorkgroup
+# constant table: the constructs the address-space design needs.
+spirv_fixture(
+    name = "generic_table_spv",
+    src = "test/fixtures/generic_table.ll",
+)
+
+# Kernels taking a struct by value, one of them holding a pointer: the
+# `OpTypeStruct` parameters the parser sizes and the driver binds.
+spirv_fixture(
+    name = "struct_arg_spv",
+    src = "test/fixtures/struct_arg.ll",
+)
+
+# The SPIR-V parser behind `M_driver_bundle_load`, on the fixtures and on
+# hand-built malformed modules. It needs no OpenCL runtime, so unlike the tests
+# that reach one it may run sandboxed and remotely.
+modular_cc_test(
+    name = "SpirvReflectTest",
+    size = "small",
+    srcs = [
+        "lib/OpenCLDriver/SpirvReflect.cpp",
+        "lib/OpenCLDriver/SpirvReflect.h",
+        "test/SpirvReflectTest.cpp",
+    ],
+    data = [
+        ":generic_table_spv",
+        ":struct_arg_spv",
+        ":vadd_spv",
+    ],
+    env = {
+        "OPENCL_SPIRV_VADD": "$(rootpath :vadd_spv)",
+        "OPENCL_SPIRV_GENERIC_TABLE": "$(rootpath :generic_table_spv)",
+        "OPENCL_SPIRV_STRUCT_ARG": "$(rootpath :struct_arg_spv)",
+    },
+    deps = [
+        # The status codes parseSpirv returns. Headers only.
+        "//SDK:HAL",
+    ],
+)
+
+# Checks the compile-time device filter: a build exposes the GPU or the CPU,
+# never both. It runs on fake device entries, so it needs no OpenCL runtime and
+# may run sandboxed and remotely.
+modular_cc_test(
+    name = "DeviceFilterTest",
+    size = "small",
+    srcs = [
+        "lib/OpenCLDriver/Arch.h",
+        "lib/OpenCLDriver/DeviceFilter.cpp",
+        "lib/OpenCLDriver/DeviceFilter.h",
+        "lib/OpenCLDriver/OpenCLApi.h",
+        "lib/OpenCLDriver/Usm.h",
+        "test/DeviceFilterTest.cpp",
+    ],
+    deps = [
+        # Arch.h names `cl_device_id`. Headers only.
+        "@opencl_headers",
+    ],
+)
+
+# The shared HAL conformance suite. On a single device it skips the
+# inter-device copies and every case gated on a group the plugin leaves out;
+# `OptionalGroups` in OpenCLDriverPluginTest.cpp lists those groups.
+modular_cc_test(
+    name = "OpenCLDriverConformanceTest",
+    size = "small",
+    data = [
+        ":OpenCLDriverPlugin",
+        ":vadd_spv",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "opencl@$(rootpath :OpenCLDriverPlugin)",
+        # The plugin reads the format from the SPIR-V magic, not the type.
+        "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vadd_spv)",
+        "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "object",
+        "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vadd",
+    },
+    # `local`, `no-remote` and `no-sandbox` for the same reason as
+    # `OpenCLDriverPluginTest`.
+    tags = [
+        "local",
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+    deps = ["//Target:DriverPluginTests"],
+)
+
+# The tests that need the host's OpenCL runtime. `manual` keeps them out of
+# `//...`; these keep them compiling there.
+build_test(
+    name = "device_tests_build",
+    targets = [
+        ":OpenCLDriverConformanceTest",
+        ":OpenCLDriverPluginTest",
+    ],
+)
+
+# Runs the manual tests above: name it with a `--config=opencl-*` config.
+test_suite(
+    name = "device_tests",
+    tags = ["manual"],
+    tests = [
+        ":OpenCLDriverConformanceTest",
+        ":OpenCLDriverPluginTest",
+    ],
+)

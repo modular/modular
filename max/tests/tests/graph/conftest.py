@@ -40,9 +40,9 @@ from max.graph import (
     StaticDim,
     SymbolicDim,
     TensorType,
-    _OpaqueType,
     dtype_promotion,
 )
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 
 # When running in CI, graph tests can take around 300ms for a single run.
 # These seem to be due to CI running under very high cpu usage.
@@ -209,21 +209,6 @@ def tensor_types(
     return st.builds(TensorType, dtypes, shapes, st.just(device))
 
 
-def opaque_types():  # noqa: ANN201
-    names = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1)
-    si64s = st.integers(min_value=-(2**63), max_value=2**63 - 1)
-    parameters = st.dictionaries(
-        keys=names,
-        values=st.one_of(
-            dtypes,
-            names,
-            si64s,
-            st.booleans(),
-        ),
-    )
-    return st.builds(_OpaqueType, names, parameters)
-
-
 def buffer_types(
     dtypes=dtypes,  # noqa: ANN001
     shapes=shapes(),  # noqa: ANN001, B008
@@ -311,7 +296,6 @@ st.register_type_strategy(StaticDim, static_dims())
 st.register_type_strategy(SymbolicDim, symbolic_dims)
 st.register_type_strategy(TensorType, tensor_types())
 st.register_type_strategy(BufferType, buffer_types())
-st.register_type_strategy(_OpaqueType, opaque_types())
 
 
 def broadcastable_subshape(shape: list[Dim], random: random.Random):  # noqa: ANN201
@@ -463,3 +447,12 @@ def testdata_directory() -> Path:
     path = os.getenv("TESTDATA_DIRECTORY")
     assert path is not None
     return Path(path)
+
+
+@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
+def pure_collectives(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Runs a test with the pure collectives switch off, then on."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
+    return request.param

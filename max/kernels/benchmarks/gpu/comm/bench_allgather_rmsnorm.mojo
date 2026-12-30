@@ -52,7 +52,7 @@ from comm.allgather import allgather
 from comm.reducescatter import ReduceScatterConfig
 from comm.allgather_rmsnorm import allgather_rmsnorm, _dispatch_ag_norm
 from comm.sync import enable_p2p, init_signal_buffer, is_p2p_enabled
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import CacheBustingBuffer, arg_parse
 
 from layout import Coord, TileTensor, row_major
@@ -77,7 +77,7 @@ def _launch_norm_full[
 ](
     in_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
     out_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
-    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     rows: Int,
     ctx: DeviceContext[],
 ) raises:
@@ -133,7 +133,7 @@ def _verify_results[
 
     # Shard views (non-rotated, offset 0) and full output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -142,18 +142,18 @@ def _verify_results[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].offset_ptr(0)
             ),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
@@ -207,8 +207,10 @@ def _verify_results[
         )
         # `allgather`'s world-view output array holds every device's own
         # ngpus outputs; only THIS device's slice (`[i*ngpus, (i+1)*ngpus)`)
-        # is ever read back, so the rest is left uninitialized.
-        var world_out_views = Array[FullType, ngpus * ngpus](uninitialized=True)
+        # is ever read back, so the rest hold empty views.
+        var world_out_views = Array[FullType, ngpus * ngpus](
+            fill=FullType(out_base, row_major(Coord(0, num_cols)))
+        )
         comptime for src in range(ngpus):
             world_out_views[i * ngpus + src] = FullType(
                 out_base.unsafe_offset(config.rank_unit_start(src) * num_cols),
@@ -301,7 +303,7 @@ def bench_allgather_rmsnorm[
         not quantize
     ), "all-gather+RMSNorm baseline is bf16-only (quantize=False)"
 
-    comptime simd_size = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[in_dtype, target=default_accelerator()]()
     var full_n = num_rows * num_cols
 
     # Ragged shard binning of the full stream (matches a standalone
@@ -364,10 +366,8 @@ def bench_allgather_rmsnorm[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Gamma (shared; each rank reads GPU 0 via P2P as the standalone norm does).
@@ -385,7 +385,7 @@ def bench_allgather_rmsnorm[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -394,60 +394,48 @@ def bench_allgather_rmsnorm[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
-    var in_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-                cb_shards[i].unsafe_ptr()
-            ),
-            row_major(Coord(config.rank_units(i), num_cols)),
-        )
-    )
     var normed_views = Array[FullType, ngpus](
-        fill_with=lambda (i: Int) {
-            mut normed, imm num_rows
-        } -> FullType: FullType(
+        fill_with=lambda i {mut normed, imm num_rows}: FullType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var sum_views = Array[FullType, ngpus](
-        fill_with=lambda (i: Int) {
-            mut sum_full, imm num_rows
-        } -> FullType: FullType(
+        fill_with=lambda i {mut sum_full, imm num_rows}: FullType(
             sum_full[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var gamma_shard = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
     )
     var rank_counts = Array[Int, ngpus](
-        fill_with=lambda (i: Int) -> Int: config.rank_units(i)
+        fill_with=lambda i: config.rank_units(i)
     )
 
     # Per-GPU ptrs captured once for the timed closures.
     comptime PtrType = MutPointer[Scalar[in_dtype], MutAnyOrigin]
     var cold_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut cold_full} -> PtrType: cold_full[i]
+        fill_with=lambda i {mut cold_full}: cold_full[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var ag_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut ag_full} -> PtrType: ag_full[i]
+        fill_with=lambda i {mut ag_full}: ag_full[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var normed_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut normed} -> PtrType: normed[i]
+        fill_with=lambda i {mut normed}: normed[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
-    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
         gamma_dev.unsafe_ptr().as_unsafe_any_origin()
     )
     for i in range(ngpus):
@@ -466,38 +454,34 @@ def bench_allgather_rmsnorm[
     )
 
     @inline(.always)
-    def _rebuild_shards(
-        cache_iter: Int,
-        mut in_shards: Array[ShardType, ngpus],
-    ) {imm}:
-        comptime for _j in range(ngpus):
-            in_shards[_j] = ShardType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-                    cb_shards[_j].offset_ptr(cache_iter)
+    def _rebuild_shards(cache_iter: Int) {imm} -> Array[ShardType, ngpus]:
+        return Array[ShardType, ngpus](
+            fill_with_unrolled=lambda [i](): ShardType(
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                    cb_shards[i].offset_ptr(cache_iter)
                 ),
-                row_major(Coord(rank_counts[_j], num_cols)),
+                row_major(Coord(rank_counts[i], num_cols)),
             )
+        )
 
     # ===== Variant 1: all-gather only -> t_AG =====
     @inline(.always)
     @__allow_legacy_any_origin_fields
     def bench_ag_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
             var out_base = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
                 ag_full[ctx_idx].unsafe_ptr()
             )
             # `allgather`'s world-view output array holds every device's own
             # ngpus outputs; only THIS device's slice is ever read back, so
-            # the rest is left uninitialized.
+            # the rest hold empty views.
             var world_out_views = Array[FullType, ngpus * ngpus](
-                uninitialized=True
+                fill=FullType(out_base, row_major(Coord(0, num_cols)))
             )
             comptime for src in range(ngpus):
                 world_out_views[ctx_idx * ngpus + src] = FullType(
@@ -552,21 +536,19 @@ def bench_allgather_rmsnorm[
     @__allow_legacy_any_origin_fields
     def bench_chained_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
             var out_base = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
                 ag_full[ctx_idx].unsafe_ptr()
             )
             # `allgather`'s world-view output array holds every device's own
             # ngpus outputs; only THIS device's slice is ever read back, so
-            # the rest is left uninitialized.
+            # the rest hold empty views.
             var world_out_views = Array[FullType, ngpus * ngpus](
-                uninitialized=True
+                fill=FullType(out_base, row_major(Coord(0, num_cols)))
             )
             comptime for src in range(ngpus):
                 world_out_views[ctx_idx * ngpus + src] = FullType(
@@ -602,12 +584,10 @@ def bench_allgather_rmsnorm[
     @__allow_legacy_any_origin_fields
     def bench_fused_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             allgather_rmsnorm(
                 in_shards,
                 normed_views[ctx_idx],
@@ -637,8 +617,7 @@ def bench_allgather_rmsnorm[
     ) raises {imm}:
         @inline(.always)
         def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
-            var in_shards = Array[ShardType, ngpus](uninitialized=True)
-            _rebuild_shards(cache_iter, in_shards)
+            var in_shards = _rebuild_shards(cache_iter)
 
             @inline(.always)
             def two_launch() raises {imm}:
@@ -647,9 +626,9 @@ def bench_allgather_rmsnorm[
                 ](sum_full[ctx_idx].unsafe_ptr())
                 # `allgather`'s world-view output array holds every device's
                 # own ngpus outputs; only THIS device's slice is ever read
-                # back, so the rest is left uninitialized.
+                # back, so the rest hold empty views.
                 var world_out_views = Array[FullType, ngpus * ngpus](
-                    uninitialized=True
+                    fill=FullType(out_base, row_major(Coord(0, num_cols)))
                 )
                 comptime for src in range(ngpus):
                     world_out_views[ctx_idx * ngpus + src] = FullType(

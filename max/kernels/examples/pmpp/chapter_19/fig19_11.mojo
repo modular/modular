@@ -29,7 +29,7 @@ complex indexing that implicitly performs the im2col transformation.
 from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 
 from conv_utils import idx_x, idx_y, conv_cpu, init_data, verify_results
 from std.math import ceildiv
@@ -44,9 +44,9 @@ def conv_layer_mm_kernel(
     W_dev: Int32,
     K_dev: Int32,
     N_batch_dev: Int32,
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    X: ImmPointer[Float32, ImmUntrackedOrigin],
-    Y: MutPointer[Float32, MutUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    X: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    Y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Tiled matrix multiplication kernel for convolution.
 
@@ -77,16 +77,16 @@ def conv_layer_mm_kernel(
 
     # Allocate shared memory for tiles
     # Fds[TILE_WIDTH][TILE_WIDTH] + Bds[TILE_WIDTH][TILE_WIDTH]
-    @__address_space(.shared)
-    var Fds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
-        uninitialized=True
-    )
-    var Fds = Fds_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var Bds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
-        uninitialized=True
-    )
-    var Bds = Bds_storage.unsafe_ptr()
+    var Fds = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
+    var Bds = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var bx = block_idx.x
     var by = block_idx.y
@@ -116,9 +116,11 @@ def conv_layer_mm_kernel(
         var f_col = ph * TILE_WIDTH + tx
         if Row < M and f_col < width_A:
             # F[Row, f_col] = F[Row * width_A + f_col]
-            Fds[ty * TILE_WIDTH + tx] = F[Row * width_A + f_col]
+            Fds.unsafe_offset(ty * TILE_WIDTH + tx)[] = F.unsafe_offset(
+                Row * width_A + f_col
+            )[]
         else:
-            Fds[ty * TILE_WIDTH + tx] = 0.0
+            Fds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         # Load B tile (from X) into shared memory
         # B is (C*K*K, H_out*W_out)
@@ -147,15 +149,18 @@ def conv_layer_mm_kernel(
             var h_out, w_out = divmod(v, W_out)
 
             var x_idx = idx_x(bz, c, h_out + p, w_out + q, N_batch, C, H, W)
-            Bds[ty * TILE_WIDTH + tx] = X[x_idx]
+            Bds.unsafe_offset(ty * TILE_WIDTH + tx)[] = X.unsafe_offset(x_idx)[]
         else:
-            Bds[ty * TILE_WIDTH + tx] = 0.0
+            Bds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         barrier()
 
         # Compute dot product for this tile
         for k in range(TILE_WIDTH):
-            Pvalue += Fds[ty * TILE_WIDTH + k] * Bds[k * TILE_WIDTH + tx]
+            Pvalue += (
+                Fds.unsafe_offset(ty * TILE_WIDTH + k)[]
+                * Bds.unsafe_offset(k * TILE_WIDTH + tx)[]
+            )
 
         barrier()
 
@@ -163,7 +168,7 @@ def conv_layer_mm_kernel(
     if Row < M and Col < H_out * W_out:
         var h_out, w_out = divmod(Col, W_out)
         var y_idx = idx_y(bz, Row, h_out, w_out, N_batch, M, H_out, W_out)
-        Y[y_idx] = Pvalue
+        Y.unsafe_offset(y_idx)[] = Pvalue
 
 
 def main() raises:
@@ -185,19 +190,14 @@ def main() raises:
     var size_Y = N * M * H_out * W_out
 
     # Allocate host memory
-    var h_X = unsafe_alloc[Float32](size_X)
-    var h_F = unsafe_alloc[Float32](size_F)
-    var h_Y_cpu = unsafe_alloc[Float32](size_Y)
-    var h_Y_gpu = unsafe_alloc[Float32](size_Y)
+    var h_X = List(length=size_X, fill=Float32(0))
+    var h_F = List(length=size_F, fill=Float32(0))
+    var h_Y_cpu = List(length=size_Y, fill=Float32(0))
+    var h_Y_gpu = List(length=size_Y, fill=Float32(0))
 
     # Initialize data
-    init_data(h_X, size_X)
-    init_data(h_F, size_F)
-
-    # Initialize output
-    for i in range(size_Y):
-        h_Y_cpu[i] = 0.0
-        h_Y_gpu[i] = 0.0
+    init_data(h_X.unsafe_ptr(), size_X)
+    init_data(h_F.unsafe_ptr(), size_F)
 
     # Create device context
     var ctx = DeviceContext()
@@ -241,15 +241,21 @@ def main() raises:
     ctx.synchronize()
 
     # CPU verification
-    conv_cpu(N, M, C, H, W, K, h_X, h_F, h_Y_cpu)
+    conv_cpu(
+        N,
+        M,
+        C,
+        H,
+        W,
+        K,
+        h_X.unsafe_ptr(),
+        h_F.unsafe_ptr(),
+        h_Y_cpu.unsafe_ptr(),
+    )
 
-    if verify_results(h_Y_cpu, h_Y_gpu, N, M, H_out, W_out):
+    if verify_results(
+        h_Y_cpu.unsafe_ptr(), h_Y_gpu.unsafe_ptr(), N, M, H_out, W_out
+    ):
         print("Figure 19.11 Kernel Passed!")
     else:
         print("Figure 19.11 Kernel Failed!")
-
-    # Cleanup
-    h_X.unsafe_free()
-    h_F.unsafe_free()
-    h_Y_cpu.unsafe_free()
-    h_Y_gpu.unsafe_free()

@@ -20,7 +20,6 @@ from pathlib import Path
 import pytest
 import yaml
 from max.config import ConfigFileModel, MAXBaseModel
-from max.dtype import DType
 from max.nn.kv_cache import KVConnectorType
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -107,7 +106,7 @@ class TestMAXConfigFileLoading:
             assert config.test_inf == float("inf")
 
     def test_load_config_with_enums(self) -> None:
-        """Test enum and dtype coercion of values loaded from YAML."""
+        """Test enum coercion of values loaded from YAML."""
         config_data = {
             "name": "test_enum_config",
             "description": "A test config with enums",
@@ -118,10 +117,6 @@ class TestMAXConfigFileLoading:
             },
             "profiling_config": {
                 "gpu_profiling": "on",
-            },
-            "sampling_config": {
-                "in_dtype": "float16",
-                "out_dtype": "bfloat16",
             },
         }
 
@@ -143,14 +138,6 @@ class TestMAXConfigFileLoading:
                 sections["profiling_config"]
             )
             assert profiling_config.gpu_profiling == "on"
-
-            # Test SamplingConfig enum loading.
-            sampling_config = SamplingConfig.model_validate(
-                sections["sampling_config"]
-            )
-            assert isinstance(sampling_config.in_dtype, DType)
-            assert sampling_config.in_dtype == DType.float16
-            assert sampling_config.out_dtype == DType.bfloat16
 
 
 class TestPydanticBaseModelEquality:
@@ -206,10 +193,6 @@ class TestBuiltinConfigClasses:
     def test_sampling_config(self) -> None:
         """Test SamplingConfig functionality."""
         config = SamplingConfig()
-
-        # Test default values.
-        assert hasattr(config, "in_dtype")
-        assert hasattr(config, "out_dtype")
 
         # Test section name.
         assert config._config_file_section_name == "sampling_config"

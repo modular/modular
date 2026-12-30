@@ -24,11 +24,7 @@ from max.gpu import WARP_SIZE, block_idx, thread_idx
 import max.gpu.primitives.warp as warp
 from max.gpu.host import DeviceContext
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorLayout,
@@ -232,7 +228,7 @@ def _rms_norm_fused_fp8_gpu[
         in_dtype, simd_width
     ]:
         var indices = _start_indices_of_nth_element[
-            rank, type_of(shape).element_types, use_32bit=False
+            rank, type_of(shape).Ts, use_32bit=False
         ](row * cols + col, shape)
         return input_fn[simd_width](_index_coord(indices))
 
@@ -610,10 +606,12 @@ def _rms_norm_fused_fp8_gpu_launch[
                 weight_offset.cast[.float32](),
                 Int32(cols),
                 Float32(scale_ub),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(input_fn, output_fn),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
     else:
         comptime kernel = _rms_norm_fused_fp8_kernel_block[
@@ -643,8 +641,10 @@ def _rms_norm_fused_fp8_gpu_launch[
                 weight_offset.cast[.float32](),
                 Int32(cols),
                 Float32(scale_ub),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(input_fn, output_fn),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )

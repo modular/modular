@@ -88,7 +88,7 @@ def test_cycle_empty() raises:
     var empty = List[Int]()
     var it = cycle(empty)
 
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -99,7 +99,7 @@ def test_cycle_empty_stays_exhausted() raises:
 
     # Multiple calls should all raise StopIteration
     for _ in range(5):
-        with assert_raises():
+        with assert_raises[StopIteration]():
             _ = next(it)
 
 

@@ -8,9 +8,12 @@ package(default_visibility = [
 
 # Tests outside this package check their vision layouts against this snapshot.
 exports_files(
-    ["testdata/vision_metadata.json"],
+    [
+        "testdata/minimax_m3_vision_metadata.json",
+        "testdata/vision_metadata.json",
+    ],
     visibility = [
-        "//mach:__subpackages__",
+        "//max/mach:__subpackages__",
         "//orchestrator/crates/orchestrator:__pkg__",
         "//orchestrator/crates/orchestrator-engine:__pkg__",
     ],
@@ -76,17 +79,25 @@ modular_py_test(
             "spec_step_stubs.py",
             "test_flag_off_op_golden.py",
             "test_block_flag_off_op_golden.py",
+            "test_dfly_shared.py",
         ],
     ),
     data = glob(
         ["testdata/*"],
         exclude = [
+            # Claimed by the lib tests through their adaptive_sidecar_fixture
+            # filegroup, so the duplicate-srcs lint sees one owner.
+            "testdata/adaptive_verify_sidecar.json",
             "testdata/block_flag_off_accept_op_sequence.txt",
             "testdata/block_flag_off_step_op_sequence.txt",
             "testdata/flag_off_host_mirror_op_sequence.txt",
             "testdata/flag_off_op_sequence.txt",
         ],
     ),
+    per_test_shard_count = {
+        "test_block_driver.py": 4,
+        "test_sequential_per_row.py": 4,
+    },
     target_compatible_with = select({
         ":macos_ci": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -110,51 +121,33 @@ modular_py_test(
         "//max/python/max/mlir",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/bert",
-        "//max/python/max/pipelines/architectures/deepseekV3",
-        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
-        "//max/python/max/pipelines/architectures/deepseekV41_modulev3",
-        "//max/python/max/pipelines/architectures/eagle_common",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flint",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
-        "//max/python/max/pipelines/architectures/gpt_oss",
+        "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
-        "//max/python/max/pipelines/architectures/inkling_modulev3",
-        "//max/python/max/pipelines/architectures/granite",
+        "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/granite_modulev3",
         "//max/python/max/pipelines/architectures/hy_v4",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/lfm2_vl",
         "//max/python/max/pipelines/architectures/lfm3",
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_common",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
-        "//max/python/max/pipelines/architectures/llama4",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
-        "//max/python/max/pipelines/architectures/mistral",
-        "//max/python/max/pipelines/architectures/mistral3",
-        "//max/python/max/pipelines/architectures/mpnet",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         "//max/python/max/pipelines/architectures/muse_glimmer",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
-        "//max/python/max/pipelines/architectures/olmo",
-        "//max/python/max/pipelines/architectures/olmo2",
         "//max/python/max/pipelines/architectures/olmo2_modulev3",
         "//max/python/max/pipelines/architectures/olmo3",
         "//max/python/max/pipelines/architectures/olmo_modulev3",
-        "//max/python/max/pipelines/architectures/phi3",
         "//max/python/max/pipelines/architectures/phi3_modulev3",
-        "//max/python/max/pipelines/architectures/qwen2",
-        "//max/python/max/pipelines/architectures/qwen2_5vl",
-        "//max/python/max/pipelines/architectures/qwen3",
-        "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
-        "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
-        "//max/python/max/pipelines/architectures/step3p5",
+        "//max/python/max/pipelines/architectures/ricursiveforcausallm",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/sampling",
@@ -309,6 +302,27 @@ modular_py_test(
     ],
 )
 
+modular_py_test(
+    name = "test_dfly_shared",
+    srcs = ["test_dfly_shared.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
 # Parses tokenizer sources with `ast` instead of importing them, so the test
 # itself stays fast, but it still needs each architecture's sources in the
 # runfiles and a bazel glob cannot reach across package boundaries. Hence the
@@ -322,11 +336,9 @@ modular_py_test(
     # Depended on for their source text in the runfiles, never imported, so
     # pydeps sees every one of them as unused.
     ignore_extra_deps = [
-        "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/idefics3",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/idefics3_modulev3",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
-        "//max/python/max/pipelines/architectures/qwen2_5vl",
         "//max/python/max/pipelines/architectures/qwen3vl_moe",
         "//max/python/max/pipelines/lib",
     ],
@@ -335,11 +347,9 @@ modular_py_test(
         "//conditions:default": [],
     }),  # FIXME: MOCO-2411
     deps = [
-        "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/idefics3",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/idefics3_modulev3",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
-        "//max/python/max/pipelines/architectures/qwen2_5vl",
         "//max/python/max/pipelines/architectures/qwen3vl_moe",
         "//max/python/max/pipelines/lib",
     ],
@@ -353,8 +363,8 @@ modular_py_test(
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
-        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
-        "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/mtp_qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -364,17 +374,33 @@ modular_py_test(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
-        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
-        "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/mtp_qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/lib",
     ],
 )
 
-# Mach's engine-batch and engine-rt tests check their graph contracts against these.
+# Mach's engine-batch and engine-rt tests check their graph contracts against
+# these; the adaptive sidecar fixture also feeds the Python writer test.
 exports_files(
     [
+        "testdata/adaptive_verify_sidecar.json",
         "testdata/graph_group_kinds.json",
+        "testdata/spec_decode_input_trees.json",
         "testdata/vision_input_trees.json",
     ],
-    visibility = ["//mach:__subpackages__"],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/tests/tests/pipelines/lib:__pkg__",
+        # The graph-API Gemma 4 checks its encoder entry.
+        "//max_private/legacy_architectures/tests/gemma4:__pkg__",
+    ],
+)
+
+exports_files(
+    ["testdata/partial_block_speculative.json"],
+    visibility = [
+        "//max/mach/crates/engine-driver:__pkg__",
+        "//max/tests/tests/pipelines/muse_spark:__pkg__",
+    ],
 )

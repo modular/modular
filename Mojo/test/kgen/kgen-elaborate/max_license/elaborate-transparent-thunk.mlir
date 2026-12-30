@@ -48,6 +48,9 @@ kgen.generator @callable_thunk<W: type>() {
     struct<(index)>
   > : !kgen.type
 
+// CHECK: #interp.memory_handle<{{.*}}define {{.*}}void @user_kernel_impl_n_128
+// CHECK-NOT: callable_thunk
+// CHECK-SAME: nvvm.maxntid{{.*}}128,1,1
 // CHECK-LABEL: kgen.func export @entry
 kgen.generator export @entry() {
   kgen.param.declare nvptx: target =
@@ -64,16 +67,48 @@ kgen.generator export @entry() {
   // resolved `@user_kernel_impl,n=128` instead. The emitted LLVM module
   // names that wrapped function (NOT the thunk) and carries its
   // `nvvm.maxntid` metadata as a function attribute.
-  //
-  // The compiled module is embedded as a single-line MLIR string so all checks
-  // run on the same `kgen.param.constant` line via `CHECK-SAME`.
-  //
-  // CHECK: kgen.param.constant: string = <"
-  // CHECK-SAME: define {{.*}}void @user_kernel_impl_n_128
-  // CHECK-NOT:  callable_thunk
-  // CHECK-SAME: nvvm.maxntid{{.*}}128,1,1
   %0 = kgen.compile_offload<nvptx, 2, "", "",
                             :() -> () @callable_thunk<:type #wrapper128>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
+  hlcf.return
+}
+
+// -----
+
+// The thunk's callee depends on a comptime call that is not elaborated yet.
+// The offload compiles the resolved callee once that call is elaborated.
+
+kgen.generator @computeWidth() -> index {
+  %0 = kgen.param.constant = <7>
+  hlcf.return %0 : index
+}
+
+#applied = #kgen.param.expr<apply,
+    #kgen.gen<#kgen.func.symbol<@computeWidth>> : !kgen.generator<() -> index>> : index
+
+kgen.generator @width_kernel<n: index>() {
+  hlcf.return
+}
+
+kgen.generator @pending_thunk() {
+  hlcf.return
+} attributes {"kgen.transparent_thunk_callee_expr" =
+    #kgen.gen<#kgen.func.symbol<@width_kernel<:index #applied>>> : !kgen.generator<() -> ()>}
+
+// CHECK: #interp.memory_handle<{{.*}}define {{.*}}void @width_kernel_n_7
+// CHECK-NOT: pending_thunk
+// CHECK-LABEL: kgen.func export @entry
+kgen.generator export @entry() {
+  kgen.param.declare nvptx: target =
+      <#kgen.target<triple = "nvptx64-nvidia-cuda",
+                    arch = "sm_80",
+                    simd_bit_width = 128,
+                    index_bit_width = 64,
+                    tune_cpu = "sm_80",
+                    data_layout = "e-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64">>
+
+  %0 = kgen.compile_offload<nvptx, 2, "", "",
+                            :() -> () @pending_thunk>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   hlcf.return
 }

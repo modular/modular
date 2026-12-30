@@ -23,6 +23,7 @@
 # Minimal memref-backed type whose memory space is the parametric
 # `address_space`, so its stored type is a deferred MLIR type.
 @fieldwise_init
+@__transparent_wrapper
 struct MR[address_space: Int](TrivialRegisterPassable):
     var value: __mlir_deferred_type[
         `memref<4xf32, `, +Self.address_space.__mlir_index__(), `>`

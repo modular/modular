@@ -43,7 +43,6 @@ from max.gpu.host import (
     DeviceContext,
     DeviceMulticastBuffer,
     default_accelerator,
-    get_gpu_target,
 )
 from internal_utils import (
     CacheBustingBuffer,
@@ -118,7 +117,7 @@ def bench_reduce[
     var temp_buffer_num_bytes = ngpus * num_bytes
     var length = num_bytes // size_of[dtype]()
 
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
     var cb_template = CacheBustingBuffer[dtype](
         length, simd_size, list_of_ctx[0], cache_busting
     )
@@ -168,21 +167,20 @@ def bench_reduce[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with_unrolled=lambda [i]() {ref}: Signal.unsafe_ptr_from(
+            signal_buffers[i]
+        )
     )
 
     # Create and initialize input and output buffers.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
-    var out_tensors = Array[OutTensorType, ngpus](uninitialized=True)
+    var in_tensors: Array[InTensorType, num_buffers]
 
     var multi_ptr = Optional[MutPointer[Scalar[dtype], MutAnyOrigin]]()
 
@@ -203,21 +201,29 @@ def bench_reduce[
             .as_unsafe_any_origin()
         )
         multi_ptr = ptr
-        in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](ptr),
-            row_major(length),
+        in_tensors = Array[InTensorType, num_buffers](
+            fill=TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](ptr),
+                row_major(length),
+            )
         )
     else:
-        comptime for i in range(ngpus):
-            in_tensors[i] = TileTensor(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        in_tensors = Array[InTensorType, num_buffers](
+            fill_with_unrolled=lambda [i](): TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     cb_inputs[i].unsafe_ptr()
                 ),
                 row_major(length),
             )
+        )
 
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {ref}: OutTensorType(
+            ptr=out_dev[i].unsafe_ptr().as_unsafe_any_origin(),
+            layout=row_major(length),
+        )
+    )
     for i in range(ngpus):
-        out_tensors[i] = TileTensor(out_dev[i], row_major(length))
         # Ensure setup has propagated.
         list_of_ctx[i].synchronize()
 
@@ -252,7 +258,7 @@ def bench_reduce[
             comptime if not use_multimem:
                 comptime for i in range(ngpus):
                     in_tensors[i] = TileTensor(
-                        rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                             cb_inputs[i].offset_ptr(cache_iter)
                         ),
                         row_major(length),
@@ -260,7 +266,7 @@ def bench_reduce[
             else:
                 # multi_ptr is set when use_multimem == True
                 in_tensors[0] = TileTensor(
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         multi_ptr[].unsafe_offset(
                             cb_template.offset(cache_iter)
                         )
@@ -390,7 +396,7 @@ def main() raises:
     comptime cache_busting = True
 
     # When ragged, add (ngpus/2) * simd_width elements to create uneven partitions
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
 
     comptime if ragged:
         num_bytes += (num_gpus // 2) * simd_size * size_of[dtype]()

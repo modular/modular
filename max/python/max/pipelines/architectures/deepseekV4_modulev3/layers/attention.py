@@ -49,6 +49,7 @@ from .kernels import (
 )
 from .norm import DeepseekV4RMSNorm
 from .quantization import (
+    ConcatenatedFp8Linear,
     dequantize_fp8_blocks,
     linear_for,
     shard_linear,
@@ -97,17 +98,31 @@ class DeepseekV4Attention(Module[..., Tensor]):
             if self.compress_ratio
             else None
         )
-
         self.attn_sink = Tensor.zeros([self.n_heads], dtype=DType.float32)
-        # ``[wq_a; wkv]`` stacked by the adapter: one GEMM, not two.
-        self.wqa_wkv = linear_for(
-            config, config.hidden_size, config.q_lora_rank + self.head_dim
+
+        # ``[wq_a; wkv]``: one GEMM, not two. The rules path keeps the
+        # checkpoint's own leaves and concatenates them in the graph.
+        self.wqa_wkv = (
+            ConcatenatedFp8Linear(
+                config.hidden_size,
+                ("wq_a", config.q_lora_rank),
+                ("wkv", self.head_dim),
+                config.quant_config,
+            )
+            if config.raw_checkpoint_weights and config.quant_config is not None
+            else linear_for(
+                config, config.hidden_size, config.q_lora_rank + self.head_dim
+            )
         )
-        self.q_norm = DeepseekV4RMSNorm(config.q_lora_rank, self.eps)
+        self.q_norm = DeepseekV4RMSNorm(
+            config.q_lora_rank, self.eps, config.norm_dtype
+        )
         self.wq_b = linear_for(
             config, config.q_lora_rank, self.n_heads * self.head_dim
         )
-        self.kv_norm = DeepseekV4RMSNorm(self.head_dim, self.eps)
+        self.kv_norm = DeepseekV4RMSNorm(
+            self.head_dim, self.eps, config.norm_dtype
+        )
         self.wo_a = linear_for(
             config,
             self.n_heads * self.head_dim // self.o_groups,
@@ -158,6 +173,11 @@ class DeepseekV4Attention(Module[..., Tensor]):
         """This layer's place in the leaves, as constants."""
         return LayerIndex.constant(self.swa_layer, self.zone_layer)
 
+    def _wo_a_scale(self) -> Tensor | None:
+        """``wo_a``'s block scale widened to float32, if it is an fp8 leaf."""
+        scale = getattr(self.wo_a, "weight_scale", None)
+        return None if scale is None else scale.cast(DType.float32)
+
     def _output_projection(self, o: Tensor, freqs_cis: Tensor) -> Tensor:
         """Projects the still-rotated ``[T, heads, head_dim]`` attention output.
 
@@ -170,7 +190,7 @@ class DeepseekV4Attention(Module[..., Tensor]):
         constant per layer.
         """
         group_width = self.n_heads * self.head_dim // self.o_groups
-        scale = getattr(self.wo_a, "weight_scale", None)
+        scale = self._wo_a_scale()
         if (
             scale is not None
             and o.dtype == DType.bfloat16
@@ -186,7 +206,7 @@ class DeepseekV4Attention(Module[..., Tensor]):
         t = o.shape[0]
         grouped = o.reshape([t, self.o_groups, group_width]).transpose(0, 1)
         weight = self.wo_a.weight
-        scale = getattr(self.wo_a, "weight_scale", None)
+        scale = self._wo_a_scale()
         if scale is not None:
             weight = dequantize_fp8_blocks(weight, scale, o.dtype)
         wo_a = weight.reshape([self.o_groups, self.o_lora_rank, group_width])
@@ -254,7 +274,7 @@ class DeepseekV4Attention(Module[..., Tensor]):
         q = dsv4_qkv_prep_ragged(
             self.wq_b(qr).reshape([t, self.n_heads, self.head_dim]),
             qkv_a,
-            self.kv_norm.weight,
+            self.kv_norm.weight.cast(DType.float32),
             freqs_table,
             rows.offsets,
             cache.swa.values,

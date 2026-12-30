@@ -2,12 +2,12 @@
 
 // Recursive expansions.
 
-// expected-note @below {{function instantiation failed}}
+// expected-note @below @times(129) {{function instantiation failed}}
 // expected-note-re @below {{elaborator expansion is {{[0-9]+}} levels deep - infinite recursion?}}
-// expected-note-re @below {{error recurses {{[0-9]+}} times}}
-// expected-note @below {{remaining errors after}}
+// expected-note-re @below @times(128) {{error recurses {{[0-9]+}} times}}
+// expected-note @below @times(128) {{remaining errors after}}
 kgen.generator @genItf3<x>() {
-  // expected-note @+1 {{call expansion failed}}
+  // expected-note @+1 @times(128) {{call expansion failed}}
   kgen.call @genItf3<add(x, 1)>() : () -> ()
   hlcf.return
 }
@@ -598,5 +598,31 @@ kgen.func @concrete() {
 kgen.generator @get_source_name_of_concrete_func() {
   // expected-note @below {{'get_source_name' function argument does not name a function generator}}
   %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@concrete>> : !kgen.generator<() -> ()>>>
+  hlcf.return
+}
+
+// -----
+
+// A chain operand that the evaluation reaches fails the whole chain. Here `a`
+// does not decide the `and`, so the `apply` runs and its assertion fires.
+
+// expected-note @below {{function instantiation failed}}
+kgen.generator @chain_no_impl() -> !kgen.scalar<bool> {
+  // expected-note @below {{constraint failed: bad}}
+  kgen.param.assert <false>, "bad"
+  %0 = kgen.param.constant: scalar<bool> = <true>
+  hlcf.return %0 : !kgen.scalar<bool>
+}
+
+// expected-note @below {{function instantiation failed}}
+kgen.generator @reached_chain<a: scalar<bool>>() {
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @chain_no_impl)]>>
+  hlcf.return
+}
+
+// expected-error @below {{function instantiation failed}}
+kgen.generator export @call_reached_chain() {
+  // expected-note @below {{call expansion failed with parameter value(s): ("a": True)}}
+  kgen.call @reached_chain<:scalar<bool> true>() : () -> ()
   hlcf.return
 }

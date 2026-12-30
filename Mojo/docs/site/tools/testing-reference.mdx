@@ -1,0 +1,254 @@
+---
+title: Mojo testing reference
+sidebar_label: Testing reference
+description: >
+  Exact behavior of Mojo's TestSuite, its command-line flags, its report, and
+  the std.testing assertion functions.
+---
+
+{/* VERIFIED: code/tools/testing-reference/ (tests.mojo,
+     test_testing_reference.sh);
+     Mojo/stdlib/std/testing/suite.mojo, testing.mojo, __init__.mojo;
+     Mojo/stdlib/std/utils/_ansi.mojo
+     Compiler verified: 2026-12-10, Mojo 1.3.0.dev2026120805 (c785b827)
+     Tested on macOS arm64 (2026-12-10) and Linux aarch64 (2026-11-24,
+     before the lowercase report change). Not tested on Linux x86-64.
+     Last updated: 2026-12-10 (assert_raises overloads)
+     Not documented on purpose: std.testing.prop (not exported from
+     std.testing, never announced), std.testing._ffi and _assert_aborts
+     (private). PARKED: assertion levels, until the assertion rework lands. */}
+
+This page lists the exact behavior of the `std.testing` package: test
+discovery, the `TestSuite` API, the command-line flags a test file accepts,
+the report, and each assertion function. For a guide to writing and running
+tests, see [Testing](/docs/tools/testing/).
+
+## Test discovery
+
+`TestSuite.discover_tests[__functions_in_module()]()` registers every
+function in the list whose name starts with `test_`.
+`__functions_in_module()` lists the functions defined at module scope in the
+current file, so it never includes struct methods or functions from imported
+modules.
+
+A registered function must have the type `def() thin raises`: no arguments,
+no return value, a `raises` clause, and no captures. A `test_` function with
+any other type makes `discover_tests()` raise an error that names the
+function and its "nonconforming signature." Discovery runs when `main()`
+runs, so this is a runtime error, and no test runs.
+
+Functions whose names don't start with `test_` are ignored, whatever their
+type.
+
+## The `TestSuite` type
+
+A `TestSuite` holds a list of tests and runs them in the order they were
+registered. It is a linear type: you must end it with `run()` or `abandon()`.
+A suite that reaches the end of its scope any other way is a compile error.
+
+| Member                                        | Behavior                                                                                                                                                            |
+|-----------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `TestSuite(location=, cli_args=)`             | Creates an empty suite. Both arguments are optional; see [Suite arguments](#suite-arguments).                                                                       |
+| `discover_tests[funcs](location=, cli_args=)` | Static method. Creates a suite and registers each `test_` function in `funcs`. Raises on a nonconforming signature.                                                 |
+| `test[f]()`                                   | Registers `f` as a test.                                                                                                                                            |
+| `skip[f]()`                                   | Marks `f` to be skipped. A skipped test reports `skip` even when `--only` names it. Skipping a function the suite doesn't hold raises an error when the suite runs. |
+| `run(quiet=False, skip_all=False)`            | Consumes the suite, runs it, and prints the report. Raises an error that contains the report if any test failed.                                                    |
+| `generate_report(skip_all=False)`             | Runs the tests and returns a `TestSuiteReport`. Doesn't raise for failed tests, and doesn't consume the suite.                                                      |
+| `abandon()`                                   | Consumes the suite without running it.                                                                                                                              |
+
+`run()` arguments:
+
+- `quiet=True` prints nothing when no test fails. A failure still raises with
+  the full report.
+- `skip_all=True` reports every test as `skip` without running any.
+
+`run()` and `generate_report()` also raise before running any test when the
+command-line flags are invalid, or when the suite skips a function it doesn't
+hold.
+
+### Suite arguments
+
+- `location`: the source location the report names as the test file. It
+  defaults to the place where `main()` creates the suite.
+- `cli_args`: the arguments the suite reads its flags from. It defaults to the
+  program's own arguments, `sys.argv()`. The first element stands for the
+  program name; flags start at the second.
+
+A test file that needs arguments of its own must give the suite a separate
+list. With an empty list, the suite reads no flags:
+
+```mojo
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()](
+        cli_args=List[StaticString]()
+    ).run()
+```
+
+### Use the report in code
+
+`generate_report()` returns a `TestSuiteReport`, which you import from
+`std.testing.suite`. Its fields are `passed`, `failures`, `skipped`,
+`total_duration_ns`, and `reports`, a list of `TestReport` values that each
+print as one line of the report. Because `generate_report()` can raise, end
+the suite on both paths:
+
+```mojo
+from std.testing import TestSuite
+from std.testing.suite import TestSuiteReport
+
+
+def main() raises:
+    var suite = TestSuite.discover_tests[__functions_in_module()]()
+    var report: TestSuiteReport
+    try:
+        report = suite.generate_report()
+    except e:
+        suite^.abandon()
+        raise e^
+    suite^.abandon()
+    print(report.passed, "passed,", report.failures, "failed")
+```
+
+## Command-line flags
+
+A test file that uses the default `cli_args` reads one flag from its first
+argument:
+
+| Flag                 | Effect                                                         |
+|----------------------|----------------------------------------------------------------|
+| `--only <names>`     | Runs only the named tests. Reports the rest as `skip`.         |
+| `--skip <names>`     | Runs every test except the named ones.                         |
+| `--skip-all`         | Runs nothing and reports every test as `skip`. Takes no names. |
+
+Rules:
+
+- The flag must be the first argument after the file name.
+- Separate test names with spaces, as separate arguments.
+- Names must match a registered test exactly.
+- Only one flag per run. A second flag counts as a test name.
+
+Each of these fails the suite before a test runs, with exit status 1:
+
+- A first argument that isn't one of the three flags.
+- `--only` or `--skip` with no names.
+- `--skip-all` followed by anything.
+- A name that doesn't match a registered test, including a second flag.
+
+## The report
+
+The report starts with a line that gives the number of tests and the path of
+the test file. Each test then gets one line with:
+
+- Its result: `pass`, `fail`, or `skip`.
+- Its run time in milliseconds, with three decimal places. A test faster than
+  1 microsecond reports `0.001`.
+- Its name.
+
+A failed test's error message follows its line, indented. After the tests, a
+summary line gives the total run time and the counts of tests run, passed,
+failed, and skipped. If any test failed, a last line says the suite failed.
+
+| Outcome       | Where the report goes                                                                                  | Exit status |
+|---------------|--------------------------------------------------------------------------------------------------------|-------------|
+| No failures   | Standard output, unless `quiet=True`                                                                   | 0           |
+| A failed test | Standard error, as the message of an unhandled error                                                   | 1           |
+| Invalid flags | Standard error: the flag error, with no report                                                         | 1           |
+| A test aborts | No report. The abort message goes to standard output, and `mojo run` reports a crash on standard error | Nonzero     |
+
+On failure, Mojo prints a hint about `MODULAR_DEBUG=stack-trace-on-error`
+before the report.
+
+The report uses colors only when standard output is a terminal. There's no
+machine-readable format.
+
+## Assertion functions
+
+Import the assertion functions from `std.testing`. Each one returns nothing
+when its check passes and raises an `Error` when it fails.
+
+| Function                                                                            | Passes when                                          | Value requirements                         |
+|-------------------------------------------------------------------------------------|------------------------------------------------------|--------------------------------------------|
+| `assert_true(val, msg=...)`                                                         | `val` is true                                        | `Boolable`                                 |
+| `assert_false(val, msg=...)`                                                        | `val` is false                                       | `Boolable`                                 |
+| `assert_equal(lhs, rhs, msg="")`                                                    | `lhs == rhs`                                         | Both the same type, `Equatable & Writable` |
+| `assert_not_equal(lhs, rhs, msg="")`                                                | `lhs != rhs`                                         | Both the same type, `Equatable & Writable` |
+| `assert_almost_equal(lhs, rhs, msg="", *, atol=1e-08, rtol=1e-05, equal_nan=False)` | Every lane is close                                  | Floating-point `SIMD` or scalar            |
+| `assert_is(lhs, rhs, msg="")`                                                       | `lhs is rhs`                                         | `Identifiable & Writable`                  |
+| `assert_is_not(lhs, rhs, msg="")`                                                   | `lhs is not rhs`                                     | `Identifiable & Writable`                  |
+| `assert_equal_pyobj(lhs, rhs, msg="")`                                              | The two `PythonObject` values compare equal          | `PythonObject`                             |
+| `assert_raises()`                                                                   | The `with` block raises                              | `Error`, or a `Writable` typed error       |
+| `assert_raises(contains=text)`                                                      | The block raises an error whose text includes `text` | `Error`, or a `Writable` typed error       |
+| `assert_raises[T]()`                                                                | The block raises an error of type `T`                | `Writable` `T`                             |
+| `assert_raises(error=value)`                                                        | The block raises an error equal to `value`           | `Equatable & Writable`                     |
+| `assert_raises(check=f)`                                                            | The block raises an error `e` where `f(e)` is true   | `Writable`; `f` is `def(E) -> Bool`        |
+
+The `[T]`, `error=`, and `check=` forms match the block's static error type.
+A function declared with plain `raises` raises `Error`, so an error of type
+`T` that it raises doesn't match.
+
+### Extra `assert_equal()` overloads
+
+- `assert_equal(opt, value)`, where `opt` is an `Optional[T]`: passes when
+  `opt` holds a value equal to `value`. An empty `opt` fails, and the report
+  shows it as `None`.
+- Two `Span` values, two `StringSpan` values, or two lists of `StringSpan`
+  values: compares element by element.
+
+### Floating-point comparison
+
+`assert_almost_equal()` passes when
+`abs(lhs - rhs) <= max(rtol * max(abs(lhs), abs(rhs)), atol)` holds in every
+lane. NaN never equals NaN unless `equal_nan=True`. The function accepts only
+floating-point types; for integer values, use `assert_equal()`.
+
+### Failure messages
+
+Every failure message starts with the location of the assertion and
+`AssertionError:`.
+
+- `assert_true()` and `assert_false()` print `msg`. The defaults are
+  "condition was unexpectedly False" and "condition was unexpectedly True".
+- `assert_equal()`, `assert_not_equal()`, `assert_is()`, and `assert_is_not()`
+  name the comparison that failed, then print the left and right values on
+  separate lines, then `msg` as the reason, if you gave one. In a terminal,
+  the characters that differ between the two values are colored.
+- `assert_almost_equal()` prints both values, the difference between them,
+  and `msg` in parentheses.
+- `assert_raises()` fails with "Didn't raise" and the location of the `with`
+  statement. With `contains=`, `[T]`, `error=`, or `check=`, an error that
+  doesn't match propagates unchanged, so the report shows that error.
+
+### Report the caller's line from a helper
+
+Every assertion except the `Span` overload of `assert_equal()` takes a
+keyword-only `location` argument. It defaults to the line that calls the
+assertion. A helper that wraps an assertion can pass its own caller's
+location instead, so a failure points at the test, not at the helper. The
+helper must be `@inline(.always)`; otherwise `call_location()` returns a
+location inside the helper:
+
+```mojo
+from std.reflection import call_location
+from std.testing import assert_equal
+
+
+@inline(.always)
+def assert_port(text: StringSpan, expected: Int) raises:
+    assert_equal(Int(String(text)), expected, location=call_location())
+```
+
+## Limitations
+
+- No test command and no discovery across files. Run each test file with
+  `mojo run`.
+- No setup, teardown, or fixtures; no parameterized tests.
+- No mocking and no way to replace a function at run time.
+- No doctests: no tool compiles the code examples in docstrings.
+- No way to test that code aborts. An abort ends the run without a report.
+- No way to test that code fails to compile.
+- No output capture, timeouts, parallel runs, or code coverage.
+- No machine-readable report.
+- A test file can't take its own command-line arguments unless it passes
+  `cli_args` (see [Suite arguments](#suite-arguments)).
+- `assert_raises()` doesn't compile with a typed error that isn't
+  `Writable`. Use `try` and `except` instead.

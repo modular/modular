@@ -102,15 +102,15 @@ struct KVCacheIterator[
     """
 
     comptime GmemTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.depth]].element_types,
+        Coord[Int64, ComptimeInt[Self.depth]].Ts,
         Coord[
             ComptimeInt[Self.kv_num_heads * Self.cache_depth], ComptimeInt[1]
-        ].element_types,
+        ].Ts,
     ]
     comptime GmemTileType = TileTensor[
         Self.cache_t.dtype,
         Self.GmemTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.cache_t.Engine,
     ]
 
@@ -425,16 +425,14 @@ struct KVBuffer[
         Self.num_smem_stages * Self._blocks_per_stage * Self.bk_smem
     )
     comptime _SmemParentLayout = MixedLayout[
-        Coord[
-            ComptimeInt[Self.BN], ComptimeInt[Self._smem_total_cols]
-        ].element_types,
-        Coord[ComptimeInt[Self.bk_smem], ComptimeInt[Self.BN]].element_types,
+        Coord[ComptimeInt[Self.BN], ComptimeInt[Self._smem_total_cols]].Ts,
+        Coord[ComptimeInt[Self.bk_smem], ComptimeInt[Self.BN]].Ts,
     ]
     # Strides for sub-tiles of width bk_smem: plain row-major (bk_smem, 1)
     # so element indexing within a block behaves normally.
     comptime _SmemTileStrides = MixedLayout[
-        Coord[ComptimeInt[Self.bk_smem], ComptimeInt[1]].element_types,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[Self.bk_smem], ComptimeInt[1]].Ts,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]
 
     comptime _num_warps = Self.num_threads // WARP_SIZE
@@ -478,7 +476,7 @@ struct KVBuffer[
     comptime MMATileType = TileTensor[
         Self.kv_t.dtype,
         type_of(Self.mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     comptime KVMmaOpType = KVMmaOp[
@@ -532,7 +530,7 @@ struct KVBuffer[
         * Self._IndexedLanes.num_strips if Self.kv_t.rows_indexed else 1
     )
     var _next_srcs: StaticTuple[
-        ImmPointer[Scalar[Self.kv_t.dtype], ImmUntrackedOrigin],
+        ImmPointer[Scalar[Self.kv_t.dtype], ImmUnsafeUntrackedOrigin],
         Self._indexed_num_srcs,
     ]
     var _next_srcs_ready: Bool
@@ -617,7 +615,7 @@ struct KVBuffer[
                             + row
                         ),
                     )
-                ).unsafe_origin_cast[ImmUntrackedOrigin]()
+                ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         return srcs
 
     @inline(.always)
@@ -702,7 +700,9 @@ struct KVBuffer[
                     tile_start_row + row_group * Self.warp_tile_rows
                 )
                 var srcs = StaticTuple[
-                    ImmPointer[Scalar[Self.kv_t.dtype], ImmUntrackedOrigin],
+                    ImmPointer[
+                        Scalar[Self.kv_t.dtype], ImmUnsafeUntrackedOrigin
+                    ],
                     num_strips,
                 ]()
                 var valid = StaticTuple[Bool, num_strips]()
@@ -714,7 +714,7 @@ struct KVBuffer[
                     )
                     srcs[strip] = row_ptr.unsafe_offset(
                         Self.head_dim_offset + col
-                    ).unsafe_origin_cast[ImmUntrackedOrigin]()
+                    ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                     valid[strip] = named & (key < end)
 
                 @inline(.always)
@@ -783,7 +783,7 @@ struct KVBuffer[
         var src_offset = Int(0)
         comptime if Self.uniform_dma_offset:
             src_offset = _uniform_dma_offset(
-                loader.bc.get_base_ptr(), Int(gmem_warp_tile.ptr)
+                loader.bc.get_base_ptr(), Int(gmem_warp_tile.unsafe_ptr())
             )
         loader.load[
             hoist_scalar_offset=Self.uniform_dma_offset,
@@ -918,7 +918,7 @@ struct KVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self._rows_per_k_mma, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         comptime reg_slot = bk_tile_idx % Self._reg_num_k_tiles
@@ -931,7 +931,7 @@ struct KVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self._rows_per_k_mma, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Alias for get_mma_tile, kept for decode-call-site symmetry.
@@ -1042,7 +1042,7 @@ struct KVBuffer[
 
             var v_base = self.smem_tile.tile[Self.BN, Self.bk_smem](
                 0, buffer * Self._blocks_per_stage
-            ).ptr
+            ).unsafe_ptr()
 
             var lid = lane_id()
             var key_group = Int(ufloordiv(lid, 16))
@@ -1087,7 +1087,7 @@ struct KVBuffer[
             # coords once and iterate (bk_tile, dt).
             var v_base = self.smem_tile.tile[Self.BN, Self.BK](
                 0, buffer * Self._blocks_per_stage
-            ).ptr
+            ).unsafe_ptr()
 
             # Per-lane address components (computed once, reused across
             # all bk_tile iterations by `KVMmaOp.load_v_fp8_strip`).
@@ -1113,7 +1113,7 @@ struct KVBuffer[
     def load_from_shared[bk_tile: Int](self, buffer: Int):
         var smem_base = self.smem_tile.tile[Self.BN, Self.BK](
             0, buffer * Self._blocks_per_stage
-        ).ptr
+        ).unsafe_ptr()
 
         comptime if Self.transpose:
             # K (transpose) path: delegate to KVMmaOp.load_prefill.
@@ -1259,7 +1259,7 @@ struct DecodeStreamingKVBuffer[
     comptime MMATileType = TileTensor[
         Self.kv_t.dtype,
         type_of(Self.mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     comptime KVMmaOpType = KVMmaOp[
@@ -1290,12 +1290,12 @@ struct DecodeStreamingKVBuffer[
     # Only used for the K (transpose=True) path; V uses a plain
     # row_major[BK, depth] view constructed inline.
     comptime _KSmemParentLayout = MixedLayout[
-        Coord[ComptimeInt[Self.BN], ComptimeInt[Self.BK]].element_types,
-        Coord[ComptimeInt[Self.BK], ComptimeInt[Self.BN]].element_types,
+        Coord[ComptimeInt[Self.BN], ComptimeInt[Self.BK]].Ts,
+        Coord[ComptimeInt[Self.BK], ComptimeInt[Self.BN]].Ts,
     ]
     comptime _KSmemTileStrides = MixedLayout[
-        Coord[ComptimeInt[Self.BK], ComptimeInt[1]].element_types,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[Self.BK], ComptimeInt[1]].Ts,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]
 
     var kv_mma_op: Self.KVMmaOpType
@@ -1594,7 +1594,7 @@ struct DecodeStreamingKVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Get register tile for one k_mma group within the single strip.
@@ -1779,7 +1779,7 @@ struct DecodeKVBuffer[
     comptime LoadTile = TileTensor[
         Self.dtype,
         type_of(Self._load_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var load_tile: Self.LoadTile
@@ -1791,7 +1791,7 @@ struct DecodeKVBuffer[
     comptime MmaTile = TileTensor[
         Self.dtype,
         type_of(Self._mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var mma_tile: Self.MmaTile
@@ -1825,7 +1825,7 @@ struct DecodeKVBuffer[
 
     # DRAM tile and loader.
     comptime GmemTileType = TileTensor[
-        Self.dtype, Self.kv_tile_layout, ImmutAnyOrigin
+        Self.dtype, Self.kv_tile_layout, ImmAnyOrigin
     ]
     # num_threads overridden: block has more threads than the load layout.
     comptime RegLoaderType = RegTileLoader[

@@ -11,8 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 """Checks public biased and scaled ragged QKV launches against scalar references."""
-
-from std.collections import OptionalReg
 from std.testing import assert_almost_equal, assert_equal
 from std.utils import IndexList
 from max.gpu.host import DeviceContext
@@ -78,8 +76,8 @@ def _check_case[
         KVCacheStaticParams(num_heads=1, head_size=H),
         PAGE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var hidden = HostDeviceTileTensor[input_dtype](
@@ -184,9 +182,9 @@ def _check_case[
         )
     else:
         comptime BiasType = TileTensor[
-            output_dtype, RowMajorLayout[Int64], ImmutAnyOrigin
+            output_dtype, RowMajorLayout[Int64], ImmAnyOrigin
         ]
-        var maybe_bias: OptionalReg[BiasType] = None
+        var maybe_bias: Optional[BiasType] = None
         comptime if with_bias:
             maybe_bias = rebind[BiasType](
                 bias.device_tensor().as_imm().as_unsafe_any_origin()

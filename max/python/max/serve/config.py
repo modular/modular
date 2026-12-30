@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import os
 from enum import Enum
 from pathlib import Path
 
@@ -26,15 +25,6 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("max.serve")
-
-
-class APIType(Enum):
-    """The API dialect a server exposes."""
-
-    KSERVE = "kserve"
-    OPENAI = "openai"
-    SAGEMAKER = "sagemaker"
-    OPENRESPONSES = "responses"
 
 
 class MetricRecordingMethod(Enum):
@@ -114,20 +104,10 @@ class Settings(BaseSettings):
     )
 
     # Server configuration
-    api_types: list[APIType] = Field(
-        description="List of exposed API types.",
-        default=[APIType.OPENAI, APIType.SAGEMAKER],
-        alias="MAX_SERVE_API_TYPES",
-    )
     offline_inference: bool = Field(
         description="If True, the server is run in offline inference mode. While it will still spin up workers, it will not spin up the API endpoint or use an HTTP port.",
         default=False,
         alias="MAX_SERVE_OFFLINE_INFERENCE",
-    )
-    headless: bool = Field(
-        default=False,
-        description="If True, runs a model worker and dispatch worker without starting an API server.",
-        alias="MAX_SERVE_HEADLESS",
     )
     host: str = Field(
         description="Hostname to use", default="0.0.0.0", alias="MAX_SERVE_HOST"
@@ -394,15 +374,6 @@ class Settings(BaseSettings):
         description="Maximum time to wait for a heartbeat & remain healthy.  This should be longer than ITL",
         alias="MAX_SERVE_MW_HEALTH_FAIL",
     )
-    eplb_profile: bool = Field(
-        default=False,
-        description=(
-            "When True, enables expert-parallel load balancing (EPLB) MoE routing "
-            "histogram profiling in the model worker. The accumulator "
-            "is opt-in and unused unless this flag is set."
-        ),
-        alias="MAX_SERVE_EPLB_PROFILE",
-    )
 
     gc_debug: bool = Field(
         default=False,
@@ -482,32 +453,6 @@ class Settings(BaseSettings):
         alias="MAX_SERVE_TRANSACTION_RECORDING_INCLUDE_RESPONSES",
     )
 
-    di_bind_address: str = Field(
-        default="tcp://127.0.0.1:5555",
-        description=(
-            "Bind address for the disaggregated inference dispatcher. "
-            "This address is used for communication between the decode and prefill workers."
-        ),
-        alias="MAX_SERVE_DI_BIND_ADDRESS",
-    )
-
-    @field_validator("di_bind_address", mode="before")
-    def validate_di_bind_address(cls, value: str) -> str:
-        """Validate that deprecated MAX_SERVE_DISPATCHER_CONFIG is not being used.
-
-        This validator checks if the deprecated environment variable
-        MAX_SERVE_DISPATCHER_CONFIG is set and fails loudly if it is,
-        directing users to use MAX_SERVE_DI_BIND_ADDRESS instead.
-        """
-        deprecated_var = "MAX_SERVE_DISPATCHER_CONFIG"
-        if deprecated_var in os.environ:
-            raise ValueError(
-                f"The environment variable '{deprecated_var}' is deprecated and no longer supported. "
-                f"Please use 'MAX_SERVE_DI_BIND_ADDRESS' instead. "
-                f"For more information, see: https://linear.app/modularml/issue/CLIN-608"
-            )
-        return value
-
     log_prefix: str | None = Field(
         default=None,
         description="Prefix to prepend to all log messages for this service instance.",
@@ -520,15 +465,10 @@ class Settings(BaseSettings):
         Displays all server settings in a consistent visual format similar to
         pipeline configuration logging.
         """
-        # Build API types string
-        api_types_str = ", ".join(api_type.value for api_type in self.api_types)
-
         # Build operation mode string
         mode_flags = []
         if self.offline_inference:
             mode_flags.append("offline_inference")
-        if self.headless:
-            mode_flags.append("headless")
         mode_str = ", ".join(mode_flags) if mode_flags else "standard"
 
         # Build allowed roots string
@@ -545,7 +485,6 @@ class Settings(BaseSettings):
         logger.info(f"    host                   : {self.host}")
         logger.info(f"    port                   : {self.port}")
         logger.info(f"    metrics_port           : {self.metrics_port}")
-        logger.info(f"    api_types              : {api_types_str}")
         logger.info(f"    operation_mode         : {mode_str}")
         logger.info(
             f"    max_queue_size         : "

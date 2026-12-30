@@ -20,7 +20,6 @@
 #include "GraphCompiler/MGPDialect/Primitives/KernelLogger.h"
 #include "GraphCompiler/MGPDialect/RT/BinaryID.h"
 #include "GraphCompiler/Support/CompiledKernelsContext.h"
-#include "GraphCompiler/Support/List.h"
 #include "Init/Init.h"
 #include "MLRT/Core/Tensor/StateContext.h"
 #include "MLRT/Core/Tensor/StateSlot.h"
@@ -489,190 +488,6 @@ static void mgp_device_graph_collective_execute(RemainingArguments operands,
 }
 
 //===----------------------------------------------------------------------===//
-// mgp.list.append
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_append(List &inputList, AnyAsyncValueRef element,
-                            Result<List> output) {
-  M_PROFILE_TRACY_ZONE("mgp_list_append", M_PROFILE_COLOR_TEAL);
-
-  if (element.isType<Tensor>()) {
-    if (!inputList.getElements().empty() &&
-        inputList.getElements().front().getValue().getPointer()->getTypeID() !=
-            element.getPointer()->getTypeID()) {
-      std::move(output).setToError("Tensor must be from the same device");
-      return;
-    }
-  }
-
-  List newList = inputList.copy();
-  newList.getElements().push_back(element.copy());
-  std::move(output).emplace(std::move(newList));
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.concat
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_concat(List &lhs, List &rhs, Result<List> output) {
-  M_PROFILE_TRACY_ZONE("mgp_list_concat", M_PROFILE_COLOR_TEAL);
-
-  List resultList = lhs.copy();
-  resultList.getElements().insert(resultList.getElements().end(),
-                                  rhs.getElements().begin(),
-                                  rhs.getElements().end());
-
-  std::move(output).emplace(std::move(resultList));
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.create
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_create(RemainingArguments operands,
-                            Result<List> outputList) {
-  M_PROFILE_TRACY_ZONE("mgp_list_create", M_PROFILE_COLOR_TEAL);
-
-  std::move(outputList).emplace(List{operands.copyAsVector()});
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.get
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_get(List &inputList, Tensor &idxTensor,
-                         RemainingResults outputs, EncodedLocation loc) {
-  M_PROFILE_TRACY_ZONE("mgp_list_get", M_PROFILE_COLOR_TEAL);
-
-  // We must unbox the index value from the tensor.
-  // TODO: Should be ssize_t.
-  idxTensor.getEltType()
-      .dispatch<void>(idxTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *idxDataPtr) {
-        auto idx = *idxDataPtr;
-
-        int64_t listSize = inputList.getElements().size();
-        if (idx < -listSize || listSize <= idx) {
-          return std::move(outputs).setAllToError(
-              Twine("index ") + Twine(idx) +
-                  " is out of bound for list of size " + Twine(listSize),
-              loc);
-        }
-
-        if (idx < 0)
-          idx += listSize;
-
-        // Elements have arbitrary types, so no typed `Result<...>`; sharing
-        // the `AsyncValueRef` also avoids deep-copying values like `Tensor`.
-        *outputs.begin() = inputList.getElements()[idx].getValue().copy();
-      });
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.insert
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_insert(List &inputList, AnyAsyncValueRef element,
-                            Tensor &idxTensor, Result<List> output) {
-  M_PROFILE_TRACY_ZONE("mgp_list_insert", M_PROFILE_COLOR_TEAL);
-
-  // We must unbox the index value from the tensor.
-  // TODO: Should be ssize_t.
-  idxTensor.getEltType()
-      .dispatch<void>(idxTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *idxDataPtr) {
-        auto idx = *idxDataPtr;
-
-        int64_t listSize = inputList.getElements().size();
-        if (idx < -listSize || listSize < idx) {
-          return std::move(output).setToError(
-              Twine("index ") + Twine(idx) +
-              " is out of bound for list of size " + Twine(listSize));
-        }
-
-        if (idx < 0)
-          idx += listSize;
-
-        List newList = inputList.copy();
-        newList.getElements().insert(newList.getElements().begin() + idx,
-                                     element.copy());
-        std::move(output).emplace(std::move(newList));
-      });
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.slice
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_slice(List &inputList, Tensor &startTensor,
-                           Tensor &endTensor, Tensor &stepTensor,
-                           Result<List> output) {
-  M_PROFILE_TRACY_ZONE("mgp_list_slice", M_PROFILE_COLOR_TEAL);
-
-  auto sliceFunctor = [&](auto start, auto end, auto step) {
-    List resultList;
-
-    auto &elems = inputList.getElements();
-
-    ssize_t length = elems.size();
-
-    if (step == 0) {
-      return std::move(output).setToError(
-          "The slice step argument must be a non-zero");
-    }
-
-    const bool stepIsPositive = step > 0;
-
-    if (start < 0) {
-      start += length;
-    }
-    if (end < 0) {
-      end += length;
-    }
-
-    if (stepIsPositive) {
-      start = std::clamp<decltype(start)>(start, 0, length - 1);
-      end = std::clamp<decltype(end)>(end, 0, length);
-    } else {
-      start = std::clamp<decltype(start)>(start, 0, length - 1);
-      end = std::clamp<decltype(end)>(end, -1, length);
-    }
-
-    if (stepIsPositive) {
-      for (ssize_t i = start; i < end && i < length && i >= 0; i += step) {
-        resultList.getElements().push_back(inputList.getElements()[i]);
-      }
-    } else {
-      for (ssize_t i = start; i > end; i += step) {
-        resultList.getElements().push_back(inputList.getElements()[i]);
-      }
-    }
-
-    std::move(output).emplace(std::move(resultList));
-  };
-
-  startTensor.getEltType()
-      .dispatch<void>(startTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *startDataPtr) {
-        auto start = *startDataPtr;
-
-        endTensor.getEltType()
-            .dispatch<void>(endTensor.getBuffer())
-            .template when<DType::si32, DType::si64>([&](auto *endDataPtr) {
-              auto end = *endDataPtr;
-
-              stepTensor.getEltType()
-                  .dispatch<void>(stepTensor.getBuffer())
-                  .template when<DType::si32, DType::si64>(
-                      [&](auto *stepDataPtr) {
-                        auto step = *stepDataPtr;
-                        sliceFunctor(start, end, step);
-                      });
-            });
-      });
-}
-
-//===----------------------------------------------------------------------===//
 // mgp.guard
 //===----------------------------------------------------------------------===//
 
@@ -808,13 +623,7 @@ void M::registerMGPPrimitives(PrimitiveRegistry &registry) {
   ADD_PRIMITIVE(registry, "mgp.generic.execute", mgp_generic_execute);
   ADD_PRIMITIVE(registry, "mgp.device_graph.collective.execute",
                 mgp_device_graph_collective_execute);
-  ADD_PRIMITIVE(registry, "mgp.list.append", mgp_list_append);
   ADD_PRIMITIVE(registry, "mgp.guard", mgp_guard);
-  ADD_PRIMITIVE(registry, "mgp.list.concat", mgp_list_concat);
-  ADD_PRIMITIVE(registry, "mgp.list.create", mgp_list_create);
-  ADD_PRIMITIVE(registry, "mgp.list.get", mgp_list_get);
-  ADD_PRIMITIVE(registry, "mgp.list.insert", mgp_list_insert);
-  ADD_PRIMITIVE(registry, "mgp.list.slice", mgp_list_slice);
   ADD_PRIMITIVE(registry, "mgp.model", mgp_model);
 
   ADD_PRIMITIVE(registry, "mgp.extend.lifetime", mgp_nop);

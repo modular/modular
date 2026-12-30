@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
+from max.benchmark.benchmark_shared.seeds import Stream
 
 from .distribution import BaseDistribution, DistributionParameter
 
@@ -77,15 +77,14 @@ class TurnProfile:
         *,
         min_input_len: int,
         min_output_len: int,
-        rng: np.random.RandomState | None = None,
+        rng: Stream,
     ) -> TurnTargets:
         """Draw one turn's targets: one sample from each distribution.
 
         Args:
             min_input_len: Floor for the input length.
             min_output_len: Floor for the output length.
-            rng: The random stream to draw from, or ``None`` for NumPy's
-                global stream.
+            rng: The random stream to draw from.
 
         Returns:
             The sampled lengths and delay.

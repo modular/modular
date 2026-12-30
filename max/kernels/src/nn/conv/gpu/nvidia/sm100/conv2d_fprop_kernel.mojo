@@ -141,6 +141,14 @@ struct Conv2dFpropKernel[
     - MMA warp: Tensor core operations
     - Epilogue warps: Output from TMEM to GMEM
 
+    With the 2-SM config (`Conv2dConfig.default_bf16`), the schedule is the
+    pair-CTA Moka component
+    `Kernels/moka/kernels/moka_conv/conv2d_paircta_plan.mojo` built with
+    `-D BN=256`; with the 1-SM config (`default_bf16_1sm`) it is the 1-CTA
+    component `Kernels/moka/kernels/moka_conv/conv2d_fprop_umma_plan.mojo`.
+    Both model the elementwise epilogue's FastDiv row split under
+    `-D RES_NCHW=1`.
+
     Parameters:
         act_type: Activation data type.
         filter_type: Filter data type.
@@ -567,8 +575,12 @@ struct Conv2dFpropKernel[
 
             # Initialize CLC barriers
             comptime for i in range(Self.config.num_clc_pipeline_stages):
-                clc_full.ptr[i].init(Self.clc_producer_arv_count)
-                clc_empty.ptr[i].init(Int32(Self.clc_consumer_arv_count))
+                clc_full.ptr.unsafe_offset(i)[].init(
+                    Self.clc_producer_arv_count
+                )
+                clc_empty.ptr.unsafe_offset(i)[].init(
+                    Int32(Self.clc_consumer_arv_count)
+                )
 
             # Initialize epilogue load pipeline barriers (for residual C loading)
             var epi_load_pipeline = Self.EpiLoadPipelineType(
@@ -675,13 +687,13 @@ struct Conv2dFpropKernel[
 
                 # Peer CTA slicing
                 var act_peer_tile = type_of(act_tile)(
-                    act_tile.ptr.unsafe_offset(
+                    act_tile.unsafe_ptr().unsafe_offset(
                         peer_m_rank * Self.act_tma_load_size
                     ),
                     act_tile.layout,
                 )
                 var filter_peer_tile = type_of(filter_tile)(
-                    filter_tile.ptr.unsafe_offset(
+                    filter_tile.unsafe_ptr().unsafe_offset(
                         peer_rank_m * Self.filter_tma_load_size
                     ),
                     filter_tile.layout,
@@ -692,13 +704,13 @@ struct Conv2dFpropKernel[
                 # Load tiles - act_loader uses im2col TMA
                 act_loader.load(
                     act_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     act_gmem_m_coord,
                 )
                 filter_loader.load(
                     filter_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     filter_gmem_n_coord,
                 )
@@ -1197,7 +1209,7 @@ struct Conv2dFpropKernel[
                         epi_load_pipeline.wait_consumer()
                         if elect_one_sync():
                             var mbar = epi_load_pipeline.producer_mbar()
-                            mbar[0].expect_bytes(Int32(Self.src_expected_bytes))
+                            mbar[].expect_bytes(Int32(Self.src_expected_bytes))
                             var _prod_stage = (
                                 epi_load_pipeline.pipeline.producer_stage()
                             )
@@ -1214,7 +1226,7 @@ struct Conv2dFpropKernel[
                             )
                             src_tma_op.async_copy[1](
                                 smem.src_tiles()[Int(_prod_stage)],
-                                mbar[0],
+                                mbar[],
                                 (_col_coord, _row_coord),
                             )
                         epi_load_pipeline.producer_step()

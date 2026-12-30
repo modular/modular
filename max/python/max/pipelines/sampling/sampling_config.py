@@ -16,34 +16,13 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
-from typing import Annotated, Any
 
 from max.config import ConfigModel
-from max.dtype import DType
 from max.pipelines.context import SamplingParamsGenerationConfigDefaults
-from pydantic import BeforeValidator, ConfigDict, Field, PrivateAttr
+from pydantic import ConfigDict, Field, PrivateAttr
 
 _logger = logging.getLogger("max.pipelines")
 
-
-def _coerce_dtype(value: Any) -> DType | Any:
-    """Coerce string values to DType enum members.
-
-    DType is a C++ enum with integer values, so Pydantic cannot natively
-    coerce YAML/CLI strings like ``"float32"`` into :class:`DType` members.
-    This validator handles case-insensitive name matching.
-    """
-    if isinstance(value, DType):
-        return value
-    if isinstance(value, str):
-        value_cf = value.casefold()
-        for member in DType:
-            if member.name.casefold() == value_cf:
-                return member
-    return value
-
-
-_CoercedDType = Annotated[DType, BeforeValidator(_coerce_dtype)]
 
 # Global default structured-output backend, used when neither the user nor the
 # resolved architecture specifies one. Single source of truth for the fallback
@@ -73,7 +52,8 @@ class ToolCallPolicy(str, Enum):
     A best-effort policy enforces as much of a schema as the grammar can; a
     reject policy rejects the request when the grammar can't enforce the whole
     schema. Under ``FORCE_UNCONSTRAINED``, ``tool_choice=required`` cannot force
-    a call.
+    a call. ``SamplingConfig.response_format_policy`` reads the same values
+    for a ``response_format``'s ``json_schema``.
     """
 
     # Move to StrEnum in Python 3.11. This is for Python 3.10 compatibility.
@@ -146,16 +126,6 @@ class SamplingConfig(ConfigModel):
 
     model_config = ConfigDict(frozen=True)
 
-    in_dtype: _CoercedDType = Field(
-        default=DType.float32,
-        description="The data type of the input tokens.",
-    )
-
-    out_dtype: _CoercedDType = Field(
-        default=DType.float32,
-        description="The data type of the output logits.",
-    )
-
     enable_structured_output: bool = Field(
         default=False,
         description=(
@@ -209,13 +179,28 @@ class SamplingConfig(ConfigModel):
         ),
     )
 
+    response_format_policy: ToolCallPolicy | None = Field(
+        default=None,
+        description=(
+            "Controls how ``max serve`` constrains a json_schema "
+            "response_format, with the --tool-call-policy values read against "
+            "json_schema.strict: a strict schema is held to its schema and "
+            "any other to any JSON value, and a keyword the grammar can't "
+            "enforce is dropped under _and_best_effort or rejects the request "
+            "under _and_reject_unsupported. Unset, ``max serve`` uses "
+            "default_strict_true_and_reject_unsupported. With ``--legacy``, "
+            "the server ignores it: it always holds a json_schema to its "
+            "schema and rejects one it can't enforce."
+        ),
+    )
+
     enable_variable_logits: bool = Field(
         default=False,
         description=(
-            "Enable the sampling graph to accept a ragged tensor of different "
-            "sequences as inputs, along with their associated ``logit_offsets``. "
-            "This is needed to produce additional logits for echo and "
-            "speculative decoding purposes."
+            "Whether the deployment returns every projected row, not just "
+            "each request's last row, for echo and label scoring. The sampler "
+            "still takes one logits row per request: the host selects each "
+            "request's last row from the returned rows."
         ),
     )
 

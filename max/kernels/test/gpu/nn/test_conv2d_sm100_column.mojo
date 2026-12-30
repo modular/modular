@@ -74,7 +74,7 @@ def _small(i: Int, salt: Int, span: Int) -> Int:
 
 def _fill[
     dt: DType, tf32_random: Bool
-](buf: HostBuffer[dt], n: Int, salt: Int, span: Int):
+](mut buf: HostBuffer[dt], n: Int, salt: Int, span: Int):
     for i in range(n):
         comptime if tf32_random:
             # k / 1024 for |k| < 1024: eleven significant bits, exact in tf32.
@@ -89,9 +89,9 @@ def _ref_conv[
     FLayout: TensorLayout,
     OLayout: TensorLayout,
 ](
-    act: ImmTileTensor[dt, ALayout, ImmUntrackedOrigin],
-    filt: ImmTileTensor[dt, FLayout, ImmUntrackedOrigin],
-    dst: MutTileTensor[dt, OLayout, MutUntrackedOrigin],
+    act: ImmTileTensor[dt, ALayout, ImmUnsafeUntrackedOrigin],
+    filt: ImmTileTensor[dt, FLayout, ImmUnsafeUntrackedOrigin],
+    dst: MutTileTensor[dt, OLayout, MutUnsafeUntrackedOrigin],
     sh: Int32,
     sw: Int32,
     pad_h: Int32,
@@ -136,11 +136,11 @@ def _count_bad[
     BiasLayout: TensorLayout,
     BadLayout: TensorLayout,
 ](
-    got: ImmTileTensor[dt, MLayout, ImmUntrackedOrigin],
-    expect: ImmTileTensor[dt, MLayout, ImmUntrackedOrigin],
-    bias: ImmTileTensor[dt, BiasLayout, ImmUntrackedOrigin],
-    src: ImmTileTensor[dt, MLayout, ImmUntrackedOrigin],
-    bad: MutTileTensor[.uint32, BadLayout, MutUntrackedOrigin],
+    got: ImmTileTensor[dt, MLayout, ImmUnsafeUntrackedOrigin],
+    expect: ImmTileTensor[dt, MLayout, ImmUnsafeUntrackedOrigin],
+    bias: ImmTileTensor[dt, BiasLayout, ImmUnsafeUntrackedOrigin],
+    src: ImmTileTensor[dt, MLayout, ImmUnsafeUntrackedOrigin],
+    bad: MutTileTensor[.uint32, BadLayout, MutUnsafeUntrackedOrigin],
     mode: Int32,
 ):
     """Counts the outputs, viewed `[pixels, channels]`, that differ from the
@@ -305,7 +305,7 @@ def run_problem[
     # The storing closure writes through a view of its own: it may not borrow
     # the tensor `conv_gpu` receives alongside it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(batch, out_h, out_w, cout),
     )
     # `conv_gpu` takes its residual source as an any-origin pointer.

@@ -15,6 +15,7 @@
 import std.ffi as ffi
 
 from std.complex import ComplexFloat32
+from std.memory import OpaquePointer
 from max.gpu.host import CUstream
 
 from .types import Status, Type

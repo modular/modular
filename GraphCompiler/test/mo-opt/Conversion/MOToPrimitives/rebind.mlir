@@ -11,11 +11,11 @@
 // CHECK-DAG:   %[[RES:.*]] = mgp.tensor.create %[[CH0]], %[[BUF]], %[[NEWSPEC]] : !mgp.tensor<?x?xf32>
 // CHECK:   mef.output %[[CH0]], %[[RES]] : !mef.chain, !mgp.tensor<?x?xf32>
 // CHECK: }
-mo.graph @static_ranks_int_to_unknown<D0, D1>(
+mo.graph @static_ranks_int_to_unknown<D0 -> D1>(
   %arg0: !mo.tensor<[42, D0], f32>
-) -> !mo.tensor<[?, D0], f32> {
-  %res = mo.rebind(%arg0) : !mo.tensor<[42, D0], f32> -> !mo.tensor<[?, D0], f32>
-  mo.output %res : !mo.tensor<[?, D0], f32>
+) -> !mo.tensor<[D1, D0], f32> {
+  %res = mo.rebind<() -> R>(%arg0) : !mo.tensor<[42, D0], f32> -> !mo.tensor<[R, D0], f32>
+  mo.output<R> %res : !mo.tensor<[R, D0], f32>
 }
 
 // CHECK-LABEL: mgp.model @static_ranks_unknown_to_int

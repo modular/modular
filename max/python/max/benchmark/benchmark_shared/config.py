@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -38,11 +38,16 @@ from pydantic import (
 
 from .backend_names import Backend
 from .datasets import (
-    DatasetMode,
     DistributionParameter,
     TurnSelector,
 )
+from .datasets.image_augmentation import DEFAULT_IMAGE_REUSE_POOL_SIZE
 from .goodput import GoodputTargets, goodput_tokens
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import int_or_none, parse_comma_separated
 from .video_schema import VideoRequestSchema, get_video_request_schema
 
@@ -77,7 +82,7 @@ def current_option_name(name: str) -> str:
 
 
 @contextlib.contextmanager
-def deprecated_env_vars_renamed(prefix: str) -> Iterator[None]:
+def deprecated_env_vars_renamed(prefix: str) -> Generator[None]:
     """Exposes renamed options' old environment variables under their new names.
 
     The copies exist only inside the ``with`` block, so each parse sees the
@@ -140,28 +145,6 @@ CACHE_RESET_ENDPOINT_MAP: Mapping[Backend, str] = {
     "tokenspeed-chat": "/flush_cache",
 }
 
-BenchmarkTask = Literal[
-    "text-generation",
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-]
-
-PIXEL_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-)
-
-# Pixel-generation tasks that emit video. These route to the dedicated video
-# endpoints on backends that have one (see VIDEO_GEN_DEFAULT_ENDPOINT).
-VIDEO_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-video",
-    "image-to-video",
-)
-
 # Default endpoint per backend for pixel generation tasks.
 # Backends not listed here do not support pixel generation.
 # NOTE: Each endpoint value here is coupled to a specific request driver in
@@ -181,6 +164,9 @@ PIXEL_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
 # image driver. Video backends can still supply a registered schema.
 IMAGE_ONLY_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "mach": "/v1/responses",
+    # TRT-LLM edits images through /v1/images/edits, which no driver sends.
+    "trtllm": "/v1/images/generations",
+    "trtllm-chat": "/v1/images/generations",
 }
 
 # Override endpoint per backend for video tasks (text-to-video and
@@ -191,6 +177,8 @@ VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "vllm-chat": "/v1/videos/sync",
     "sglang": "/v1/videos",
     "sglang-chat": "/v1/videos",
+    "trtllm": "/v1/videos",
+    "trtllm-chat": "/v1/videos",
 }
 
 # Valid endpoints for pixel generation tasks (union of all backend defaults).
@@ -319,11 +307,6 @@ class BaseBenchmarkConfig(ConfigFileModel):
     dataset_path: str | None = Field(
         default=None,
         description="Path to the dataset.",
-    )
-
-    dataset_mode: DatasetMode = Field(
-        default="huggingface",
-        description="Mode for loading the dataset: LOCAL (from local path/env var) or HUGGINGFACE (HuggingFace Hub).",
     )
 
     # Basic workload parameters
@@ -802,6 +785,21 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         json_schema_extra={"group": "Output Control"},
     )
 
+    tools_count: DistributionParameter | None = Field(
+        default=None,
+        description=(
+            "Distribution of the number of tools each tool-bearing request or "
+            "chat session sends, drawn once per session, for example "
+            "'Cat(8:0.1, 23:0.5, 40:0.4)'. A session that draws k sends the "
+            "first k tools of --tools on every turn, so sessions with equal "
+            "counts share one block. Must be a constant, Cat, DU or U "
+            "distribution within [1, number of tools]. U draws are rounded, so "
+            "its two end values come up half as often; use DU for an even "
+            "spread. Requires --tools. Unset sends the whole list."
+        ),
+        json_schema_extra={"group": "Output Control"},
+    )
+
     # cyclopts wants scalar key=value pairs by default and can't take a single
     # nested-JSON object or file path as one value. accepts_keys=False passes
     # the raw token through for the validator to parse.
@@ -924,7 +922,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     steady_state_filtering: bool = Field(
         default=True,
-        description="Report metrics over an auto-detected steady-state window, with per-request latency outlier rejection. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests) and with no outlier rejection.",
+        description="Report metrics over every request in an auto-detected steady-state window. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -991,7 +989,8 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     warmup_concurrency: int = Field(
         default=128,
-        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix) and multi-turn session warmup (--warmup-multiturn).",
+        ge=1,
+        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix), image-pool priming (--image-reuse-fraction), and multi-turn session warmup (--warmup-multiturn).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -1092,6 +1091,29 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
             "selected for images (used with --image-fraction). A longer "
             "session is cut to the drawn length; a shorter one is kept. "
             "Unset leaves image sessions as sampled."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_fraction: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description=(
+            "Fraction (0.0-1.0) of the image-bearing requests or sessions "
+            "(see --image-fraction) whose images come from a shared pool, so "
+            "the same bytes reach the server in several sessions. Before it "
+            "measures, the benchmark sends each pooled image once to warm the "
+            "server's caches. 0 draws every image fresh."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_pool_size: int = Field(
+        default=DEFAULT_IMAGE_REUSE_POOL_SIZE,
+        ge=1,
+        description=(
+            "Number of distinct images in the pool that "
+            "--image-reuse-fraction draws from."
         ),
         json_schema_extra={"group": "Multimodal"},
     )
@@ -1284,6 +1306,12 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         json_schema_extra={"group": "Control Flags"},
     )
 
+    workload_sessions_json: str | None = Field(
+        default=None,
+        description="With --dry-run on a multi-turn chat workload, write every session the client would start, in launch order, as JSON to this path: per turn the prompt as token spans (tool block, shared system prompt, own history, replies), the new input, the output budget and the delay, plus the warm-up picks and their pre-run request. Needs a single --max-concurrency and --request-rate, because the warm-up pick depends on the load.",
+        json_schema_extra={"group": "Control Flags"},
+    )
+
     engine_state_json: str | None = Field(
         default=None,
         description="Write the engine state this run measured (prefix-cache hit rate, mean decode batch size) as JSON to this path, for `kimberlite compare --telemetry`. Needs a single --max-concurrency and --request-rate, because both figures depend on the load. With --num-iters, the first iteration supplies it, since later ones replay the same requests against a warm cache.",
@@ -1346,7 +1374,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     server_ready_timeout_s: int = Field(
         default=0,
-        description="Maximum seconds to wait for the server to become ready (HTTP-poll) after sample generation finishes.",
+        description="Maximum seconds to wait for the server to become ready (HTTP-poll). The wait comes before sampling when the server's context limit is not yet known, and after it otherwise.",
     )
 
     log_dir: str | None = Field(
@@ -1610,6 +1638,13 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
                 " --warmup-delay-estimated-tpot-ms require"
                 " --warmup-delay-biased to be set."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_tools_count_needs_tools(self) -> ServingBenchmarkConfig:
+        """Rejects --tools-count without --tools, which would ignore it."""
+        if self.tools_count is not None and self.tools is None:
+            raise ValueError("--tools-count requires --tools.")
         return self
 
     @model_validator(mode="after")

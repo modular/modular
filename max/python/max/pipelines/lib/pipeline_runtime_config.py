@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+from itertools import pairwise
 from typing import Literal
 
 from max.config import ConfigModel
@@ -23,11 +24,9 @@ from max.pipelines.diffusion.config import (
     DEFAULT_DENOISING_CACHE_CONFIG,
     DenoisingCacheConfig,
 )
-from max.pipelines.modeling.config_enums import (
-    EagerValidatorMode,
-    PipelineRole,
-)
-from pydantic import ConfigDict, Field, PrivateAttr
+from max.pipelines.modeling.config_enums import EagerValidatorMode
+from pydantic import ConfigDict, Field, PrivateAttr, model_validator
+from typing_extensions import Self
 
 #: Default max batch input tokens for chunked prefill and memory estimation.
 DEFAULT_MAX_BATCH_INPUT_TOKENS = 8192
@@ -45,6 +44,19 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in _ENV_FLAG_TRUE
 
 
+def _check_buckets(name: str, buckets: list[int]) -> None:
+    if not buckets:
+        raise ValueError(
+            f"{name} must list at least one bucket when"
+            " enable_shape_bucketing is True"
+        )
+    # Two equal buckets would compile two graphs with one name.
+    if any(a >= b for a, b in pairwise(buckets)):
+        raise ValueError(f"{name} must be strictly increasing")
+    if buckets[0] <= 0:
+        raise ValueError(f"{name} must contain positive values")
+
+
 class PipelineRuntimeConfig(ConfigModel):
     """Model-agnostic runtime settings for pipeline execution.
 
@@ -53,14 +65,6 @@ class PipelineRuntimeConfig(ConfigModel):
     """
 
     model_config = ConfigDict(frozen=True)
-
-    pipeline_role: PipelineRole = Field(
-        default="prefill_and_decode",
-        description=(
-            "Whether the pipeline should serve both a prefill or decode role or "
-            "both."
-        ),
-    )
 
     max_batch_size: int | None = Field(
         default=None,
@@ -201,18 +205,6 @@ class PipelineRuntimeConfig(ConfigModel):
         ),
     )
 
-    eplb_profile: bool = Field(
-        default_factory=lambda: (
-            os.getenv("MAX_SERVE_EPLB_PROFILE", "").lower()
-            in ("1", "true", "yes")
-        ),
-        description=(
-            "When True, enables expert-parallel load balancing (EPLB) MoE "
-            "routing histogram profiling in the pipeline. Mirrors "
-            "Settings.eplb_profile for pipeline code that doesn't have "
-            "access to Settings."
-        ),
-    )
     ce_delay_ms: float = Field(
         default=0.0,
         description=(
@@ -258,19 +250,10 @@ class PipelineRuntimeConfig(ConfigModel):
         default=False,
         description=(
             "When enabled, prioritizes token generation by batching it with "
-            "context encoding requests."
-        ),
-    )
-
-    enable_spec_decode_mixed_batches: bool = Field(
-        default=False,
-        description=(
-            "When enabled with speculative decoding, prefill requests are "
-            "batched into decode steps (implies in-flight batching) and the "
-            "decode rows keep verifying their draft tokens instead of "
-            "advancing draft-less. Architectures that do not declare "
-            "``supports_spec_decode_mixed_batches`` fall back to plain "
-            "in-flight batching."
+            "context encoding requests. With speculative decoding, decode "
+            "requests keep verifying their drafts on these mixed batches; "
+            "the Python engine refuses an architecture that does not "
+            "declare ``supports_spec_decode_mixed_batches``."
         ),
     )
 
@@ -319,10 +302,8 @@ class PipelineRuntimeConfig(ConfigModel):
     eplb_redundant_experts_per_gpu: int = Field(
         default=0,
         description=(
-            "Extra expert slots per GPU that EPLB fills with copies of hot "
-            "experts, on top of the one slot every expert always has. 0 "
-            "(default) adds none, so EPLB only moves experts between GPUs; k "
-            "adds k * ep_size slots in total."
+            "Extra expert slots per GPU that an EPLB MEF export records for "
+            "the serving engine's placement. Reserved: only 0 is implemented."
         ),
     )
 
@@ -331,29 +312,8 @@ class PipelineRuntimeConfig(ConfigModel):
         description=(
             "When True, every expert-parallel dispatch adds each local expert "
             "slot's routed-token count to a per-GPU running tally, one row "
-            "per routing-histogram layer, that the serving engine reads "
-            "back. Unlike ``eplb_profile`` it adds no per-token graph work; "
-            "it needs a model that passes its layer index to the dispatch."
-        ),
-    )
-
-    eplb_fold_router: bool = Field(
-        default=True,
-        description=(
-            "When an EPLB placement only moves experts between GPUs (no "
-            "redundant experts), reorder each router's expert rows to match "
-            "so it emits physical ids and dispatch runs no remap kernel. "
-            "Ignored while routing profiling is on, which needs logical ids."
-        ),
-    )
-
-    eplb_planner: Literal["per_layer", "aggregated"] = Field(
-        default="per_layer",
-        description=(
-            "How EPLB turns a routing snapshot into an expert placement. "
-            "per_layer (default) balances each MoE layer on its own "
-            "histogram; aggregated balances the sum over layers and uses one "
-            "placement for every layer."
+            "per layer, that the serving engine reads back. It needs a model "
+            "that passes its layer index to the dispatch."
         ),
     )
 
@@ -442,6 +402,41 @@ class PipelineRuntimeConfig(ConfigModel):
         ),
     )
 
+    enable_shape_bucketing: bool = Field(
+        default=False,
+        description=(
+            "Compile one graph per bucket size and pad each batch up to the "
+            "smallest bucket that holds it, for targets that need static "
+            "shapes at compile time. With ``prefill_seq_len_buckets`` set, "
+            "requires ``decode_batch_buckets`` and is honored only by "
+            "architectures that opt in. "
+            "With ``prefill_seq_len_buckets`` empty, "
+            "a ModuleV3 decoder runs static shapes "
+            "on a decode step of exactly a bucket's batch size, "
+            "and its symbolic graph on every other step."
+        ),
+    )
+
+    prefill_seq_len_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Prefill token-count buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. The largest must cover "
+            "``max_batch_input_tokens``. Repeat the flag once per bucket."
+        ),
+    )
+
+    decode_batch_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Decode batch-size buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. With ``prefill_seq_len_buckets`` set, "
+            "the largest must cover ``max_batch_size``. "
+            "Repeat the flag once per bucket. "
+            "With both lists empty, the buckets are every size up to 4."
+        ),
+    )
+
     experimental_device_graph_synthesis: bool = Field(
         default=False,
         description=(
@@ -460,32 +455,6 @@ class PipelineRuntimeConfig(ConfigModel):
         description=(
             "Skip validation of user provided flags against the architecture's "
             "required arguments."
-        ),
-    )
-
-    decode_stall_timeout_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_STALL_TIMEOUT_S"])
-        if "MODULAR_DECODE_STALL_TIMEOUT_S" in os.environ
-        else None,
-        description=(
-            "Seconds of no-batch-activity after which the decode worker exits "
-            "to trigger a pod restart. ``None`` (the default) disables the "
-            "watchdog. Set with the ``MODULAR_DECODE_STALL_TIMEOUT_S`` environment "
-            "variable."
-        ),
-    )
-
-    decode_request_ttl_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_REQUEST_TTL_S"])
-        if "MODULAR_DECODE_REQUEST_TTL_S" in os.environ
-        else None,
-        description=(
-            "Per-request TTL in seconds for the decode-side ``prefill_reqs`` "
-            "and ``inflight_transfers`` dicts. Entries older than this are "
-            "evicted individually (KV blocks released, failure surfaced to "
-            "the client) before the stall watchdog fires. ``None`` (the "
-            "default) disables eviction. Set with the "
-            "``MODULAR_DECODE_REQUEST_TTL_S`` environment variable."
         ),
     )
 
@@ -760,24 +729,40 @@ class PipelineRuntimeConfig(ConfigModel):
     This is used to differentiate between different config sections in a single
     MAXConfig file."""
 
+    @model_validator(mode="after")
+    def _validate_shape_buckets(self) -> Self:
+        if not self.enable_shape_bucketing:
+            return self
+        prefill = self.prefill_seq_len_buckets
+        decode = self.decode_batch_buckets
+        # Without prefill buckets, the model fills in empty decode buckets.
+        if prefill or decode:
+            _check_buckets("decode_batch_buckets", decode)
+        # Without prefill buckets, a step no bucket holds runs symbolic shapes.
+        if not prefill:
+            return self
+        _check_buckets("prefill_seq_len_buckets", prefill)
+        # A batch no bucket holds fails bucket selection at run time.
+        if prefill[-1] < self.max_batch_input_tokens:
+            raise ValueError(
+                f"largest prefill bucket ({prefill[-1]}) must be >="
+                f" max_batch_input_tokens ({self.max_batch_input_tokens})"
+            )
+        if self.max_batch_size is not None and decode[-1] < self.max_batch_size:
+            raise ValueError(
+                f"largest decode bucket ({decode[-1]}) must be >="
+                f" max_batch_size ({self.max_batch_size})"
+            )
+        return self
+
     @property
     def max_num_input_tokens(self) -> int | None:
         """Tokens one forward encodes, or None when a prompt is encoded whole.
 
         Chunked prefill cuts a CE batch at ``max_batch_input_tokens``, which is
         also what a request has to be allocated for. Without it a prompt is
-        admitted in full, so nothing bounds the allocation. A decode worker
-        encodes no prompt: it receives the whole prompt's KV from prefill in
-        one transfer, so it must hold every page up front.
+        admitted in full, so nothing bounds the allocation.
         """
-        if (
-            not self.enable_chunked_prefill
-            or self.pipeline_role == "decode_only"
-        ):
+        if not self.enable_chunked_prefill:
             return None
         return self.max_batch_input_tokens
-
-    @property
-    def is_disaggregated(self) -> bool:
-        """Whether this worker is part of a disaggregated prefill/decode deployment."""
-        return self.pipeline_role in ("prefill_only", "decode_only")

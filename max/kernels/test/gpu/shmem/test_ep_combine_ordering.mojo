@@ -27,7 +27,6 @@ MI355X (gfx950) only.
 """
 
 from std.atomic import Atomic, Ordering, fence
-from std.memory.alloc import unsafe_alloc
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
@@ -63,7 +62,7 @@ def ordering_guard_kernel[
         for c in range(N_CONSUMERS):
             var base = c * MSG_ELEMS
             for e in range(tid, MSG_ELEMS, nthreads):
-                payload[base + e] = Float32(c)
+                payload.unsafe_offset(base + e)[] = Float32(c)
             barrier()
             if tid == 0:
                 _flag_atomic.store[ordering=.release](
@@ -78,9 +77,9 @@ def ordering_guard_kernel[
         # Sink to scratch so the stale-L1 pre-touch isn't DCE'd.
         var seed = Float32(0)
         for e in range(tid, MSG_ELEMS, nthreads):
-            seed += payload[base + e]
+            seed += payload.unsafe_offset(base + e)[]
         if tid == 0:
-            scratch[c] = seed
+            scratch.unsafe_offset(c)[] = seed
 
         if tid == 0:
             while flags.unsafe_load[volatile=True](c) != DATA_READY:
@@ -89,7 +88,7 @@ def ordering_guard_kernel[
         barrier()
 
         for e in range(tid, MSG_ELEMS, nthreads):
-            output[base + e] = payload[base + e]
+            output.unsafe_offset(base + e)[] = payload.unsafe_offset(base + e)[]
 
 
 def main() raises:
@@ -99,7 +98,7 @@ def main() raises:
     var flags = ctx.enqueue_create_buffer[.int32](N_CONSUMERS)
     var output = ctx.enqueue_create_buffer[.float32](total_elems)
     var scratch = ctx.enqueue_create_buffer[.float32](N_CONSUMERS)
-    var host_output = unsafe_alloc[Float32](total_elems)
+    var host_output = List(length=total_elems, fill=Float32(0))
 
     var stale: Int = 0
     for _it in range(N_ITERS):
@@ -133,8 +132,6 @@ def main() raises:
                 var got = host_output[base + e]
                 if isnan(got) or got != Float32(c):
                     stale += 1
-
-    host_output.unsafe_free()
 
     assert_equal(
         stale,

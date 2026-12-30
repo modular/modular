@@ -38,8 +38,8 @@ def execute_ragged_flash_attention[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var num_layers = 1
@@ -91,18 +91,22 @@ def execute_ragged_flash_attention[
     var mixed_ce_q_ragged_host = mixed_ce_q_ragged.host_tensor()
 
     var true_ce_row_offsets_host_ptr = (
-        true_ce_cache_lengths_table.input_row_offsets.host_ptr
+        true_ce_cache_lengths_table.input_row_offsets.host.unsafe_ptr()
     )
     var mixed_ce_row_offsets_host_ptr = (
-        mixed_ce_cache_lengths_table.input_row_offsets.host_ptr
+        mixed_ce_cache_lengths_table.input_row_offsets.host.unsafe_ptr()
     )
 
     var head_stride = num_q_heads * kv_params.head_size
     for bs_idx in range(batch_size):
         var mixed_ce_prompt_len = mixed_ce_prompt_lens[bs_idx]
 
-        var true_ce_row_offset = Int(true_ce_row_offsets_host_ptr[bs_idx])
-        var mixed_ce_row_offset = Int(mixed_ce_row_offsets_host_ptr[bs_idx])
+        var true_ce_row_offset = Int(
+            true_ce_row_offsets_host_ptr.unsafe_offset(bs_idx)[]
+        )
+        var mixed_ce_row_offset = Int(
+            mixed_ce_row_offsets_host_ptr.unsafe_offset(bs_idx)[]
+        )
 
         var mixed_ce_cache_len = mixed_ce_cache_lens[bs_idx]
 
@@ -198,8 +202,12 @@ def execute_ragged_flash_attention[
 
     for bs in range(batch_size):
         var mixed_ce_prompt_len = mixed_ce_prompt_lens[bs]
-        var mixed_ce_row_offset = Int(mixed_ce_row_offsets_host_ptr[bs])
-        var true_ce_row_offset = Int(true_ce_row_offsets_host_ptr[bs])
+        var mixed_ce_row_offset = Int(
+            mixed_ce_row_offsets_host_ptr.unsafe_offset(bs)[]
+        )
+        var true_ce_row_offset = Int(
+            true_ce_row_offsets_host_ptr.unsafe_offset(bs)[]
+        )
         var mixed_ce_cache_len = mixed_ce_cache_lens[bs]
 
         var true_ce_ragged_offset = true_ce_row_offset + mixed_ce_cache_len

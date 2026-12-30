@@ -475,7 +475,7 @@ def _next_token(context: TextContext) -> int:
 
 
 def _logits(context: TextContext, token: int) -> npt.NDArray[np.float32]:
-    """Returns a logits row per active token, as ``ReturnLogits.ALL`` would.
+    """Returns a logits row per active token, as ``LogitRows.ALL`` would.
 
     Only the last row predicts ``token``, and its peak grows each step.
     """

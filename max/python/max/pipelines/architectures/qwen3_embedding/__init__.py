@@ -13,11 +13,11 @@
 """Qwen3 architecture for embeddings generation."""
 
 from .arch import qwen3_embedding_arch
-from .encoder import Qwen3EmbeddingEncoder
+from .encoder import Qwen3Embedding
 from .model_config import Qwen3EmbeddingConfig
 
 __all__ = [
+    "Qwen3Embedding",
     "Qwen3EmbeddingConfig",
-    "Qwen3EmbeddingEncoder",
     "qwen3_embedding_arch",
 ]

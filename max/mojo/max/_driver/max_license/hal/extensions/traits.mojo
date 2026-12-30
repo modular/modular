@@ -11,25 +11,33 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.rebind import downcast
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-from std.ffi import _DLHandle
 
 from ..buffer import Buffer
-from ..device import DeviceSpec
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
-    DeviceHandle,
-    FlagHandle,
+    FunctionHandle,
     HALPluginConstructable,
+    HALSymbolGroup,
+    OptionalGroup,
+    OptionalGroupSlot,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
-from .completion_flag import (
-    CompletionFlagAddressV1,
-    CompletionFlagResetV1,
-    CompletionFlagV1,
-    FlagConditionSet,
-)
+from .completion_flag import FlagConditionSet
+
+
+enum GroupState(Equatable, ImplicitlyCopyable):
+    """The state of an optional group for one loaded plugin."""
+
+    case unlisted
+    """The target's extension set does not list the group."""
+    case absent
+    """The set lists the group and the plugin does not export it."""
+    case loaded
+    """The plugin exports the group."""
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -37,94 +45,189 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
 
     Each backend provides a struct conforming to this trait to expose its
     surface of HAL extension functions. A plugin advertises its extension set
-    via the `comptime extensions` member on `HalPluginHooks`, and each
+    via the `comptime extensions` member on `MaxPluginHooks`, and each
     `Device` holds one behind its `extensions()` accessor.
 
-    A capability is a `Supports<Name>V<N>` trait; the vendor set holds its
-    symbols as a `RawPluginComponent` field resolved in `__init__`. Callers
-    branch on a literal `conforms_to`, which refines `Ext` so the call
-    type-checks:
+    A set lists an optional group of the symbol manifest with an
+    `OptionalGroup[G]` field. Callers branch on `has` and read the group with
+    `extension`:
 
     ```mojo
-    comptime Ext = type_of(device.extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
-        var ok = device.extensions().can_access_peer(
-            device.raw_driver()[], device.handle(), peer.handle()
+    comptime Ext = type_of(context.extensions())
+    comptime if Ext.has[RawPluginOccupancy]():
+        var blocks = extension[RawPluginOccupancy](
+            context.extensions()
+        ).max_active_blocks(
+            context.raw_driver()[], context.handle(), function, 256, 0
         )
     ```
+
+    `extension` and `try_extension` require that `has` was checked, so a
+    call outside the `comptime if` fails to compile for every target, not
+    only for a target that lacks the group.
+
+    The set's fields are all it needs: the plugin loader builds it by
+    constructing each field from the loaded library. A capability that reads a
+    property instead of binding symbols, such as `SupportsHostPointerV1`, is a
+    trait the set conforms to, and a caller tests it with `conforms_to`.
     """
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
-        ...
+    comptime FlagConditions: FlagConditionSet = FlagConditionSet(mask=0)
+    """The wait conditions this vendor's completion flags support.
 
-
-trait SupportsGraphCaptureV1(Deinitable, Movable):
-    comptime GraphCaptureTy: GraphCaptureV1
-
-    def graph_capture(ref self) -> ref[self] Self.GraphCaptureTy:
-        ...
-
-
-trait GraphCaptureV1:
-    def start_capture(mut self) raises:
-        ...
-
-    def end_capture(mut self) raises:
-        ...
-
-
-trait SupportsPeerAccessV1(Deinitable, Movable):
-    """Capability: device-to-device memory access (`M_driver_peer.h`).
-
-    Vendors set `PeerGroup` and implement only `peer_group()`, as
-    `CUDAHALExtensions` does. It is None for plugins without peer support,
-    such as `CPUPlugin.so` in a CUDA build.
+    A set that lists `RawPluginCompletionFlag` declares its own (GEQ at
+    minimum), for `comptime assert` checks. The loaded plugin reports its fixed
+    set through the group's `conditions`, which can differ for an out-of-tree
+    plugin.
     """
 
-    comptime PeerGroup: PeerAccessV1
+    comptime HostRegisterFlags: UInt32 = 0
+    """The registration flags this vendor's host registration supports.
 
-    def peer_group(self) -> OptionalReg[Self.PeerGroup]:
-        """Returns the loaded peer symbols, or None when the plugin has none."""
-        ...
+    A set that lists `RawPluginHostRegister` declares its own, for checks
+    before the call. The loaded plugin reports its fixed set through the
+    group's `supported_flags`, which can differ for an out-of-tree plugin.
+    """
 
-    def supports_peer_access(self) -> Bool:
-        return Bool(self.peer_group())
+    @staticmethod
+    def has[G: HALSymbolGroup]() -> Bool:
+        """Reports whether this set lists the optional group `G`.
 
-    def can_access_peer[
-        device_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-        peer: Pointer[DeviceHandle.T, peer_origin],
-    ) raises HALError -> Bool:
-        if case .Some(group) = self.peer_group():
-            return group.can_access_peer(
-                driver,
-                rebind[DeviceHandle](device),
-                rebind[DeviceHandle](peer),
-            )
-        return False
+        A set lists a group with an `OptionalGroup[G]` field. The answer is
+        the same for every plugin of the target, so use it in a `comptime if`
+        to compile out code for a group the target never has.
 
-    def enable_peer_access[
-        context_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        peer: Pointer[ContextHandle.T, peer_origin],
-    ) raises HALError:
-        if case .Some(group) = self.peer_group():
-            group.enable_peer_access(
-                driver,
-                rebind[ContextHandle](context),
-                rebind[ContextHandle](peer),
-            )
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export peer access",
-            )
+        Parameters:
+            G: The group to look for.
+
+        Returns:
+            True if the set has an `OptionalGroup[G]` field.
+        """
+        return Self._field_of[G]() >= 0
+
+    def _try_get[G: HALSymbolGroup](self) -> OptionalReg[G]:
+        """Returns the group `G`, or None when the plugin does not export it.
+
+        Call `try_extension`, which requires the caller to check `has`.
+        """
+        comptime i = Self._field_of[G]()
+        comptime assert (
+            i >= 0
+        ), "this target's extension set does not list the group"
+        ref slot = rebind[OptionalGroup[G]](reflect[Self].field_ref[i](self))
+        return slot.get()
+
+    @staticmethod
+    def _field_of[G: HALSymbolGroup]() -> Int:
+        """Returns the index of the set's `OptionalGroup[G]` field, or -1."""
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime if downcast[T, OptionalGroupSlot].Group == G:
+                    return i
+        return -1
+
+    def group_state(self, name: StringSpan) -> GroupState:
+        """Returns the state of the optional group called `name`.
+
+        Use `has` and `try_extension` where the group's type is known. This
+        is the run-time lookup by manifest name, for a deployment's list of
+        required groups.
+
+        Args:
+            name: The group's name in the symbol manifest.
+
+        Returns:
+            Whether this set lists the group, and whether the plugin exports
+            it.
+        """
+        for group in self._listed_groups():
+            if name == group[0]:
+                return GroupState.loaded if group[1] else GroupState.absent
+        return GroupState.unlisted
+
+    def describe_groups(self) -> String:
+        """Lists the groups of this set by manifest name, each marked absent
+        if the plugin does not export it.
+
+        Returns:
+            A line such as `peer_access, occupancy, tensor_map (absent)`, or
+            `none` for a set that lists no group.
+        """
+        var text = String()
+        for group in self._listed_groups():
+            text += ", " if text else ""
+            text += group[0]
+            if not group[1]:
+                text += " (absent)"
+        return text if text else "none"
+
+    def _listed_groups(self) -> List[Tuple[StaticString, Bool]]:
+        """Returns the manifest name of each group this set lists, in field
+        order, with whether the plugin exports it."""
+        var groups = List[Tuple[StaticString, Bool]]()
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime G = downcast[T, OptionalGroupSlot].Group
+                ref slot = rebind[OptionalGroup[G]](r.field_ref[i](self))
+                groups.append((G.manifest_group, Bool(slot.get())))
+        return groups^
+
+
+def try_extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) -> OptionalReg[G] where E.has[G]():
+    """Returns the group `G` of `ext`, or None when the plugin does not export
+    it.
+
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
+
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
+
+    Args:
+        ext: The extension set of a device or context.
+
+    Returns:
+        The loaded group, or None.
+    """
+    return ext._try_get[G]()
+
+
+def extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) raises HALError -> G where E.has[G]():
+    """Returns the group `G` of `ext`.
+
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
+
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
+
+    Args:
+        ext: The extension set of a device or context.
+
+    Returns:
+        The loaded group.
+
+    Raises:
+        `STATUS_UNKNOWN_SYMBOL` if the plugin does not export the group.
+    """
+    if case .some(group) = ext._try_get[G]():
+        return group
+    raise HALError(
+        STATUS_UNKNOWN_SYMBOL,
+        message=String(
+            t"plugin does not export the '{G.manifest_group}' group"
+        ),
+    )
 
 
 trait SupportsHostPointerV1(Deinitable, Movable):
@@ -151,12 +254,12 @@ trait SupportsHostPointerV1(Deinitable, Movable):
     """
 
     def host_reachable[
-        spec: DeviceSpec, //
-    ](self, buffer: Buffer[spec]) raises HALError -> Bool:
+        target: CompilationTarget, //
+    ](self, buffer: Buffer[target]) raises HALError -> Bool:
         """Reports whether the host may dereference `buffer`'s memory.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
 
         Args:
             buffer: The allocation to ask about.
@@ -168,18 +271,11 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         Raises:
             If the plugin fails to answer for this allocation.
         """
-        # An empty allocation has a null handle, which plugins may not accept.
-        if buffer.byte_size == 0:
-            return False
-        return (
-            buffer._context[]
-            .raw_driver()[]
-            .get_memory_property["host_reachable", Bool](buffer._handle)
-        )
+        return buffer_host_reachable(buffer)
 
     def unsafe_host_ptr[
-        spec: DeviceSpec, mut: Bool, //, origin: Origin[mut=mut]
-    ](self, ref[origin] buffer: Buffer[spec]) raises HALError -> Pointer[
+        target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+    ](self, ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[
         UInt8, origin
     ]:
         """Returns a host pointer to `buffer`'s memory.
@@ -191,7 +287,7 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         a queue copy for bulk transfers.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
             mut: Whether the borrow of `buffer` is mutable.
             origin: The origin of the borrow of `buffer`.
 
@@ -205,112 +301,77 @@ trait SupportsHostPointerV1(Deinitable, Movable):
             If `host_reachable(buffer)` is False, or the plugin fails to map
             the memory.
         """
-        if not self.host_reachable(buffer):
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message=(
-                    "the host cannot reach this memory; copy it with a queue"
-                    " transfer instead"
-                ),
-            )
-        return buffer._context[].memory_get_host_address[origin](buffer)
+        return buffer_unsafe_host_ptr(buffer)
 
 
-trait PeerAccessV1(TrivialRegisterPassable):
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def can_access_peer(
-        self, driver: RawDriver, device: DeviceHandle, peer: DeviceHandle
-    ) raises HALError -> Bool:
-        ...
+def buffer_host_reachable[
+    target: CompilationTarget, //
+](buffer: Buffer[target]) raises HALError -> Bool:
+    """Reports whether the host may dereference `buffer`'s memory.
 
-    def enable_peer_access(
-        self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
-    ) raises HALError:
-        ...
+    This needs only the base HAL memory calls, so it serves a buffer whose
+    context has its target erased and so carries no extension set.
+    `SupportsHostPointerV1.host_reachable` documents the contract.
 
+    Parameters:
+        target: The device the buffer lives on.
 
-trait SupportsCompletionFlagV1(Deinitable, Movable):
-    """Capability: host-signaled flags a queue waits on (`M_driver_flag.h`).
+    Args:
+        buffer: The allocation to ask about.
 
-    `FlagConditions` is the in-tree vendor's set (GEQ at minimum), for
-    `comptime assert` checks. `M_driver_flag_conditions` reports the loaded
-    plugin's fixed set, which can differ for an out-of-tree plugin.
-    `completion_flag()` is None for plugins without flags, such as
-    `CPUPlugin.so` in a CUDA build.
+    Returns:
+        True if `buffer_unsafe_host_ptr` can map `buffer`. False for an empty
+        buffer.
+
+    Raises:
+        If the plugin fails to answer for this allocation.
     """
-
-    comptime FlagGroup: CompletionFlagV1
-    comptime FlagConditions: FlagConditionSet
-
-    def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
-        """Returns the loaded flag symbols, or None when the plugin has none."""
-        ...
-
-    # These take origin-carrying handles, as peer access does, so the context
-    # that owns a flag's memory stays alive across each call.
-    def create_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError -> FlagHandle:
-        return _flag_group(self).create(driver, rebind[ContextHandle](context))
-
-    def destroy_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        flag: FlagHandle,
-    ) raises HALError:
-        _flag_group(self).destroy(driver, rebind[ContextHandle](context), flag)
-
-    def flag_conditions[
-        device_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-    ) raises HALError -> FlagConditionSet:
-        return _flag_group(self).conditions(
-            driver, rebind[DeviceHandle](device)
-        )
-
-
-def _flag_group[
-    Ext: SupportsCompletionFlagV1
-](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .Some(group) = ext.completion_flag():
-        return group
-    raise HALError(
-        STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"
+    # An empty allocation has a null handle, which plugins may not accept.
+    if buffer._core.byte_size == 0:
+        return False
+    return (
+        buffer._context[]
+        .raw_driver()[]
+        .get_memory_property["host_reachable", Bool](buffer._core._handle)
     )
 
 
-trait SupportsCompletionFlagResetV1(SupportsCompletionFlagV1):
-    """Capability: reset a flag to 0, keeping its handle."""
+def buffer_unsafe_host_ptr[
+    target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+](ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[UInt8, origin]:
+    """Returns a host pointer to `buffer`'s memory.
 
-    comptime ResetGroup: CompletionFlagResetV1
+    Like `buffer_host_reachable`, this serves a buffer whose context has its
+    target erased. `SupportsHostPointerV1.unsafe_host_ptr` documents the
+    contract.
 
-    def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
-        """Returns the loaded reset symbol, or None when the plugin lacks it."""
-        ...
+    Parameters:
+        target: The device the buffer lives on.
+        mut: Whether the borrow of `buffer` is mutable.
+        origin: The origin of the borrow of `buffer`.
 
+    Args:
+        buffer: The allocation to map.
 
-trait SupportsCompletionFlagAddressV1(SupportsCompletionFlagV1):
-    """Capability: a flag's device-visible 64-bit slot (CUDA, HIP)."""
+    Returns:
+        A host pointer to the first byte of `buffer`.
 
-    comptime AddressGroup: CompletionFlagAddressV1
-
-    def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
-        """Returns the loaded address symbol, or None if absent."""
-        ...
+    Raises:
+        If `buffer_host_reachable(buffer)` is False, or the plugin fails to
+        map the memory.
+    """
+    if not buffer_host_reachable(buffer):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=(
+                "the host cannot reach this memory; copy it with a queue"
+                " transfer instead"
+            ),
+        )
+    return buffer._context[].memory_get_host_address[origin](buffer)
 
 
 struct DefaultHALExtensions(HALExtensions):
     """`HALExtensions` implementation for targets no plugin claims."""
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
-        pass
+    pass

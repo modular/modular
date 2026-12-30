@@ -24,7 +24,7 @@ comptime CallbackType = def(Int) -> Int
 # closure trait at the declaration site.
 
 # CHECK: lit.alias.decl *"CallbackType`0x":
-# CHECK-SAME: meta<!lit.trait<@"##__mojo_closure__##"
+# CHECK-SAME: meta<!lit.trait<@"##__mojo_closure_mut__##"
 
 # CHECK: lit.fn @"repro[{{.*}}]($0)"<F: !alias_CallbackType{{[0-9]+}}>
 def repro[F: CallbackType](callback: F) -> Int:

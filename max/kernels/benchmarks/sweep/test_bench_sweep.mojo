@@ -61,7 +61,7 @@ def assert_bits_equal[
     with buf.map_to_host() as host:
         var got = host.unsafe_ptr().unsafe_bitcast[UInt8]()
         for b in range(nbytes):
-            if got[unsafe_offset=b] != want[unsafe_offset=b]:
+            if got.unsafe_offset(b)[] != want.unsafe_offset(b)[]:
                 raise Error(
                     what,
                     ": element ",

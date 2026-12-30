@@ -39,7 +39,7 @@ def codegen_unreachable[cond: Bool, msg: StaticString, *extra: StaticString]():
 
 
 # ===----------------------------------------------------------------------=== #
-# OptimizationLevel
+# optimization_level
 # ===----------------------------------------------------------------------=== #
 
 
@@ -70,11 +70,12 @@ struct _OptimizationLevel(ImplicitlyCopyable, Intable, Writable):
         writer.write(Self.level)
 
 
-comptime OptimizationLevel = _OptimizationLevel()
+comptime optimization_level = _OptimizationLevel()
 """Represents the optimization level used during compilation."""
 
+
 # ===----------------------------------------------------------------------=== #
-# DebugLevel
+# debug_level
 # ===----------------------------------------------------------------------=== #
 
 
@@ -97,14 +98,15 @@ struct _DebugLevel(ImplicitlyCopyable, Writable):
         writer.write(Self.level)
 
 
-comptime DebugLevel = _DebugLevel()
+comptime debug_level = _DebugLevel()
 """Represents the debug level used during compilation."""
 
+
 # ===----------------------------------------------------------------------=== #
-# SanitizeAddress
+# sanitize_address
 # ===----------------------------------------------------------------------=== #
 
-comptime SanitizeAddress = is_defined[
+comptime sanitize_address = is_defined[
     "__SANITIZE_ADDRESS"
 ]() and get_defined_int["__SANITIZE_ADDRESS"]() == 1
 """True if address sanitizer is enabled at compile-time."""

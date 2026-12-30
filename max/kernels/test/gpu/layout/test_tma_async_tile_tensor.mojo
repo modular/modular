@@ -82,8 +82,8 @@ def tma_tile_tensor_load_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var tile = TileTensor(
@@ -101,16 +101,16 @@ def tma_tile_tensor_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy(
             tile,
-            mbar[0],
+            mbar[],
             (block_idx.x * tileN, block_idx.y * tileM),
         )
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     # One thread per tile element, so each thread copies its own element.
     var row, col = divmod(thread_idx.x, tileN)
@@ -200,7 +200,7 @@ def tma_store_rank_kernel[
         size, Float32, address_space=.shared, alignment=128
     ]()
     for i in range(thread_idx.x, size, 32):
-        ptr[i] = Float32(i + 1)
+        ptr.unsafe_offset(i)[] = Float32(i + 1)
     barrier()
     fence_async_view_proxy()
 
@@ -233,7 +233,7 @@ def test_tma_store_rank[
 ](ctx: DeviceContext) raises:
     comptime rank = tile_shape.rank
     var dst = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var initial_host = dst.host_tensor()
     _ = initial_host.fill(-1)
@@ -349,16 +349,16 @@ def tma_prefetch_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(size * size_of[Float32]()))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(size * size_of[Float32]()))
         comptime if rank == 3:
             tma_tile.prefetch_l2_3d((4, 1, 1))
-            tma_tile.async_copy_3d(tile, mbar[0], (4, 1, 1))
+            tma_tile.async_copy_3d(tile, mbar[], (4, 1, 1))
         else:
             tma_tile.prefetch_l2_4d((4, 1, 1, 1))
-            tma_tile.async_copy_4d(tile, mbar[0], (4, 1, 1, 1))
+            tma_tile.async_copy_4d(tile, mbar[], (4, 1, 1, 1))
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     for i in range(thread_idx.x, size, 32):
         dst[i] = tile[i]
@@ -373,7 +373,7 @@ def test_tma_prefetch_load[
     comptime size = _idx_product[tile_shape]()
     comptime global_size = _idx_product[global_shape]()
     var src = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var src_host = src.host_tensor().reshape(row_major[global_size]())
     for i in range(global_size):

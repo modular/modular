@@ -208,7 +208,7 @@ def poisoned[dt: DType](ctx: DeviceContext, n: Int) raises -> DeviceBuffer[dt]:
     ctx.synchronize()
     var bytes = host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(n * size_of[Scalar[dt]]()):
-        bytes[i] = poison
+        bytes.unsafe_offset(i)[] = poison
     var dev = ctx.enqueue_create_buffer[dt](n)
     ctx.enqueue_copy(dev, host)
     return dev
@@ -223,7 +223,7 @@ def to_bytes[
     var bytes = host.unsafe_ptr().unsafe_bitcast[UInt8]()
     var out = List[UInt8](capacity=n * size_of[Scalar[dt]]())
     for i in range(n * size_of[Scalar[dt]]()):
-        out.append(bytes[i])
+        out.append(bytes.unsafe_offset(i)[])
     return out^
 
 
@@ -287,7 +287,7 @@ def run_case[dcp_size: Int, dcp_interleave: Int](ctx: DeviceContext) raises:
     var x_bytes = x_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(total * head_size):
         var b = UInt8(random_ui64(0, 253))
-        x_bytes[i] = b + 1 if b >= 0x7F else b
+        x_bytes.unsafe_offset(i)[] = b + 1 if b >= 0x7F else b
     for i in range(total * scale_cols):
         x_scales_host[i] = Float32(random_float64(0.5, 2.0))
 

@@ -21,7 +21,7 @@
 # COM:   be used. dlopen takes a literal path, so the extension is cosmetic.
 # RUN: mkdir -p %t.dir
 # RUN: %mojo-build %s -o %t.dir/libtestlib.dylib --emit shared-lib
-# RUN: $(dirname %s)/c_host %t.dir/libtestlib.dylib | FileCheck %s
+# RUN: %S/c_host %t.dir/libtestlib.dylib | FileCheck %s
 
 # CHECK: sum1=499500
 # CHECK: sum2=499500
@@ -31,7 +31,7 @@ from std.runtime import initialize_runtime
 
 
 @export("mojo_parallel_sum")
-def mojo_parallel_sum(n: Int64) abi("C") -> Int64:
+def mojo_parallel_sum(n: Int64) abi(.c) -> Int64:
     initialize_runtime()
 
     var count = Int(n)

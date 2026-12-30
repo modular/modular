@@ -61,10 +61,27 @@ struct M_Safetensors {
     M::SafeTensor::TensorInfo info;
   };
 
+  // The device the tensors were loaded onto. Held because every entry's
+  // buffer was allocated against it, so the caller may free its own handle
+  // after the load. A vector because `DeviceContextRef` has no assignment
+  // operator.
+  llvm::SmallVector<M::Driver::DeviceContextRef, 1> contexts;
+  // The parsed files. Their mappings own the memory every entry's
+  // sub-buffer views, so they outlive the entries.
+  std::vector<M::SafeTensor> files;
   // Tensor names in load order, for stable index-based enumeration.
   std::vector<std::string> names;
   // name -> materialized entry.
   llvm::StringMap<Entry> entries;
+  // name -> the spelling the safetensors header uses for the tensor's dtype.
+  llvm::StringMap<std::string> dtypeNames;
+  // Start of the raw-tensor-data region of the first loaded file, and its
+  // size. Every tensor of that file starts at `dataRegion + data_offset`.
+  const void *dataRegion = nullptr;
+  size_t dataRegionSize = 0;
+  // The file mapping the region lies in, header included, and its size.
+  const void *mapping = nullptr;
+  size_t mappingSize = 0;
 };
 
 struct M_AsyncCompiledModel {
@@ -80,6 +97,14 @@ struct M_GGUF {
     M::GGUF::TensorInfo info;
   };
 
+  // The device the tensors were loaded onto. Held because every entry's
+  // buffer was allocated against it, so the caller may free its own handle
+  // after the load. A vector because `DeviceContextRef` has no assignment
+  // operator.
+  llvm::SmallVector<M::Driver::DeviceContextRef, 1> contexts;
+  // The parsed files. Their mappings own the memory every entry's
+  // sub-buffer views, so they outlive the entries.
+  std::vector<M::SafeTensor> files;
   // Tensor names in load order, for stable index-based enumeration.
   std::vector<std::string> names;
   // name -> materialized entry.

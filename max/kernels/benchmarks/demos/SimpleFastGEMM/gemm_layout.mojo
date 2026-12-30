@@ -161,7 +161,7 @@ def gemm_export_dynamic(
     b_packed_ptr: ImmPointer[Scalar[dtype], _],
     c_ptr: MutPointer[Scalar[dtype], _],
     M: Int,
-) abi("C"):
+) abi(.c):
     comptime N = 1024
     comptime K = 1024
     var a = TileTensor(a_ptr, row_major(M, Idx[K]))

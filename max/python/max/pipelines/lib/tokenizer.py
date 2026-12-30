@@ -145,6 +145,23 @@ def open_image(image: bytes | Image.Image) -> Image.Image:
     return decoded
 
 
+def to_rgb(pil_image: Image.Image) -> Image.Image:
+    """Converts the image to RGB when it is not already."""
+    if pil_image.mode == "RGB":
+        # ``convert("RGB")`` on an RGB image copies every pixel to produce an
+        # identical image. On a 1920x1080 screenshot that copy is pure waste,
+        # and a vision request carries tens of them.
+        return pil_image
+    if pil_image.mode == "RGBA":
+        white_background = Image.new("RGB", pil_image.size, (255, 255, 255))
+        white_background.paste(
+            pil_image, mask=pil_image.split()[3]
+        )  # Use alpha channel as mask
+        return white_background
+    else:
+        return pil_image.convert("RGB")
+
+
 async def convert_token_to_id(
     tokenizer: PipelineTokenizer[Any, Any, Any],
     token: str,
@@ -882,7 +899,7 @@ class TextTokenizer(
     def take_chat_encoder_outcomes(self) -> dict[str, int]:
         """Returns the chats encoded since the last call, and forgets them.
 
-        ``custom`` counts the chats the ``--tokenizer-impl`` encoder served,
+        ``custom`` counts the chats the fast chat encoder served,
         and ``fallback`` the ones it failed on, which HuggingFace encoded.
         Chats are not counted when no encoder is in use.
         """
@@ -987,7 +1004,6 @@ class TextTokenizer(
             grammar_state=grammar_state,
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             cache_salt=request.cache_salt,
         )
@@ -1396,7 +1412,6 @@ class TextAndVisionTokenizer(
             grammar_state=grammar_state,
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             images=[
                 ImageMetadata(

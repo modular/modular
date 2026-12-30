@@ -24,6 +24,7 @@ Cache configuration
    KVCacheAssignments
    KVCacheBuffer
    KVCacheBufferInterface
+   KVCacheContextParallel
    KVCacheParamInterface
    KVCacheParams
    KVCacheGroupId
@@ -37,6 +38,7 @@ Cache configuration
    KVCacheMemory
    MultiKVCacheBuffer
    MultiKVCacheParams
+   StaticKVPages
 
 Cache inputs
 ------------
@@ -103,6 +105,7 @@ Constants
    :template: autosummary/data.rst
 
    KVHashAlgo
+   MIXED_STEP_SPLIT_SIZE
 
 Functions
 ---------

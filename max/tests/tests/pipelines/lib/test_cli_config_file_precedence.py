@@ -24,7 +24,12 @@ from unittest.mock import MagicMock, patch
 import click
 import pytest
 from click.testing import CliRunner
-from max._entrypoints.cli.config import config_to_flag, pipeline_config_options
+from max._entrypoints.cli.config import (
+    _ALL_SHARED_OPTION_NAMES,
+    _PIPELINE_OPTION_PROFILES,
+    config_to_flag,
+    pipeline_config_options,
+)
 from max.config import ConfigFileModel
 from max.config.config_file_model import _resolve_config_file
 from max.driver import DeviceSpec
@@ -412,20 +417,93 @@ def test_kv_cache_flag_via_cli_preserves_config_file_fields(
     assert result.output.strip() == "rust_tiered|0.8|False"
 
 
-def test_the_hisparse_export_flag_is_not_exposed() -> None:
-    """``--sparse-offload`` must not be a pipeline flag.
+def _registered_params(
+    command: str | None = None,
+) -> dict[str, click.Option]:
+    @click.command()
+    @pipeline_config_options(command=command)
+    def cli(**kwargs: Any) -> None:
+        pass
 
-    Only gen-mef's ``--hisparse`` sets it: the graph it builds takes host
-    and hot tables MAX's pipeline never fills, so a request would fail at
-    its first execute.
-    """
+    params: dict[str, click.Option] = {}
+    for param in cli.params:
+        assert isinstance(param, click.Option), param
+        assert param.name is not None, param
+        params[param.name] = param
+    return params
+
+
+def test_command_option_profiles_only_name_registered_options() -> None:
+    registered = set(_registered_params())
+    assert registered == _ALL_SHARED_OPTION_NAMES
+    for command, (hidden, omitted) in _PIPELINE_OPTION_PROFILES.items():
+        assert hidden <= registered, command
+        assert omitted <= registered, command
+
+
+@pytest.mark.parametrize("command", sorted(_PIPELINE_OPTION_PROFILES))
+def test_command_option_profile_publication(command: str) -> None:
+    hidden, omitted = _PIPELINE_OPTION_PROFILES[command]
+    params = _registered_params(command)
+    assert set(params) == _ALL_SHARED_OPTION_NAMES - omitted
+    published = {name for name, param in params.items() if not param.hidden}
+    unpublished = {name for name, param in params.items() if param.hidden}
+    assert unpublished == hidden - omitted
+    assert published == _ALL_SHARED_OPTION_NAMES - hidden - omitted
+
+
+def test_generate_profile_reads_runtime_sampling_from_config_file(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(
+        "runtime:\n  temperature: 0.3\n  top_k: 7\n", encoding="utf-8"
+    )
+
+    @click.command()
+    @pipeline_config_options(command="generate")
+    def cli(**kwargs: Any) -> None:
+        runtime = PipelineArgs.from_flat_kwargs(**kwargs).runtime
+        click.echo(f"{runtime.temperature}|{runtime.top_k}")
+
+    result = CliRunner().invoke(cli, ["--config-file", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "0.3|7"
+
+
+def test_hisparse_offload_is_a_kv_cache_flag(tmp_path: Path) -> None:
+    """``--hisparse-offload`` is generated with the other KV-cache flags,
+    and a config file's ``kv_cache.hisparse_offload`` survives when the
+    flag is left unset. max serve and max generate refuse it at runtime."""
     flags = {
         option
         for param in _make_pipeline_cli().params
         for option in (*param.opts, *param.secondary_opts)
     }
-    assert "--kv-cache-page-size" in flags
-    assert "--sparse-offload" not in flags
+    assert {
+        "--kv-cache-page-size",
+        "--hisparse-offload",
+        "--hisparse-host-gb",
+    } <= flags
+
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(
+        "model:\n"
+        "  model_path: fake/model\n"
+        "  kv_cache:\n"
+        "    hisparse_offload: true\n",
+        encoding="utf-8",
+    )
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs: Any) -> None:
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        click.echo(str(args.kv_cache.hisparse_offload))
+
+    result = CliRunner().invoke(cli, ["--config-file", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "True"
 
 
 def test_speculative_flag_preserves_yaml_recipe_speculative_fields(

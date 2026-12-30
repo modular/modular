@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Provides Ampere (SM80) matmul dispatch table lookup and config creation."""
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 
 
 from ....utils_gpu import MatmulConfig
@@ -44,7 +44,7 @@ def get_dispatch_table[
 ]() -> Dict[
     String,
     MatmulConfig[a_type, b_type, c_type, transpose_b],
-    default_comp_time_hasher,
+    DefaultHashBuilder[DefaultComptimeHasher],
 ]:
     """Returns the dispatch table of named Ampere matmul tile configurations for the given dtypes and transpose setting.
 
@@ -57,7 +57,7 @@ def get_dispatch_table[
     var tile_configs = Dict[
         String,
         MatmulConfig[a_type, b_type, c_type, transpose_b],
-        default_comp_time_hasher,
+        DefaultHashBuilder[DefaultComptimeHasher],
     ]()
 
     # TODO(PAQ-1284):

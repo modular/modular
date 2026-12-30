@@ -1,0 +1,172 @@
+load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
+load("//max/tests/integration/xarch_warm:eager_py_test.bzl", "modular_eager_py_test")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# Fixtures shared by the DFly2 test files in this package.
+modular_py_library(
+    name = "dfly_test_support",
+    testonly = True,
+    srcs = ["dfly_test_support.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+# Read by more than one test target below.
+filegroup(
+    name = "card_config",
+    srcs = ["testdata/config.json"],
+)
+
+# The drafter's config block, the traced shape of its row lists, and their
+# anchor bound and per-request pages run eagerly.
+# Breaks when the shared CSA2 cache layout (`leaf_slots`, window and
+# compressed widths) or the card config moves.
+modular_eager_py_test(
+    name = "test_deepseekV41_dfly_rows",
+    srcs = ["test_deepseekV41_dfly_rows.py"],
+    cpu_only = True,
+    data = [":card_config"],
+    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
+        "//:asan": ["@platforms//:incompatible"],  # Too slow under ASAN
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":dfly_test_support",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+    ],
+)
+
+# The drafter's weight rules over the checkpoint's headers, and the wiring's
+# entry, adapter, verify, proposer and config, traced on synthetic fixtures.
+# Breaks when the shared block driver's batch or the DFly registration moves.
+modular_py_test(
+    name = "test_deepseekV41_dfly_adapter",
+    srcs = ["test_deepseekV41_dfly_adapter.py"],
+    data = [
+        "testdata/deepseekV41_dfly_checkpoint.json",
+        ":card_config",
+    ],
+    deps = [
+        ":dfly_test_support",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
+# The drafter's BF16 building blocks: placements on the simulated two-CPU
+# mesh and leaf names. Breaks when the shared `max.nn` sharding rules or
+# the DSpark MoE the drafter reuses move.
+modular_eager_py_test(
+    name = "test_deepseekV41_dfly_blocks",
+    srcs = ["test_deepseekV41_dfly_blocks.py"],
+    cpu_only = True,
+    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
+        "//:asan": ["@platforms//:incompatible"],  # Too slow under ASAN
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":dfly_test_support",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+    ],
+)
+
+# The drafter's module half: draft row positions, the TP2 and DP2 builds
+# and the widths it refuses. Breaks when the shared `max.nn` sharding rules
+# or the tensor mesh placements move.
+modular_eager_py_test(
+    name = "test_deepseekV41_dfly_drafter",
+    srcs = ["test_deepseekV41_dfly_drafter.py"],
+    cpu_only = True,
+    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
+        "//:asan": ["@platforms//:incompatible"],  # Too slow under ASAN
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":dfly_test_support",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        requirement("numpy"),
+    ],
+)
+
+# The DeepSeek-V4.1 DFly2 contract, over the shared `dfly_contract_cases`
+# that the other DFly2 models run too. The layout cases only stage the
+# fused graph. The weight-join case loads it, because a mis-joined weight
+# stages cleanly. The capture case runs one CPU step, because the drafter
+# head and acceptance sampler only disagree once they run together.
+modular_py_test(
+    name = "test_deepseekV41_dfly_contract",
+    size = "large",
+    srcs = ["test_deepseekV41_dfly_contract.py"],
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":dfly_test_support",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_contract_cases",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
+        requirement("numpy"),
+    ],
+)

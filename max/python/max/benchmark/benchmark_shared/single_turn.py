@@ -28,12 +28,7 @@ try:
 except ImportError:
     from taskgroup import TaskGroup  # Python < 3.11 backport
 
-import numpy as np
-from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
-    SamplingConfig,
-)
+from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets import SampledRequest
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
@@ -57,6 +52,11 @@ from max.benchmark.benchmark_shared.request import (
     tag_lora_route,
     tag_response_format_outcome,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
     deadline_remaining_s,
@@ -64,6 +64,8 @@ from max.benchmark.benchmark_shared.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_PRIMING_TEXT = "Describe the image."
 
 
 def _prepend_run_prefix_to_formatted_prompt(
@@ -176,6 +178,7 @@ async def get_request(
     input_requests: Sequence[SampledRequest],
     request_rate: float,
     timing_data: dict[str, list[float]],
+    seeds: Seeds,
     burstiness: float = 1.0,
     benchmark_should_end_time: int | None = None,
 ) -> AsyncGenerator[SampledRequest, None]:
@@ -199,6 +202,9 @@ async def get_request(
         timing_data:
             Dictionary where timing data will be collected with keys:
             - 'intervals': List of actual time intervals between requests
+        seeds:
+            Seeds of the benchmark's random draws; the gap before request k
+            comes from ``seeds.arrival(k)``.
         benchmark_should_end_time:
             A ``perf_counter_ns()`` deadline; generation stops once it passes.
     """
@@ -214,7 +220,7 @@ async def get_request(
     start_time = time.perf_counter()
     last_request_time = start_time
 
-    for request in input_requests:
+    for k, request in enumerate(input_requests):
         current_time = time.perf_counter()
 
         # Record timestamp when request is yielded
@@ -233,7 +239,9 @@ async def get_request(
 
         # Sample the request interval from the gamma distribution.
         # If burstiness is 1, it follows exponential distribution.
-        interval = np.random.gamma(shape=burstiness, scale=theta)
+        interval = (
+            seeds.arrival(k + 1).stream().gamma(shape=burstiness, scale=theta)
+        )
         if exceeds_deadline(interval, benchmark_should_end_time):
             return
         await asyncio.sleep(interval)
@@ -254,6 +262,7 @@ async def run_single_turn_benchmark(
     max_output_len: int | None,
     sampling: SamplingConfig,
     lora_manager: LoRABenchmarkManager | None,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     disable_ignore_eos: bool = False,
@@ -295,6 +304,7 @@ async def run_single_turn_benchmark(
         input_requests,
         request_rate,
         timing_data,
+        seeds,
         burstiness,
         benchmark_should_end_time=benchmark_should_end_time,
     ):
@@ -370,6 +380,38 @@ def _warmup_tool_variants(
         for tools in tool_lists
     }
     return list(variants.values()) or [None]
+
+
+async def _send_warmup_requests(
+    request_driver: RequestDriver,
+    inputs: Sequence[RequestFuncInput],
+    max_concurrency: int,
+    *,
+    disable_tqdm: bool,
+    desc: str,
+) -> list[BaseRequestFuncOutput]:
+    """Sends warmup requests concurrently and returns their outputs in order."""
+    results: list[BaseRequestFuncOutput | None] = [None] * len(inputs)
+    semaphore = asyncio.Semaphore(max_concurrency)
+    with progressbar_request_driver(
+        request_driver, len(inputs), disable_tqdm=disable_tqdm, desc=desc
+    ) as driver:
+
+        async def _run_index(idx: int, inp: RequestFuncInput) -> None:
+            async with semaphore:
+                results[idx] = await driver.request(inp)
+
+        async with TaskGroup() as tg:
+            for idx, inp in enumerate(inputs):
+                tg.create_task(_run_index(idx, inp))
+    outputs: list[BaseRequestFuncOutput] = []
+    for idx, result in enumerate(results):
+        if result is None:
+            raise RuntimeError(
+                f"Warmup task {idx} did not produce a result (this is a bug)"
+            )
+        outputs.append(result)
+    return outputs
 
 
 async def prime_shared_contexts(
@@ -451,34 +493,18 @@ async def prime_shared_contexts(
                 )
             )
 
-    warmup_results: list[BaseRequestFuncOutput | None] = [None] * len(
-        warmup_inputs
-    )
-
-    semaphore = asyncio.Semaphore(max_concurrency)
-
     warmup_start = time.perf_counter()
-    with progressbar_request_driver(
+    warmup_results = await _send_warmup_requests(
         request_driver,
-        len(warmup_inputs),
+        warmup_inputs,
+        max_concurrency,
         disable_tqdm=disable_tqdm,
         desc="prefix-cache warmup",
-    ) as driver:
-
-        async def _run_warmup_index(idx: int, inp: RequestFuncInput) -> None:
-            async with semaphore:
-                warmup_results[idx] = await driver.request(inp)
-
-        async with TaskGroup() as tg:
-            for idx, inp in enumerate(warmup_inputs):
-                tg.create_task(_run_warmup_index(idx, inp))
+    )
     warmup_elapsed_s = time.perf_counter() - warmup_start
-    for sys_idx, inp in enumerate(warmup_inputs):
-        result = warmup_results[sys_idx]
-        if result is None:
-            raise RuntimeError(
-                f"Warmup task {sys_idx} did not produce a result (this is a bug)"
-            )
+    for sys_idx, (inp, result) in enumerate(
+        zip(warmup_inputs, warmup_results, strict=True)
+    ):
         if not result.success:
             entry_idx, variant_idx = warmup_labels[sys_idx]
             num_tools = len(inp.tools) if inp.tools else 0
@@ -492,6 +518,73 @@ async def prime_shared_contexts(
     logger.info(
         "Prefix cache warmup completed and took %.2f seconds.",
         warmup_elapsed_s,
+    )
+
+
+async def prime_image_pool(
+    model_id: str,
+    api_url: str,
+    samples: Samples,
+    request_driver: RequestDriver,
+    sampling: SamplingConfig,
+    max_concurrency: int,
+    run_prefix: str | None = None,
+    disable_tqdm: bool = False,
+) -> None:
+    """Sends each shared-pool image once, so the measured run reuses it warm.
+
+    A production server has already seen the images its clients resend.
+    One image per request keeps each request within the image-count and
+    context limits that the run's own image requests already meet.
+    """
+    images = samples.shared_images
+    if not images:
+        logger.warning(
+            "Image reuse is on, but no request carries a pooled image; the"
+            " image pool was not primed."
+        )
+        return
+
+    prompt: str | list[ChatMessage] = [
+        ChatMessage(
+            role="user", content=[TextContentBlock(text=_IMAGE_PRIMING_TEXT)]
+        )
+    ]
+    if run_prefix:
+        prompt = _prepend_run_prefix_to_formatted_prompt(prompt, run_prefix)
+    inputs = [
+        RequestFuncInput(
+            model=model_id,
+            session_id=None,
+            sampling=sampling,
+            prompt=prompt,
+            images=[image],
+            api_url=api_url,
+            prompt_len=0,
+            max_tokens=1,
+            ignore_eos=True,
+            is_cache_warmup=True,
+        )
+        for image in images
+    ]
+
+    start = time.perf_counter()
+    results = await _send_warmup_requests(
+        request_driver,
+        inputs,
+        max_concurrency,
+        disable_tqdm=disable_tqdm,
+        desc="image-pool warmup",
+    )
+    for idx, result in enumerate(results):
+        if not result.success:
+            raise ValueError(
+                f"Image-pool warmup request {idx} failed: {result.error}"
+            )
+    logger.info(
+        "Primed %d pool image(s) in %.2f seconds",
+        len(images),
+        time.perf_counter() - start,
     )
 
 

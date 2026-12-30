@@ -10,33 +10,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Supported architecture entry for the dSpark speculative draft."""
-
-from collections.abc import Sequence
+"""Supported architecture entries for the dSpark speculative draft."""
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import SupportedArchitecture, TextTokenizer, WeightRule
+from max.pipelines.lib import (
+    GraphRole,
+    SupportedArchitecture,
+    TextTokenizer,
+)
 from max.pipelines.modeling.types import PipelineTask
 
 from ..speculators_common.draft_config import (
+    DSparkSpeculatorsDraftArchConfig,
     speculators_dspark_width,
 )
-from .model import DSparkDraftArchConfig
+from .draft import DSparkDrafter
+from .registration import dspark_draft_registration
+from .weight_rules import speculators_dspark_weight_rules
 
-
-def dspark_draft_weight_rules(
-    huggingface_config: object,
-) -> Sequence[WeightRule]:
-    """Returns no rules.
-
-    The draft module takes a speculators checkpoint's names as they are.
-    """
-    del huggingface_config
-    return ()
-
-
-# Speculators-format DSpark drafters declare the generic
+# The same speculators checkpoint's draft on ModuleV3, which a ModuleV3
+# target pairs with. Speculators-format DSpark drafters declare the generic
 # architectures ["DSparkDraftModel"], shared across target model lines
 # (Gemma4 31B today, e.g. GLM-5.2 dspark tomorrow). They are only served
 # as a --draft-model: the config resolution rewrites the (target, DSpark
@@ -44,14 +38,15 @@ def dspark_draft_weight_rules(
 # exists for draft-side name lookup, field validation, and the
 # max-sequence-length clamp. The tokenizer and context_type are never used for
 # a draft.
-dspark_speculators_draft_arch = SupportedArchitecture(
-    name="DSparkDraftModel",
+dspark_speculators_draft_modulev3_arch = SupportedArchitecture(
+    name="DSparkDraftModel_ModuleV3",
     example_repo_ids=[
         "RedHatAI/gemma-4-31B-it-speculator.dspark",
     ],
     default_encoding="bfloat16",
     supported_encodings={"bfloat16"},
-    pipeline_model=None,
+    modules={GraphRole.DRAFT: DSparkDrafter},
+    draft=dspark_draft_registration,
     context_type=TextContext,
     tokenizer=TextTokenizer,
     default_weights_format=WeightsFormat.safetensors,
@@ -60,8 +55,8 @@ dspark_speculators_draft_arch = SupportedArchitecture(
     # that shards it renames it to a draft of its own.
     multi_gpu_supported=False,
     task=PipelineTask.TEXT_GENERATION,
-    config=DSparkDraftArchConfig,
+    config=DSparkSpeculatorsDraftArchConfig,
     checkpoint_draft_width=speculators_dspark_width,
-    weight_rules=dspark_draft_weight_rules,
+    weight_rules=speculators_dspark_weight_rules,
     use_weight_rules=True,
 )

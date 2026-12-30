@@ -1228,7 +1228,7 @@ def destroy_via_comptime_if[T: Movable](var x: T):
         use_refined_dtor(x)
     else:
         # Keep both branches consuming `x` symmetrically.
-        std.memory.forget_deinit(x^)
+        std.memory.unsafe_forget_deinit(x^)
 
 
 def destroy_via_chained_refinement[
@@ -1339,7 +1339,7 @@ def rebind_manual_ref[
 ](ref x: T) -> String where conforms_to(T, Greetable):
     var _lit = __get_mvalue_as_litref(x)
     var _rebound = __mlir_op.`kgen.rebind`[
-        _type=Pointer[downcast[T, Greetable], origin_of(x)]._mlir_lit_ref
+        _type=Pointer[downcast[T, Greetable], origin_of(x)]._mlir_type
     ](_lit)
     ref y = __get_litref_as_mvalue(_rebound)
     return y.greet()

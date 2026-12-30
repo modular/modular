@@ -21,11 +21,11 @@
 
 # Helper function that represent unprovable constraints since they are not
 # always_inline("builtin").
-# expected-note @below {{cannot evaluate call to non-builtin function declared here}}
+# expected-note @below @times(9) {{cannot evaluate call to non-builtin function declared here}}
 def is_prime(x: Int) -> Bool:
     return x > 1
 
-# expected-note @below {{cannot evaluate call to non-builtin function declared here}}
+# expected-note @below @times(2) {{cannot evaluate call to non-builtin function declared here}}
 def is_square(x: Int) -> Bool:
     return x > 0
 

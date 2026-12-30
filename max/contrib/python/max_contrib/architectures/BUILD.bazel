@@ -1,0 +1,20 @@
+load("//bazel:api.bzl", "modular_py_library")
+
+package(default_visibility = ["//max:consumers"])
+
+modular_py_library(
+    name = "architectures",
+    srcs = glob(["*.py"]),
+    # The families are imported by `_architectures()` when the list is asked
+    # for, so a request for one family does not import the others.
+    ignore_extra_deps = [
+        "//max/contrib/python/max_contrib/architectures/gemma3",
+        "//max/contrib/python/max_contrib/architectures/qwen3",
+    ],
+    imports = ["../.."],
+    deps = [
+        "//max/contrib/python/max_contrib/architectures/gemma3",
+        "//max/contrib/python/max_contrib/architectures/qwen3",
+        "//max/python/max/pipelines/lib",
+    ],
+)

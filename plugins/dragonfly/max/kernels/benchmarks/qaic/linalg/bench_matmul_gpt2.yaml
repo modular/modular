@@ -1,0 +1,50 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+name: bench_qaic_matmul_gpt2
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/linalg/bench_matmul.mojo
+
+# `$`-prefixed keys become runtime args (--M=…); bare keys become Mojo
+# compile-time defines (-DN=…). The benchmark reads N, K, num_cores,
+# b_transposed via `get_defined_*`; M and verify via `arg_parse`.
+params:
+
+  # c_attn (fused QKV projection): [M, 768] @ [2304, 768]^T -> [M, 2304]
+  - $M: [1, 256, 336, 4096]
+    N: 2304
+    K: 768
+    b_transposed: True
+
+  # attn c_proj (attention output projection): [M, 768] @ [768, 768]^T
+  - $M: [1, 256, 336, 4096]
+    N: 768
+    K: 768
+    b_transposed: True
+
+  # mlp up / c_fc: [M, 768] @ [3072, 768]^T -> [M, 3072]
+  - $M: [1, 256, 336, 4096]
+    N: 3072
+    K: 768
+    b_transposed: True
+
+  # mlp down / c_proj: [M, 3072] @ [768, 3072]^T -> [M, 768]
+  - $M: [1, 256, 336, 4096]
+    N: 768
+    K: 3072
+    b_transposed: True
+
+  # lm_head: [M, 768] @ [50257, 768]^T -> [M, 50257] (runs once per forward)
+  - $M: [1, 256, 336, 4096]
+    N: 50257
+    K: 768
+    b_transposed: True

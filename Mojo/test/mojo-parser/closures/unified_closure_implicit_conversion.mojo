@@ -28,7 +28,7 @@ def take_closure_param[
     pass
 
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def take_closure_arg[
     F: def[w: Int](v: SIMD[.uint32, w]) -> SIMD[.uint32, w]
 ](f: F):

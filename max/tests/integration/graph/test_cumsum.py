@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 import torch
+from fusion_utils import execute
 from max.driver import Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
@@ -57,6 +58,51 @@ def test_cumsum(session: InferenceSession, dtype: DType) -> None:
         atol=1e-6,
         verbose=True,
     )
+
+
+def test_cumsum_cpu_modes_and_symbolic_dims(session: InferenceSession) -> None:
+    """Checks the exclusive and reverse modes on the CPU, and a scan over the
+    inner axis of a matrix whose dims are symbolic.
+    """
+    values = np.array([-1.0, 1.0, 2.0, -2.0, 5.0], dtype=np.float32)
+    modes = [(False, True), (True, False), (True, True)]
+    with Graph(
+        "cumsum_cpu",
+        input_types=[
+            TensorType(DType.float32, [5], device=DeviceRef.CPU()),
+            TensorType(DType.float32, ["m", "n"], device=DeviceRef.CPU()),
+        ],
+    ) as graph:
+        ones, matrix = (v.tensor for v in graph.inputs)
+        # The product is an elementwise producer of the scan's input.
+        x = ones * ops.constant(values, DType.float32, device=DeviceRef.CPU())
+        graph.output(
+            *(
+                ops.cumsum(x, axis=0, exclusive=exclusive, reverse=reverse)
+                for exclusive, reverse in modes
+            ),
+            ops.cumsum(matrix, axis=1),
+        )
+    model = session.load(graph)
+
+    for shape in [(2, 3), (5, 7)]:
+        matrix_np = (
+            np.arange(shape[0] * shape[1]).reshape(shape).astype(np.float32)
+        )
+        *mode_results, matrix_result = execute(
+            model, np.ones(5, dtype=np.float32), matrix_np
+        )
+        for (exclusive, reverse), result in zip(
+            modes, mode_results, strict=True
+        ):
+            x_np = values[::-1] if reverse else values
+            expected = np.cumsum(x_np) - (x_np if exclusive else 0)
+            np.testing.assert_array_equal(
+                result,
+                expected[::-1] if reverse else expected,
+                err_msg=f"exclusive={exclusive} reverse={reverse}",
+            )
+        np.testing.assert_array_equal(matrix_result, np.cumsum(matrix_np, 1))
 
 
 # (shape, axis) cases, all scanned in one graph per dtype to keep compiles few.

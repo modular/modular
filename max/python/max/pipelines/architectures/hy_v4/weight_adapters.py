@@ -24,7 +24,7 @@ from collections.abc import Sequence
 
 from max.dtype import DType
 from max.pipelines.lib import Bitcast, Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _E8M0_SCALES = Bitcast(r"_scale$", src=DType.uint8, dst=DType.float8_e8m0fnu)
 
@@ -63,7 +63,7 @@ _BLOCK_FP8_SCALES = WeightRenaming(r"\.weight_scale$", ".weight_scale_inv")
 
 
 def hy_v4_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Hy4 checkpoint onto the decoder.
 
@@ -84,7 +84,7 @@ def hy_v4_weight_rules(
 
 
 def hy_v4_mtp_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that name the MTP layer as the draft's module does.
 
@@ -109,7 +109,7 @@ def hy_v4_mtp_weight_rules(
 
 
 def hy_v4_vl_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Hy4 VL checkpoint onto the model.
 
@@ -133,7 +133,7 @@ def hy_v4_vl_weight_rules(
 
 
 def hy_v4_dfly_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that name the DFly2 drafter as its module does.
 

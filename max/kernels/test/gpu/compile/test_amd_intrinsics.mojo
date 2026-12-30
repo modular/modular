@@ -11,12 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import implicitarg_ptr, sendmsg
 from std.testing import assert_true
-
-comptime MI355X_TARGET = get_gpu_target["mi355x"]()
 
 
 def sendmsg_kernel():
@@ -24,21 +22,21 @@ def sendmsg_kernel():
 
 
 def implicitarg_ptr_kernel[y_origin: MutOrigin](y: MutPointer[UInt8, y_origin]):
-    y[0] = implicitarg_ptr()[0]
+    y[] = implicitarg_ptr()[]
 
 
 def test_sendmsg() raises:
     var ir = _compile_code[
-        sendmsg_kernel, target=MI355X_TARGET, emission_kind="llvm"
+        sendmsg_kernel, target=MI355X, emission_kind=.llvm
     ]().asm
     assert_true("llvm.amdgcn.s.sendmsg" in ir, "expected s.sendmsg intrinsic")
 
 
 def test_implicitarg_ptr() raises:
     var ir = _compile_code[
-        implicitarg_ptr_kernel[MutUntrackedOrigin],
-        target=MI355X_TARGET,
-        emission_kind="llvm",
+        implicitarg_ptr_kernel[MutUnsafeUntrackedOrigin],
+        target=MI355X,
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.implicitarg.ptr" in ir,

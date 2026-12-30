@@ -57,8 +57,7 @@ from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping, Sharded, Unknown
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..model_config import HiSparseInputs
+from ..model_config import HiSparseInputs, sparse_selection_width
 from .indexer import Indexer
 from .prefill_context_parallel import (
     PrefillContextParallel,
@@ -198,6 +197,7 @@ class QuantizedSparseLatentAttentionWithRope(QuantizedLatentAttention):
         dcp_size: int = 1,
         dcp_interleave: int = 1,
         dcp_q_replicate: bool = True,
+        deterministic: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -265,6 +265,7 @@ class QuantizedSparseLatentAttentionWithRope(QuantizedLatentAttention):
                 quant_config=indexer_quant_config,
                 dcp_size=dcp_size,
                 dcp_interleave=dcp_interleave,
+                deterministic=deterministic,
             )
 
     @property

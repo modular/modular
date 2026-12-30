@@ -144,9 +144,11 @@ struct DLTensor[rank: Int, dtype: DType](ImplicitlyCopyable):
         tensor: TileTensor[Self.dtype, address_space=.generic, ...],
     ):
         comptime assert tensor.rank == Self.rank
-        self.data = tensor.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ]()
+        self.data = (
+            tensor.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutAnyOrigin]()
+        )
         self.device = DLDevice()
         self._rank = Int32(Self.rank)
         self.data_type = DLDataType.from_dtype[Self.dtype]()

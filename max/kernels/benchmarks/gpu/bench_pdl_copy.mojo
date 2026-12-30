@@ -31,7 +31,7 @@ from max.gpu.host import DeviceContext
 
 
 def copy1(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -41,7 +41,7 @@ def copy1(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        tmp += b[i]
+        tmp += b.unsafe_offset(i)[]
 
     launch_dependent_grids()
 
@@ -50,13 +50,13 @@ def copy1(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        b[i] = a[i] + tmp
+        b.unsafe_offset(i)[] = a.unsafe_offset(i)[] + tmp
 
 
 def copy2(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()
@@ -65,7 +65,7 @@ def copy2(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        result += d[i]
+        result += d.unsafe_offset(i)[]
 
     wait_on_dependent_grids()
 
@@ -74,11 +74,11 @@ def copy2(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        c[i] = b[i] + result + 2.0
+        c.unsafe_offset(i)[] = b.unsafe_offset(i)[] + result + 2.0
 
 
 def copy1_n(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -88,20 +88,20 @@ def copy1_n(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        tmp += b[i]
+        tmp += b.unsafe_offset(i)[]
 
     for i in range(
         block_idx.x * block_dim.x + thread_idx.x,
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        b[i] = a[i] + tmp
+        b.unsafe_offset(i)[] = a.unsafe_offset(i)[] + tmp
 
 
 def copy2_n(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()
@@ -110,14 +110,14 @@ def copy2_n(
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        result += d[i]
+        result += d.unsafe_offset(i)[]
 
     for i in range(
         block_idx.x * block_dim.x + thread_idx.x,
         Int(n),
         block_dim.x * grid_dim.x,
     ):
-        c[i] = b[i] + result + 2.0
+        c.unsafe_offset(i)[] = b.unsafe_offset(i)[] + result + 2.0
 
 
 @inline(.never)

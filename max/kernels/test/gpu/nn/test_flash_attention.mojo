@@ -231,7 +231,7 @@ def test[
 def test_depth_supported_by_gpu(info: GPUInfo) -> List[Int]:
     var depths: List = [64, 128, 512]
 
-    if info == materialize[H100.gpu_info]() or _is_sm10x_gpu(info):
+    if info == H100.gpu_info() or _is_sm10x_gpu(info):
         depths.append(80)
         depths.append(256)
 
@@ -600,8 +600,8 @@ def main() raises:
                 test_decoding[batch_size, 1, Bool(split_k)](ctx)
 
                 comptime if (
-                    ctx.default_device_info == A100
-                    or ctx.default_device_info == H100
+                    ctx.default_device_info == A100.gpu_info()
+                    or ctx.default_device_info == H100.gpu_info()
                 ):
                     test_decoding_large_group[batch_size, 1](ctx)
 

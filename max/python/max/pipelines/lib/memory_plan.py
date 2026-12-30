@@ -21,7 +21,7 @@ in the KV-cache budget (see :mod:`max.pipelines.lib.memory_ledger`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -35,12 +35,15 @@ from .vision_encoder_cache import (
 )
 
 if TYPE_CHECKING:
+    from max.nn.kv_cache import KVCacheParamInterface
+
     from .config import PipelineConfig
     from .registry import SupportedArchitecture
 
 __all__ = [
     "FreeMemory",
     "MemoryPlan",
+    "apply_single_alloc_cap",
     "plan_memory",
     "vision_cache_plan",
 ]
@@ -48,26 +51,60 @@ __all__ = [
 logger = logging.getLogger("max.pipelines")
 
 _DEFAULT_BATCH_SIZE = 512
+# A host-only pipeline batches fewer rows: the CPU runs a decode step's
+# matmuls itself, so past a few dozen rows a step grows with the batch. Up to
+# there, batching amortizes the weight reads that bound a decode step, as on
+# an accelerator.
+_DEFAULT_HOST_BATCH_SIZE = 64
+
+
+def _default_batch_size(has_kv: bool, devices: Sequence[Device]) -> int:
+    """The batch size a pipeline plans when the user sets none."""
+    if not has_kv:
+        return 1
+    if devices and all(d.is_host for d in devices):
+        return _DEFAULT_HOST_BATCH_SIZE
+    return _DEFAULT_BATCH_SIZE
 
 
 @dataclass(frozen=True)
 class FreeMemory:
-    """Bounds on free device memory, in bytes.
+    """Lower and upper bounds on free device memory, in bytes.
 
-    ``lo`` is the memory known to be free and ``hi`` the most that could be.
-    They are equal when the driver measures free memory; when it can't,
-    ``lo`` is 0 and ``hi`` is the device's capacity.
+    :meth:`from_stats` reads both bounds from one device's
+    :attr:`~max.driver.Device.stats`. When the driver reports
+    ``free_memory``, both bounds equal it. When the driver reports
+    ``free_memory`` as ``None``, ``lo`` is 0 and ``hi`` is the device's
+    ``total_memory``. Adding two instances adds their bounds field by field.
     """
 
     lo: int
+    """The bytes known to be free: the driver's ``free_memory``, or 0 when
+    the driver doesn't measure it."""
+
     hi: int
+    """The most bytes that could be free: the driver's ``free_memory``, or
+    the device's ``total_memory`` when the driver doesn't measure free
+    memory."""
 
     def __add__(self, other: FreeMemory) -> FreeMemory:
         return FreeMemory(self.lo + other.lo, self.hi + other.hi)
 
     @classmethod
     def from_stats(cls, device: Device) -> FreeMemory:
-        """Reads the free-memory range from ``device.stats``."""
+        """Reads one device's free-memory bounds from its ``stats``.
+
+        Args:
+            device: The device to read.
+
+        Returns:
+            Both bounds set to the driver's ``free_memory``, or ``lo`` of 0
+            and ``hi`` of ``total_memory`` when ``free_memory`` is ``None``.
+
+        Raises:
+            RuntimeError: If the driver cannot read the device's memory
+                info.
+        """
         stats = device.stats
         free = stats["free_memory"]
         if free is None:
@@ -76,12 +113,31 @@ class FreeMemory:
 
     @classmethod
     def summed(cls, devices: Iterable[Device]) -> FreeMemory:
-        """Returns the free memory summed across ``devices``."""
+        """Returns the bounds summed across devices.
+
+        Args:
+            devices: The devices to read with :meth:`from_stats`.
+
+        Returns:
+            The sum of each device's ``lo`` and the sum of each device's
+            ``hi``, or ``FreeMemory(0, 0)`` for no devices.
+        """
         return sum((cls.from_stats(d) for d in devices), cls(0, 0))
 
     @classmethod
     def smallest(cls, devices: Iterable[Device]) -> FreeMemory:
-        """Returns the least free memory on any one of ``devices``."""
+        """Returns the smallest bounds across devices.
+
+        Takes the minimum ``lo`` and the minimum ``hi`` separately, so the
+        two bounds can come from different devices.
+
+        Args:
+            devices: The devices to read with :meth:`from_stats`.
+
+        Returns:
+            The smallest ``lo`` and the smallest ``hi`` across ``devices``,
+            or ``FreeMemory(0, 0)`` for no devices.
+        """
         ranges = [cls.from_stats(d) for d in devices]
         return cls(
             min((r.lo for r in ranges), default=0),
@@ -275,6 +331,31 @@ def vision_cache_plan(
     )
 
 
+def apply_single_alloc_cap(
+    params: KVCacheParamInterface,
+    devices: Sequence[Device],
+    cache_bytes: int,
+) -> int:
+    """Caps the KV cache at the devices' largest single allocations.
+
+    The cache is one buffer per device.
+
+    Args:
+        params: The cache's parameters. A cache that maps its pages on demand
+            is exempt.
+        devices: The devices the cache spans.
+        cache_bytes: The uncapped budget.
+
+    Returns:
+        ``cache_bytes``, capped at the sum of
+        :attr:`max.driver.Device.max_single_alloc_size` over ``devices``
+        unless the cache is exempt.
+    """
+    if params.maps_pages_on_demand:
+        return cache_bytes
+    return min(cache_bytes, sum(d.max_single_alloc_size for d in devices))
+
+
 def plan_memory(
     pipeline_config: PipelineConfig,
     arch: SupportedArchitecture,
@@ -334,12 +415,11 @@ def plan_memory(
     has_kv = isinstance(arch_config, ArchConfigWithKVCache)
 
     user_batch = runtime.max_batch_size
-    if user_batch is not None:
-        batch = user_batch
-    elif not has_kv or (len(devices) == 1 and devices[0].is_host):
-        batch = 1
-    else:
-        batch = _DEFAULT_BATCH_SIZE
+    batch = (
+        user_batch
+        if user_batch is not None
+        else _default_batch_size(has_kv, devices)
+    )
     if batch > runtime.max_batch_input_tokens:
         logger.info(
             "max_batch_size of %d cannot be larger than max_batch_input_tokens "
@@ -391,8 +471,12 @@ def plan_memory(
     assert isinstance(arch_config, ArchConfigWithKVCache)
     params = arch_config.get_kv_params()
     utilization = model_config.kv_cache.device_memory_utilization
+    # GPUs size the cache after load, so only accelerators that plan ahead
+    # reach here; their data-parallel models replicate the whole checkpoint.
     cache_bytes = memory_ledger.unmeasured_budget(
-        devices, utilization, model_config.weights_size()
+        devices,
+        utilization,
+        model_config.weights_size() * model_config.data_parallel_degree,
     )
     if cache_bytes <= 0:
         if memory_ledger.measuring_disabled():
@@ -409,10 +493,7 @@ def plan_memory(
             f"device_memory_utilization={utilization}. Try a smaller model, a "
             "smaller precision, or more devices."
         )
-    # One buffer per device; a device caps its largest allocation.
-    cache_bytes = min(
-        cache_bytes, sum(d.max_single_alloc_size for d in devices)
-    )
+    cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
     vision_bytes, vision_plan = vision_cache_plan(
         pipeline_config, vision_row, cache_bytes, len(devices)
     )
@@ -420,8 +501,10 @@ def plan_memory(
     capacity = max_seq_len_fitting_in_cache(
         params=params,
         available_cache_memory=kv_bytes,
-        is_di_enabled=runtime.is_disaggregated,
         model_name=model_config.model_name,
+        # The manager prefills in chunks of this length, or
+        # encodes a prompt whole when it is None.
+        max_num_input_tokens=runtime.max_num_input_tokens,
     )
     if capacity is not None and capacity < max_length:
         logger.warning(
@@ -441,7 +524,6 @@ def plan_memory(
             available_cache_memory=kv_bytes,
             max_batch_size=batch,
             max_seq_len=max_length,
-            is_di_enabled=runtime.is_disaggregated,
             model_name=model_config.model_name,
         )
     return finish(batch, max_length, kv_bytes, vision_plan)

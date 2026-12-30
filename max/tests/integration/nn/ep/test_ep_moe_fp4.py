@@ -476,6 +476,7 @@ def test_ep_moe_nvfp4(
         )
         for i in range(n_devices)
     ]
+    torch.manual_seed(42)
     input_lengths = torch.randint(1, max_tokens_per_rank, (n_devices,))
     per_device_inputs_torch = [
         torch.randn(
@@ -725,6 +726,7 @@ def test_ep_moe_mxfp4(
         )
         for i in range(n_devices)
     ]
+    torch.manual_seed(42)
     input_lengths = torch.randint(1, max_tokens_per_rank, (n_devices,))
     per_device_inputs_torch = [
         torch.randn(
@@ -918,6 +920,7 @@ def test_ep_moe_mxfp4_mx_combine(
 
     ep_comm_init = EPCommInitializer(make_config(0))
 
+    torch.manual_seed(42)
     inputs_torch = [
         torch.randn(tokens_per_device, HIDDEN_DIM, dtype=torch.bfloat16)
         for _ in range(n_devices)

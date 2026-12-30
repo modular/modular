@@ -14,7 +14,7 @@
 from std.hash._ahash import AHasher
 from std.hash.hasher import Hasher
 from std.collections import Span
-from std.pathlib import Path
+from std.path import Path
 
 from std.testing import assert_equal
 from std.testing import TestSuite

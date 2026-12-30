@@ -132,7 +132,7 @@ struct _PrecompiledEntriesRuntime[format_origin: ImmOrigin, //, *Ts: Writable](
 def _comptime_list_to_span[
     T: Deinitable & Copyable, //, list: List[T]
 ]() -> Span[T, ImmStaticOrigin]:
-    """Convert a comptime list to a runtime span of static constant origin."""
+    """Converts a comptime list to a runtime span of static constant origin."""
 
     def list_to_array[list: List[T]]() -> Array[T, len(list)]:
         var array = Array[T, len(list)](uninitialized=True)
@@ -156,7 +156,7 @@ struct _FormatUtils:
         compiled: _PrecompiledEntries[*Ts],
         *args: *Ts,
     ):
-        """Format the arguments using the given format string and precompiled entries.
+        """Formats the arguments using the given format string and precompiled entries.
         """
         var offset = 0
         var ptr = compiled.format.as_bytes().unsafe_ptr()
@@ -184,7 +184,7 @@ struct _FormatUtils:
 
     @staticmethod
     def format[*Ts: Writable](format: StringSpan, *args: *Ts) raises -> String:
-        """Format the arguments using the given format string.
+        """Formats the arguments using the given format string.
 
         Parameters:
             Ts: The types of the format substitution values; each must be
@@ -202,7 +202,7 @@ struct _FormatUtils:
     def format_to_runtime[
         *Ts: Writable,
     ](mut writer: Some[Writer], format: StringSpan, *args: *Ts,) raises:
-        """Format arguments into a writer using a runtime format string.
+        """Formats arguments into a writer using a runtime format string.
 
         This function parses and compiles the format string at runtime, then
         writes the formatted output to the provided writer. Use this when the
@@ -239,7 +239,7 @@ struct _FormatUtils:
         format: StaticString,
         *Ts: Writable,
     ](mut writer: Some[Writer], *args: *Ts):
-        """Format arguments into a writer using a compile-time format string.
+        """Formats arguments into a writer using a compile-time format string.
 
         This function parses and compiles the format string at compile time,
         enabling zero-allocation formatting and catching format errors during
@@ -357,7 +357,7 @@ struct _FormatUtils:
                 skip_next = False
                 continue
             if fmt_bytes.unsafe_get(i) == `{`:
-                if case .Some(start_value) = start:
+                if case .some(start_value) = start:
                     if i - start_value != 1:
                         raise Error(l_err)
                     # python escapes double curlies
@@ -367,7 +367,7 @@ struct _FormatUtils:
                     start = i
                 continue
             elif fmt_bytes.unsafe_get(i) == `}`:
-                guard case .Some(start_value) = start else:
+                guard case .some(start_value) = start else:
                     # python escapes double curlies
                     if (i + 1) < fmt_len and fmt_bytes.unsafe_get(i + 1) == `}`:
                         entries.append(EntryType(i, i + 1, field=True))
@@ -404,11 +404,11 @@ struct _FormatUtils:
 
         if raised_automatic_index:
             raise Error("Automatic indexing require more args in *args")
-        elif case .Some(val) = raised_kwarg_field:
+        elif case .some(val) = raised_kwarg_field:
             raise Error("Index ", val, " not in kwargs")
         elif manual_indexing_count and automatic_indexing_count:
             raise Error("Cannot both use manual and automatic indexing")
-        elif case .Some(val) = raised_manual_index:
+        elif case .some(val) = raised_manual_index:
             raise Error("Index ", val, " not in *args")
         elif start:
             raise Error(l_err)
@@ -461,7 +461,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         field: Self._FieldVariantType,
         conversion_flag: UInt8 = 0,
     ):
-        """Construct a format entry.
+        """Constructs a format entry.
 
         Args:
             first_curly: The index of an opening brace around a substitution
@@ -543,7 +543,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         var exclamation_index = -1
         var idx = 0
         while idx < field_len:
-            if field_ptr[unsafe_offset=idx] == UInt8(ord("!")):
+            if field_ptr.unsafe_offset(idx)[] == UInt8(ord("!")):
                 exclamation_index = idx
                 break
             idx += 1
@@ -551,7 +551,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         if exclamation_index != -1:
             if new_idx == field_len:
                 raise Error("Empty conversion flag.")
-            var conversion_flag = field_ptr[unsafe_offset=new_idx]
+            var conversion_flag = field_ptr.unsafe_offset(new_idx)[]
             if field_len - new_idx > 1 or (
                 conversion_flag not in Self.supported_conversion_flags
             ):

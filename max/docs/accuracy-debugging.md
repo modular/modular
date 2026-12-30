@@ -67,13 +67,13 @@ both MAX and PyTorch versions:
 ```bash
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it > max_tensors.log
+    --pipeline HuggingFaceTB/SmolLM2-135M > max_tensors.log
 ```
 
 ```bash
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework torch \
-    --pipeline google/gemma-3-1b-it > torch_tensors.log
+    --pipeline HuggingFaceTB/SmolLM2-135M > torch_tensors.log
 ```
 
 ## Step 2: Compare to find the area of divergence
@@ -149,8 +149,8 @@ step above, where you'll see it at the top:
 
 ```output
 ================================================================================
-Model class: transformers.models.gemma3.modeling_gemma3.Gemma3ForCausalLM
-Model source file: /path/to/transformers/models/gemma3/modeling_gemma3.py
+Model class: transformers.models.llama.modeling_llama.LlamaForCausalLM
+Model source file: /path/to/transformers/models/llama/modeling_llama.py
 ================================================================================
 ```
 
@@ -158,7 +158,7 @@ Open that `.py` file and add `torch.save()` calls for each op, and save
 to the `torch_debug` directory:
 
 ```python
-class Gemma3MLP(nn.Module):
+class LlamaMLP(nn.Module):
     def forward(self, x):
         import os
 
@@ -191,7 +191,7 @@ in the `max_tensors` path:
 ```bash
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     -o max_tensors/ \
     > max_tensors.log
 ```
@@ -202,7 +202,7 @@ the `.pt` files in the `torch.save()` code above:
 ```bash
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework torch \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     > torch_tensors.log
 ```
 
@@ -409,13 +409,13 @@ needed, you can increase the layer count with `--num-hidden-layers`:
 # Use 3 hidden layers
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     --num-hidden-layers 3
 
 # Use all layers (full model)
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     --num-hidden-layers all
 ```
 
@@ -460,12 +460,12 @@ tensors with an `-o` flag for each framework:
 ```bash
 bazel run //max/tests/integration/tools:debug_model -- \
 --framework torch \
---pipeline google/gemma-3-1b-it \
+--pipeline HuggingFaceTB/SmolLM2-135M \
 --output torch_tensors/
 
 bazel run //max/tests/integration/tools:debug_model -- \
 --framework max \
---pipeline google/gemma-3-1b-it \
+--pipeline HuggingFaceTB/SmolLM2-135M \
 --output max_tensors/
 ```
 

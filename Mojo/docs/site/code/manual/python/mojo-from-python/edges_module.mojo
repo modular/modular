@@ -50,14 +50,14 @@ def total(py_self: PythonObject, args: PythonObject) raises -> PythonObject:
 
 def raise_value_error(
     py_self: PyObjectPtr, args: PyObjectPtr
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     return raise_python_exception(
         Error("raised as ValueError"), ExceptionType.ValueError
     )
 
 
 @export
-def PyInit_edges_module() abi("C") -> PythonObject:
+def PyInit_edges_module() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("edges_module")
         module.def_function[scaled]("scaled")

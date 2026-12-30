@@ -29,7 +29,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import (
     Coord,
@@ -106,8 +106,9 @@ comptime _no_epilogue = _as_epilogue_fn(_no_epilogue_body)
 def preferred_simd_width[dtype: DType]() -> Int:
     """SIMD scalar count for fused GPU concat vectorization.
 
-    Uses 32-byte global loads on ``sm_100a``; otherwise the target's native
-    ``simd_width_of`` for ``dtype`` on the active GPU compilation target.
+    Uses 32-byte global loads on `sm_100a` and `sm_107a`; otherwise the
+    target's native `simd_width_of` for `dtype` on the active GPU compilation
+    target.
 
     Parameters:
         dtype: Element type used to compute the SIMD scalar width.
@@ -115,9 +116,9 @@ def preferred_simd_width[dtype: DType]() -> Int:
     comptime target = default_accelerator()
     return (
         32
-        // size_of[dtype]() if target._is_arch["sm_100a"]() else simd_width_of[
-            dtype, target=target
-        ]()
+        // size_of[dtype]() if (
+            target._is_arch["sm_100a"]() or target._is_arch["sm_107a"]()
+        ) else simd_width_of[dtype, target=target]()
     )
 
 
@@ -317,7 +318,9 @@ def _canonical_reshape[
     var h = _shape_product(shape, 0, axis)
     var w = Int(buf.dim(axis))
     var c = _shape_product(shape, axis + 1, buf.rank) * size_of[dtype]()
-    return _CanonicallyReshapedBuffer(buf.ptr.unsafe_bitcast[Int8](), h, w, c)
+    return _CanonicallyReshapedBuffer(
+        buf.unsafe_ptr().unsafe_bitcast[Int8](), h, w, c
+    )
 
 
 def _canonical_reshape_output[
@@ -335,7 +338,7 @@ def _canonical_reshape_output[
     for i in range(1, len(inputs)):
         out_w += Int(inputs[i].dim(axis))
     return _CanonicallyReshapedBuffer(
-        out_buf.ptr.unsafe_bitcast[Int8](),
+        out_buf.unsafe_ptr().unsafe_bitcast[Int8](),
         input0_canon.h,
         out_w,
         input0_canon.c,
@@ -544,10 +547,11 @@ def _concat[
             var output_offset = j * stride_h_out + w_offset * stride_w_out
             # these slices are contiguous
             memcpy_or_fuse[dtype, has_epilogue](
-                output.ptr.unsafe_bitcast[Int8](),
+                output.unsafe_ptr().unsafe_bitcast[Int8](),
                 output_offset * size_of[dtype](),
                 inputs[i]
-                .ptr.unsafe_offset(input_offset)
+                .unsafe_ptr()
+                .unsafe_offset(input_offset)
                 .unsafe_bitcast[Int8](),
                 w * c * size_of[dtype](),
                 output.layout.shape_coord(),
@@ -573,9 +577,9 @@ def _concat_inner[
     for i in range(len(inputs)):
         var buffer_len = inputs[i].num_elements()
         memcpy_or_fuse[dtype, has_epilogue](
-            output.ptr.unsafe_bitcast[Int8](),
+            output.unsafe_ptr().unsafe_bitcast[Int8](),
             num_elems_copied * size_of[dtype](),
-            inputs[i].ptr.unsafe_bitcast[Int8](),
+            inputs[i].unsafe_ptr().unsafe_bitcast[Int8](),
             buffer_len * size_of[dtype](),
             output.layout.shape_coord(),
             epilogue_fn,
@@ -833,9 +837,9 @@ def _concat_impl[
             comptime InputTileType = TileTensor[
                 dtype, InputLayoutType, input_origin
             ]
-            var inputVec = List(
+            var inputVec = List[InputTileType](
                 length=inputs.size,
-                fill_with=lambda (i: Int) -> InputTileType: inputs[i],
+                fill_with=lambda i: inputs[i],
             )
 
             # Dynamic input length is required by `mo.concat_from_list`
@@ -1076,9 +1080,11 @@ def _concat_gpu_elementwise[
                 Int32(inner_size),
                 Int32(total_concat_dim),
                 Int32(total_vec_items),
-                grid_dim=(ceildiv(total_vec_items, _block_size),),
-                block_dim=(_block_size,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(ceildiv(total_vec_items, _block_size),),
+                    block_dim=(_block_size,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # Check if _vec_width-wide loads are safe:
@@ -1189,13 +1195,13 @@ def _concat_gpu[
                 # TODO: Owning = True or False?
                 var outp = DeviceBuffer(
                     ctx,
-                    output.ptr.unsafe_offset(input_size),
+                    output.unsafe_ptr().unsafe_offset(input_size),
                     inputs[i].num_elements(),
                     owning=False,
                 )
                 var inp = DeviceBuffer(
                     ctx,
-                    inputs[i].ptr,
+                    inputs[i].unsafe_ptr(),
                     inputs[i].num_elements(),
                     owning=False,
                 )
@@ -1238,10 +1244,12 @@ def _concat_gpu[
             return ctx.enqueue_function[kernel](
                 output,
                 inputs,
+                execution_config=pdl_launch_config(
+                    grid_dim=(ceildiv(inputs[0].num_elements(), block_size),),
+                    block_dim=(block_size),
+                    pdl_level=PDLLevel.ON,
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=(ceildiv(inputs[0].num_elements(), block_size),),
-                block_dim=(block_size),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
     _concat_gpu_elementwise[has_epilogue=has_epilogue](
@@ -1289,7 +1297,7 @@ def _fused_concat_cpu[
 
         # TODO: we can use simd_width > 0 if all inputs are aligned.
         var device_ctx: DeviceContext.CPU
-        if case .Some(given) = ctx:
+        if case .some(given) = ctx:
             device_ctx = given
         else:
             device_ctx = DeviceContext.cpu()
@@ -1482,10 +1490,12 @@ def _fused_dual_concat_gpu[
         output_layout_0,
         input_shapes_1,
         output_layout_1,
+        execution_config=pdl_launch_config(
+            grid_dim=(ceildiv(max_elems, block_size)),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
         host_args=(input_fn_0, output_0_fn, input_fn_1, output_1_fn),
-        grid_dim=(ceildiv(max_elems, block_size)),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1779,15 +1789,17 @@ def _fused_concat_gpu[
             return ctx.enqueue_function[kernel](
                 input_shapes,
                 output_layout,
-                host_args=(input_fn, output_0_fn),
-                grid_dim=(
-                    ceildiv(
-                        _shape_product(input_shapes[0], 0, rank),
-                        block_size,
-                    )
+                execution_config=pdl_launch_config(
+                    grid_dim=(
+                        ceildiv(
+                            _shape_product(input_shapes[0], 0, rank),
+                            block_size,
+                        )
+                    ),
+                    block_dim=(block_size),
+                    pdl_level=PDLLevel.ON,
                 ),
-                block_dim=(block_size),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                host_args=(input_fn, output_0_fn),
             )
 
     # Without parameter dispatch there are 2 extra stack allocations in the GPU kernel

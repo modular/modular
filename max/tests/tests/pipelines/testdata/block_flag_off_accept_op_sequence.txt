@@ -1,4 +1,4 @@
-# The flag-off block accept's op sequence, from main 1b75570b89e9.
+# The flag-off block accept's op sequence, as of #118172.
 # Regenerate: build test_block_flag_off_op_golden.py's
 # build_flag_off_accept_graph() on a main checkout and dump
 # re.findall(r'mo\.[a-z_.]+', str(graph)).
@@ -246,10 +246,6 @@ mo.tensor
 mo.tensor
 mo.tensor
 mo.tensor
-mo.concat
-mo.tensor
-mo.tensor
-mo.tensor
 mo.constant
 mo.tensor
 mo.broadcast_to
@@ -257,6 +253,10 @@ mo.tensor
 mo.tensor
 mo.select
 mo.tensor
+mo.tensor
+mo.tensor
+mo.tensor
+mo.concat
 mo.tensor
 mo.tensor
 mo.tensor

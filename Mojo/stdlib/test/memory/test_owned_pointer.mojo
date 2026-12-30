@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import OwnedPointer
+from std.memory import alloc, OwnedPointer
 from std.sys import size_of
 from test_utils import (
     ExplicitCopyOnly,
@@ -91,13 +91,11 @@ def test_moving_constructor() raises:
 
 
 def test_init_with() raises:
-    var b = OwnedPointer(init_with=lambda () -> Pinned: Pinned(7))
+    var b = OwnedPointer[Pinned](init_with=lambda (): Pinned(7))
     assert_equal(b[].data, 7)
 
     var v = ExplicitCopyOnly(1)
-    var b2 = OwnedPointer[ExplicitCopyOnly](
-        init_with=lambda () -> ExplicitCopyOnly: v.copy()
-    )
+    var b2 = OwnedPointer[ExplicitCopyOnly](init_with=lambda (): v.copy())
     assert_equal(b2[].value, 1)
     assert_equal(b2[].copy_count, 1)
 
@@ -205,14 +203,14 @@ def test_deinit_with() raises:
         destroyed_data = value.data
         value^.destroy()
 
-    var b = OwnedPointer(
-        init_with=lambda () -> PinnedExplicitDelOnly: PinnedExplicitDelOnly(5)
+    var b = OwnedPointer[PinnedExplicitDelOnly](
+        init_with=lambda (): PinnedExplicitDelOnly(5)
     )
     b^.deinit_with(destroy)
     assert_equal(destroyed_data, 5)
 
-    var b2 = OwnedPointer(
-        init_with=lambda () -> PinnedExplicitDelOnly: PinnedExplicitDelOnly(7)
+    var b2 = OwnedPointer[PinnedExplicitDelOnly](
+        init_with=lambda (): PinnedExplicitDelOnly(7)
     )
     b2^.deinit_with(PinnedExplicitDelOnly.destroy)
 

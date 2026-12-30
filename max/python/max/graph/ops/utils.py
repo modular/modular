@@ -14,6 +14,8 @@
 
 from collections.abc import Callable, Iterable
 
+from ..graph import Graph
+from ..type import DeviceRef
 from ..value import (
     BufferValue,
     BufferValueLike,
@@ -28,6 +30,15 @@ def _buffer_values(values: Iterable[BufferValueLike]) -> list[BufferValue]:
 
 def _tensor_values(values: Iterable[TensorValueLike]) -> list[TensorValue]:
     return [TensorValue(v) for v in values]
+
+
+def _kernel_resolves(kernel: str, devices: Iterable[DeviceRef]) -> bool:
+    """Returns whether *kernel* resolves on every device in *devices*."""
+    graph = Graph.current
+    return all(
+        graph._kernel_library.resolves(kernel, graph._mlir_op, device)
+        for device in devices
+    )
 
 
 def _axis_out_of_range_error(

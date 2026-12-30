@@ -10,12 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Provides networking: IP and socket addresses, and TCP sockets.
+"""Provides IP and socket addresses, and the traits that describe socket
+options.
+
+The TCP sockets are in `std.experimental.net.blocking`.
 
 Examples:
 
 ```mojo
-from std.net import SocketAddrV4, TCPListener, TCPStream
+from std.net import SocketAddrV4
+from std.experimental.net.blocking import TCPListener, TCPStream
 
 def main() raises:
     var listener = TCPListener(bind=.v4(SocketAddrV4(.localhost, 0)))
@@ -35,4 +39,3 @@ from .addr import (
     SocketAddrV4,
     SocketAddrV6,
 )
-from .tcp import TCPListener, TCPSocket, TCPStream

@@ -82,12 +82,12 @@ def _assert_fp8_close[
     var num_errors = 0
     var num_ulp_errors = 0
     for i in range(length):
-        var ref_val = ref_host[i].cast[.float32]()
-        var fused_val = fused_host[i].cast[.float32]()
+        var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
         if ref_val != fused_val:
             num_errors += 1
-            var ref_bits = Int(bitcast[.uint8](ref_host[i]))
-            var fused_bits = Int(bitcast[.uint8](fused_host[i]))
+            var ref_bits = Int(bitcast[.uint8](ref_host.unsafe_offset(i)[]))
+            var fused_bits = Int(bitcast[.uint8](fused_host.unsafe_offset(i)[]))
             if abs(ref_bits - fused_bits) > 1:
                 num_ulp_errors += 1
 
@@ -100,8 +100,8 @@ def _assert_fp8_close[
         for i in range(length):
             if printed >= 5:
                 break
-            var ref_val = ref_host[i].cast[.float32]()
-            var fused_val = fused_host[i].cast[.float32]()
+            var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+            var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
             if ref_val != fused_val:
                 print(
                     t"  FP8 mismatch at {i} : ref= {ref_val} , fused="
@@ -130,8 +130,8 @@ def _assert_scales_close[
     """
     var scale_errors = 0
     for i in range(rows):
-        var ref_s = ref_host[i].cast[.float32]()
-        var fused_s = fused_host[i].cast[.float32]()
+        var ref_s = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_s = fused_host.unsafe_offset(i)[].cast[.float32]()
         var denom = max(abs(ref_s), Float32(1e-12))
         var rel_diff = abs(ref_s - fused_s) / denom
         if rel_diff > max_rel_diff:
@@ -166,12 +166,14 @@ def _assert_bf16_close[
     var num_errors = 0
     var num_ulp_errors = 0
     for i in range(length):
-        var ref_val = ref_host[i].cast[.float32]()
-        var fused_val = fused_host[i].cast[.float32]()
+        var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
         if ref_val != fused_val:
             num_errors += 1
-            var ref_bits = Int(bitcast[.uint16](ref_host[i]))
-            var fused_bits = Int(bitcast[.uint16](fused_host[i]))
+            var ref_bits = Int(bitcast[.uint16](ref_host.unsafe_offset(i)[]))
+            var fused_bits = Int(
+                bitcast[.uint16](fused_host.unsafe_offset(i)[])
+            )
             if abs(ref_bits - fused_bits) > max_ulp:
                 num_ulp_errors += 1
                 if num_ulp_errors <= 5:
@@ -210,8 +212,8 @@ def _assert_f32_close[
     """
     var num_errors = 0
     for i in range(length):
-        var want = ref_host[i].cast[.float32]()
-        var got = fused_host[i].cast[.float32]()
+        var want = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var got = fused_host.unsafe_offset(i)[].cast[.float32]()
         if abs(got - want) > rtol * max(abs(want), Float32(1)):
             num_errors += 1
             if num_errors <= 5:
@@ -242,7 +244,7 @@ def _assert_cast_order[
     _assert_bf16_close(ref_same, got, length, max_ulp=2, max_error_rate=0.01)
     var other_mismatches = 0
     for i in range(length):
-        if got[i] != ref_other[i]:
+        if got.unsafe_offset(i)[] != ref_other.unsafe_offset(i)[]:
             other_mismatches += 1
     if Float32(other_mismatches) / Float32(length) <= 0.01:
         comptime other = not multiply_before_cast
@@ -302,20 +304,16 @@ def test_fused_allreduce_rmsnorm_fp8[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )
@@ -500,20 +498,16 @@ def test_fused_allreduce_rmsnorm_noquant[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )
@@ -680,20 +674,16 @@ def test_fused_allreduce_rmsnorm_noquant_latent[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     var in_layout = row_major(rows, cols)
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )
@@ -857,20 +847,16 @@ def test_fused_allreduce_residual_rmsnorm_fp8[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )
@@ -1117,20 +1103,16 @@ def test_fused_allreduce_residual_rmsnorm_noquant[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )
@@ -1352,10 +1334,10 @@ def _residual_rmsnorm_call[
         ref_sum.append(s)
 
     comptime InTile = TileTensor[
-        dtype, type_of(row_major(rows, cols)), ImmutAnyOrigin
+        dtype, type_of(row_major(rows, cols)), ImmAnyOrigin
     ]
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTile: TileTensor(
+    var in_tiles = Array[InTile, ngpus](
+        fill_with=lambda i: TileTensor(
             in_dev[i], row_major(rows, cols)
         ).as_imm()
     )
@@ -1373,13 +1355,11 @@ def _residual_rmsnorm_call[
                 multiply_before_cast=multiply_before_cast,
             ](
                 i,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                    in_dev[i].unsafe_ptr()
-                ),
+                in_tiles[i],
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     out_dev[i].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 rank_sigs,
@@ -1486,10 +1466,8 @@ def test_lamport_residual_rmsnorm_sequence[
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
     for i in range(ngpus):
         list_of_ctx[i].synchronize()
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for k in range(len(row_counts)):
@@ -1553,10 +1531,8 @@ def test_residual_rmsnorm_rank_not_ordinal[
         list_of_ctx,
         ceildiv(2048, ngpus) * cols * 2 * size_of[DType.bfloat16](),
     )
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     for k in range(len(row_counts)):
         _residual_rmsnorm_call[
@@ -1573,10 +1549,8 @@ def test_residual_rmsnorm_no_scratch[
     dispatch would stage through scratch must take the 1-stage kernel."""
     print("  test_residual_rmsnorm_no_scratch[", ngpus, "]")
     var signal_buffers = _signal_buffers[ngpus](list_of_ctx, 0)
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     _residual_rmsnorm_call[
         ngpus, 4096, force_lamport=False, multiply_before_cast=True
@@ -1593,10 +1567,8 @@ def test_residual_rmsnorm_without_p2p[
     normalize separately instead of raising."""
     print("  test_residual_rmsnorm_without_p2p[", ngpus, "]")
     var signal_buffers = _signal_buffers[ngpus](list_of_ctx, 0)
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     var row_counts: List[Int] = [1, 300]
     for k in range(len(row_counts)):
@@ -1632,20 +1604,16 @@ def test_fused_allreduce_rmsnorm_zero_rows[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime zero_layout = row_major(Coord(Idx[0], Idx[cols]))
     comptime InputTileType = TileTensor[
-        dtype, type_of(zero_layout), ImmutAnyOrigin
+        dtype, type_of(zero_layout), ImmAnyOrigin
     ]
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], zero_layout
-        ).as_imm()
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], zero_layout).as_imm()
     )
 
     var ctx = list_of_ctx[0]
@@ -1743,10 +1711,10 @@ def _late_writer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
-        res_dst[i] = res_src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
+        res_dst.unsafe_offset(i)[] = res_src.unsafe_offset(i)[]
     for i in range(tid, Int(gamma_n), stride):
-        gamma_dst[i] = gamma_src[i]
+        gamma_dst.unsafe_offset(i)[] = gamma_src.unsafe_offset(i)[]
 
 
 def _early_overwrite[
@@ -1796,7 +1764,7 @@ def _hog(
     for _ in range(Int(rounds)):
         for i in range(tid, Int(n_vec), stride):
             acc += src.unsafe_load[width=4, alignment=16, volatile=True](i * 4)
-    sink[tid] = acc.reduce_add()
+    sink.unsafe_offset(tid)[] = acc.reduce_add()
 
 
 def _wait_then_copy[
@@ -1811,7 +1779,7 @@ def _wait_then_copy[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _copy_after_wait[
@@ -1901,7 +1869,7 @@ def test_pdl_ordering[
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
     var scratch_bytes = ngpus * size_of[in_dtype]() * length
 
     for i in range(ngpus):
@@ -1940,19 +1908,15 @@ def test_pdl_ordering[
         c.enqueue_copy(gamma_real_dev[i], g)
         c.synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InputTileType = type_of(
         TileTensor(in_dev[0], in_layout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: TileTensor(
-            in_dev[i], in_layout
-        )
+    var in_tiles = Array[InputTileType, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout)
         .as_unsafe_any_origin()
         .as_imm()
     )

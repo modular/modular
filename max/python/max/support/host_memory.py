@@ -32,6 +32,9 @@ class _CgroupMemory(NamedTuple):
     stat: str
     cache_key: str
     shmem_key: str
+    # ``memory.use_hierarchy`` of a v1 ancestor of this process's cgroup,
+    # whose limit binds the process only when the file does not read 0.
+    use_hierarchy: str | None = None
 
 
 def _v2(directory: str) -> _CgroupMemory:
@@ -44,43 +47,67 @@ def _v2(directory: str) -> _CgroupMemory:
     )
 
 
-def _v1(directory: str) -> _CgroupMemory:
+def _v1(directory: str, *, ancestor: bool = False) -> _CgroupMemory:
     return _CgroupMemory(
         limit=f"{directory}/memory.limit_in_bytes",
         usage=f"{directory}/memory.usage_in_bytes",
         stat=f"{directory}/memory.stat",
         cache_key="total_cache",
         shmem_key="total_shmem",
+        use_hierarchy=f"{directory}/memory.use_hierarchy" if ancestor else None,
     )
 
 
-def _cgroups() -> list[_CgroupMemory]:
-    """Returns the memory cgroups bounding this process.
+def _levels_below(mount_root: str, relative: str) -> list[str]:
+    """Returns one directory per level of ``relative`` below ``mount_root``.
 
-    Outside a container the cgroup mount isn't namespaced, so the root paths
-    miss a unit-level limit such as systemd's ``MemoryMax=``; this process's
-    own cgroup comes from ``/proc/self/cgroup``.
+    A limit on an ancestor binds the process just as its own cgroup's does:
+    Slurm caps the job cgroup while the task runs several levels below it,
+    and systemd's ``MemoryMax=`` sits on a slice above the unit's scope.
+    """
+    levels = []
+    directory = mount_root
+    for segment in relative.split("/"):
+        if not segment:
+            continue
+        directory = f"{directory}/{segment}"
+        levels.append(directory)
+    return levels
+
+
+def _parse_cgroups(proc_self_cgroup: str) -> list[_CgroupMemory]:
+    """Returns the memory cgroups bounding the described process.
+
+    ``proc_self_cgroup`` holds ``/proc/self/cgroup`` contents. The result
+    spans the mount roots, the process's own cgroup, and each level between
+    them. Outside a container the cgroup mount isn't namespaced, so the root
+    paths alone miss a unit-level limit such as systemd's ``MemoryMax=``.
     """
     cgroups = [_v2("/sys/fs/cgroup"), _v1("/sys/fs/cgroup/memory")]
-    try:
-        with open("/proc/self/cgroup") as cgroup_file:
-            entries = cgroup_file.readlines()
-    except OSError:
-        return cgroups
-
-    for entry in entries:
+    for entry in proc_self_cgroup.splitlines():
         fields = entry.strip().split(":", 2)
         if len(fields) != 3:
             continue
-        hierarchy, controllers, cgroup_path = fields
-        relative = cgroup_path.lstrip("/")
-        if not relative:
-            continue
+        hierarchy, controllers, relative = fields
         if hierarchy == "0":
-            cgroups.append(_v2(f"/sys/fs/cgroup/{relative}"))
+            cgroups += map(_v2, _levels_below("/sys/fs/cgroup", relative))
         elif "memory" in controllers.split(","):
-            cgroups.append(_v1(f"/sys/fs/cgroup/memory/{relative}"))
+            levels = _levels_below("/sys/fs/cgroup/memory", relative)
+            cgroups += [
+                _v1(directory, ancestor=directory != levels[-1])
+                for directory in levels
+            ]
     return cgroups
+
+
+def _cgroups() -> list[_CgroupMemory]:
+    """Returns the memory cgroups bounding this process."""
+    try:
+        with open("/proc/self/cgroup") as cgroup_file:
+            proc_self_cgroup = cgroup_file.read()
+    except OSError:
+        proc_self_cgroup = ""
+    return _parse_cgroups(proc_self_cgroup)
 
 
 def _read_int(path: str) -> int | None:
@@ -108,6 +135,13 @@ def _read_stat(path: str, key: str) -> int | None:
 
 
 def _limit(cgroup: _CgroupMemory) -> int | None:
+    # A v1 cgroup with use_hierarchy=0 doesn't charge its children, so its
+    # limit doesn't bind a process below it.
+    if (
+        cgroup.use_hierarchy is not None
+        and _read_int(cgroup.use_hierarchy) == 0
+    ):
+        return None
     limit = _read_int(cgroup.limit)
     if limit is None or not (0 < limit < _NO_CGROUP_LIMIT):
         return None

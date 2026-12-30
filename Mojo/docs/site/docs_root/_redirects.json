@@ -1,5 +1,20 @@
 [
   {
+    "source": "/docs/programming-manual.html",
+    "dest": "/docs/",
+    "status": 301
+  },
+  {
+    "source": "/docs/changelog.html",
+    "dest": "/releases/",
+    "status": 301
+  },
+  {
+    "source": "/docs/why-mojo.html",
+    "dest": "/project/vision/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/install/",
     "dest": "/install/",
     "status": 301
@@ -15,8 +30,43 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/basics/",
+    "dest": "/docs/manual/tour/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/variables/",
+    "dest": "/docs/reference/simple-statements/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/types/",
+    "dest": "/docs/reference/numeric-types/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/operators/",
+    "dest": "/docs/reference/operators/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/structs/",
+    "dest": "/docs/manual/tour/structs/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/structs/operator-support/",
+    "dest": "/docs/reference/operators/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/pointers/unsafe-pointers/",
     "dest": "/docs/manual/pointers/using-pointers/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/structs/reference/",
+    "dest": "/docs/manual/pointers/reference/",
     "status": 301
   },
   {
@@ -27,6 +77,26 @@
   {
     "source": "/docs/manual/values/closures/",
     "dest": "/docs/manual/functions/closures/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/values/ownership/",
+    "dest": "/docs/manual/values/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/values/value-semantics/",
+    "dest": "/docs/manual/values/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/functions/",
+    "dest": "/docs/reference/function-declarations/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/control-flow/",
+    "dest": "/docs/reference/compound-statements/",
     "status": 301
   },
   {
@@ -60,6 +130,16 @@
     "status": 302
   },
   {
+    "source": "/docs/manual/reflection/",
+    "dest": "/docs/manual/metaprogramming/reflection/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/decorators/(.*)",
+    "dest": "/docs/reference/decorators/{0}",
+    "status": 301
+  },
+  {
     "source": "/docs/reference/decorators/parameter/",
     "dest": "/docs/manual/functions/closures/",
     "status": 301
@@ -75,6 +155,11 @@
     "status": 302
   },
   {
+    "source": "/api/mojo/(.*)",
+    "dest": "https://max.modular.com/api/mojo/{0}",
+    "status": 302
+  },
+  {
     "source": "/docs/std/gpu/(.*)",
     "dest": "https://max.modular.com/api/mojo/max/gpu/{0}",
     "status": 302
@@ -82,6 +167,11 @@
   {
     "source": "/docs/std/builtin/simd/(.*)",
     "dest": "/docs/std/simd/{0}",
+    "status": 302
+  },
+  {
+    "source": "/docs/std/pathlib/path/(.*)",
+    "dest": "/docs/std/path/path/{0}",
     "status": 302
   },
   {
@@ -103,6 +193,16 @@
     "source": "/docs/(?:stdlib|lib)/(.*)",
     "dest": "/docs/std/{0}",
     "status": 302
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)/?",
+    "dest": "https://mojolang.org/project/{0}/",
+    "status": 301
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)\\.md",
+    "dest": "https://mojolang.org/project/{0}.md",
+    "status": 301
   },
   {
     "source": "/nightly/releases/(.*)",

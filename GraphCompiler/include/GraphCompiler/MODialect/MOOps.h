@@ -112,10 +112,8 @@ ParseResult parseMatmulAttrs(OpAsmParser &p, BoolAttr &transposeB,
 void printMatmulAttrs(OpAsmPrinter &p, Operation *, BoolAttr transposeB,
                       BoolAttr packedB);
 
-ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize,
-                                BoolAttr &sliceRows);
-void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize,
-                         BoolAttr sliceRows);
+ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize);
+void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize);
 
 ParseResult parseAllGatherConcatAttrs(OpAsmParser &p, IntegerAttr &axis,
                                       IntegerAttr &groupSize);
@@ -235,10 +233,6 @@ std::optional<SmallVector<int64_t>> tryGetConstantIntVector(TensorValue val);
 /// RebindOp that takes in a ConstantOp), convert it to a boolean vector, else
 /// return None.
 std::optional<SmallVector<bool>> tryGetConstantBoolVector(TensorValue val);
-
-/// If `val` comes from a list.create op whose inputs are all scalar
-/// constants, return their values, else None.
-std::optional<SmallVector<int64_t>> tryGetConstantIntVector(ListValue val);
 
 /// Extract the `MOSH::ShapeAttr` represented by `val` if possible, else return
 /// `null`.

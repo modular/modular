@@ -20,9 +20,9 @@
 // CHECK-NEXT:  def [[EW:elementwise_+[0-9]+]][w : Int](tile: SIMD[DType.float32, w], idx: {{.*}}) {var}:
 // CHECK-NEXT:    comptime [[AL:.*]] = algorithm.rowwise_types.Context[params].element_alignment[DType.float32, w]()
 // CHECK-NEXT:    var [[NX:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32](tile, [[INV]].slice[w]())
-// CHECK-NEXT:    var [[G:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}idx
+// CHECK-NEXT:    var [[G:.*]] = extensibility.simd_load_from_tile[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}idx
 // CHECK-NEXT:    var [[Y:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[NX]], [[G]])
-// CHECK-NEXT:    managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}idx{{.*}}[[Y]]))
+// CHECK-NEXT:    extensibility.simd_store_into_tile[{{.*}}element_alignment = [[AL]]]({{.*}}idx{{.*}}[[Y]]))
 // CHECK:       [[ROW4]].elementwise([[EW]], [[LOAD4]])
 // CHECK:       {{.*}}._rowwise[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = 1], DType.float32, DType.float32, axis = 1, num_phases = 2, computationally_expensive = True, dtype_size = 4]
 mo.graph @rmsNorm(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32> {
@@ -34,21 +34,21 @@ mo.graph @rmsNorm(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>) -> 
       row     (%row: !map.index<2>) -> !mo.tensor<[8, 128], f32> {
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.load %x[%i] : !mo.tensor<[8, 128], f32>
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %v, %v) : !map.index<2>, f32, f32 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %v) : f32, f32 -> f32
       map.yield %sq : f32
     }
     %si = map.index.broadcast<#map.index.broadcast.spec<[] -> [8, 1]>> (%row) : !map.index<2> -> !map.index<0>
     %nv = map.load %n[%si] : !mo.tensor<[], f32>
-    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%row, %acc, %nv) : !map.index<2>, f32, f32 -> f32
+    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%acc, %nv) : f32, f32 -> f32
     %ev = map.load %e[%si] : !mo.tensor<[], f32>
-    %vv = map.call.elementwise @builtin_kernels.elementwise.Add(%row, %ms, %ev) : !map.index<2>, f32, f32 -> f32
-    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%row, %vv) : !map.index<2>, f32 -> f32
+    %vv = map.call.elementwise @builtin_kernels.elementwise.Add(%ms, %ev) : f32, f32 -> f32
+    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%vv) : f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %inv) : !map.index<2>, f32, f32 -> f32
+      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %inv) : f32, f32 -> f32
       %gi = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%j) : !map.index<2> -> !map.index<1>
       %gv = map.load %g[%gi] : !mo.tensor<[128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %nx, %gv) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%nx, %gv) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -66,7 +66,7 @@ mo.graph @rmsNorm(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>) -> 
 // CHECK-NEXT:  def [[EW:elementwise_+[0-9]+]][w : Int](tile: SIMD[DType.float32, w], {{.*}}) {var}:
 // CHECK-NEXT:    comptime [[AL:.*]] = algorithm.rowwise_types.Context[params].element_alignment[DType.float32, w]()
 // CHECK-NEXT:    var [[N:.*]] = builtin_kernels.elementwise.Mul.elementwise[{{.*}}](tile, [[INV]].slice[w]())
-// CHECK-NEXT:    managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}idx{{.*}}[[N]]))
+// CHECK-NEXT:    extensibility.simd_store_into_tile[{{.*}}element_alignment = [[AL]]]({{.*}}idx{{.*}}[[N]]))
 // CHECK:       [[ROW3]].elementwise([[EW]], [[LOAD3]])
 // CHECK:       _rowwise[{{.*}}num_phases = 2, computationally_expensive = True, dtype_size = 4]
 mo.graph @normalize<M, N>(%x: !mo.tensor<[M, N], f32>) -> !mo.tensor<[M, N], f32> {
@@ -76,13 +76,13 @@ mo.graph @normalize<M, N>(%x: !mo.tensor<[M, N], f32>) -> !mo.tensor<[M, N], f32
       row     (%row: !map.index<2>) -> !mo.tensor<[M, N], f32> {
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.load %x[%i] : !mo.tensor<[M, N], f32>
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %v, %v) : !map.index<2>, f32, f32 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %v) : f32, f32 -> f32
       map.yield %sq : f32
     }
-    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%row, %acc) : !map.index<2>, f32 -> f32
+    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%acc) : f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[M, N], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %v, %inv) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %inv) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[M, N], f32>
     }
   }
@@ -94,7 +94,7 @@ mo.graph @normalize<M, N>(%x: !mo.tensor<[M, N], f32>) -> !mo.tensor<[M, N], f32
 // CHECK-LABEL: def __iter_opaque_1(
 // CHECK:       var [[ROW5:.*]] = algorithm.rowwise.Row[
 // CHECK:       var [[ACC5:.*]] = [[ROW5]].reduce[
-// CHECK-NEXT:  var [[S:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = params.emit_tile_width{{.*}}algorithm.rowwise_types.at_axis[1]([[ROW5]].row_coord, 0)
+// CHECK-NEXT:  var [[S:.*]] = extensibility.simd_load_from_tile[{{.*}}simd_width = params.emit_tile_width{{.*}}algorithm.rowwise_types.at_axis[1]([[ROW5]].row_coord, 0)
 // CHECK-NEXT:  var [[SW:.*]] = {{.*}}._rowwise_splat_lane([[ROW5]], [[S]])
 // CHECK-NEXT:  var [[INV:.*]] = builtin_kernels.elementwise.Mul.elementwise[{{.*}}]([[ACC5]].acc, [[SW]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
@@ -111,10 +111,10 @@ mo.graph @scaleByRow(%x: !mo.tensor<[8, 128], f32>, %s: !mo.tensor<[8, 1], f32>)
       map.yield %v : f32
     }
     %sv = map.load %s[%row] : !mo.tensor<[8, 1], f32>
-    %inv = map.call.elementwise @builtin_kernels.elementwise.Mul(%row, %acc, %sv) : !map.index<2>, f32, f32 -> f32
+    %inv = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %sv) : f32, f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %v, %inv) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %inv) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -149,15 +149,15 @@ mo.graph @softmax(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
     }
     %sum = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.load %x[%i] : !mo.tensor<[8, 128], f32>
-      %d = map.call.elementwise @builtin_kernels.elementwise.Sub(%i, %v, %max) : !map.index<2>, f32, f32 -> f32
-      %e = map.call.elementwise @builtin_kernels.elementwise.Exp(%i, %d) : !map.index<2>, f32 -> f32
+      %d = map.call.elementwise @builtin_kernels.elementwise.Sub(%v, %max) : f32, f32 -> f32
+      %e = map.call.elementwise @builtin_kernels.elementwise.Exp(%d) : f32 -> f32
       map.yield %e : f32
     }
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %d = map.call.elementwise @builtin_kernels.elementwise.Sub(%j, %v, %max) : !map.index<2>, f32, f32 -> f32
-      %e = map.call.elementwise @builtin_kernels.elementwise.Exp(%j, %d) : !map.index<2>, f32 -> f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%j, %e, %sum) : !map.index<2>, f32, f32 -> f32
+      %d = map.call.elementwise @builtin_kernels.elementwise.Sub(%v, %max) : f32, f32 -> f32
+      %e = map.call.elementwise @builtin_kernels.elementwise.Exp(%d) : f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%e, %sum) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -180,7 +180,7 @@ mo.graph @softmax(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
 // CHECK-NEXT:    var [[XA7:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.float32](tile)
 // CHECK-NEXT:    builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[XA7]], [[INV7]].slice[w]())
 // CHECK:         var [[H7:.*]] = builtin_kernels.elementwise.Add.elementwise[dtype = DType.bfloat16]
-// CHECK-NEXT:    managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL7]]]({{.*}}idx{{.*}}[[H7]]))
+// CHECK-NEXT:    extensibility.simd_store_into_tile[{{.*}}element_alignment = [[AL7]]]({{.*}}idx{{.*}}[[H7]]))
 // CHECK-NEXT:    return [[H7]]
 // CHECK:       var [[CACHE7:.*]] = [[ROW7]].cache[DType.bfloat16, shared = False]([[COMPUTE7]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
@@ -198,45 +198,45 @@ mo.graph @residual(%x: !mo.tensor<[8, 128], bf16>, %res: !mo.tensor<[8, 128], bf
       row     (%row: !map.index<2>) -> (!mo.tensor<[8, 128], bf16>, !mo.tensor<[8, 128], bf16>) {
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
-      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%i, %v) : !map.index<2>, bf16 -> f32
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %va, %va) : !map.index<2>, f32, f32 -> f32
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%va, %va) : f32, f32 -> f32
       map.yield %sq : f32
     }
     %si = map.index.broadcast<#map.index.broadcast.spec<[] -> [8, 1]>> (%row) : !map.index<2> -> !map.index<0>
     %nv = map.load %n[%si] : !mo.tensor<[], f32>
-    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%row, %acc, %nv) : !map.index<2>, f32, f32 -> f32
-    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%row, %ms) : !map.index<2>, f32 -> f32
+    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%acc, %nv) : f32, f32 -> f32
+    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%ms) : f32 -> f32
     %c = map.iter.cache index (%k: !map.index<2>) -> bf16 {
       %v = map.load %x[%k] : !mo.tensor<[8, 128], bf16>
-      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%k, %v) : !map.index<2>, bf16 -> f32
-      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%k, %va, %inv) : !map.index<2>, f32, f32 -> f32
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
+      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%va, %inv) : f32, f32 -> f32
       %gi = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%k) : !map.index<2> -> !map.index<1>
       %gv = map.load %g1[%gi] : !mo.tensor<[128], bf16>
-      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%gi, %gv) : !map.index<1>, bf16 -> f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%k, %nx, %ga) : !map.index<2>, f32, f32 -> f32
-      %yb = map.call.elementwise @builtin_kernels.elementwise.Cast(%k, %y) : !map.index<2>, f32 -> bf16
+      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%gv) : bf16 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%nx, %ga) : f32, f32 -> f32
+      %yb = map.call.elementwise @builtin_kernels.elementwise.Cast(%y) : f32 -> bf16
       %rv = map.load %res[%k] : !mo.tensor<[8, 128], bf16>
-      %hv = map.call.elementwise @builtin_kernels.elementwise.Add(%k, %yb, %rv) : !map.index<2>, bf16, bf16 -> bf16
+      %hv = map.call.elementwise @builtin_kernels.elementwise.Add(%yb, %rv) : bf16, bf16 -> bf16
       map.store %h[%k] = %hv : !mo.tensor<[8, 128], bf16>
       map.yield %hv : bf16
     }
     %acc2 = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %hv = map.iter.cache.load %c[%i] : !map.index<2>, bf16
-      %ha = map.call.elementwise @builtin_kernels.elementwise.Cast(%i, %hv) : !map.index<2>, bf16 -> f32
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %ha, %ha) : !map.index<2>, f32, f32 -> f32
+      %ha = map.call.elementwise @builtin_kernels.elementwise.Cast(%hv) : bf16 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%ha, %ha) : f32, f32 -> f32
       map.yield %sq : f32
     }
-    %ms2 = map.call.elementwise @builtin_kernels.elementwise.Div(%row, %acc2, %nv) : !map.index<2>, f32, f32 -> f32
-    %inv2 = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%row, %ms2) : !map.index<2>, f32 -> f32
+    %ms2 = map.call.elementwise @builtin_kernels.elementwise.Div(%acc2, %nv) : f32, f32 -> f32
+    %inv2 = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%ms2) : f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %hv = map.iter.cache.load %c[%j] : !map.index<2>, bf16
-      %ha = map.call.elementwise @builtin_kernels.elementwise.Cast(%j, %hv) : !map.index<2>, bf16 -> f32
-      %nh = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %ha, %inv2) : !map.index<2>, f32, f32 -> f32
+      %ha = map.call.elementwise @builtin_kernels.elementwise.Cast(%hv) : bf16 -> f32
+      %nh = map.call.elementwise @builtin_kernels.elementwise.Mul(%ha, %inv2) : f32, f32 -> f32
       %gi = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%j) : !map.index<2> -> !map.index<1>
       %gv = map.load %g2[%gi] : !mo.tensor<[128], bf16>
-      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%gi, %gv) : !map.index<1>, bf16 -> f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %nh, %ga) : !map.index<2>, f32, f32 -> f32
-      %yb = map.call.elementwise @builtin_kernels.elementwise.Cast(%j, %y) : !map.index<2>, f32 -> bf16
+      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%gv) : bf16 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%nh, %ga) : f32, f32 -> f32
+      %yb = map.call.elementwise @builtin_kernels.elementwise.Cast(%y) : f32 -> bf16
       map.store %out[%j] = %yb : !mo.tensor<[8, 128], bf16>
     }
   }
@@ -263,7 +263,7 @@ mo.graph @sumAndScale(%x: !mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 1], f32>
     map.store %s[%row] = %acc : !mo.tensor<[8, 1], f32>
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %acc) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %acc) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -290,29 +290,68 @@ mo.graph @rotateHalf(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], bf1
       row     (%row: !map.index<2>) -> !mo.tensor<[8, 128], bf16> {
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
-      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%i, %v) : !map.index<2>, bf16 -> f32
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
       map.yield %va : f32
     }
     %c = map.iter.cache index (%k: !map.index<2>) -> bf16 {
       %v = map.load %x[%k] : !mo.tensor<[8, 128], bf16>
-      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%k, %v) : !map.index<2>, bf16 -> f32
-      %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%k, %va, %acc) : !map.index<2>, f32, f32 -> f32
-      %sb = map.call.elementwise @builtin_kernels.elementwise.Cast(%k, %s) : !map.index<2>, f32 -> bf16
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
+      %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%va, %acc) : f32, f32 -> f32
+      %sb = map.call.elementwise @builtin_kernels.elementwise.Cast(%s) : f32 -> bf16
       map.yield %sb : bf16
     } {shared = true}
     map.iter.map index (%j: !map.index<2>) {
       %n = map.iter.cache.load %c[%j] : !map.index<2>, bf16
       %rot = map.index.concat.select<#map.index.concat.spec<[8, 64], [8, 64] -> [8, 128], axis = 1>> (%j) : !map.index<2> -> bf16 (%a: !map.index<2>) {
         %p = map.iter.cache.load %c[%j] offset(64) : !map.index<2>, bf16
-        %np = map.call.elementwise @builtin_kernels.elementwise.Negative(%a, %p) : !map.index<2>, bf16 -> bf16
+        %np = map.call.elementwise @builtin_kernels.elementwise.Negative(%p) : bf16 -> bf16
         map.yield %np : bf16
       }, (%a: !map.index<2>) {
         %p = map.iter.cache.load %c[%j] offset(-64) : !map.index<2>, bf16
         map.yield %p : bf16
       }
-      %y = map.call.elementwise @builtin_kernels.elementwise.Add(%j, %n, %rot) : !map.index<2>, bf16, bf16 -> bf16
+      %y = map.call.elementwise @builtin_kernels.elementwise.Add(%n, %rot) : bf16, bf16 -> bf16
       map.store %out[%j] = %y : !mo.tensor<[8, 128], bf16>
     }
   }
   mo.output %r : !mo.tensor<[8, 128], bf16>
+}
+
+// A bf16 fold next to an f32 fold, as a bf16 gate before an f32 norm: the Row
+// accumulates in f32, so the bf16 fold converts its contribution, and the
+// f32 fold returns its own as it is.
+// CHECK-LABEL: def __iter_opaque_6(
+// CHECK:       algorithm.rowwise.Row[params, DType.float32, DType.bfloat16, 1,
+// CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.bfloat16, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
+// CHECK-NEXT:    comptime {{.*}} = algorithm.rowwise_types.Context[params].element_alignment[{{.*}}, w]()
+// CHECK-NEXT:    return tile.cast[DType.float32]()
+// CHECK:       .reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.bfloat16, W = params.simd_width]]
+// CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.bfloat16, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
+// CHECK:         var [[SQ8:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32](
+// CHECK-NEXT:    return [[SQ8]]{{$}}
+// CHECK:       .reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = params.simd_width]]
+mo.graph @bf16GateThenF32Norm(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], f32> {
+  %r = map.iter.rowwise<[8, 128], axis = 1>
+      inputs  (%x: !mo.tensor<[8, 128], bf16>)
+      outputs (%out: !mo.tensor<[8, 128], f32>)
+      row     (%row: !map.index<2>) -> !mo.tensor<[8, 128], f32> {
+    %gate = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> bf16 {
+      %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
+      map.yield %v : bf16
+    }
+    %squares = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
+      %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
+      %g = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %gate) : bf16, bf16 -> bf16
+      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%g) : bf16 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%ga, %ga) : f32, f32 -> f32
+      map.yield %sq : f32
+    }
+    map.iter.map index (%j: !map.index<2>) {
+      %v = map.load %x[%j] : !mo.tensor<[8, 128], bf16>
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%va, %squares) : f32, f32 -> f32
+      map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
+    }
+  }
+  mo.output %r : !mo.tensor<[8, 128], f32>
 }

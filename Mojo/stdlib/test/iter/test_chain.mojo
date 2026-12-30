@@ -27,8 +27,8 @@ def test_chain_ref() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
     var s1 = ["hi", "hey", "hello"]
     var s2 = ["hi", "hey", "hello"]  # different origins
@@ -40,8 +40,8 @@ def test_chain_ref() raises:
     assert_equal(next(it2), "hi")
     assert_equal(next(it2), "hey")
     assert_equal(next(it2), "hello")
-    with assert_raises():
-        _ = next(it2)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it2)
 
 
 def test_chain_owned() raises:
@@ -52,8 +52,8 @@ def test_chain_owned() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
     var it2 = chain(List(["hi", "hey", "hello"]), List(["hi", "hey", "hello"]))
     assert_equal(next(it2), "hi")
@@ -62,8 +62,8 @@ def test_chain_owned() raises:
     assert_equal(next(it2), "hi")
     assert_equal(next(it2), "hey")
     assert_equal(next(it2), "hello")
-    with assert_raises():
-        _ = next(it2)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it2)
 
 
 def test_nested_chain_ref() raises:

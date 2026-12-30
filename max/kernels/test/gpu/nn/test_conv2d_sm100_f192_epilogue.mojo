@@ -64,7 +64,7 @@ def _hash_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 9) % 5 - 2)
 
 
-def _fill(buf: HostBuffer[dt], n: Int, salt: Int):
+def _fill(mut buf: HostBuffer[dt], n: Int, salt: Int):
     for i in range(n):
         buf[i] = _hash_value(i, salt).cast[dt]()
 
@@ -175,8 +175,12 @@ def run_case[
     var bias_tt = TileTensor(bias_dev, row_major(COUT))
     # The storing closures write through views of their own: a view that
     # borrowed the output would alias the tensor they are handed alongside.
-    var out_p = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var ref_p = ref_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_p = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var ref_p = ref_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var out_2d = TileTensor(out_p, row_major(m_total, COUT))
     var ref_2d = TileTensor(ref_p, row_major(m_total, COUT))
 
@@ -455,7 +459,7 @@ def run_fp16_case[
     var plain_tt = TileTensor(plain_dev, row_major(batch, h, w, COUT))
     var bias_tt = TileTensor(bias_dev, row_major(COUT))
     var out_4d = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(batch, h, w, COUT),
     )
     # `conv_gpu` takes its residual source as an any-origin pointer.

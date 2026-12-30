@@ -30,5 +30,5 @@ def call_it[T: SelfMethod](x: T):
 
 
 @export
-def pass_it(x: SelfStruct) abi("Mojo"):
+def pass_it(x: SelfStruct) abi(.mojo):
     call_it(x)

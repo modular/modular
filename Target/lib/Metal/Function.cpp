@@ -20,7 +20,10 @@
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
 
+#include "Target/lib/Support/Validate.h"
 #include <algorithm>
+
+using M::Target::checkArgs;
 
 using namespace llvm;
 
@@ -55,6 +58,18 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
     }
   }
 
+  // A log state on a launch costs the process its trace captures
+  // (`printLogStateUnlessCapturing`), so only a library that can print gets
+  // one. A metallib's bitcode string table names every function it calls, so a
+  // printing metallib contains "air.os_log". This holds for the metallibs Mojo
+  // emits; a bitcode writer that packs names (char6) would hide the name, and
+  // those kernels would drop their print. Matching MSL source on "os_log" can
+  // over-match but never misses a printing kernel.
+  StringRef bytes(
+      reinterpret_cast<const char *>(static_bundle->mapped_data.data),
+      static_bundle->mapped_data.size);
+  bool mayPrint = bytes.contains(isBinary ? "air.os_log" : "os_log");
+
   if (!isBinary) {
     // Compile from MSL source code
     NS::String *sourceString = NS::String::string(
@@ -62,6 +77,16 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
         NS::UTF8StringEncoding);
     NS::SharedPtr<MTL::CompileOptions> options =
         NS::TransferPtr(MTL::CompileOptions::alloc()->init());
+    // Lets MSL kernels `os_log` like the metallibs Mojo emits. Logging needs
+    // MSL 3.2, above the default this plugin's SDK version gets, so only a
+    // library that can print compiles with it.
+    if (mayPrint) {
+      if (__builtin_available(macOS 15.0, *)) {
+        if (options->languageVersion() < MTL::LanguageVersion3_2)
+          options->setLanguageVersion(MTL::LanguageVersion3_2);
+        options->setEnableLogging(true);
+      }
+    }
 
     NS::Error *error = nullptr;
     library = NS::TransferPtr(
@@ -87,7 +112,7 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
     dispatch_release(binaryData);
   }
 
-  return new M_driver_runtime_bundle{.library = library};
+  return new M_driver_runtime_bundle{.library = library, .mayPrint = mayPrint};
 }
 
 [[nodiscard]] DriverResult<M_driver_function_t>
@@ -147,7 +172,7 @@ M_driver_function::create(M_driver_context_t context,
 
   // Create and return a MetalDeviceFunction
   return new M_driver_function(context, /*moduleName,*/ name.str(),
-                               pipelineState, argCount);
+                               pipelineState, argCount, bundle->mayPrint);
 
   return tl::unexpected(M_DRIVER_STATUS_UNIMPLEMENTED);
 }
@@ -162,12 +187,9 @@ M_driver_status_t M_driver_function_load(M_driver_context_t context,
                                          const char *function_name,
                                          uint64_t function_name_len,
                                          M_driver_function_t *function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (bundle == nullptr)
-    return M_DRIVER_STATUS_BAD_BUNDLE;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status =
+          checkArgs(context, bundle, function_name, function))
+    return status;
 
   auto result = M_driver_function::create(context, bundle, function_name);
   if (!result)
@@ -179,10 +201,8 @@ M_driver_status_t M_driver_function_load(M_driver_context_t context,
 
 M_driver_status_t M_driver_function_unload(M_driver_context_t context,
                                            M_driver_function_t function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
   return M_driver_function::destroy(function);
 }
 
@@ -191,10 +211,8 @@ M_driver_bundle_load(M_driver_context_t context,
                      M_driver_static_bundle_t bundle,
                      M_driver_bundle_compilation_options_t opts,
                      M_driver_runtime_bundle_t *runtime_bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (runtime_bundle == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, bundle, runtime_bundle))
+    return status;
 
   auto result = M_driver_runtime_bundle::load(context, bundle, opts);
   if (!result)
@@ -206,8 +224,8 @@ M_driver_bundle_load(M_driver_context_t context,
 
 M_driver_status_t M_driver_bundle_unload(M_driver_context_t context,
                                          M_driver_runtime_bundle_t bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context, bundle))
+    return status;
   return M_driver_runtime_bundle::unload(bundle);
 }
 
@@ -220,34 +238,20 @@ M_driver_runtime_bundle::unload(M_driver_runtime_bundle_t bundle) {
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t
-M_driver_function_property([[maybe_unused]] M_driver_context_t context,
-                           [[maybe_unused]] M_driver_function_t function,
-                           const char *property_name, void *value) {
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+M_driver_status_t M_driver_function_property(M_driver_context_t context,
+                                             M_driver_function_t function,
+                                             const char *property_name,
+                                             void *value) {
+  if (M_driver_status_t status =
+          checkArgs(context, function, property_name, value))
+    return status;
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
 }
 
-M_driver_status_t
-M_driver_function_set_attribute([[maybe_unused]] M_driver_context_t context,
-                                [[maybe_unused]] M_driver_function_t function,
-                                [[maybe_unused]] int32_t attribute,
-                                [[maybe_unused]] int32_t value) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}
-
-M_driver_status_t M_driver_function_occupancy_max_active_blocks(
+M_driver_status_t M_driver_function_set_attribute(
     M_driver_context_t context, M_driver_function_t function,
-    [[maybe_unused]] int32_t block_size,
-    [[maybe_unused]] uint64_t dynamic_shared_memory_bytes,
-    [[maybe_unused]] int32_t *num_blocks) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
-  // Metal publishes no per-core residency limits, and from M3 on (Dynamic
-  // Caching) residency depends on runtime register and memory use, so there
-  // is no static answer.
-  return M_DRIVER_STATUS_UNSUPPORTED;
+    [[maybe_unused]] int32_t attribute, [[maybe_unused]] int32_t value) {
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
+  return M_DRIVER_STATUS_UNIMPLEMENTED;
 }

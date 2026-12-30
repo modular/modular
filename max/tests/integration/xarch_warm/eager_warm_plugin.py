@@ -28,7 +28,7 @@ import os
 from collections.abc import Iterator
 
 import pytest
-from max.tensor import executor
+from max.tensor import _executor
 from python.runfiles import runfiles
 
 
@@ -70,5 +70,7 @@ def _compile_on_gpu(request: pytest.FixtureRequest) -> Iterator[None]:
         raise pytest.UsageError(
             f"{request.node.nodeid}: compile_on_gpu needs a reason"
         )
-    with executor.set_default_executor(executor._compile_on_refusal_internal()):
+    with _executor.set_default_executor(
+        _executor._compile_on_refusal_internal()
+    ):
         yield

@@ -1,0 +1,85 @@
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "modular_py_test",
+    "requirement",
+)
+
+package(default_visibility = ["//tokenizer:__subpackages__"])
+
+# The shared test fixture directory: HF-parity corpus, model matrix, agentic
+# workload texts, chat/tool conversation fixtures, and the Python oracle that
+# regenerates them. Consumed via the `tokenizer-testdata` crate's path APIs.
+filegroup(
+    name = "testdata",
+    testonly = True,
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+    # Reachable only as `data` (through `tokenizer-testdata`, itself only a
+    # `deps` edge of the tests that use it), which the unused-target linter's
+    # dep walk doesn't see. Tag silences it.
+    tags = ["maybe-unused"],
+    visibility = [
+        "//max/internal/fast_tokenizer:__pkg__",
+        "//tokenizer:__subpackages__",
+    ],
+)
+
+modular_py_library(
+    name = "benchmark_schema",
+    testonly = True,
+    srcs = ["bench/benchmark_schema.py"],
+    imports = ["bench"],
+)
+
+modular_py_test(
+    name = "criterion_table_test",
+    srcs = [
+        "bench/criterion_report.py",
+        "bench/criterion_table.py",
+        "bench/criterion_table_test.py",
+    ],
+    imports = ["bench"],
+    main = "bench/criterion_table_test.py",
+    deps = [":benchmark_schema"],
+)
+
+modular_py_test(
+    name = "hf_autotokenizer_bench_test",
+    srcs = [
+        "bench/benchmark_units.py",
+        "bench/hf_autotokenizer_bench.py",
+        "bench/hf_autotokenizer_bench_test.py",
+    ],
+    data = ["bench/chat_quantity_fixture.json"],
+    imports = ["bench"],
+    main = "bench/hf_autotokenizer_bench_test.py",
+    deps = [
+        ":benchmark_schema",
+        requirement("huggingface-hub"),
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "merge_bench_test",
+    srcs = [
+        "bench/merge_bench.py",
+        "bench/merge_bench_test.py",
+    ],
+    imports = ["bench"],
+    main = "bench/merge_bench_test.py",
+    deps = [":benchmark_schema"],
+)
+
+modular_py_test(
+    name = "startup_summary_test",
+    srcs = [
+        "bench/startup_summary.py",
+        "bench/startup_summary_test.py",
+    ],
+    imports = ["bench"],
+    main = "bench/startup_summary_test.py",
+)

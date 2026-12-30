@@ -7,7 +7,7 @@ load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain", "use_c
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo", "resolve_env")  # buildifier: disable=bzl-visibility
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 def _extract_linker_variables(ctx):
@@ -81,16 +81,31 @@ def _mojo_test_environment_implementation(ctx):
 
     # The driver plugins Mojo tests get from the toolchain, so Python tests on
     # the same platform load the same ones.
-    driver_plugins = getattr(toolchain, "runtime_env", {}).get("MODULAR_DRIVER_PLUGINS", "")
-    driver_plugin_runfiles = ctx.runfiles(files = getattr(toolchain, "extra_runfiles", []))
+    driver_plugins = resolve_env(mojo_toolchain.preprocessed_runtime_env, is_runtime = True).get("MODULAR_DRIVER_PLUGINS", "")
+    driver_plugin_runfiles = ctx.runfiles(files = mojo_toolchain.extra_runfiles)
+
+    # A test that compiles Mojo while it runs gets the environment that the
+    # toolchain gives Mojo build actions. Test macros name
+    # MODULAR_COMPILER_PLUGINS on every target, so it needs a value even when
+    # the toolchain sets none.
+    build_env = {"MODULAR_COMPILER_PLUGINS": ""} | resolve_env(mojo_toolchain.preprocessed_build_env, is_runtime = True)
 
     dep_import_paths, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
     if not transitive_mojodeps:
+        # A test without Mojo deps gets only the files that `build_env` names.
+        # The toolchain's build tools would add the Mojo compiler to every
+        # Python test.
+        build_env_runfiles = ctx.runfiles(files = [
+            piece
+            for pieces in mojo_toolchain.preprocessed_build_env.values()
+            for piece in pieces
+            if type(piece) == "File"
+        ])
         return [
             CcInfo(),  # Requirement of py_test
             PyInfo(transitive_sources = depset()),  # Requirement of py_test
-            DefaultInfo(runfiles = driver_plugin_runfiles),
-            platform_common.TemplateVariableInfo({
+            DefaultInfo(runfiles = driver_plugin_runfiles.merge(build_env_runfiles)),
+            platform_common.TemplateVariableInfo(build_env | {
                 "COMPILER_RT_PATH": "",
                 "COMPUTED_IMPORT_PATH": "",
                 "COMPUTED_LIBS": "",
@@ -117,7 +132,7 @@ def _mojo_test_environment_implementation(ctx):
         transitive_runfiles.append(target[DefaultInfo].default_runfiles)
 
     shared_libs = []
-    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.all_tools
+    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.build_tools
     compilerrt = None
     cc_deps = mojo_toolchain.implicit_deps + ([ctx.attr._link_extra_lib] if ctx.attr._link_extra_lib else [])
     for lib in cc_deps:
@@ -190,7 +205,7 @@ def _mojo_test_environment_implementation(ctx):
                                                        [_runtime_link_files(ctx, cc_toolchain)]),
             ).merge_all(transitive_runfiles + [driver_plugin_runfiles]),
         ),
-        platform_common.TemplateVariableInfo({
+        platform_common.TemplateVariableInfo(build_env | {
             # CompilerRT is no longer an implicit dep, so it is only present for
             # targets that actually reach it. Always define the variable --
             # consumers expand $(COMPILER_RT_PATH) unconditionally, and an

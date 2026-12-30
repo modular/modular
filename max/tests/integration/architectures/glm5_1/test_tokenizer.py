@@ -38,7 +38,7 @@ exercise the GLM-5.2 default; the rest pin each ladder explicitly.
 from __future__ import annotations
 
 import pytest
-from max.pipelines.architectures.glm5_1.tokenizer import (
+from max.pipelines.architectures.glm5_1_modulev3.tokenizer import (
     GlmTemplateCapabilities,
     _apply_glm_clear_thinking_default,
     _probe_template_rungs,

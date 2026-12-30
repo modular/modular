@@ -19,7 +19,7 @@ from std.reflection import SourceLocation
 from std.sys.info import is_gpu
 from std.reflection import call_location
 
-comptime _AssertMode[
+comptime _assert_mode[
     cpu_default: Bool
 ] = "safe" if cpu_default and not is_gpu() else "none"
 
@@ -58,18 +58,23 @@ def check_bounds[
             inside a `__getitem__` method, it will show the source location where
             the incorrect index was provided.
     """
-    # The comptime interpreter builds the failure arguments eagerly, so avoid
-    # them when the index is in range.
-    if UInt(idx) < UInt(length):
-        return
-    debug_assert[assert_mode=_AssertMode[cpu_default]](
-        False,
-        "index ",
-        idx,
-        " is out of bounds, valid range is 0 to ",
-        length - 1,
-        location=location.or_else(call_location[inline_count=2]()),
-    )
+    comptime mode = _assert_mode[cpu_default]
+    # A disabled check must leave no operations behind. The automatic inliner
+    # counts them before they are removed, so they can stop the caller of an
+    # `@inline(.always)` accessor from being inlined.
+    comptime if _assert_enabled[mode]():
+        # The comptime interpreter builds the failure arguments eagerly, so
+        # avoid them when the index is in range.
+        if UInt(idx) < UInt(length):
+            return
+        debug_assert[assert_mode=mode](
+            False,
+            "index ",
+            idx,
+            " is out of bounds, valid range is 0 to ",
+            length - 1,
+            location=location.or_else(call_location[inline_count=2]()),
+        )
 
 
 @inline(.always)
@@ -103,7 +108,7 @@ def check_slice_bounds[
     Returns:
         The slice's resolved `(start, end)`.
     """
-    comptime mode = _AssertMode[cpu_default]
+    comptime mode = _assert_mode[cpu_default]
     var start = slice.start.or_else(0)
     var end = slice.end.or_else(len)
 
@@ -136,7 +141,7 @@ def check_slice_bounds[
 
     # TODO(MSTDL-3004): Figure out if we can enable bounds checking
     # on GPU.
-    comptime if _assert_enabled[mode, True]():
+    comptime if (not is_gpu()) and _assert_enabled[mode]():
         # Combine the failure conditions here so valid slices avoid the
         # no-inline assertion helper, while invalid slices still bounds check.
         if UInt(start) > UInt(len) or UInt(end) > UInt(len) or start > end:

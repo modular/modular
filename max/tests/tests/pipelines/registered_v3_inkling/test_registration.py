@@ -21,21 +21,21 @@ import pytest
 from max import tree
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorValue
+from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.legacy.graph_groups import VisionRows
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
-from max.pipelines.architectures.inkling_modulev3.model_config import (
+from max.pipelines.architectures.inkling.model_config import (
     InklingConfig,
 )
-from max.pipelines.architectures.inkling_modulev3.preprocess_graph import (
+from max.pipelines.architectures.inkling.preprocess_graph import (
     InklingImagePreprocess,
 )
-from max.pipelines.architectures.inkling_modulev3.registered_batch_processor import (
+from max.pipelines.architectures.inkling.registered_batch_processor import (
     _InklingInputs,
 )
-from max.pipelines.architectures.inkling_modulev3.weight_adapters import (
-    inkling_modulev3_weight_rules,
+from max.pipelines.architectures.inkling.weight_adapters import (
+    inkling_weight_rules,
 )
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.weight_transform import WeightTransform
@@ -50,9 +50,9 @@ def test_expert_scale_weights_keep_role_and_quantization_names(
         "model.llm.layers.0.mlp.experts.w2_weight.input_amax": value,
         "model.visual.encoder.weight": value,
     }
-    converted = WeightTransform(
-        inkling_modulev3_weight_rules(NonCallableMock())
-    )(original)
+    converted = WeightTransform(inkling_weight_rules(NonCallableMock()))(
+        original
+    )
     assert set(converted) == {
         "decoder.layers.0.mlp.experts.w13_weight_scale",
         "decoder.layers.0.mlp.experts.w2_input_amax",
@@ -114,7 +114,7 @@ def test_rules_preserve_stored_projection_shapes_and_buffers() -> None:
         for name, value in weights.items()
     }
     transformed = WeightTransform(
-        inkling_modulev3_weight_rules(NonCallableMock())
+        inkling_weight_rules(NonCallableMock())
     ).apply_data(original)
     assert len(transformed) == len(original)
     assert {id(value) for value in transformed.values()} == {
@@ -123,18 +123,13 @@ def test_rules_preserve_stored_projection_shapes_and_buffers() -> None:
 
 
 def test_preprocess_returns_named_raw_patch_rows() -> None:
-    with Graph(
-        "inkling_preprocess_contract",
-        input_types=image_preprocess_input_types(),
-    ) as graph:
-        result = InklingImagePreprocess(40, DType.int16)(
-            graph.inputs[0].tensor, graph.inputs[1].tensor
-        )
-        patches = result["patches"]
-        assert isinstance(patches, VisionRows)
-        pixels = patches["pixels"]
-        assert isinstance(pixels, TensorValue)
-        assert pixels.dtype == DType.int16
-        assert tuple(pixels.shape[1:]) == (40, 40, 3)
-        assert pixels.device == DeviceRef.CPU()
-        graph.output(pixels)
+    module = InklingImagePreprocess(40, DType.int16)
+    staged, _ = module.stage(*image_preprocess_input_types(), weights={})
+    result = tree.unflatten(staged.out_tree, staged.graph.output_types)
+    patches = result["patches"]
+    assert isinstance(patches, VisionRows)
+    pixels = patches["pixels"]
+    assert isinstance(pixels, TensorType)
+    assert pixels.dtype == DType.int16
+    assert tuple(pixels.shape[1:]) == (40, 40, 3)
+    assert pixels.device == DeviceRef.CPU()

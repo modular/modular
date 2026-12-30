@@ -22,14 +22,14 @@ from std.testing import assert_almost_equal, assert_true
 
 def p2p_copy_kernel(
     dst: MutPointer[Float32, MutAnyOrigin],
-    src: ImmPointer[Float32, ImmutAnyOrigin],
+    src: ImmPointer[Float32, ImmAnyOrigin],
     num_elements_dev: Int32,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
     var num_elements = Int(num_elements_dev)
     var tid = global_idx.x
     if tid < num_elements:
-        dst[tid] = src[tid]
+        dst.unsafe_offset(tid)[] = src.unsafe_offset(tid)[]
 
 
 def launch_p2p_copy_kernel(

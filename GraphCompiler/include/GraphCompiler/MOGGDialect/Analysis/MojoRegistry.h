@@ -207,10 +207,14 @@ private:
       orderByPair;
 };
 
+/// Whether `module` holds any kernel decl. A module that `mogg-import-packages`
+/// seeded also carries `kKernelDeclsSeededAttrName`.
+bool hasKernelDecls(mlir::ModuleOp module);
+
 /// Clones every `mogg.kernel.decl` and `mogg.primitive.decl` op from `src`
 /// into `dst` (e.g. for constant-folding sub-modules), avoiding a rerun of
-/// `--mogg-import-packages`. Does not deduplicate against decls already in
-/// `dst`.
+/// `--mogg-import-packages`, and carries `kKernelDeclsSeededAttrName` across.
+/// Does nothing if `dst` already has kernel decls.
 void copyKernelDecls(mlir::ModuleOp src, mlir::ModuleOp dst);
 
 /// Verifies that an MO operation matches its registered Mojo kernel's

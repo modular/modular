@@ -80,7 +80,6 @@ from layout.layout import Layout, col_major as tl_col_major
 from layout.tensor_core_async import tile_layout_k_major_typed
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import (
     PipelineState,
@@ -305,16 +304,16 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
-    mma_mbar[stage].wait(phase)
+    mma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_gmem_slice_coord = Int32(
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0]
-    ) + expert_ids[Int(scheduler.current_group_idx)] * Int32(
+    ) + expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] * Int32(
         scheduler.static_MN
     )
     var b_gmem_slice_coord = (
@@ -338,28 +337,32 @@ def load_AB[
     var b_smem_tile = b_smem_tiles[stage]
 
     var a_smem_slice = type_of(a_smem_tile)(
-        a_smem_tile.ptr.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
+        a_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[2] * a_tma_load_size
+        ),
         a_smem_tile.layout,
     )
     var b_smem_slice = type_of(b_smem_tile)(
-        b_smem_tile.ptr.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
+        b_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[1] * b_tma_load_size
+        ),
         b_smem_tile.layout,
     )
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[stage].expect_bytes(Int32(expected_bytes))
+            tma_mbar.unsafe_offset(stage)[].expect_bytes(Int32(expected_bytes))
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (Int(iter_idx) * BK, Int(a_gmem_slice_coord)),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (Int(iter_idx) * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
@@ -388,8 +391,8 @@ def load_AB_cuda_core[
     b_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     a_plane_splits: Tuple[Int, Int] = (0, 0),
 ](
-    a_gmem: TileTensor[a_type, a_gmem_layout, ImmutAnyOrigin],
-    b_gmem: TileTensor[b_type, b_gmem_layout, ImmutAnyOrigin],
+    a_gmem: TileTensor[a_type, a_gmem_layout, ImmAnyOrigin],
+    b_gmem: TileTensor[b_type, b_gmem_layout, ImmAnyOrigin],
     expert_ids: ImmPointer[Int32, _],
     a_smem_tiles: SMemTileArray2D[
         a_type, a_dim0, a_dim1, a_num_tiles, a_swizzle_bytes
@@ -480,12 +483,12 @@ def load_AB_cuda_core[
     comptime BK = a_dim1
 
     var stage = producer_phase.index()
-    mma_mbar[stage].wait(producer_phase.phase())
+    mma_mbar.unsafe_offset(stage)[].wait(producer_phase.phase())
 
     # Tile base coordinates (Int32, same as TMA path).
     var a_row0 = Int32(
         peer_cta_coord[2] * BM + work_tile_coord[0]
-    ) + expert_ids[Int(scheduler.current_group_idx)] * Int32(
+    ) + expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] * Int32(
         scheduler.static_MN
     )
     var a_col0 = Int32(iter_idx) * Int32(BK)
@@ -582,7 +585,7 @@ def load_AB_cuda_core[
     # mbarrier async proxy before signaling completion.
     fence_async_view_proxy()
     if elect_one_sync():
-        _ = tma_mbar[stage].arrive()
+        _ = tma_mbar.unsafe_offset(stage)[].arrive()
 
 
 @inline(.always)
@@ -700,7 +703,7 @@ def consumer_main_loop[
     var stage = consumer_phase.index()
     var phase = consumer_phase.phase()
 
-    tma_mbar[stage].wait(phase)
+    tma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_smem_tile = a_smem_tiles[stage]
     var b_smem_tile = b_smem_tiles[stage]
@@ -979,7 +982,7 @@ def multi_stage_store_C[
     # on the accum_full_mbar barrier
     var index = accum_pipeline_consumer_state.index()
     var phase = accum_pipeline_consumer_state.phase()
-    accum_full_mbar[index].wait(phase)
+    accum_full_mbar.unsafe_offset(index)[].wait(phase)
     var accum = AccumTile[accum_type](
         AccumStorage[accum_type](tmem_addr), ACCUM_LAYOUT
     )
@@ -1309,7 +1312,7 @@ def zero_output[
     # out of bound thread and the thread layout is simply one dimensional.
 
     # Note that output_tile_shape is always the proper C tile shape independent of transpose_c.
-    comptime output_N = output_tile_shape.element_types[1].static_value
+    comptime output_N = output_tile_shape.Ts[1].static_value
     var ptr = c_ptr.unsafe_offset(Int(coord[1]) * c_stride).unsafe_offset(
         Int(coord[0])
     )
@@ -1322,9 +1325,7 @@ def zero_output[
     var zero_vec = SIMD[c_type, simd_size](0.0)
     var M = group_end_idx - coord[1]
     if UInt32(thread_idx.x) < min(row_thread_num, row_boundary):
-        for i in range(
-            min(M, UInt32(output_tile_shape.element_types[0].static_value))
-        ):
+        for i in range(min(M, UInt32(output_tile_shape.Ts[0].static_value))):
             var val = zero_vec
             comptime if has_compute_fn:
                 val = compute_fn[c_type, simd_size, alignment=alignment](
@@ -1480,17 +1481,18 @@ def blackwell_tma_umma_warp_specialized_kernel[
     a_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     b_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
-    expert_usage_stats: ImmPointer[UInt32, ImmutAnyOrigin],
+    expert_usage_stats: ImmPointer[UInt32, ImmAnyOrigin],
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
-    expert_ids: ImmPointer[Int32, ImmutAnyOrigin],
+    expert_ids: ImmPointer[Int32, ImmAnyOrigin],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    b_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
+    b_offsets: ImmPointer[UInt32, ImmAnyOrigin],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
     mnk: StaticTuple[UInt32, 3],
-    a_gmem: TileTensor[a_type, a_gmem_layout, ImmutAnyOrigin],
-    b_gmem: TileTensor[b_type, b_gmem_layout, ImmutAnyOrigin],
+    a_gmem: TileTensor[a_type, a_gmem_layout, ImmAnyOrigin],
+    b_gmem: TileTensor[b_type, b_gmem_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
 ):
@@ -1564,6 +1566,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
             reading `expert_usage_stats`. `PDLLevel.OVERLAP_AT_BEGINNING`
             releases dependent grids after the TMEM allocation, any other
             level at the end of the body (defaults to `PDLLevel.OVERLAP_AT_BEGINNING`).
+        warp_scan: Whether to scan groups cooperatively within each warp.
 
     Args:
         expert_usage_stats: Pointer to per-expert usage stats; index 1 holds
@@ -1634,8 +1637,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
@@ -1650,8 +1653,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
         b_type, BN, BK, swizzle_mode=b_swizzle
     ].static_product * num_pipeline_stages
     comptime c_smem_size = (
-        output_tile_shape.element_types[0].static_value
-        * output_tile_shape.element_types[1].static_value
+        output_tile_shape.Ts[0].static_value
+        * output_tile_shape.Ts[1].static_value
         * num_output_stages
     )
 
@@ -1669,14 +1672,14 @@ def blackwell_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ](a_smem_base)
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ](b_smem_base)
 
     var smem_pool = c_smem_base.unsafe_offset(c_smem_size).unsafe_bitcast[
@@ -1724,15 +1727,19 @@ def blackwell_tma_umma_warp_specialized_kernel[
         c_tma_op.prefetch_descriptor()
 
         comptime for i in range(num_pipeline_stages):
-            tma_mbar[i].init()
+            tma_mbar.unsafe_offset(i)[].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
-            mma_mbar[i].init(
+            mma_mbar.unsafe_offset(i)[].init(
                 Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
 
         comptime for i in range(num_accum_pipeline_stages):
-            accum_full_mbar[i].init(accum_pipeline_producer_arv_count)
-            accum_empty_mbar[i].init(Int32(accum_pipeline_consumer_arv_count))
+            accum_full_mbar.unsafe_offset(i)[].init(
+                accum_pipeline_producer_arv_count
+            )
+            accum_empty_mbar.unsafe_offset(i)[].init(
+                Int32(accum_pipeline_consumer_arv_count)
+            )
 
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * cta_group))
 
@@ -1782,7 +1789,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
     # num_active_experts is a TileScheduler loop bound, and the persistent grid
     # is fixed at one CTA per SM, so it can be read from the device tensor
     # rather than taken as a host scalar. (`[0]` = max tokens, unused here.)
-    var num_active_experts = Int(expert_usage_stats[1])
+    var num_active_experts = Int(expert_usage_stats.unsafe_offset(1)[])
 
     var b_offsets_tensor = TileTensor(
         ptr=b_offsets, layout=row_major(num_active_experts + 1)
@@ -1798,6 +1805,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
         ),
         swapAB=transpose_c,
         invariant_offsets=pdl_level == PDLLevel.OFF,
+        warp_scan=warp_scan,
     ](num_active_experts, b_offsets_tensor)
 
     var work_info = scheduler.fetch_next_work()
@@ -1837,7 +1845,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
         while not work_info.is_done():
             if (
                 not work_info.is_valid()
-                or expert_ids[Int(scheduler.current_group_idx)] < 0
+                or expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[]
+                < 0
             ):
                 work_info = scheduler.fetch_next_work()
                 continue
@@ -1898,7 +1907,9 @@ def blackwell_tma_umma_warp_specialized_kernel[
             work_info = next_work_info
 
         comptime for i in range(num_pipeline_stages):
-            mma_mbar[producer_phase.index()].wait(producer_phase.phase())
+            mma_mbar.unsafe_offset(producer_phase.index())[].wait(
+                producer_phase.phase()
+            )
             producer_phase.step()
 
     if WarpRole.is_mma():
@@ -1919,12 +1930,13 @@ def blackwell_tma_umma_warp_specialized_kernel[
         comptime if pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
             launch_dependent_grids()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while not work_info.is_done():
             if (
                 not work_info.is_valid()
-                or expert_ids[Int(scheduler.current_group_idx)] < 0
+                or expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[]
+                < 0
             ):
                 work_info = scheduler.fetch_next_work()
                 continue
@@ -1935,7 +1947,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
                 var accum_index = accum_pipeline_producer_state.index()
                 var accum_phase = accum_pipeline_producer_state.phase()
 
-                accum_empty_mbar[accum_index].wait(accum_phase)
+                accum_empty_mbar.unsafe_offset(accum_index)[].wait(accum_phase)
                 var tmem_offset = tmem_addr + (
                     accum_index * UInt32(stage_stride_cols)
                 )
@@ -1985,7 +1997,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         # while work_info.is_valid():
         while not work_info.is_done():
@@ -1993,7 +2005,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
                 work_info = scheduler.fetch_next_work()
                 continue
 
-            if expert_ids[Int(scheduler.current_group_idx)] < 0:
+            if expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] < 0:
                 comptime if has_epilogue_fn:
                     # An epilogue owns every store and `c_ptr` may be dangling,
                     # so zero the inactive group THROUGH the epilogue (accum==0)
@@ -2003,8 +2015,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
                         c_type,
                         c_smem_layout=type_of(
                             row_major[
-                                output_tile_shape.element_types[0].static_value,
-                                output_tile_shape.element_types[1].static_value,
+                                output_tile_shape.Ts[0].static_value,
+                                output_tile_shape.Ts[1].static_value,
                             ]()
                         ),
                         block_tile_shape=block_tile_shape,
@@ -2027,13 +2039,13 @@ def blackwell_tma_umma_warp_specialized_kernel[
                     # The work tile spans MMA_N tokens; the store tile only
                     # its first stage of them.
                     comptime zero_rows = MMA_N if transpose_c else (
-                        output_tile_shape.element_types[0].static_value
+                        output_tile_shape.Ts[0].static_value
                     )
                     # c_stride == c_N == expert_m for contiguous row-major C.
                     zero_output[
                         output_tile_shape=coord[
                             zero_rows,
-                            output_tile_shape.element_types[1].static_value,
+                            output_tile_shape.Ts[1].static_value,
                         ],
                         c_stride=expert_m,
                         c_N=expert_m,
@@ -2052,8 +2064,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
             # WAIT FOR MMA TO FINISH AND STORE RESULT
             # scheduler fetch next work
             comptime c_smem_layout = row_major[
-                output_tile_shape.element_types[0].static_value,
-                output_tile_shape.element_types[1].static_value,
+                output_tile_shape.Ts[0].static_value,
+                output_tile_shape.Ts[1].static_value,
             ]()
             multi_stage_store_C[
                 c_smem_layout_t=type_of(c_smem_layout),
@@ -2127,6 +2139,7 @@ def grouped_matmul_sm100_persistent[
     has_compute_fn: Bool = False,
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
     c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     a: TileTensor[mut=False, a_type, address_space=.generic, ...],
@@ -2176,6 +2189,7 @@ def grouped_matmul_sm100_persistent[
         pdl_level: Programmatic dependent launch level, forwarded to the
             warp-specialized kernel and to its launch attributes (defaults
             to `PDLLevel()`, which disables PDL).
+        warp_scan: Whether to scan groups cooperatively within each warp.
 
     Args:
         c: Output C tile tensor in generic address space.
@@ -2220,13 +2234,14 @@ def grouped_matmul_sm100_persistent[
         # activation plane select, forwarded unchanged across the swapAB boundary.
         a_plane_splits=a_plane_splits,
         pdl_level=pdl_level,
+        warp_scan=warp_scan,
     ](
-        c.ptr.as_unsafe_any_origin(),
-        b.ptr.as_unsafe_any_origin(),  # weights (a after swapAB)
-        expert_ids.ptr.as_unsafe_any_origin(),
-        a.ptr.as_unsafe_any_origin(),  # activations (b after swapAB)
-        a_offsets.ptr.as_unsafe_any_origin(),
-        expert_usage_stats.ptr.as_unsafe_any_origin(),
+        c.unsafe_ptr().as_unsafe_any_origin(),
+        b.unsafe_ptr().as_unsafe_any_origin(),  # weights (a after swapAB)
+        expert_ids.unsafe_ptr().as_unsafe_any_origin(),
+        a.unsafe_ptr().as_unsafe_any_origin(),  # activations (b after swapAB)
+        a_offsets.unsafe_ptr().as_unsafe_any_origin(),
+        expert_usage_stats.unsafe_ptr().as_unsafe_any_origin(),
         Int(c.dim[0]()),
         # Activation descriptor row extent (`b_desc_rows`): the activation's own
         # row count. Equals `c.dim[0]` for a normal grouped matmul; the LoRA-B
@@ -2259,13 +2274,14 @@ def _grouped_matmul_sm100_persistent[
     has_compute_fn: Bool = False,
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    a_ptr: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    expert_ids: ImmPointer[Int32, ImmutAnyOrigin],
-    b_ptr: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
-    b_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    expert_usage_stats: ImmPointer[UInt32, ImmutAnyOrigin],
+    a_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
+    expert_ids: ImmPointer[Int32, ImmAnyOrigin],
+    b_ptr: ImmPointer[Scalar[b_type], ImmAnyOrigin],
+    b_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    expert_usage_stats: ImmPointer[UInt32, ImmAnyOrigin],
     M_runtime: Int,
     b_desc_rows: Int,
     epilogue_fn: EpilogueFnType,
@@ -2378,9 +2394,7 @@ def _grouped_matmul_sm100_persistent[
         not (transpose_c and cta_group == 2)
     ) or MMA_M == 256, "swapAB is only supported for MMA_M == 256"
     comptime ct_m = (
-        c_m if not transpose_c else c_tma_tile_shape.element_types[
-            0
-        ].static_value
+        c_m if not transpose_c else c_tma_tile_shape.Ts[0].static_value
     )
     comptime ct_n = (
         c_n if not transpose_c else c_swizzle.bytes() // size_of[c_type]()
@@ -2391,7 +2405,7 @@ def _grouped_matmul_sm100_persistent[
     ](ctx, c_device)
 
     # ctx.default_device_info.shared_memory_per_multiprocessor gives this magic number on B200
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     # A and B per pipeline stage
@@ -2400,8 +2414,8 @@ def _grouped_matmul_sm100_persistent[
     comptime num_output_stages = 2
 
     comptime c_smem_bytes = (
-        output_tile_shape.element_types[0].static_value
-        * output_tile_shape.element_types[1].static_value
+        output_tile_shape.Ts[0].static_value
+        * output_tile_shape.Ts[1].static_value
         * num_output_stages
         * size_of[c_type]()
     )
@@ -2441,7 +2455,7 @@ def _grouped_matmul_sm100_persistent[
         max_pipeline_stages >= 1
     ), "Max pipeline stages must be at least 1"
 
-    comptime if case .Some(stages) = num_pipeline_stages:
+    comptime if case .some(stages) = num_pipeline_stages:
         comptime assert (
             stages <= max_pipeline_stages
         ), "Pipeline stage must be less than or equal to max pipeline stages"
@@ -2490,6 +2504,7 @@ def _grouped_matmul_sm100_persistent[
         has_compute_fn=has_compute_fn,
         a_plane_splits=a_plane_splits,
         pdl_level=pdl_level,
+        warp_scan=warp_scan,
     ]
 
     comptime assert cluster_shape[1] == 1, String(
@@ -2497,7 +2512,7 @@ def _grouped_matmul_sm100_persistent[
     )
 
     var grid_dim = (
-        B200.sm_count,
+        B200.gpu_info().sm_count,
         1,
         1,
     )

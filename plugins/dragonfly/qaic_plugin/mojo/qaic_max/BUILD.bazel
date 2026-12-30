@@ -1,0 +1,17 @@
+load("//bazel:api.bzl", "mojo_library")
+
+package(default_visibility = ["//visibility:public"])
+
+mojo_library(
+    name = "qaic_max",
+    srcs = glob(["**/*.mojo"]),
+    # Incompatibility propagates to every dependent, which keeps the dragonfly
+    # libraries out of non-dragonfly builds.
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    validate_missing_docs = False,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_sdk",
+        "@mojo//:std",
+    ],
+)

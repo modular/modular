@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
+#include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MODialect/MOUtils.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
@@ -42,16 +43,8 @@ using namespace M::MAP;
 using M::MOGG::parseKernelParamsBody;
 using M::MOGG::printKernelParamsBody;
 
-Value IterOpaqueOp::getOpaqueResult() {
-  for (Value result : getResults())
-    if (isa<MO::OpaqueType>(result.getType()))
-      return result;
-  return {};
-}
-
 unsigned IterOpaqueOp::getNumNonChainResults() {
-  return getNumResults() - (getOutputChain() ? 1 : 0) -
-         (getOpaqueResult() ? 1 : 0);
+  return getNumResults() - (getOutputChain() ? 1 : 0);
 }
 
 Block::BlockArgListType IterOpaqueOp::getOutputBlockArgs() {
@@ -112,6 +105,17 @@ Value IterOpaqueOp::getOutputChain() {
 void IterOpaqueOp::setChain(Value chain) {
   if (chain)
     getInputChainMutable().assign(chain);
+}
+
+Operation *IterOpaqueOp::cloneEmpty(OpBuilder &builder, TypeRange resultTypes,
+                                    ValueRange inputs, Value chain) {
+  auto op = IterOpaqueOp::create(builder, getLoc(), resultTypes, inputs, chain,
+                                 /*fusionInfo=*/Attribute());
+  op.setDeviceRef(MO::getDeviceOrDefaultAny(*this));
+  op.setHasReadEffect(getHasReadEffect());
+  op.setHasWriteEffect(getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
 }
 
 // Reports hasReadEffect/hasWriteEffect per mutable operand, falling back to an
@@ -242,6 +246,16 @@ void IterElementwiseOp::setChain(Value chain) {
     getChainMutable().assign(chain);
 }
 
+Operation *IterElementwiseOp::cloneEmpty(OpBuilder &builder,
+                                         TypeRange resultTypes,
+                                         ValueRange inputs, Value chain) {
+  auto op = IterElementwiseOp::create(
+      builder, getLoc(), resultTypes, getShape(), inputs, chain,
+      /*fusionInfo=*/nullptr, getHasReadEffect(), getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
+}
+
 Block::BlockArgListType IterRowwiseOp::getInputBlockArgs() {
   return getBody().front().getArguments().take_front(getInputs().size());
 }
@@ -302,6 +316,17 @@ void IterRowwiseOp::setChain(Value chain) {
     getChainMutable().assign(chain);
 }
 
+Operation *IterRowwiseOp::cloneEmpty(OpBuilder &builder, TypeRange resultTypes,
+                                     ValueRange inputs, Value chain) {
+  auto op = IterRowwiseOp::create(builder, getLoc(), resultTypes, getShape(),
+                                  getAxisAttr(), inputs, chain,
+                                  /*fusionInfo=*/{});
+  op.setHasReadEffect(getHasReadEffect());
+  op.setHasWriteEffect(getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
+}
+
 void IterRowwiseOp::getEffects(
     SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
   collectKernelEffects(getOperation(), getHasReadEffect(), getHasWriteEffect(),
@@ -322,6 +347,15 @@ Value SliceIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                outerValues.lookupOrDefault(getStarts()),
                                outerValues.lookupOrDefault(getStops()),
                                outerValues.lookupOrDefault(getSteps()));
+}
+
+Value StaticSliceIndexOp::createStridedView(OpBuilder &builder, Value tensor,
+                                            const IRMapping &) {
+  auto inputTy = M::MO::castFromTensorLike(tensor.getType());
+  auto resultTy = M::MO::TensorType::get(getSpec().getSignature().getOut(),
+                                         inputTy.getElementType());
+  return StaticSliceStrideOp::create(builder, getLoc(), resultTy, getSpec(),
+                                     tensor);
 }
 
 SmallVector<MOSH::ShapeAttr> SliceSelectOp::getDynamicShapes() {
@@ -387,6 +421,17 @@ Value BroadcastIndexOp::createStridedView(OpBuilder &builder, Value tensor,
 // map.index.reshape
 //===----------------------------------------------------------------------===//
 
+// A reshape that adds or drops unit dims and keeps the innermost coordinate
+// in place leaves what its readers need as it is; any other is an index the
+// width inference can't follow.
+TypedAttr ReshapeIndexOp::getMaxSimdWidth() {
+  int64_t rank = getSpec().getSignature().getOut().getRank();
+  std::optional<SmallVector<int64_t>> dims = mapIdentityLoopDims();
+  if (dims && !dims->empty() && dims->back() == rank - 1)
+    return nullptr;
+  return MOSH::ShapeAttr::getDim(getContext(), 1);
+}
+
 SmallVector<MOSH::ShapeAttr> ReshapeIndexOp::getDynamicShapes() {
   MAP::ViewSignatureAttr sig = getSpec().getSignature();
   if (sig.getIn().isStatic() && sig.getOut().isStatic())
@@ -403,6 +448,11 @@ Value ReshapeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
   return ReshapeStrideOp::create(builder, getLoc(), resultTy, getSpec(),
                                  tensor);
 }
+
+// The view assumes row-major storage.
+bool ReshapeIndexOp::requiresContiguousSource() { return true; }
+
+bool ReshapeIndexOp::preservesLinearIndex() { return true; }
 
 Value TransposeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                           const IRMapping &outerValues) {

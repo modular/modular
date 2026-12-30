@@ -25,7 +25,9 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 
@@ -114,22 +116,19 @@ FnOriginMetadataAttr FnOriginMetadataAttr::get(MLIRContext *context) {
       context, /*numImplicitOriginDecls=*/0,
       /*captureOrigins=*/OriginSetAttr::get(context, {}),
       /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false,
-      /*isEnforcedNestedOriginsReadOnly=*/false,
+      /*nestedOriginAccess=*/NestedOriginAccess::Unrestricted,
       /*accessSets=*/{});
 }
 
 FnOriginMetadataAttr
 FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
-                          bool isUnsafeNestedOriginsReadOnly,
-                          bool isEnforcedNestedOriginsReadOnly,
+                          NestedOriginAccess nestedOriginAccess,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
-                   definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-                   isEnforcedNestedOriginsReadOnly, accessSets);
+                   definesInteriorOrigins, nestedOriginAccess, accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -193,12 +192,70 @@ LogicalResult FnOriginMetadataAttr::verifyFuncType(
     }
   }
 
-  for (auto [index, accessSet] : llvm::enumerate(getAccessSets()))
-    for (OriginAccessSetAttr previous : getAccessSets().take_front(index))
-      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()))
-        return emitError() << "origin has multiple refined access sets";
+  llvm::SmallPtrSet<Attribute, 4> roots;
+  for (OriginAccessSetAttr set : getAccessSets())
+    if (!roots.insert(getCanonicalAttr(set.getRoot())).second)
+      return emitError() << "origin has multiple refined access sets";
 
   return success();
+}
+
+FnMetadataAttrInterface FnOriginMetadataAttr::rebindFuncMetadata(
+    FuncType formal, ParameterEvaluator &evaluator, size_t depth) const {
+  if (getAccessSets().empty())
+    return *this;
+
+  // Replacing parameters can merge two previously distinct roots. Keep
+  // the union of their grants: `none a` must not cancel a write through b.
+  SmallVector<OriginAccessSetAttr> sets;
+  llvm::SmallDenseMap<TypedAttr, unsigned, 4> positions;
+  auto add = [&](TypedAttr root, ArrayRef<TypedAttr> grants) {
+    auto [it, inserted] =
+        positions.try_emplace(getCanonicalAttr(root), sets.size());
+    if (inserted) {
+      sets.push_back(OriginAccessSetAttr::get(getContext(), root, grants));
+      return;
+    }
+    auto &set = sets[it->second];
+    SmallVector<TypedAttr> combined(set.getAccesses());
+    for (TypedAttr grant : grants) {
+      auto covers = [](TypedAttr lhs, TypedAttr rhs) {
+        return isSpecializedOriginWithin(rhs, lhs) &&
+               (OriginType::isMutableKnown(lhs, true) ||
+                OriginType::isMutableKnown(rhs, false));
+      };
+      if (llvm::any_of(combined,
+                       [&](TypedAttr old) { return covers(old, grant); }))
+        continue;
+      llvm::erase_if(combined,
+                     [&](TypedAttr old) { return covers(grant, old); });
+      combined.push_back(grant);
+    }
+    set = OriginAccessSetAttr::get(getContext(), set.getRoot(), combined);
+  };
+  for (auto set : getAccessSets())
+    add(set.getRoot(), set.getAccesses());
+
+  llvm::SmallMapVector<TypedAttr, TypedAttr, 4> defaults;
+  auto addDefault = [&](size_t, TypedAttr origin, OriginAccessSetAttr set) {
+    if (set)
+      return;
+    auto root = getCanonicalAttr(OriginType::stripMutCastAndRebind(origin));
+    auto &grant = defaults[root];
+    if (!grant || OriginType::isMutableKnown(origin, true))
+      grant = origin;
+  };
+  if (failed(visitBoundOriginAccesses(formal, &evaluator, depth, addDefault)))
+    return {};
+
+  // Leave defaults implicit unless they collide with a refinement or
+  // binding would strengthen a formal read to a write.
+  for (auto [root, grant] : defaults)
+    if (positions.contains(root) || (OriginType::isMutableKnown(root, true) &&
+                                     OriginType::isMutableKnown(grant, false)))
+      add(root, {grant});
+  return get(getContext(), getNumImplicitOriginDecls(), getCaptureOrigins(),
+             getDefinesInteriorOrigins(), getNestedOriginAccess(), sets);
 }
 
 FnOriginMetadataAttr
@@ -209,8 +266,8 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
       OriginSetUnionAttr::get(origins, type)};
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
-             getDefinesInteriorOrigins(), getIsUnsafeNestedOriginsReadOnly(),
-             getIsEnforcedNestedOriginsReadOnly(), getAccessSets());
+             getDefinesInteriorOrigins(), getNestedOriginAccess(),
+             getAccessSets());
 }
 
 void FnOriginMetadataAttr::printFuncTypeBody(AsmPrinter &p,
@@ -238,11 +295,8 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
 
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getIsUnsafeNestedOriginsReadOnly() ==
-             other.getIsUnsafeNestedOriginsReadOnly() &&
+         getNestedOriginAccess() == other.getNestedOriginAccess() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
-         getIsEnforcedNestedOriginsReadOnly() ==
-             other.getIsEnforcedNestedOriginsReadOnly() &&
          getAccessSets() == other.getAccessSets();
 }
 
@@ -375,6 +429,32 @@ TypedAttr OriginUnionAttr::get(ArrayRef<TypedAttr> operandsIn,
             OriginType::stripMutCastAndRebind(operand)))
       subtreeOrigins.insert(subtree.getBase());
   }
+
+  // An indexed element is already covered when one of its enclosing
+  // projections is present. Keep field-only paths unchanged because their
+  // existing union representation is part of the field-sensitive model.
+  llvm::SmallPtrSet<Attribute, 4> strippedOperands;
+  for (TypedAttr operand : operandSet)
+    strippedOperands.insert(OriginType::stripMutCastAndRebind(operand));
+
+  SmallVector<TypedAttr> absorbedElements;
+  for (TypedAttr operand : operandSet) {
+    TypedAttr projection = OriginType::stripMutCastAndRebind(operand);
+    bool hasElement = false;
+    while (true) {
+      hasElement |= isa<OriginElementAttr>(projection);
+      TypedAttr base = OriginType::getProjectionBase(projection);
+      if (!base)
+        break;
+      projection = base;
+      if (hasElement && strippedOperands.contains(projection)) {
+        absorbedElements.push_back(operand);
+        break;
+      }
+    }
+  }
+  for (TypedAttr operand : absorbedElements)
+    operandSet.remove(operand);
 
   // If we have subtree origins, absorb operands that are already covered by a
   // wider subtree view and re-canonicalize.
@@ -597,6 +677,60 @@ bool OriginFieldAttr::isLessThan(Attribute rhs) const {
   if (getBase() == rhsField.getBase())
     return getField().getValue() < rhsField.getField().getValue();
   return ParameterAttr::compare(getBase(), rhsField.getBase());
+}
+
+//===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+TypedAttr OriginElementAttr::get(TypedAttr baseOrigin, TypedAttr index) {
+  if (sugarIsa<AnyOriginAttr>(baseOrigin))
+    return baseOrigin;
+
+  assert(!sugarIsa<OriginSubtreeAttr>(baseOrigin) &&
+         "element origin cannot be applied to a subtree");
+
+  if (auto mutCast = sugarDynCast<OriginMutCastAttr>(baseOrigin)) {
+    auto inner = OriginElementAttr::get(mutCast.getOperand(), index);
+    return OriginMutCastAttr::get(inner, mutCast.getType());
+  }
+
+  if (auto unionAttr = sugarDynCast<OriginUnionAttr>(baseOrigin)) {
+    SmallVector<TypedAttr> elts;
+    for (auto elt : unionAttr.getOperands())
+      elts.push_back(OriginElementAttr::get(elt, index));
+    return OriginUnionAttr::get(elts, unionAttr.getType());
+  }
+
+  auto baseType = sugarCast<OriginType>(baseOrigin.getType());
+  return OriginElementAttr::Base::get(baseOrigin.getContext(), baseOrigin,
+                                      index, baseType);
+}
+
+OriginElementAttr OriginElementAttr::getFromBytecode(TypedAttr base,
+                                                     TypedAttr index,
+                                                     OriginType type) {
+  return Base::get(type.getContext(), base, index, type);
+}
+
+LogicalResult
+OriginElementAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                          TypedAttr, TypedAttr index, OriginType) {
+  if (!isa<IndexType>(index.getType()))
+    return emitError() << "index must be of `index` type";
+  return success();
+}
+
+bool OriginElementAttr::isConstant() const {
+  return ParameterAttr::isSimpleConstant(getBase()) &&
+         ParameterAttr::isSimpleConstant(getIndex());
+}
+
+bool OriginElementAttr::isLessThan(Attribute rhs) const {
+  auto rhsElement = ::cast<OriginElementAttr>(rhs);
+  if (getBase() == rhsElement.getBase())
+    return ParameterAttr::compare(getIndex(), rhsElement.getIndex());
+  return ParameterAttr::compare(getBase(), rhsElement.getBase());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1002,6 +1136,22 @@ TypedAttr LIT::StructExtractAttr::get(MLIRContext *context,
     }
   }
 
+  // Extract the field from each arm so `Bool` and scalar booleans use the same
+  // short-circuit folding rules.
+  if (auto cond = sugarDynCastIfPresent<ParamOperatorAttr>(structValue);
+      cond && cond.getOpcode() == POC::Cond &&
+      isScalarOf<KGENDType::kBool>(resultType)) {
+    TypedAttr result = ParamOperatorAttr::get(
+        POC::Cond, {cond.getOperand(0),
+                    get(context, cond.getOperand(1), field, resultType),
+                    get(context, cond.getOperand(2), field, resultType)});
+    if (auto sugarWrapper = dyn_cast<SugarAttr>(structValue))
+      result = SugarAttr::getPreserved(
+          Base::get(context, sugarWrapper.getSugared(), field, resultType),
+          result);
+    return result;
+  }
+
   // Fold valueless struct operands for convenience.
   if (::isa<UnknownAttr>(structValue))
     return UnknownAttr::get(resultType);
@@ -1197,6 +1347,38 @@ Type StructTypeGenerator::bindAll(ArrayRef<TypedAttr> paramValues,
                                   ParameterEvaluationContext *evalCtx) const {
   return ParamType::get(
       BindParamsAttr::get(storage.getContext(), storage, paramValues, evalCtx));
+}
+
+//===----------------------------------------------------------------------===//
+// BindDeviceFnFromHostTypesAttr
+//===----------------------------------------------------------------------===//
+
+bool BindDeviceFnFromHostTypesAttr::isConstant() const { return false; }
+
+LogicalResult BindDeviceFnFromHostTypesAttr::verify(
+    function_ref<InFlightDiagnostic()> emitError, TypedAttr func,
+    TypedAttr hostArgTypes, AnyFnPtrType type) {
+  if (!isa<AnyFnPtrType>(func.getType()))
+    return emitError() << "function operand must be of `!kgen.any_fn_ptr` type";
+  if (!isa<ParamListType>(hostArgTypes.getType()))
+    return emitError() << "host argument types operand must be a `param_list`";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// FnArgTypesAttr
+//===----------------------------------------------------------------------===//
+
+bool FnArgTypesAttr::isConstant() const { return false; }
+
+LogicalResult
+FnArgTypesAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                       TypedAttr func, ParamListType type) {
+  if (!isa<AnyFnPtrType>(func.getType()))
+    return emitError() << "function operand must be of `!kgen.any_fn_ptr` type";
+  if (!isVariadicOfMetaType(type))
+    return emitError() << "result must be a `param_list` of types";
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

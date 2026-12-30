@@ -29,6 +29,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -49,7 +50,9 @@ constexpr size_t kMiB = size_t(1024) * 1024;
 constexpr size_t kBudget = 256 * kMiB;
 constexpr size_t kPage = 2 * kMiB;
 
-MemoryManager &mm(DeviceContext &ctx) { return ctx.device().memoryManager(); }
+MemoryManager &mm(DeviceContext &ctx) {
+  return DeviceContextInternal::memoryManager(ctx.device());
+}
 
 class MemoryManagerOomVaTest : public ::testing::Test {
 protected:

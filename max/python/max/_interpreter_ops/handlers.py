@@ -1017,7 +1017,8 @@ def _handle_transpose(
             second is the permutation tensor (int64 on CPU).
 
     Returns:
-        List containing the transposed tensor buffer.
+        List containing the transposed tensor buffer. An identity
+        permutation returns the input buffer itself.
     """
     target_device = _get_target_device(op)
 
@@ -1025,6 +1026,10 @@ def _handle_transpose(
     assert isinstance(inputs[1], Buffer)
 
     perm = [int(p) for p in inputs[1].to_numpy()]
+    # The model takes the permutation as a runtime input, so the compiler
+    # cannot fold an identity permutation and the model would copy.
+    if all(index == axis for index, axis in enumerate(perm)):
+        return [inputs[0]]
     return [data_movement_gc.transpose(inputs[0], perm, target_device)]
 
 
@@ -1299,9 +1304,9 @@ _register_reduce_axis_handlers()
 # Layer norm operations
 
 
-@register_op_handler(mo.ReduceLayerNormOp)
+@register_op_handler(mo.CompositeReduceLayerNormOp)
 def _handle_layer_norm(
-    op: mo.ReduceLayerNormOp, inputs: Sequence[Buffer | None]
+    op: mo.CompositeReduceLayerNormOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
     """Routes eager layer_norm through a GC model.
 
@@ -2535,21 +2540,7 @@ def _handle_distributed_allgather(
         input_idx = group_start + local_input_idx
         result_type: mo.TensorType = result.type  # type: ignore[assignment]
         device = graph.DeviceRef.from_mlir(result_type.device_ref).to_device()
-        source = bufs[input_idx]
-        if op.slice_rows:
-            rows = source.shape[0]
-            if rows % num_inputs != 0:
-                raise ValueError(
-                    "allgather_rows_slice requires the row count to be a "
-                    "multiple of the device count"
-                )
-            rows_per_device = rows // num_inputs
-            start = device_idx * rows_per_device
-            indices = (slice(start, start + rows_per_device),) + (
-                slice(None),
-            ) * (len(source.shape) - 1)
-            source = source[indices]
-        output_buffers.append(source.to(device))
+        output_buffers.append(bufs[input_idx].to(device))
 
     output_buffers.append(None)
     return output_buffers
@@ -2802,10 +2793,13 @@ def _handle_distributed_all_to_all(
     Operands (flat): N input tensors, N signal buffers, 1 input chain.
     Results: N output tensors, 1 output chain.
 
-    Each input splits into ``group_size`` equal chunks along ``split_axis``.
-    Output ``d`` concatenates, along ``concat_axis`` and in source rank
-    order, chunk ``r`` of every input in its group, where ``r`` is ``d``'s
-    rank within the group.
+    Each input splits into ``group_size`` chunks along ``split_axis``, the
+    same way as every input of its group: chunk ``r`` takes result ``r``'s
+    extent along ``split_axis``, divided by ``group_size`` when
+    ``concat_axis`` is the same axis. Output ``d`` concatenates, along
+    ``concat_axis`` and in source rank order, chunk ``r`` of every input in
+    its group, where ``r`` is ``d``'s rank within the group. Results whose
+    extents are one symbolic dim take equal chunks.
 
     The interpreter executes sequentially on the host, so signal buffers
     and chains are unused.
@@ -2830,27 +2824,56 @@ def _handle_distributed_all_to_all(
         bufs[0].dtype.size_in_bytes
     ]
     group_size = op.group_size
-    chunks = [
-        np.split(
-            buf.to(CPU()).view(bits).to_numpy(), group_size, axis=op.split_axis
-        )
-        for buf in bufs
+    split_axis, concat_axis = op.split_axis, op.concat_axis
+    result_types: list[mo.TensorType] = []
+    for result in list(op.results)[:-1]:
+        result_type: mo.TensorType = result.type  # type: ignore[assignment]
+        result_types.append(result_type)
+    extents = [
+        graph.Shape.from_mlir(result_type.shape)[split_axis]
+        for result_type in result_types
     ]
 
     output_buffers: list[Buffer | None] = []
-    for idx, result in enumerate(list(op.results)[:-1]):
-        group_start = idx - idx % group_size
-        received = [
-            chunks[source][idx - group_start]
-            for source in range(group_start, group_start + group_size)
+    for group_start in range(0, num_inputs, group_size):
+        group = range(group_start, group_start + group_size)
+        split = bufs[group_start].shape[split_axis]
+        sizes: list[int]
+        if all(isinstance(extents[i], graph.StaticDim) for i in group):
+            divisor = group_size if split_axis == concat_axis else 1
+            sizes = [int(extents[i]) // divisor for i in group]
+        elif all(extents[i] == extents[group_start] for i in group):
+            sizes = [split // group_size] * group_size
+        else:
+            raise NotImplementedError(
+                "all_to_all chunks of unequal symbolic sizes are not supported"
+            )
+        if sum(sizes) != split:
+            raise ValueError(
+                f"all_to_all chunks of sizes {sizes} do not tile a split axis "
+                f"of size {split}"
+            )
+        chunks = [
+            np.split(
+                bufs[source].to(CPU()).view(bits).to_numpy(),
+                np.cumsum(sizes)[:-1],
+                axis=split_axis,
+            )
+            for source in group
         ]
-        result_type: mo.TensorType = result.type  # type: ignore[assignment]
-        device = graph.DeviceRef.from_mlir(result_type.device_ref).to_device()
-        output_buffers.append(
-            Buffer.from_numpy(np.concatenate(received, axis=op.concat_axis))
-            .view(bufs[idx].dtype)
-            .to(device)
-        )
+        for rank, idx in enumerate(group):
+            device = graph.DeviceRef.from_mlir(
+                result_types[idx].device_ref
+            ).to_device()
+            output_buffers.append(
+                Buffer.from_numpy(
+                    np.concatenate(
+                        [chunk[rank] for chunk in chunks], axis=concat_axis
+                    )
+                )
+                .view(bufs[idx].dtype)
+                .to(device)
+            )
 
     # Trailing None for the output chain.
     output_buffers.append(None)

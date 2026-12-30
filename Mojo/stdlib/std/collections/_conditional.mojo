@@ -13,6 +13,7 @@
 """Defines `_ComptimeConditional`, a compile-time conditional value wrapper."""
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 comptime _ComptimeConditionalType = ImplicitlyCopyable & Deinitable & RegisterPassable
 

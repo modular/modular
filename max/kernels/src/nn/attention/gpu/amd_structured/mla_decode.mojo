@@ -52,7 +52,12 @@ from max.gpu.sync import s_waitcnt
 from std.utils.numerics import get_accum_type, min_or_neg_inf
 
 from nn.attention.mha_mask import TileMaskStatus
-from nn.attention.mha_utils import get_start_and_end_for_partitions
+from nn.attention.mha_utils import (
+    NullPointer,
+    OptionalPointer,
+    get_start_and_end_for_partitions,
+    unread_pointer,
+)
 
 from .attention import Attention
 from .mha_prefill import barrier
@@ -105,7 +110,9 @@ def _k_dma_group_wait[
 
 __extension Attention:
     @inline(.always)
-    def mla_decode(
+    def mla_decode[
+        LseT: OptionalPointer = NullPointer[DType.float32],
+    ](
         mut self,
         exp_sum_ptr: MutPointer[
             Scalar[get_accum_type[Self.q_type]()], MutAnyOrigin
@@ -114,8 +121,25 @@ __extension Attention:
             Scalar[get_accum_type[Self.q_type]()], MutAnyOrigin
         ],
         num_partitions: Int,
+        lse_ptr: LseT = unread_pointer[LseT](),
+        lse_row_base: Int = 0,
     ):
-        """gfx950 MLA decode on KVBuffer.  See module docstring."""
+        """gfx950 MLA decode on KVBuffer.  See module docstring.
+
+        Parameters:
+            LseT: `lse_ptr`'s type; a null one (the default) skips the LSE.
+
+        Args:
+            exp_sum_ptr: Per-row softmax exp-sum stats for the split-K
+                reducer; unread when `num_partitions <= 1`.
+            qk_max_ptr: Per-row QK max stats for the split-K reducer;
+                unread when `num_partitions <= 1`.
+            num_partitions: Split-K partition count; 1 disables the reducer.
+            lse_ptr: `[rows, num_heads]` float32 LSE plane, offset below by
+                `lse_row_base`. With split-K off this CTA is the only writer
+                of its rows; with it on the reducer writes them.
+            lse_row_base: Rows from `lse_ptr` to this CTA's first output row.
+        """
         comptime assert Self.token_gen, "mla_decode requires token_gen=True"
         comptime assert (
             Self.mla_kv_alias
@@ -134,6 +158,14 @@ __extension Attention:
             Self.BK == 128 and Self.depth % 64 == 0
         ), "depth must be a multiple of BK (or of 64 when BK==128)"
         comptime assert Self.BN % Self.BK == 0, "BN must be a multiple of BK"
+
+        # The LSE is emitted in the softmax's log2 space and consumed by the
+        # cross-rank merge, which requires float32.
+        comptime has_lse = not LseT.is_null
+        comptime if has_lse:
+            comptime assert (
+                LseT.dtype == .float32 and Self.accum_type == .float32
+            ), "the MLA decode LSE output is float32"
 
         # Use the SMEM physical block width (`_bk_smem`) chosen by the
         # `Attention` struct.  Diverges from `BK` only for the FP8 MLA
@@ -175,7 +207,16 @@ __extension Attention:
                 # The producer warp owns no stat rows.
                 if warp_id == producer_warp_id:
                     return
-            self.store_partition_info(num_partitions, exp_sum_ptr, qk_max_ptr)
+            self.store_partition_info[has_lse=has_lse](
+                num_partitions, exp_sum_ptr, qk_max_ptr, lse_ptr, lse_row_base
+            )
+            # Without a split-K reduce nothing else writes this entry, so a
+            # shard that owns no key must store its zero accumulator (and,
+            # through the store above, the `-inf` LSE) or the context-parallel
+            # merge reads whatever the buffer held. A split-K reduce writes
+            # both from the zeroed stats.
+            if num_partitions <= 1:
+                self.store_output()
             return
 
         # K: full BN × depth SMEM, per-warp DMA cooperation, transpose read.
@@ -556,8 +597,12 @@ __extension Attention:
                     min_or_neg_inf[Self.accum_type]()
                 )
                 _ = self.softmax.rowsum_tensor.fill(0)
-                self.store_partition_info(
-                    num_partitions, exp_sum_ptr, qk_max_ptr
+                self.store_partition_info[has_lse=has_lse](
+                    num_partitions,
+                    exp_sum_ptr,
+                    qk_max_ptr,
+                    lse_ptr,
+                    lse_row_base,
                 )
                 # Without a split-K reduce nothing else writes this entry,
                 # so store the zero accumulator, as the gather path does.
@@ -582,8 +627,19 @@ __extension Attention:
             if num_tiles > 0:
                 process_tile[False](0)
 
+        # A row with no keys sums to 0, and `recip(0)` would turn its (zero)
+        # accumulator into NaN. The CP merge weights that row by
+        # `2**(lse - m) == 0`, so `0 * NaN` would poison the merge: keep the
+        # row at 0 with a denominator of 1. The LSE is unaffected: an empty
+        # row's max is `-inf`, which `row_lse` yields for a sum of 0 or 1.
+        comptime if has_lse:
+            comptime for m_mma in range(Self.num_m_mmas):
+                if self.softmax.rowsum_tensor[m_mma, 0][0] <= 0:
+                    self.softmax.rowsum_tensor[m_mma, 0][0] = 1
         self.out_reg_buffer.apply_softmax_denominator[
             p_scale_log2=type_of(self.p_reg_buffer).p_scale_log2
         ](self.softmax.rowsum_tensor)
-        self.store_partition_info(num_partitions, exp_sum_ptr, qk_max_ptr)
+        self.store_partition_info[has_lse=has_lse](
+            num_partitions, exp_sum_ptr, qk_max_ptr, lse_ptr, lse_row_base
+        )
         self.store_output()

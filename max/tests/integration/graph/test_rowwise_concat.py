@@ -24,7 +24,11 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
-from fusion_utils import run_and_verify_fusion
+from fusion_utils import (
+    execute,
+    load_and_verify_fusion,
+    run_and_verify_fusion,
+)
 from max.driver import accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
@@ -111,6 +115,37 @@ def test_reduction_of_concat(
     reduce_axis: int,
 ) -> None:
     _check(session, device, shapes, concat_axis, reduce_axis, reduction)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_reduction_of_dynamic_concat(
+    session: InferenceSession, device: DeviceRef
+) -> None:
+    """Reduces a concat whose inputs have run-time extents, running one
+    compiled graph at several extents.
+    """
+    with Graph(
+        "rowwise_dynamic_concat",
+        input_types=[
+            TensorType(DType.float32, [2, "n0"], device=device),
+            TensorType(DType.float32, [2, "n1"], device=device),
+        ],
+    ) as graph:
+        a, b = (v.tensor for v in graph.inputs)
+        graph.output(ops.sum(ops.concat([a, b], axis=1), axis=1))
+
+    model = load_and_verify_fusion(
+        session, graph, fused=r"mo\.concat.*mo\.reduce"
+    )
+    rng = np.random.default_rng(0)
+    for n0, n1 in [(3, 5), (4, 8)]:
+        a_np = rng.standard_normal([2, n0]).astype(np.float32)
+        b_np = rng.standard_normal([2, n1]).astype(np.float32) + 10
+        (out,) = execute(model, a_np, b_np)
+        expected = np.concatenate([a_np, b_np], axis=1).sum(
+            axis=1, keepdims=True
+        )
+        np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-4)
 
 
 @pytest.mark.parametrize("device", _DEVICES)

@@ -135,7 +135,7 @@ CABIDefinition rewriteCABIFunctionEntry(LLVMFuncOp func, CABIInfo &abiInfo,
 
   // Classify the whole signature per platform C ABI rules.
   SignatureClassification sigClass =
-      abiInfo.computeSignatureInfo(argTypes, retType, loc, CABIRole::Callee);
+      abiInfo.computeSignatureInfo(argTypes, retType, loc);
   SmallVector<CoercionInfo> &argInfos = sigClass.args;
   CoercionInfo &retInfo = sigClass.ret;
 

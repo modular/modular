@@ -79,15 +79,15 @@ comptime _SENTINEL = Int32(-1)
 def publish_after_delay[
     dtype: DType
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     """Releases dependents at once, then publishes `src` into `dst` late."""
     launch_dependent_grids()
     sleep(0.05)
     for i in range(Int(thread_idx.x), Int(n), _PRODUCER_THREADS):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def publish[
@@ -159,7 +159,7 @@ def assert_buffers_equal[
     var want_bytes = want_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     var bad = 0
     for i in range(nbytes):
-        if got_bytes[i] != want_bytes[i]:
+        if got_bytes.unsafe_offset(i)[] != want_bytes.unsafe_offset(i)[]:
             bad += 1
     assert_equal(
         bad, 0, msg=String(what, ": ", bad, " of ", nbytes, " bytes differ")
@@ -191,20 +191,33 @@ def assert_indices_equal[
     var start_host = ctx.enqueue_create_host_buffer[.uint32](num_experts + 1)
     var order_host = ctx.enqueue_create_host_buffer[.uint32](n)
     var restore_host = ctx.enqueue_create_host_buffer[.uint32](n)
+    var groups_host = ctx.enqueue_create_host_buffer[.int32](num_experts)
     ctx.enqueue_copy(ids_host, topk_ids)
+    ctx.enqueue_copy(groups_host, got.ids)
     ctx.enqueue_copy(start_host, got.start)
     ctx.enqueue_copy(order_host, got.order)
     ctx.enqueue_copy(restore_host, got.restore)
     ctx.synchronize()
+    # Groups need not be in expert id order.
+    var group_of = List[Int](length=num_experts, fill=-1)
+    for g in range(num_experts):
+        var e = Int(groups_host[g])
+        assert_true(
+            0 <= e and e < num_experts and group_of[e] < 0,
+            "expert_ids is not a permutation",
+        )
+        group_of[e] = g
     var bad = 0
     for i in range(n):
         var e = Int(ids_host[i])
+        if e < 0 or e >= num_experts:
+            bad += 1
+            continue
+        var g = group_of[e]
         var pos = Int(restore_host[i])
         if (
-            e < 0
-            or e >= num_experts
-            or pos < Int(start_host[e])
-            or pos >= Int(start_host[e + 1])
+            pos < Int(start_host[g])
+            or pos >= Int(start_host[g + 1])
             or Int(order_host[pos]) != i
         ):
             bad += 1
@@ -830,13 +843,13 @@ def test_grouped_gemm_successor(num_tokens: Int, ctx: DeviceContext) raises:
     assert_buffers_equal(ctx, c, want, slots * N, "grouped GEMM output")
 
 
-def stamp_around_wait(times: MutPointer[UInt64, MutUntrackedOrigin]):
+def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records the device clock before and after this grid's own wait."""
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _redzone_allocator() -> Bool:

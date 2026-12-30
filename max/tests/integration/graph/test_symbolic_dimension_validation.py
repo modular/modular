@@ -58,6 +58,29 @@ def test_same_symbolic_dimension_mismatch() -> None:
         model(input0, input1)
 
 
+def test_shared_symbolic_dimension_mismatch_names_dim() -> None:
+    """Names the mismatched dim and input, for each dim two inputs share."""
+    input_type = TensorType(
+        dtype=DType.float32, shape=("a", "b"), device=DeviceRef.CPU()
+    )
+
+    with Graph("shared_dims", input_types=(input_type, input_type)) as graph:
+        graph.output(graph.inputs[0].tensor + graph.inputs[1].tensor)
+
+    cpu = CPU()
+    session = InferenceSession(devices=[cpu])
+    model = session.load(graph)
+
+    input1 = Buffer.from_numpy(np.ones((10, 10), dtype=np.float32)).to(cpu)
+    for shape, dim in [((7, 10), "a"), ((10, 7), "b")]:
+        input0 = Buffer.from_numpy(np.ones(shape, dtype=np.float32)).to(cpu)
+        with pytest.raises(
+            Exception,
+            match=f"symbolic dimension '{dim}' for input 1 does not match",
+        ):
+            model(input0, input1)
+
+
 def test_algebraic_dimension_fails_constraints() -> None:
     """Test that algebraic dimension constraints are validated at runtime.
 

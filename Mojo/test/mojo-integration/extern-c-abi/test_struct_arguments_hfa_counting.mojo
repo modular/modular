@@ -10,9 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_hfa_counting.c
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_hfa_counting
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_hfa_counting
 # RUN: %t.dir/test_hfa_counting | FileCheck %s
 
 from std.ffi import external_call

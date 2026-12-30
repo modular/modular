@@ -438,7 +438,7 @@ def test_optional_alignment() raises:
 
     # Verify we can access the value correctly
     assert_equal(container.other, 99, "other field should have value 99")
-    if case .Some(opt) = container.opt:
+    if case .some(opt) = container.opt:
         assert_equal(
             opt.value,
             42,

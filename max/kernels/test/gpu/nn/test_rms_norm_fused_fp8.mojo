@@ -54,7 +54,7 @@ def initialize_test_data[
             # Large values: 1.8, 2.1, 2.4, 2.7, 3.0
             val = Float32(1.8 + Float64((pattern - 15)) * 0.3)
 
-        data[i] = val.cast[dtype]()
+        data.unsafe_offset(i)[] = val.cast[dtype]()
 
 
 def compute_reference_dynamic_scaling[
@@ -83,7 +83,9 @@ def compute_reference_dynamic_scaling[
         # Step 1: Compute mean square for RMSNorm
         var mean_square = Float32(0.0)
         for col in range(cols):
-            var val = input_data[row * cols + col].cast[.float32]()
+            var val = input_data.unsafe_offset(row * cols + col)[].cast[
+                .float32
+            ]()
             mean_square += val * val
         mean_square = mean_square / Float32(cols)
 
@@ -93,9 +95,11 @@ def compute_reference_dynamic_scaling[
         # Step 3: Normalize and apply gamma (store in temp buffer)
         var row_max = Float32(0.0)
         for col in range(cols):
-            var val = input_data[row * cols + col].cast[.float32]()
+            var val = input_data.unsafe_offset(row * cols + col)[].cast[
+                .float32
+            ]()
             var normalized = val * norm_factor
-            var gamma_val = gamma_data[col].cast[.float32]()
+            var gamma_val = gamma_data.unsafe_offset(col)[].cast[.float32]()
             var scaled_val = normalized * (gamma_val + weight_offset)
 
             # Track max for dynamic scaling
@@ -113,7 +117,7 @@ def compute_reference_dynamic_scaling[
         var scale_sd = (
             clamped_max_sd / max_finite[out_dtype]().cast[scales_dtype]()
         )
-        scales_data[row] = scale_sd
+        scales_data.unsafe_offset(row)[] = scale_sd
         var scale_factor_recip = (
             Float32(0.0) if scale_sd == 0.0 else 1.0 / scale_sd.cast[.float32]()
         )
@@ -122,7 +126,9 @@ def compute_reference_dynamic_scaling[
             var scaled_val = temp_storage[col]
             var quantized = scaled_val * scale_factor_recip
             quantized = max(fp8_min, min(fp8_max, quantized))
-            output_data[row * cols + col] = quantized.cast[out_dtype]()
+            output_data.unsafe_offset(row * cols + col)[] = quantized.cast[
+                out_dtype
+            ]()
 
 
 def test_dynamic[

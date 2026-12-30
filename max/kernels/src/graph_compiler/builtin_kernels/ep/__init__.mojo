@@ -18,7 +18,7 @@ Expert Parallelism (EP) Communication Kernel.
 
 import extensibility
 from comm.sync import is_p2p_enabled
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from max.gpu.host.info import is_gpu
 from std.memory.pointer import pointer_to_int
@@ -61,6 +61,7 @@ from shmem.ep import (
     ep_token_recv,
 )
 from shmem.ep_comm import (
+    EP_P2P_SMALL_NV_MAX_TOKENS,
     EP_WARP_TOKENS_MIN_TOKENS,
     BF16TokenFormat,
     BlockwiseFP8TokenFormat,
@@ -228,6 +229,9 @@ struct Struct_ep_init:
             n_experts, n_gpus_per_node * n_nodes * top_k
         )
         comptime combine_recv_size = top_k * max_token_per_rank * combine_msg_size
+        comptime combine_recv_count_words = (
+            n_experts + n_gpus_per_node * n_nodes
+        )
 
         # Initialize atomic counters to zero for synchronization
         # These counters coordinate work between different thread blocks.
@@ -255,10 +259,18 @@ struct Struct_ep_init:
             n_experts
         ].has_p2p_small_words(counters_0_size)
         comptime dispatch_header = ep_p2p_dispatch_header_bytes[
-            n_experts, n_gpus_per_node, max_token_per_rank, top_k
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            top_k,
+            gpu_ctx.target.is_nvidia_gpu(),
         ]() if p2p_small else 0
         comptime combine_header = ep_p2p_combine_header_bytes[
-            n_experts, n_gpus_per_node, max_token_per_rank, top_k
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            top_k,
+            gpu_ctx.target.is_nvidia_gpu(),
         ]() if p2p_small else 0
 
         var atomic_counters_0_buf = atomic_counters_0.to_tile_tensor[
@@ -274,13 +286,15 @@ struct Struct_ep_init:
         ]().to_device_buffer(gpu_ctx)
         gpu_ctx.enqueue_memset(atomic_counters_1_buf, Int32(0))
 
-        var dispatch_send_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var dispatch_send_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
-        var combine_send_p: Optional[MutPointer[UInt8, MutUntrackedOrigin]]
-        var combine_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var combine_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var combine_send_p: Optional[
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        ]
+        var combine_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var combine_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
         comptime if n_nodes > 1:
             # Initialize the SHMEM library for this GPU
@@ -297,7 +311,9 @@ struct Struct_ep_init:
             # Allocate SHMEM buffers for combine phase
             combine_send_p = shmem_malloc[.uint8](combine_send_size)
             combine_recv_p = shmem_malloc[.uint8](combine_recv_size)
-            combine_recv_count_p = shmem_malloc[.uint64](n_experts)
+            combine_recv_count_p = shmem_malloc[.uint64](
+                combine_recv_count_words
+            )
 
         else:
             comptime if n_gpus_per_node > 1:
@@ -329,7 +345,7 @@ struct Struct_ep_init:
                 .unsafe_offset(combine_header)
             )
             combine_recv_count_p = gpu_ctx.enqueue_create_buffer[.uint64](
-                n_experts
+                combine_recv_count_words
             ).take_ptr()
 
         # The P2P paths' flags start at zero, an epoch they never use.
@@ -343,15 +359,16 @@ struct Struct_ep_init:
                 ),
                 UInt8(0),
             )
-            gpu_ctx.enqueue_memset(
-                DeviceBuffer(
-                    gpu_ctx,
-                    combine_recv_p.unsafe_offset(-combine_header),
-                    combine_header,
-                    owning=False,
-                ),
-                UInt8(0),
-            )
+            comptime if combine_header > 0:
+                gpu_ctx.enqueue_memset(
+                    DeviceBuffer(
+                        gpu_ctx,
+                        combine_recv_p.unsafe_offset(-combine_header),
+                        combine_header,
+                        owning=False,
+                    ),
+                    UInt8(0),
+                )
 
         # Initialize receive count buffers to max_finite
         # This sentinel value indicates that no data has been received yet
@@ -361,7 +378,10 @@ struct Struct_ep_init:
         gpu_ctx.enqueue_memset(dispatch_recv_count_buf, UInt64.max_finite)
 
         var combine_recv_count_buf = DeviceBuffer(
-            gpu_ctx, combine_recv_count_p, n_experts, owning=False
+            gpu_ctx,
+            combine_recv_count_p,
+            combine_recv_count_words,
+            owning=False,
         )
         gpu_ctx.enqueue_memset(combine_recv_count_buf, UInt64.max_finite)
 
@@ -739,14 +759,14 @@ struct Struct_ep_dispatch_async_mxfp4:
 @inline(.always)
 def _mut_pointer_tile(
     tile: TileTensor[mut=True, address_space=.generic, ...],
-) -> TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin]:
+) -> TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
     The EP token formats hold pointer-backed tiles, so a projected argument
     with another storage policy aborts here at run time.
     """
-    return TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin](
-        ptr=tile.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+    return TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin](
+        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         layout=tile.layout,
     )
 
@@ -763,11 +783,15 @@ def _expert_load_tally(
     comptime assert type_of(expert_load).rank == 2
     comptime assert type_of(layer_idx).rank == 1
     return ExpertLoadTally(
-        MutPointer[UInt64, MutUntrackedOrigin](
-            unsafe_from_address=Int(expert_load.to_tile_tensor[.uint64]().ptr)
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=Int(
+                expert_load.to_tile_tensor[.uint64]().unsafe_ptr()
+            )
         ),
-        ImmPointer[Int32, ImmUntrackedOrigin](
-            unsafe_from_address=Int(layer_idx.to_tile_tensor[.int32]().ptr)
+        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=Int(
+                layer_idx.to_tile_tensor[.int32]().unsafe_ptr()
+            )
         ),
     )
 
@@ -2487,7 +2511,7 @@ struct Struct_ep_dispatch_block_scaled_nv_dyn_global_scales:
             # non-pointer storage policy aborts here at run time.
             output_rowwise_scales.to_tile_tensor[.bfloat16]()
             .as_unsafe_any_origin()
-            .ptr,
+            .unsafe_ptr(),
         )
 
         ep_fused_dispatch_kernel_api[
@@ -2943,6 +2967,15 @@ struct DistributedEPDispatchBlockScaledNV:
         _check_tensor_tuple[num_devices, .int32, 1, *Counters]()
 
         var gpu_ctxs = dev_ctxs.filter_gpu_contexts[num_devices]()
+        var max_tokens_across_ranks = 0
+        comptime for i in range(num_devices):
+            max_tokens_across_ranks = max(
+                max_tokens_across_ranks,
+                coord_to_index_list(input_tokens[i].shape())[0],
+            )
+        var p2p_small_nv_use = (
+            max_tokens_across_ranks <= EP_P2P_SMALL_NV_MAX_TOKENS
+        )
 
         @inline(.always)
         def launch_dispatch[
@@ -2962,6 +2995,7 @@ struct DistributedEPDispatchBlockScaledNV:
             imm recv_count_ptrs,
             imm input_scales,
             imm gpu_ctxs,
+            imm p2p_small_nv_use,
         }:
             comptime assert conforms_to(
                 type_of(output_tokens[index]), TileTensorable
@@ -3046,6 +3080,7 @@ struct DistributedEPDispatchBlockScaledNV:
                 recv_count_ptrs[index].to_tile_tensor[.uint64](),
                 gpu_ctxs[index],
                 input_scales_fn,
+                p2p_small_nv_use=p2p_small_nv_use,
             )
 
         _launch_device_collective[num_devices](launch_dispatch, gpu_ctxs.copy())
@@ -3266,7 +3301,7 @@ struct DistributedEPDispatchBlockScaledNVDynGlobalScales:
                 output_rowwise_scales[index]
                 .to_tile_tensor[.bfloat16]()
                 .as_unsafe_any_origin()
-                .ptr,
+                .unsafe_ptr(),
             )
 
             ep_fused_dispatch_kernel_api[
@@ -4167,6 +4202,7 @@ struct Struct_ep_combine_wait:
         max_token_per_rank: Int,
         n_gpus_per_node: Int,
         n_nodes: Int,
+        has_rank_flag: Bool = False,
     ](
         output_tokens: Some[Output & Fused & StoreAccess & Tensor],
         atomic_counters: Some[MutableInput & Tensor],
@@ -4191,6 +4227,10 @@ struct Struct_ep_combine_wait:
                 receive.
             n_gpus_per_node: Number of GPUs per physical node.
             n_nodes: Number of physical nodes in the deployment.
+            has_rank_flag: Whether the producer published at source-rank
+                granularity, so the arrival is waited on in the
+                receive-count buffer's rank-flag tail rather than on the
+                per-expert grid.
 
         Args:
             output_tokens: Fused output tensor storing the weighted
@@ -4258,6 +4298,7 @@ struct Struct_ep_combine_wait:
             max_token_per_rank,
             n_gpus_per_node,
             n_nodes,
+            has_rank_flag=has_rank_flag,
         ](
             coord_to_index_list(output_tokens.shape())[0],
             atomic_counters.to_tile_tensor[.int32](),
@@ -4800,7 +4841,7 @@ struct Struct_ep_combine_skip_a2a:
             context,
             output_fn,
             router_weights_fn,
-            topk_ids.to_tile_tensor[.int32]().as_imm().ptr,
+            topk_ids.to_tile_tensor[.int32]().as_imm().unsafe_ptr(),
         )
 
 
@@ -4894,9 +4935,11 @@ struct Struct_ep_fused_silu:
                 output_tensor,
                 input_tensor,
                 row_offsets_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5014,9 +5057,11 @@ struct Struct_ep_fused_silu_mxfp4:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5112,6 +5157,13 @@ struct Struct_ep_fused_silu_mxfp6:
         comptime assert (
             max_padded_M > 0 and max_padded_M % 32 == 0
         ), "max_padded_M must be a positive multiple of 32"
+        comptime assert FP6_FORMAT in (
+            0,
+            1,
+        ), "FP6_FORMAT must be 0 (E2M3) or 1 (E3M2)"
+        comptime fp6_format = (
+            FP6Format.E2M3 if FP6_FORMAT == 0 else FP6Format.E3M2
+        )
 
         var output_tensor = output.to_tile_tensor[.uint8]()
         var scales_tensor = scales.to_tile_tensor()
@@ -5138,7 +5190,7 @@ struct Struct_ep_fused_silu_mxfp6:
             row_offsets_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
-            fp6_format=FP6Format(FP6_FORMAT),
+            fp6_format=fp6_format,
             activation=act,
         ]
 
@@ -5164,9 +5216,11 @@ struct Struct_ep_fused_silu_mxfp6:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5187,6 +5241,7 @@ struct Struct_ep_fused_silu_nvfp4:
         row_offsets: Some[Input & Tensor],
         scales_offsets: Some[Input & Tensor],
         input_scales: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         """Execute the Expert Parallelism fused SILU kernel with NVFP4
@@ -5210,6 +5265,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert conforms_to(type_of(row_offsets), TileTensorable)
         comptime assert conforms_to(type_of(scales_offsets), TileTensorable)
         comptime assert conforms_to(type_of(input_scales), TileTensorable)
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
         comptime fp4_dtype = type_of(output).dtype
         comptime scales_dtype = type_of(scales).dtype
         comptime input_dtype = type_of(input).dtype
@@ -5219,6 +5275,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert type_of(row_offsets).rank == 1
         comptime assert type_of(scales_offsets).rank == 1
         comptime assert type_of(input_scales).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
         # Ensure this kernel only runs on GPU targets
         comptime assert context.target.is_gpu(), "EP is only supported on GPU."
 
@@ -5234,6 +5291,14 @@ struct Struct_ep_fused_silu_nvfp4:
         var input_scales_tensor = input_scales.to_tile_tensor[
             .float32, mut=False
         ]()
+        var expert_ids_tensor = expert_ids.to_tile_tensor[.int32]().as_imm()
+        if Int(expert_ids_tensor.dim[0]()) != Int(
+            scales_offsets_tensor.dim[0]()
+        ):
+            raise Error(
+                "ep.fused_silu.nvfp4: expert_ids must have one entry per"
+                " expert group"
+            )
 
         var gpu_ctx = context
         comptime hw_info = gpu_ctx.default_device_info
@@ -5254,6 +5319,7 @@ struct Struct_ep_fused_silu_nvfp4:
             row_offsets_tensor.LayoutType,
             scales_offsets_tensor.LayoutType,
             input_scales_tensor.LayoutType,
+            expert_ids_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
             activation=act,
@@ -5263,6 +5329,7 @@ struct Struct_ep_fused_silu_nvfp4:
             RowOffsetsEngine=row_offsets_tensor.Engine,
             ScalesOffsetsEngine=scales_offsets_tensor.Engine,
             InputScalesEngine=input_scales_tensor.Engine,
+            ExpertIdsEngine=expert_ids_tensor.Engine,
         ]
 
         @inline(.always)
@@ -5288,7 +5355,10 @@ struct Struct_ep_fused_silu_nvfp4:
                 row_offsets_tensor,
                 scales_offsets_tensor,
                 input_scales_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                expert_ids_tensor,
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )

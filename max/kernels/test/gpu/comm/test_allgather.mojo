@@ -78,10 +78,8 @@ def all_gather_test[
 
         host_buffers.append(host_buffer^)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Create output buffers - each device needs ngpus output buffers.
@@ -100,8 +98,8 @@ def all_gather_test[
         .as_imm()
         .as_unsafe_any_origin()
     )
-    var tt_in_bufs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTileType: (
+    var tt_in_bufs = Array[InTileType, ngpus](
+        fill_with=lambda i: (
             TileTensor(in_bufs_list[i], row_major(lengths[i]))
             .as_imm()
             .as_unsafe_any_origin()
@@ -241,10 +239,8 @@ def grouped_all_gather_test[
         list_of_ctx[i].enqueue_copy(in_bufs_list[i], host_buffer)
         host_buffers.append(host_buffer^)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for device_idx in range(ngpus):
@@ -264,8 +260,8 @@ def grouped_all_gather_test[
         .as_imm()
         .as_unsafe_any_origin()
     )
-    var tt_in_bufs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTileType: (
+    var tt_in_bufs = Array[InTileType, ngpus](
+        fill_with=lambda i: (
             TileTensor(in_bufs_list[i], row_major(lengths[i]))
             .as_imm()
             .as_unsafe_any_origin()
@@ -375,10 +371,8 @@ def relay_all_gather_test[
         list_of_ctx[i].enqueue_copy(in_bufs_list[i], host_buffer)
         host_buffers.append(host_buffer^)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for device_idx in range(ngpus):
@@ -401,8 +395,8 @@ def relay_all_gather_test[
         .as_imm()
         .as_unsafe_any_origin()
     )
-    var tt_in_bufs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTileType: (
+    var tt_in_bufs = Array[InTileType, ngpus](
+        fill_with=lambda i: (
             TileTensor(in_bufs_list[i], row_major(lengths[i]))
             .as_imm()
             .as_unsafe_any_origin()

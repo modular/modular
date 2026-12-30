@@ -4,7 +4,7 @@
 
 // ConformCallOperands wraps each trait-bound call operand in a
 // `mogg.trait.create` carrying the distilled contract, so a raw
-// `!mogg.tensor` (which reconstructs as a `ManagedTensorSlice`, conforming to
+// `!mogg.tensor` (which reconstructs as a `TileTensor`, conforming to
 // neither `Tensor` nor `TileTensorable`) reaches the kernel as the
 // conforming trait argument. The wrap is materialized in the IR here; the call
 // op's own emit stays a dumb forward. `trait_negate` declares both its input

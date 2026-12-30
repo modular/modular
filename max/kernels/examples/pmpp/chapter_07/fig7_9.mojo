@@ -21,15 +21,14 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
 
 def convolution_2D_const_mem_kernel(
-    N: ImmPointer[Float32, ImmUntrackedOrigin],
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    N: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     r_dev: Int32,
     width_dev: Int32,
     height_dev: Int32,
@@ -64,10 +63,11 @@ def convolution_2D_const_mem_kernel(
             if inRow >= 0 and inRow < height and inCol >= 0 and inCol < width:
                 # Access filter from constant/global memory
                 Pvalue += (
-                    F[fRow * (2 * r + 1) + fCol] * N[inRow * width + inCol]
+                    F.unsafe_offset(fRow * (2 * r + 1) + fCol)[]
+                    * N.unsafe_offset(inRow * width + inCol)[]
                 )
 
-    P[outRow * width + outCol] = Pvalue
+    P.unsafe_offset(outRow * width + outCol)[] = Pvalue
 
 
 def convolution_2d_const_mem(
@@ -152,15 +152,16 @@ def cpu_2d_conv(
     """
     for row, col in product(range(height), range(width)):
         var out = row * width + col
-        outarr[out] = 0.0
+        outarr.unsafe_offset(out)[] = 0.0
         for dr, dc in product(range(-r, r + 1), range(-r, r + 1)):
             var nr = row + dr
             var fr = dr + r
             var nc = col + dc
             var fc = dc + r
             if 0 <= nr and nr < height and 0 <= nc and nc < width:
-                outarr[out] += (
-                    h_filter[fr * filter_width + fc] * inarr[nr * width + nc]
+                outarr.unsafe_offset(out)[] += (
+                    h_filter.unsafe_offset(fr * filter_width + fc)[]
+                    * inarr.unsafe_offset(nr * width + nc)[]
                 )
 
 
@@ -173,10 +174,10 @@ def main() raises:
     var filter_elements = filter_width * filter_width
 
     # Allocate host memory
-    var h_in = unsafe_alloc[Float32](in_elements)
-    var h_filter = unsafe_alloc[Float32](filter_elements)
-    var h_out = unsafe_alloc[Float32](in_elements)
-    var h_ref = unsafe_alloc[Float32](in_elements)
+    var h_in = List(length=in_elements, fill=Float32(0))
+    var h_filter = List(length=filter_elements, fill=Float32(0))
+    var h_out = List(length=in_elements, fill=Float32(0))
+    var h_ref = List(length=in_elements, fill=Float32(0))
 
     # Initialize input and filter with random values
     for i in range(in_elements):
@@ -187,11 +188,25 @@ def main() raises:
     # Run GPU convolution
     with DeviceContext() as ctx:
         convolution_2d_const_mem(
-            h_in, h_filter, h_out, FILTER_RADIUS, w, h, ctx
+            h_in.unsafe_ptr(),
+            h_filter.unsafe_ptr(),
+            h_out.unsafe_ptr(),
+            FILTER_RADIUS,
+            w,
+            h,
+            ctx,
         )
 
     # Run CPU reference
-    cpu_2d_conv(h_in, h_ref, w, h, h_filter, filter_width, FILTER_RADIUS)
+    cpu_2d_conv(
+        h_in.unsafe_ptr(),
+        h_ref.unsafe_ptr(),
+        w,
+        h,
+        h_filter.unsafe_ptr(),
+        filter_width,
+        FILTER_RADIUS,
+    )
 
     # Verify results
     var errors = 0
@@ -219,9 +234,3 @@ def main() raises:
         print("FAILED: Total errors:", errors)
     else:
         print("SUCCESS: All values match!")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_filter.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()

@@ -67,9 +67,9 @@ def ref_conv_krsc[
     FLayout: TensorLayout,
     OLayout: TensorLayout,
 ](
-    act: ImmTileTensor[dt, ALayout, ImmUntrackedOrigin],
-    filt: ImmTileTensor[dt, FLayout, ImmUntrackedOrigin],
-    dst: MutTileTensor[dt, OLayout, MutUntrackedOrigin],
+    act: ImmTileTensor[dt, ALayout, ImmUnsafeUntrackedOrigin],
+    filt: ImmTileTensor[dt, FLayout, ImmUnsafeUntrackedOrigin],
+    dst: MutTileTensor[dt, OLayout, MutUnsafeUntrackedOrigin],
 ):
     """One thread per (output pixel, channel): fp32 FMA over the 1x5xC window
     of the NHWC activation against the KRSC filter."""

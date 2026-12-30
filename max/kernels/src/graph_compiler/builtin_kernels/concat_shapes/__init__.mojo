@@ -13,16 +13,17 @@
 
 """The concatenated output shape, shared by the concat and slice registrations."""
 
+from builtin_kernels._coords import _dim_at, _set_dim_at
 from extensibility import Tensor, TensorTuple
-from layout import coord_to_index_list
+from layout.coord import DynamicCoord
 from nn.gather_scatter import normalize_neg_index
-
-from std.utils import IndexList
 
 
 def concat_shape_impl[
     Ins: TypeList[Trait=Tensor, ...], //
-](axis0: Int, inputs: TensorTuple[*Ins]) raises -> IndexList[Ins[0].rank]:
+](axis0: Int, inputs: TensorTuple[*Ins]) raises -> DynamicCoord[
+    .int, Ins[0].rank
+]:
     """Computes the concatenated output shape from the input tensor shapes.
 
     Parameters:
@@ -43,29 +44,29 @@ def concat_shape_impl[
 
     @inline(.always)
     def shape_equal_ignore_axis(
-        s1: IndexList[rank], s2: IndexList[rank]
+        s1: DynamicCoord[.int, rank], s2: DynamicCoord[.int, rank]
     ) {imm} -> Bool:
         comptime for i in range(rank):
-            if i != axis and s1[i] != s2[i]:
+            if i != axis and Int(s1[i]) != Int(s2[i]):
                 return False
         return True
 
     var concat_axis_dim_sum = 0
-    var output_shape = rebind[IndexList[rank]](
-        coord_to_index_list(inputs[0].shape())
+    var output_shape = rebind[DynamicCoord[.int, rank]](
+        inputs[0].shape().make_dynamic[.int]()
     )
 
     comptime for i in range(len(Ins)):
         comptime assert Ins[i].rank == rank, "inputs must share a rank"
-        var input_shape = rebind[IndexList[rank]](
-            coord_to_index_list(inputs[i].shape())
+        var input_shape = rebind[DynamicCoord[.int, rank]](
+            inputs[i].shape().make_dynamic[.int]()
         )
-        concat_axis_dim_sum += input_shape[axis]
+        concat_axis_dim_sum += _dim_at(input_shape, axis)
         if not shape_equal_ignore_axis(output_shape, input_shape):
             raise Error(
                 "[concat] input shapes must match except at concat axis"
             )
 
     # compute and return the output shape
-    output_shape[axis] = concat_axis_dim_sum
+    _set_dim_at(output_shape, axis, concat_axis_dim_sum)
     return output_shape

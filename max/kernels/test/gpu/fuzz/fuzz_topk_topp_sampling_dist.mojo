@@ -77,10 +77,9 @@ from _fuzz import (
     value_dist_name,
 )
 
-# Speculative decoding exercises this kernel at BOTH precisions: float32
-# under `draft_proposal: argmax` and bfloat16 under `draft_proposal:
-# sampled`, which switches `sampling_logits_dtype` for the whole sampling
-# path. The dtype specializes the kernel, so it is a build-time axis.
+# Models hand this kernel logits at BOTH precisions: bfloat16 from a
+# bfloat16 head, float32 from a head that runs float32 math after its
+# matmul. The dtype specializes the kernel, so it is a build-time axis.
 comptime in_bf16 = get_defined_int["ttsd_bf16", 0]() == 1
 comptime in_type = DType.bfloat16 if in_bf16 else DType.float32
 comptime out_idx_type = DType.int64
@@ -186,9 +185,7 @@ def _above(
     """
     var lo = bisect_left(
         len(sorted_e),
-        lambda (i: Int) {sorted_e, threshold} -> Bool: (
-            sorted_e[i] > threshold
-        ),
+        lambda i {sorted_e, threshold}: (sorted_e[i] > threshold),
     )
     return Tuple[Int, Float64](lo, prefix[lo - 1] if lo > 0 else 0.0)
 

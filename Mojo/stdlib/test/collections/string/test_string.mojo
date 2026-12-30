@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.collections.string.string import (
     _calc_initial_buffer_size_int32,
     _calc_initial_buffer_size_int64,
@@ -31,6 +32,7 @@ from std.testing import (
 from std.testing import TestSuite
 from std.sys import size_of
 from test_utils import (
+    assert_iterator_equal,
     check_convertible_to_python,
     check_niches,
     check_python_object,
@@ -70,7 +72,7 @@ def test_constructors() raises:
 def test_copy() raises:
     var s0 = "find"
     var s1 = String(s0)
-    s1.unsafe_as_bytes_mut().unsafe_ptr()[unsafe_offset=3] = Byte(ord("e"))
+    s1.unsafe_as_bytes_mut().unsafe_ptr().unsafe_offset(3)[] = Byte(ord("e"))
     assert_equal("find", s0)
     assert_equal("fine", s1)
 
@@ -332,17 +334,17 @@ def test_ord_string_literal_folds() raises:
     def ord_slice() raises -> Int:
         return ord(StringSpan("🔥"))
 
-    var ascii_ir = compile_info[ord_ascii, emission_kind="llvm"]()
+    var ascii_ir = compile_info[ord_ascii, emission_kind=.llvm]()
     assert_true("ret i64 65" in ascii_ir)
     assert_false("call " in ascii_ir)
 
-    var multi_byte_ir = compile_info[ord_multi_byte, emission_kind="llvm"]()
+    var multi_byte_ir = compile_info[ord_multi_byte, emission_kind=.llvm]()
     assert_true("ret i64 128293" in multi_byte_ir)
     assert_false("call " in multi_byte_ir)
 
     # Guards against the check above passing vacuously: the `StringSpan`
     # overload decodes at runtime.
-    var slice_ir = compile_info[ord_slice, emission_kind="llvm"]()
+    var slice_ir = compile_info[ord_slice, emission_kind=.llvm]()
     assert_false("ret i64 128293" in slice_ir)
     assert_true("call " in slice_ir)
 
@@ -781,8 +783,9 @@ def test_find() raises:
 def test_replace() raises:
     # Replace empty
     var s1 = "abc"
-    assert_equal("xaxbxc", s1.replace("", "x"))
-    assert_equal("->a->b->c", s1.replace("", "->"))
+    assert_equal("xaxbxcx", s1.replace("", "x"))
+    assert_equal("->a->b->c->", s1.replace("", "->"))
+    assert_equal("-", String("").replace("", "-"))
 
     var s2 = "Hello Python"
     assert_equal("Hello Mojo", s2.replace("Python", "Mojo"))
@@ -855,109 +858,110 @@ def test_split() raises:
         String(unsafe_from_utf8=unicode_paragraph_sep),
     )
     var s = univ_sep_var + "hello" + univ_sep_var + "world" + univ_sep_var
-    assert_equal(StringSpan(s).split(), [StaticString("hello"), "world"])
-
-    # should split into empty strings between separators
-    assert_equal(S("1,,,3").split(","), [StaticString("1"), "", "", "3"])
-    assert_equal(S(",,,").split(","), [StaticString(""), "", "", ""])
-    assert_equal(S(" a b ").split(" "), [StaticString(""), "a", "b", ""])
-    assert_equal(S("abababaaba").split("aba"), [StaticString(""), "b", "", ""])
-    assert_true(len(S("").split()) == 0)
-    assert_true(len(S(" ").split()) == 0)
-    assert_true(len(S("").split(" ")) == 1)
-    assert_true(len(S(",").split(",")) == 2)
-    assert_true(len(S(" ").split(" ")) == 2)
-    assert_true(len(S("").split("")) == 2)
-    assert_true(len(S("  ").split(" ")) == 3)
-    assert_true(len(S("   ").split(" ")) == 4)
-
-    # should split into maxsplit + 1 items
-    assert_equal(S("1,2,3").split(",", 0), [StaticString("1,2,3")])
-    assert_equal(S("1,2,3").split(",", 1), [StaticString("1"), "2,3"])
-
-    # Split in middle
-    assert_equal(S("faang").split("n"), [StaticString("faa"), "g"])
-
-    # No match from the delimiter
-    assert_equal(S("hello world").split("x"), [StaticString("hello world")])
-
-    # Multiple character delimiter
-    assert_equal(S("hello").split("ll"), [StaticString("he"), "o"])
-
-    var res: List = [StaticString(""), "bb", "", "", "", "bbb", ""]
-    assert_equal(S("abbaaaabbba").split("a"), res)
-    assert_equal(S("abbaaaabbba").split("a", 8), res)
-    var s1 = S("abbaaaabbba").split("a", 5)
-    assert_equal(s1, [StaticString(""), "bb", "", "", "", "bbba"])
-    assert_equal(S("aaa").split("a", 0), [StaticString("aaa")])
-    assert_equal(S("a").split("a"), [StaticString(""), ""])
-    assert_equal(S("1,2,3").split("3", 0), [StaticString("1,2,3")])
-    assert_equal(S("1,2,3").split("3", 1), [StaticString("1,2,"), ""])
-    assert_equal(S("1,2,3,3").split("3", 2), [StaticString("1,2,"), ",", ""])
-    assert_equal(
-        S("1,2,3,3,3").split("3", 2), [StaticString("1,2,"), ",", ",3"]
+    assert_iterator_equal(
+        StringSpan(s).split(), [StaticString("hello"), "world"]
     )
 
-    assert_equal(S("Hello 🔥!").split(), [StaticString("Hello"), "🔥!"])
+    # should split into empty strings between separators
+    assert_iterator_equal(
+        S("1,,,3").split(","), [StaticString("1"), "", "", "3"]
+    )
+    assert_iterator_equal(S(",,,").split(","), [StaticString(""), "", "", ""])
+    assert_iterator_equal(
+        S(" a b ").split(" "), [StaticString(""), "a", "b", ""]
+    )
+    assert_iterator_equal(
+        S("abababaaba").split("aba"), [StaticString(""), "b", "", ""]
+    )
+    assert_equal(S("").split().count(), 0)
+    assert_equal(S(" ").split().count(), 0)
+    assert_equal(S("").split(" ").count(), 1)
+    assert_equal(S(",").split(",").count(), 2)
+    assert_equal(S(" ").split(" ").count(), 2)
+    assert_equal(S("").split("").count(), 2)
+    assert_equal(S("  ").split(" ").count(), 3)
+    assert_equal(S("   ").split(" ").count(), 4)
 
-    var s2 = S("Лорем ипсум долор сит амет").split(" ")
+    # Split in middle
+    assert_iterator_equal(S("faang").split("n"), [StaticString("faa"), "g"])
+
+    # No match from the delimiter
+    assert_iterator_equal(
+        S("hello world").split("x"), [StaticString("hello world")]
+    )
+
+    # Multiple character delimiter
+    assert_iterator_equal(S("hello").split("ll"), [StaticString("he"), "o"])
+
+    var res: List = [StaticString(""), "bb", "", "", "", "bbb", ""]
+    assert_iterator_equal(S("abbaaaabbba").split("a"), res)
+    assert_iterator_equal(S("a").split("a"), [StaticString(""), ""])
+
+    assert_iterator_equal(S("Hello 🔥!").split(), [StaticString("Hello"), "🔥!"])
+
+    var s2 = List(S("Лорем ипсум долор сит амет").split(" "))
     assert_equal(s2, [StaticString("Лорем"), "ипсум", "долор", "сит", "амет"])
-    var s3 = S("Лорем ипсум долор сит амет").split("м")
+    var s3 = List(S("Лорем ипсум долор сит амет").split("м"))
     assert_equal(s3, [StaticString("Лоре"), " ипсу", " долор сит а", "ет"])
 
-    assert_equal(S("123").split(""), [StaticString(""), "1", "2", "3", ""])
-    assert_equal(S("").join(S("123").split("")), "123")
-    assert_equal(S(",1,2,3,").split(","), S("123").split(""))
-    assert_equal(S(",").join(S("123").split("")), ",1,2,3,")
+    assert_iterator_equal(
+        S("123").split(""), [StaticString(""), "1", "2", "3", ""]
+    )
+    assert_equal(S("").join(List(S("123").split(""))), "123")
+    assert_iterator_equal(S(",1,2,3,").split(","), ["", "1", "2", "3", ""])
+    assert_equal(S(",").join(List(S("123").split(""))), ",1,2,3,")
 
 
-def test_splitlines() raises:
+def test_split_lines() raises:
     comptime S = String
     comptime L = List[StaticString]
 
     # Test with no line breaks
-    assert_equal(S("hello world").splitlines(), [StaticString("hello world")])
+    assert_iterator_equal(
+        S("hello world").split_lines(), [StaticString("hello world")]
+    )
 
     # Test with line breaks
-    assert_equal(
-        S("hello\nworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\nworld").split_lines(), [StaticString("hello"), "world"]
     )
-    assert_equal(
-        S("hello\rworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\rworld").split_lines(), [StaticString("hello"), "world"]
     )
-    assert_equal(
-        S("hello\r\nworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\r\nworld").split_lines(),
+        [StaticString("hello"), "world"],
     )
 
     # Test with multiple different line breaks
     var s1 = S("hello\nworld\r\nmojo\rlanguage\r\n")
     var hello_mojo: List = [StaticString("hello"), "world", "mojo", "language"]
-    assert_equal(s1.splitlines(), hello_mojo)
-    assert_equal(
-        s1.splitlines(keepends=True),
+    assert_iterator_equal(s1.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s1.split_lines[keep_line_ending=True](),
         [StaticString("hello\n"), "world\r\n", "mojo\r", "language\r\n"],
     )
 
     # Test with an empty string
-    assert_equal(S("").splitlines(), L())
+    assert_iterator_equal(S("").split_lines(), L())
     # \t is not a line break
-    assert_equal(
-        S("name\tage\nbob\t42\n").splitlines(),
+    assert_iterator_equal(
+        S("name\tage\nbob\t42\n").split_lines(),
         [StaticString("name\tage"), "bob\t42"],
     )
     # test \v \f \x1c \x1d
     var s2 = S("hello\vworld\fmojo\x1clanguage\x1d")
-    assert_equal(s2.splitlines(), hello_mojo)
-    assert_equal(
-        s2.splitlines(keepends=True),
+    assert_iterator_equal(s2.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s2.split_lines[keep_line_ending=True](),
         [StaticString("hello\v"), "world\f", "mojo\x1c", "language\x1d"],
     )
 
     # test \x1c \x1d \x1e
     var s3 = S("hello\x1cworld\x1dmojo\x1elanguage\x1e")
-    assert_equal(s3.splitlines(), hello_mojo)
-    assert_equal(
-        s3.splitlines(keepends=True),
+    assert_iterator_equal(s3.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s3.split_lines[keep_line_ending=True](),
         [StaticString("hello\x1c"), "world\x1d", "mojo\x1e", "language\x1e"],
     )
 
@@ -972,9 +976,9 @@ def test_splitlines() raises:
         var item = StaticString("").join(
             ["hello", u, "world", u, "mojo", u, "language", u]
         )
-        assert_equal(item.splitlines(), hello_mojo)
+        assert_iterator_equal(item.split_lines(), hello_mojo)
         assert_equal(
-            _to_string_list(item.splitlines(keepends=True)),
+            _to_string_list(List(item.split_lines[keep_line_ending=True]())),
             ["hello" + u, "world" + u, "mojo" + u, "language" + u],
         )
 
@@ -1334,8 +1338,8 @@ def test_string_codepoints_iter() raises:
     assert_equal(iter.__next__(), Codepoint("a"))
     assert_equal(iter.__next__(), Codepoint("b"))
     assert_equal(iter.__next__(), Codepoint("c"))
-    with assert_raises():
-        _ = iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = iter.__next__()
 
 
 def test_string_char_slices_iter() raises:
@@ -1344,8 +1348,8 @@ def test_string_char_slices_iter() raises:
     assert_true(s0_iter.__next__() == "a")
     assert_true(s0_iter.__next__() == "b")
     assert_true(s0_iter.__next__() == "c")
-    with assert_raises():
-        _ = s0_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s0_iter.__next__()
 
     var vs = "123"
 
@@ -1424,8 +1428,8 @@ def test_string_char_slices_iter() raises:
             var byte_len = v.byte_length()
             for i in range(byte_len):
                 assert_equal(
-                    ptr[unsafe_offset=byte_idx + i],
-                    v.as_bytes().unsafe_ptr()[unsafe_offset=i],
+                    ptr.unsafe_offset(byte_idx + i)[],
+                    v.as_bytes().unsafe_ptr().unsafe_offset(i)[],
                 )
             byte_idx += byte_len
             amnt_characters += 1
@@ -1749,7 +1753,7 @@ def test_as_c_string_span_empty() raises:
     assert_true(string.capacity_bytes() > 0)
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1759,7 +1763,7 @@ def test_as_c_string_span_inlined() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1769,7 +1773,7 @@ def test_as_c_string_span_heap() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1794,7 +1798,7 @@ def test_sso() raises:
     assert_equal(s.byte_length(), 5)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Adding a single char should remove the nul terminator and inline it.
     s += "f"
@@ -1811,7 +1815,7 @@ def test_sso() raises:
     assert_equal(s.capacity_bytes(), 55)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Modifying it should remove the nul terminator.
     s += "f"
@@ -2051,9 +2055,13 @@ def test_from_utf8() raises:
         [Byte(0xC2), 0x00],  # Invalid continuation byte
     ]
 
-    for sequence in invalid_sequences:
-        with assert_raises():
-            _ = String(from_utf8=Span(sequence))
+    var expected_valid_up_to = [0, 4, 2, 1, 1, 1, 0, 1, 0]
+
+    for i in range(len(invalid_sequences)):
+        with assert_raises(
+            error=UTF8Error(valid_up_to=expected_valid_up_to[i])
+        ):
+            _ = String(from_utf8=Span(invalid_sequences[i]))
 
 
 def test_append_codepoint() raises:

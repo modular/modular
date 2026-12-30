@@ -22,12 +22,79 @@ modular_py_test(
     ],
 )
 
+# Guards the float16 clamp bounds against changes in max.graph.dtype_promotion.
+modular_py_test(
+    name = "test_modulev3_transformer_blocks",
+    srcs = ["test_modulev3_transformer_blocks.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+    ],
+)
+
 modular_py_test(
     name = "test_repeat_per_image",
     srcs = ["test_repeat_per_image.py"],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/pipelines/architectures/flux2",
+        requirement("numpy"),
+    ],
+)
+
+# Checks how the FLUX.2 ModuleV3 transformer places its weights and exchanges
+# its block outputs on a device mesh. Traced on virtual B200s: no compile, no
+# GPU.
+modular_py_test(
+    name = "test_modulev3_tensor_parallel",
+    srcs = ["test_modulev3_tensor_parallel.py"],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+    ],
+)
+
+# Checks that the transformer split over two GPUs computes what the whole one
+# does on one. Compiles both graphs before it touches a GPU, so the compiles
+# are recorded on CPU and the GPU worker only executes them.
+modular_py_test(
+    name = "test_modulev3_tensor_parallel_gpu",
+    size = "medium",
+    srcs = ["test_modulev3_tensor_parallel_gpu.py"],
+    # The collectives' signal buffers take 281 MB on each device.
+    exec_properties = {"test.resources:gpu-memory": "2"},
+    gpu_constraints = [
+        "//:b200_gpu",
+        "//:has_multi_gpu",
+    ],
+    ignore_extra_deps = [
+        # ModuleV3 runs eager ops through the interpreter.
+        "//max/python/max/_interpreter_ops",
+    ],
+    precompile_device_count = 2,
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         requirement("numpy"),
     ],
 )
@@ -73,8 +140,8 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/pipelines/architectures/mistral3",
-        "//max/python/max/pipelines/architectures/qwen3",
+        "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/profiler",
         requirement("numpy"),
         requirement("pytest-benchmark"),
@@ -104,7 +171,7 @@ modular_py_test(
         requirement("jinja2"),
     ],
     # One model per shard, so each loads in its own process.
-    shard_count = 6,
+    shard_count = 9,
     tags = [
         "gpu",
         # Loads a full checkpoint, so it stays out of presubmit. Run it by name.
@@ -118,6 +185,7 @@ modular_py_test(
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flux2_modulev3",
+        "//max/python/max/pipelines/diffusion",
         requirement("huggingface-hub"),
         requirement("jinja2"),
         requirement("numpy"),

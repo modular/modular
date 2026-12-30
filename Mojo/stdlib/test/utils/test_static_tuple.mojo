@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
+from test_utils import check_write_to
 
 from std.utils import StaticTuple
 
@@ -99,6 +100,44 @@ def test_comparison() raises:
     assert_false(e1 < e2)
     assert_true(e1 <= e2)
     assert_true(e1 >= e2)
+
+
+@fieldwise_init
+struct Rank(Comparable, ImplicitlyCopyable, RegisterPassable):
+    """A register-passable element type that is not `TrivialRegisterPassable`.
+    """
+
+    var value: Int
+
+    def __lt__(self, rhs: Self) -> Bool:
+        return self.value < rhs.value
+
+
+def test_comparison_register_passable_element() raises:
+    var a = StaticTuple[Rank, 2](Rank(1), Rank(2))
+    var b = StaticTuple[Rank, 2](Rank(1), Rank(3))
+
+    assert_true(a == a)
+    assert_true(a != b)
+    assert_true(a < b)
+    assert_true(a <= b)
+    assert_true(b > a)
+    assert_true(b >= a)
+    assert_false(b < a)
+
+
+def test_write_to() raises:
+    check_write_to(
+        StaticTuple[Int, 3](1, 2, 3), expected="(1, 2, 3)", is_repr=False
+    )
+
+
+def test_write_repr_to() raises:
+    check_write_to(
+        StaticTuple[Int, 2](1, 2),
+        expected="StaticTuple[SIMD[DType.int, 1], 2](Int(1), Int(2))",
+        is_repr=True,
+    )
 
 
 def main() raises:

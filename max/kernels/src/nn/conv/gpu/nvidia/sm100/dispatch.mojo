@@ -39,6 +39,8 @@ from linalg.utils import (
     no_epilogue_fn,
 )
 
+from .conv_config import Conv2dProblemShape
+
 
 # =========================================================================
 # Filter transpose kernels (no SM100 deps, safe for any dtype)
@@ -143,6 +145,36 @@ def test_alignment_sm100_conv2d[
     ) % 16 == 0
 
 
+def use_sm100_conv2d_pair_config[
+    act_type: DType
+](problem: Conv2dProblemShape, ctx: DeviceContext) -> Bool:
+    """Whether the general SM100 conv2d path runs `problem` on the 2-SM config.
+
+    The 2-SM config computes a 256 x 256 tile per CTA pair and reads less
+    shared memory per flop than the 1-SM 128 x 128 tile. It is faster once the
+    pair tiles fill the SMs at least once (1.6-1.7x at the 128^2 to 1024^2
+    VAE decoder shapes), and about 4 us slower on a launch with fewer tiles.
+
+    Parameters:
+        act_type: Element type of the activation.
+
+    Args:
+        problem: The convolution geometry.
+        ctx: The device the kernel would run on.
+
+    Returns:
+        True when the 2-SM config serves `problem`.
+    """
+    var pair_tiles = ceildiv(problem.gemm_m(), 256) * (
+        problem.out_channels // 256
+    )
+    return (
+        problem.in_channels * size_of[act_type]() % 128 == 0
+        and problem.out_channels % 256 == 0
+        and 2 * pair_tiles >= ctx.default_device_info.sm_count
+    )
+
+
 def dispatch_sm100_conv2d[
     input_type: DType,
     filter_type: DType,
@@ -222,7 +254,7 @@ def dispatch_sm100_conv2d[
             conv2d_f96_supported,
         )
         from .conv2d_k1x5_fprop import conv2d_k1x5_dispatch
-        from .conv_config import Conv2dConfig, Conv2dProblemShape
+        from .conv_config import Conv2dConfig
 
         # Extract dimensions
         var batch = Int(input.dim[0]())
@@ -419,10 +451,14 @@ def dispatch_sm100_conv2d[
         def _launch[
             swizzle: TensorMapSwizzle,
             num_pipeline_stages_override: Int = 0,
+            pair: Bool = False,
         ]() raises {imm}:
-            comptime config = Conv2dConfig[
+            comptime ConfigType = Conv2dConfig[
                 input_type, filter_type, output_type
-            ].default_bf16_1sm[
+            ]
+            comptime config = ConfigType.default_bf16[
+                swizzle=swizzle
+            ]() if pair else ConfigType.default_bf16_1sm[
                 swizzle=swizzle,
                 num_pipeline_stages_override=num_pipeline_stages_override,
             ]()
@@ -460,7 +496,9 @@ def dispatch_sm100_conv2d[
                     out_tt, act_tt, filter_tt, problem, ctx
                 )
 
-        if in_c_bytes % 128 == 0:
+        if use_sm100_conv2d_pair_config[input_type](problem, ctx):
+            _launch[TensorMapSwizzle.SWIZZLE_128B, pair=True]()
+        elif in_c_bytes % 128 == 0:
             _launch[TensorMapSwizzle.SWIZZLE_128B]()
         else:
             # Dispatch gate guarantees in_c_bytes % 64 == 0 when we reach here.

@@ -17,12 +17,15 @@ from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from test_utils import (
     CopyCounter,
     DelCounter,
+    DelRecorder,
     MoveCounter,
     MoveOnly,
+    Pinned,
+    PinnedDelRecorder,
     check_niches,
     check_write_to,
 )
-from std.memory import MaybeUninit, forget_deinit
+from std.memory import alloc, MaybeUninit, unsafe_forget_deinit
 from std.math import iota
 from std.hash import Hasher
 from std.collections.string._utf8 import _is_utf8_continuation_byte
@@ -221,10 +224,11 @@ def test_span_conforms_to_equatable() raises:
     def do_eq[T: Equatable](a: T, b: T) -> Bool:
         return a == b
 
-    var a: List = [1, 2, 3]
-    var b: List = [1, 2, 3]
-    comptime SpanT = ImmSpan[Int, origin_of(a, b)]
-    assert_true(do_eq(SpanT(a), SpanT(b)))
+    # Equal elements at different addresses, so a field-wise comparison of the
+    # two spans would report them unequal.
+    var a: List = [1, 2, 3, 1, 2, 3]
+    var span: ImmSpan[Int, _] = a
+    assert_true(do_eq(span[0:3], span[3:6]))
 
 
 def test_fill() raises:
@@ -274,10 +278,10 @@ def test_fill_multibyte() raises:
         assert_equal(s[i], -1)
 
 
-def test_ref() raises:
+def test_unsafe_ptr() raises:
     var l: Array[Int, 3] = [1, 2, 3]
     var s = Span(l)
-    assert_true(s.as_ref() == Pointer(to=l.unsafe_ptr()[]))
+    assert_true(s.unsafe_ptr() == Pointer(to=l.ptr()[]))
 
 
 def test_reversed() raises:
@@ -318,6 +322,10 @@ def test_swap_elements() raises:
 
     with assert_raises(contains="index out of bounds"):
         s2.swap_elements(0, 4)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(0, 3)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(3, 0)
 
 
 def test_merge() raises:
@@ -510,16 +518,16 @@ def test_binary_search_by() raises:
     var data: List[Int] = [1, 3, 5, 7, 9, 11, 13]
     var span = Span(data)
 
-    var result = span.binary_search_by(lambda (x: Int) -> Int: x - 7)
+    var result = span.binary_search_by(lambda x: x - 7)
     assert_equal(Optional(3), result)
 
-    var result2 = span.binary_search_by(lambda (x: Int) -> Int: x - 6)
+    var result2 = span.binary_search_by(lambda x: x - 6)
     assert_true(not result2)
 
-    var result3 = span.binary_search_by(lambda (x: Int) -> Int: x - 1)
+    var result3 = span.binary_search_by(lambda x: x - 1)
     assert_equal(Optional(0), result3)
 
-    var result4 = span.binary_search_by(lambda (x: Int) -> Int: x - 13)
+    var result4 = span.binary_search_by(lambda x: x - 13)
     assert_equal(Optional(6), result4)
 
 
@@ -571,16 +579,16 @@ def test_iter() raises:
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
     assert_equal(len(it), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_iter_empty() raises:
     var data: List[Int] = []
     var span = Span(data)
     var it = iter(span)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_mut_span_alias() raises:
@@ -715,7 +723,7 @@ def test_unsafe_deinit_elements() raises:
     ]
     Span(array).unsafe_deinit_elements()
 
-    forget_deinit(array^)
+    unsafe_forget_deinit(array^)
 
     # Both elements ran their deinitializer exactly once.
     assert_equal(count, 2)
@@ -740,20 +748,114 @@ def test_unsafe_assume_init() raises:
 
 def test_unsafe_init_with() raises:
     var array = Array[MaybeUninit[Int], 5]()
-    var initialized = Span(array).unsafe_init_with(
-        lambda (i: Int) -> Int: i * i
-    )
+    var initialized = Span(array).unsafe_init_with(lambda i: i * i)
 
     assert_equal(initialized, Span([0, 1, 4, 9, 16]))
 
 
 def test_unsafe_init_with_empty() raises:
     var array = Array[MaybeUninit[Int], 4]()
-    var initialized = Span(array)[:0].unsafe_init_with(
-        lambda (i: Int) -> Int: i
-    )
+    var initialized = Span(array)[:0].unsafe_init_with(lambda i: i)
 
     assert_equal(len(initialized), 0)
+
+
+def test_unsafe_init_with_raising_closure() raises:
+    var storage = Array[Int, 3].uninitialized()
+    var squares = Span(storage).unsafe_init_with(lambda (i) raises: i * i)
+
+    assert_equal(squares, Span([0, 1, 4]))
+
+
+def raise_for_any_index(i: Int) raises -> Int:
+    raise "no element at this index"
+
+
+def test_unsafe_init_with_raising_closure_empty() raises:
+    var storage = Array[Int, 2].uninitialized()
+    var initialized = Span(storage)[:0].unsafe_init_with(raise_for_any_index)
+
+    assert_equal(len(initialized), 0)
+
+
+@fieldwise_init
+struct InitError(Movable):
+    var index: Int
+
+
+def destroyed_by_init_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def init(i: Int) raises InitError {imm} -> DelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise InitError(i)
+        return DelRecorder(i, ptr)
+
+    def forget(var element: MaybeUninit[DelRecorder[ptr.origin]]) {imm}:
+        element^.unsafe_forget()
+
+    var storage = Array[DelRecorder[ptr.origin], 4].uninitialized()
+    var raised_at = -1
+    try:
+        _ = Span(storage).unsafe_init_with(init)
+    except e:
+        raised_at = e.index
+    # The error destroyed the elements written before it, so no element
+    # holds a value.
+    storage^.deinit_with(forget)
+
+    assert_equal(raised_at, fail_at)
+    return destructor_recorder^
+
+
+def test_unsafe_init_with_raises_destroys_written_elements() raises:
+    assert_equal(destroyed_by_init_with(fail_at=0), List[Int]())
+    assert_equal(destroyed_by_init_with(fail_at=2), [0, 1])
+    assert_equal(destroyed_by_init_with(fail_at=3), [0, 1, 2])
+
+
+def test_unsafe_init_with_raising_closure_non_movable() raises:
+    var storage = Array[Pinned, 3].uninitialized()
+    var initialized = Span(storage).unsafe_init_with(
+        lambda (i) raises: Pinned(i * 10)
+    )
+
+    assert_equal(initialized[0].data, 0)
+    assert_equal(initialized[1].data, 10)
+    assert_equal(initialized[2].data, 20)
+
+
+def pinned_destroyed_by_init_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def init(i: Int) raises InitError {imm} -> PinnedDelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise InitError(i)
+        return PinnedDelRecorder(i, ptr)
+
+    def forget(var element: MaybeUninit[PinnedDelRecorder[ptr.origin]]) {imm}:
+        element^.unsafe_forget()
+
+    var storage = Array[PinnedDelRecorder[ptr.origin], 4].uninitialized()
+    var raised_at = -1
+    try:
+        _ = Span(storage).unsafe_init_with(init)
+    except e:
+        raised_at = e.index
+    # The error destroyed the elements written before it, so no element
+    # holds a value.
+    storage^.deinit_with(forget)
+
+    assert_equal(raised_at, fail_at)
+    return destructor_recorder^
+
+
+def test_unsafe_init_with_raises_destroys_written_non_movable_elements() raises:
+    assert_equal(pinned_destroyed_by_init_with(fail_at=0), List[Int]())
+    assert_equal(pinned_destroyed_by_init_with(fail_at=2), [0, 1])
+    assert_equal(pinned_destroyed_by_init_with(fail_at=3), [0, 1, 2])
 
 
 def test_unsafe_init_copy_from() raises:
@@ -816,7 +918,7 @@ def test_unsafe_init_move_from_non_trivial() raises:
 
     # Every element of `source` was moved out of, so its deinitializer must
     # not run over the uninitialized storage left behind.
-    forget_deinit(source^)
+    unsafe_forget_deinit(source^)
 
 
 def test_span_niche() raises:
@@ -842,7 +944,7 @@ def test_map_reduce() raises:
     def _count_utf8_continuation_bytes(span: Span[Byte, _]) -> Int:
         return span.map_reduce(
             _is_utf8_continuation_byte,
-            lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count(),
+            lambda mask -> Int: mask.reduce_bit_count(),
         )
 
     comptime c = UInt8(0b1000_0000)
@@ -874,10 +976,8 @@ def test_map_reduce() raises:
         25,
         Int(
             data.map_reduce(
-                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
-                    DType.int, w
-                ]: value,
-                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),
@@ -886,10 +986,8 @@ def test_map_reduce() raises:
         start,
         Int(
             data[:0].map_reduce(
-                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
-                    DType.int, w
-                ]: value,
-                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),

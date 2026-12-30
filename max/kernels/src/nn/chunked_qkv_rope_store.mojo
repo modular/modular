@@ -330,7 +330,9 @@ def chunked_qkv_rope_store_paged_ragged[
     var v_cache = collection.get_value_cache(
         Int(layer_idx)
     ).unsafe_origin_cast()
-    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var q_output_untracked = q_output.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     comptime cache_t = type_of(k_cache)
     comptime total_heads = Int(
         q_output.static_shape[1]
@@ -803,7 +805,9 @@ def rope_qkv_store_paged_ragged[
     var v_cache = collection.get_value_cache(
         Int(layer_idx)
     ).unsafe_origin_cast()
-    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var q_output_untracked = q_output.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     comptime cache_t = type_of(k_cache)
     comptime total_heads = Int(
         q_output.static_shape[1]

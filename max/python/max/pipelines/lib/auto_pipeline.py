@@ -61,7 +61,7 @@ class AutoPipeline:
 
         from PIL import Image
 
-        pipe = AutoPipeline("google/gemma-3-4b-it")
+        pipe = AutoPipeline("google/gemma-4-31B-it")
         text = pipe(
             [{"role": "user", "content": [
                 {"type": "image", "image": Image.open("cat.png")},

@@ -10,115 +10,76 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
-    OutParam,
     EventHandle,
     QueueHandle,
     FunctionHandle,
     ContextHandle,
 )
+from .plugins import M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
-from ._plugin._trait import HalPluginHooks
-from ._machine import DeviceRef
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .device import DeviceSpec
-from .status import (
-    STATUS_INVALID_ARG,
-    STATUS_SUCCESS,
-    HALError,
-)
+from .status import HALError, STATUS_UNSUPPORTED
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
     OpaquePointer,
     Pointer,
-    MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
-    ClusterExecutionConfig,
     ExecutionConfig,
-    GridBlockExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
-from max.gpu.host import LaunchAttribute
-from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
+from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
-from .execution_config import (
-    ConstantMemoryMappingExecutionConfig,
-    check_config_fields_launchable,
-)
-from .kernel_args import _is_kernel_arg
+from .execution_config.gpu_execution_config import GPUExecutionConfiguration
+from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
-@fieldwise_init
-struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
+struct Queue[target: CompilationTarget](Deinitable, Movable):
     """A command queue bound to a context.
 
     Parameters:
-        device_spec: The compilation target this queue is set up for.
+        target: The compilation target this queue is set up for.
     """
+
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime HALExtensions = Self.MaxPlugin.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
 
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.device_spec]]
-    var _self_ref: WeakPointer[Self]
+    var _context: Context[Self.target]
 
-    comptime HALExtensions = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
-
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
-
-    comptime _HALHooks = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks
-
-    comptime _FunctionWrapper = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].FunctionWrapper
-
-    @staticmethod
-    def _create(
-        out _self: ArcPointer[Self], context: Context[Self.device_spec]
-    ) raises HALError:
-        _self = ArcPointer(Self(context))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @doc_hidden
     def __init__(
-        out self: Queue[Self.device_spec],
-        ref context: Context[Self.device_spec],
+        out self: Queue[Self.target],
+        ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
-        self._self_ref = WeakPointer[Self]()
-        self._context = context._self_ref.try_upgrade().value()
-        self._extensions = self._context[]._extensions
-        self._raw = context._raw
-
-        ref raw = context._raw[]
-
-        var queue_handle_uninit = MaybeUninit[QueueHandle]()
-        var status = raw._raw.base.queue_create.get()(
-            context._handle, OutParam[QueueHandle](to=queue_handle_uninit)
+        self._context = context
+        self._raw = context._core[]._raw
+        self._handle = self._raw[].create_queue(
+            context._core[]._handle, priority_hint=priority_hint
         )
-
-        if status != STATUS_SUCCESS:
-            var err = raw.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to create queue: {err.message}"),
-            )
-
-        self._handle = queue_handle_uninit.unsafe_assume_init()
 
     def __deinit__(deinit self):
         try:
@@ -126,9 +87,13 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         except e:
             print("warning: destroy_queue failed:", e)
 
-    def extensions(
-        imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
+
+    def extensions[
+        origin: ImmOrigin, //
+    ](ref[origin] self) -> ref[origin] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -136,11 +101,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._context[].extensions()
 
     @inline(.always)
     def execute[
@@ -169,9 +130,10 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         `UInt` are a compile-time error, since their width differs between
         host and device.
 
-        The plugin's `ArgPacker` packs the arguments and its `Launcher`
-        launches them. The default launcher takes grid/block configs whose
-        dimensions are all in `[1, Int32.max]`; a plugin's own launcher
+        The MAX plugin's `ArgPacker` packs the arguments and its `enqueue`
+        launches them. Converting the config for the plugin raises for a grid
+        or block dimension outside `[1, Int32.max]` or a near-compute
+        scratchpad usage outside `[0, UInt32.max]`; a plugin's `enqueue`
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -195,7 +157,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
                 caller's location by default.
 
         Raises:
-            If an argument can't be packed or the launch fails.
+            If a launch dimension or the scratchpad usage is out of range, an
+            argument can't be packed, or the launch fails.
         """
         comptime assert Ts.length == declared_arg_types.length, String(
             "the kernel takes ",
@@ -222,12 +185,12 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             )
 
         try:
-            self._launch[
-                Self._HALHooks,
-                Self._FunctionWrapper,
-                declared_arg_types,
-                "HAL `Queue.execute`",
-            ](function, execution_config, *args)
+            var config = execution_config.normalize_to[
+                Self.MaxPlugin.ExecutionConfigType
+            ]()
+            self._pack_and_launch[
+                Self.MaxPlugin.FunctionWrapper, declared_arg_types
+            ](function, config, *args)
         except e:
             raise HALError(
                 e.status,
@@ -236,42 +199,30 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
     @doc_hidden
     @inline(.always)
-    def _launch[
-        ExecutionConfigType: ExecutionConfig,
+    def _pack_and_launch[
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.device_spec`. Until each
-        # device has its own spec, a CPU context's queue has device 0's spec,
-        # which names the accelerator's plugin, so the caller passes the hooks
-        # of its own target.
-        Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
-        api_name: StringLiteral,
         *Ts: AnyType,
     ](
         self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
+        execution_config: Self.MaxPlugin.ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        var attributes: List[LaunchAttribute] = [],
     ) raises HALError:
         """Packs `args` with the plugin's `ArgPacker` and launches `func` as
         `execution_config` describes.
 
-        Every typed launch ends here: `execute`, and the DeviceContext and
-        plugin launches that reach the plugin's launcher, so the launch-support
-        checks and the packed bytes' lifetime live in one place.
+        Every typed launch ends here, from `execute` and from the
+        `DeviceContext` and plugin launches that reach the MAX plugin's
+        `enqueue`, so the packed bytes' lifetime lives in one place.
 
         Parameters:
-            ExecutionConfigType: The type of `execution_config`.
             HostArgs: The types of the host-layout arguments.
-            Hooks: The plugin hooks of the target the launch was compiled
-                for.
             Wrapper: The wrapper `func`'s kernel was compiled behind.
             declared_arg_types: The kernel's declared argument types.
-            api_name: The launch API, for error messages.
             Ts: The argument types.
 
         Args:
@@ -280,68 +231,21 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             args: The kernel's arguments.
             host_args: Arguments that follow `args`, passed with their host
                 layout, such as a capturing closure.
-            attributes: Launch attributes to apply, such as a cluster
-                dimension.
 
         Raises:
-            If an argument can't be packed, or the plugin's launcher refuses
-            the config or fails to launch.
+            If an argument can't be packed, or the MAX plugin's `enqueue`
+            fails to launch.
         """
-        comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
-            check_config_fields_launchable[ExecutionConfigType, api_name]()
-        comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-            comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
-                ClusterExecutionConfig,
-            ), "cluster launch is not supported on this device"
-        # A config that can hold constant memory is refused above.
-        comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-        ) and not conforms_to(
-            ExecutionConfigType, ConstantMemoryMappingExecutionConfig
-        ):
-            comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
-                LaunchAttributeHolderExecutionConfig,
-            ), "this target does not support launch attributes"
-
-        var packed = Hooks.ArgPacker.pack[Wrapper, declared_arg_types](
+        var packed = Self.MaxPlugin.ArgPacker.pack[Wrapper, declared_arg_types](
             self._context[], *args, host_args=host_args
         )
-        Hooks.Launcher.enqueue(
-            self,
-            func,
-            packed,
-            execution_config=execution_config,
-            attributes=Span(attributes),
-        )
-        # The launcher may only have queued the launch; keep the packed
-        # bytes alive until it returns.
+        Self.MaxPlugin.enqueue(self, func, packed, execution_config)
+        # `enqueue` may only have queued the launch; keep the packed bytes
+        # alive until it returns.
         _ = packed^
 
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        self,
-        *args: *Ts,
-        function: FunctionHandle,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
-
     @inline(.always)
-    def execute[
+    def compile_and_execute[
         declared_arg_types: TypeList[Trait=AnyType, ...],
         ExecutionConfigType: ExecutionConfig,
         //,
@@ -381,10 +285,17 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         var func: FunctionHandle
         try:
             func = self._context[].compile_function_inline[
-                Self._FunctionWrapper.wrap[kernel]
+                Self.MaxPlugin.FunctionWrapper.wrap[kernel]
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
+        _dump_launch[
+            kernel,
+            Self.MaxPlugin.FunctionWrapper,
+            target=Self.target,
+            compile_options=Self.target.default_compile_options(),
+            link_options="",
+        ]()
         self.execute[kernel](
             *args,
             function=func,
@@ -392,187 +303,53 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             location=loc,
         )
 
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        self,
-        *args: *Ts,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
-
     # TODO: revisit all of these when we get to queue dependency ordering
-    def execute[
-        args_origin: ImmOrigin, //
-    ](
+    def execute_raw_grid_block(
         self,
         func: FunctionHandle,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
-        args: Pointer[mut=True, OpaquePointer[args_origin], _],
-        arg_sizes: ImmPointer[UInt64, _],
-        num_args: UInt32,
-        shared_mem_bytes: UInt32 = 0,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        config: M_driver_queue_execute_config_gpu[_],
+        args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        self._raw[].execute_function(
-            self._handle,
-            func,
-            grid,
-            block,
-            args,
-            arg_sizes,
-            num_args,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes,
-            num_attributes=num_attributes,
-        )
+        self._raw[].execute_function(self._handle, func, config, args)
 
-    def execute[
-        args_origin: ImmOrigin,
-        ExecutionConfigType: GridBlockExecutionConfig,
-        //,
-    ](
+    def execute_grid_block(
         self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
-        args: Pointer[mut=True, ImmOpaquePointer[args_origin], _],
-        arg_sizes: Pointer[mut=True, UInt64, _],
-        num_args: UInt32,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        execution_config: GPUExecutionConfiguration[
+            has_cluster_dim=_,
+            has_launch_attributes=_,
+            has_constant_memory=_,
+            has_shared_memory=_,
+        ],
+        args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var grid_dim = execution_config.get_grid_dim()
-        var block_dim = execution_config.get_block_dim()
-
-        debug_assert(
-            grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
-            "grid dimensions must be positive",
+        var launch, constant_memory = (
+            execution_config.into_driver_gpu_launch_config()
         )
-        debug_assert(
-            block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
-            "block dimensions must be positive",
-        )
-        debug_assert(
-            grid_dim.x() <= 0xFFFFFFFF
-            and grid_dim.y() <= 0xFFFFFFFF
-            and grid_dim.z() <= 0xFFFFFFFF,
-            "grid dimensions must fit in 32 bits",
-        )
-        debug_assert(
-            block_dim.x() <= 0xFFFFFFFF
-            and block_dim.y() <= 0xFFFFFFFF
-            and block_dim.z() <= 0xFFFFFFFF,
-            "block dimensions must fit in 32 bits",
-        )
-
-        var grid = Tuple(
-            UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
-        )
-        var block = Tuple(
-            UInt32(block_dim.x()), UInt32(block_dim.y()), UInt32(block_dim.z())
-        )
-
-        var near_compute_scratchpad_usage: Int = 0
-        comptime if conforms_to(
-            ExecutionConfigType,
-            NearComputeGeneralPurposeScratchpadExecutionConfig,
-        ):
-            near_compute_scratchpad_usage = (
-                execution_config.get_near_compute_scratchpad_usage()
-            )
-
-        debug_assert(
-            near_compute_scratchpad_usage <= 0xFFFFFFFF,
-            "near compute scratchpad usage must fit in 32 bits",
-        )
-
-        # Attributes the config carries are appended to the caller's. A
-        # 1x1x1 cluster, the vendor configurations' default, emits no
-        # attribute so that targets without cluster launch accept it.
-        var config_attributes = List[LaunchAttribute]()
-        comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-        ):
-            if _holds_cluster_dim_attribute(
-                execution_config.get_launch_attributes()
-            ):
-                raise HALError(
-                    STATUS_INVALID_ARG,
-                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-                )
-            config_attributes.extend(execution_config.get_launch_attributes())
-        comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-            var cluster_dim = execution_config.get_cluster_dim()
-            if (
-                cluster_dim.x() != 1
-                or cluster_dim.y() != 1
-                or cluster_dim.z() != 1
-            ):
-                config_attributes.append(
-                    LaunchAttribute.from_cluster_dim(cluster_dim)
-                )
-
-        if config_attributes:
-            var all_attributes = List[LaunchAttribute](
-                capacity=Int(num_attributes) + len(config_attributes)
-            )
-            if case .Some(caller_attributes) = attributes:
-                var src = caller_attributes.unsafe_bitcast[LaunchAttribute]()
-                for i in range(Int(num_attributes)):
-                    all_attributes.append(src[unsafe_offset=i])
-            all_attributes.extend(config_attributes^)
-            self._raw[].execute_function(
-                self._handle,
-                func,
-                grid,
-                block,
-                args,
-                arg_sizes,
-                num_args,
-                shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-                attributes=OptionalReg(
-                    all_attributes.unsafe_ptr()
-                    .unsafe_bitcast[NoneType]()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+        # The legacy backend copies these mappings before a launch, and the
+        # HAL does not yet. The check is at run time so that the same user
+        # code compiles on both backends, which we need to unify them.
+        if constant_memory:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message=String(
+                    "the HAL backend does not support constant memory mappings"
                 ),
-                num_attributes=UInt32(len(all_attributes)),
             )
-            # Keep attributes alive until the plugin has read them.
-            _ = all_attributes^
-            return
-
         self._raw[].execute_function(
-            self._handle,
-            func,
-            grid,
-            block,
-            args,
-            arg_sizes,
-            num_args,
-            shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-            attributes=attributes,
-            num_attributes=num_attributes,
+            self._handle, func, launch.driver_config_gpu(), args
         )
 
     # Direction-specific transports. Callable directly for fine-grained
@@ -588,6 +365,11 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        # As in `copy`: an empty buffer's view may hold the null memory
+        # handle of a zero-byte allocation, and plugins that predate the
+        # size-zero contract may reject it.
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_to_device(self._handle, dst._view, src)
 
     def copy_from_device(
@@ -600,6 +382,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        if src.byte_size() == 0:
+            return
         self._raw[].copy_from_device(self._handle, dst, src._view)
 
     def copy_intra_device(
@@ -616,6 +400,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_intra_device(self._handle, dst._view, src._view)
 
     def copy_inter_device(
@@ -632,6 +418,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_inter_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_inter_device(
             self._handle, dst._view, src._view, src_context
         )
@@ -652,9 +440,11 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         value: UInt8,
     ) raises HALError:
         """
-        Set every byte of `dst` to `value`. Enqueues on this queue. Sets
+        Sets every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].set_memory(self._handle, dst._view, value)
 
     def fill(
@@ -664,10 +454,12 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         value_size: UInt64,
     ) raises HALError:
         """
-        Fill `dst` with a repeated `value_size`-byte `value`. Enqueues on this
+        Fills `dst` with a repeated `value_size`-byte `value`. Enqueues on this
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].fill(self._handle, dst._view, value, value_size)
 
     # ===-------------------------------------------------------------------===#
@@ -677,8 +469,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
     def copy(
         self,
         *,
-        dst: Buffer[Self.device_spec],
-        src: Buffer[Self.device_spec],
+        dst: Buffer[Self.target],
+        src: Buffer[Self.target],
     ) raises HALError:
         """Enqueues a buffer-to-buffer copy of `src` into the front of `dst`.
 
@@ -697,7 +489,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         _enqueue_copy(
             self._raw,
             self._handle,
-            self._context[]._device[].id,
+            self._context[]._core[]._device[].id,
             dst=dst,
             src=src,
         )
@@ -717,12 +509,12 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
                 enable host-side `synchronize()` / `is_ready()` calls.
         """
         var event_handle = self._raw[].create_event(
-            self._context[]._handle, flags
+            self._context[]._core[]._handle, flags
         )
         event = Event[flags](
             _EventInner(
                 _handle=event_handle,
-                _context_handle=self._context[]._handle,
+                _context_handle=self._context[]._core[]._handle,
                 _raw=self._raw,
             )
         )
@@ -741,9 +533,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             return
 
         var handles = Array[EventHandle, n](
-            fill_with_unrolled=lambda [i: Int]() -> EventHandle: events[
-                i
-            ]._handle()
+            fill_with_unrolled=lambda [i](): events[i]._handle()
         )
         self._raw[].wait_for_events(
             self._handle, handles.unsafe_ptr(), UInt32(n)

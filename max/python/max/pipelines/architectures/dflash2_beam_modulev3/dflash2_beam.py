@@ -390,7 +390,8 @@ class DFlash2Beam(Module[[], None]):
         projected = selector.hidden_projection(drafted)
         with ensure_context():
             unary, ids = ops.top_k(logits, top_k, axis=-1)
-            shape: list[DimLike] = ["batch_size", steps, top_k]
+            batch = anchor_token_ids.shape[0]
+            shape: list[DimLike] = [batch, steps, top_k]
             ids = ids.reshape([-1, steps, top_k]).rebind(shape)
             unary = unary.reshape([-1, steps, top_k]).rebind(shape)
             scores = selector.score_edges(
@@ -398,7 +399,7 @@ class DFlash2Beam(Module[[], None]):
                 unary,
                 TensorValue(projected.local_shards[0])
                 .reshape([-1, steps, int(projected.shape[-1])])
-                .rebind(["batch_size", steps, int(projected.shape[-1])]),
+                .rebind([batch, steps, int(projected.shape[-1])]),
                 anchor_token_ids,
             )
             return selector.select_path(

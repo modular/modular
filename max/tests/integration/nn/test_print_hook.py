@@ -108,7 +108,7 @@ def test_named_print_hook(
 
 class NamedOutputs(Layer):
     def __call__(self, input: TensorValue) -> OrderedDict[str, Logits]:
-        return OrderedDict(logits=Logits(next_token_logits=input))
+        return OrderedDict(logits=Logits(logits=input))
 
 
 def test_print_hook_records_named_outputs_by_path(
@@ -131,5 +131,5 @@ def test_print_hook_records_named_outputs_by_path(
     del print_hook
 
     captured = capfd.readouterr()
-    assert "model-output_logits.next_token_logits" in captured.out
+    assert "model-output_logits.logits" in captured.out
     assert "Was not able to write outputs" not in captured.out

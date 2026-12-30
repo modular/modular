@@ -35,7 +35,7 @@ def test_named_barrier_semaphore_equal_kernel[
     sema.wait_eq(0, Int32(block_idx.x))
 
     if thread_idx.x == 0:
-        shared_ptr[block_idx.x] = locks_ptr[0]
+        shared_ptr.unsafe_offset(block_idx.x)[] = locks_ptr[]
 
     sema.arrive_set(0, Int32(block_idx.x + 1))
 
@@ -83,7 +83,7 @@ def test_named_barrier_semaphore_less_than_kernel[
     sema.wait_lt(0, Int32(block_idx.x))
 
     if thread_idx.x == 0:
-        shared_ptr[block_idx.x] = locks_ptr[0]
+        shared_ptr.unsafe_offset(block_idx.x)[] = locks_ptr[]
 
     sema.arrive_set(0, Int32(block_idx.x + 1))
 

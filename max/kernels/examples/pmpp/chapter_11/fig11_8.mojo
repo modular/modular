@@ -17,7 +17,6 @@ from max.gpu.primitives.id import lane_id
 from max.gpu.primitives.warp import shuffle_up
 
 from std.math import abs
-from std.memory.alloc import unsafe_alloc
 
 
 # ========================== KERNEL CODE ==========================
@@ -45,8 +44,8 @@ def warp_scan(val: Float32) -> Float32:
 
 # ========================== TEST CODE ==========================
 def test_warp_scan(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Test kernel for warp-level scan.
@@ -57,10 +56,10 @@ def test_warp_scan(
         N: Number of elements.
     """
     var i = block_idx.x * WARP_SIZE + thread_idx.x
-    var val = Float32(0.0) if i >= Int(N) else input[i]
+    var val = Float32(0.0) if i >= Int(N) else input.unsafe_offset(i)[]
     val = warp_scan(val)
     if i < Int(N):
-        output[i] = val
+        output.unsafe_offset(i)[] = val
 
 
 def cpu_scan(
@@ -75,9 +74,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:
@@ -86,13 +87,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching warp-level scan (Fig 11.8) with 1 block and",
@@ -122,7 +119,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, UInt32(N))
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), UInt32(N))
 
     # Verify results
     var errors = 0
@@ -138,11 +135,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

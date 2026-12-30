@@ -39,7 +39,6 @@ from std.logger import Logger
 
 from std.utils.coord import Coord
 from std.utils.index import Index
-from std.collections import OptionalReg
 
 from .....utils import (
     ElementwiseComputeFn,
@@ -660,10 +659,10 @@ def _matmul_dispatch_sm100_impl[
     # Vendor BLAS takes any address, but it rounds fp32 to TF32 and its compute
     # pass needs an aligned `c`, so those cases keep the paths below.
     comptime if use_tf32 or a_type != .float32:
-        var c_aligned = Int(c.unsafe_ptr()) % 16 == 0
+        var c_aligned = c.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         if (
-            Int(a.unsafe_ptr()) % 16 != 0
-            or Int(b.unsafe_ptr()) % 16 != 0
+            not a.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+            or not b.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
             or not c_aligned
         ) and (c_aligned or not has_compute_fn):
             return _vendor_blas_matmul_sm100[
@@ -1061,13 +1060,13 @@ def matmul_dispatch_sm100_fp8[
         domain: List[Int] = List[Int](),
     ]() raises {imm} -> Int:
         comptime m_values = T.query_values[Int, domain=domain](
-            rule=lambda (x: TuningConfigSM100) -> Int: x.M
+            rule=lambda x: x.M
         )
 
         comptime for static_m in m_values:
             if m <= static_m:
                 comptime idx_list = T.query_index[domain=domain](
-                    rule=lambda (x: TuningConfigSM100) -> Bool: x.M == static_m
+                    rule=lambda x: x.M == static_m
                 )
 
                 comptime if idx_list:
@@ -1085,8 +1084,7 @@ def matmul_dispatch_sm100_fp8[
     comptime tuning_table = Table(tuning_list, "tuning_table_sm100_fp8")
 
     comptime nk_idx_list = tuning_table.query_index(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     # TODO: Re-enable the following tuning dispatch.
@@ -1177,6 +1175,23 @@ def _outlier_fits_device[
     return grid[0] * grid[1] * grid[2] <= ctx.device().multiprocessor_count()
 
 
+def _with_weight_prefetch[
+    a_type: DType, b_type: DType, c_type: DType, transpose_b: Bool
+](config: MatmulConfig[a_type, b_type, c_type, transpose_b]) -> MatmulConfig[
+    a_type, b_type, c_type, transpose_b
+]:
+    """Returns `config` with the producer prefetching weight tiles.
+
+    Same depth rule as `choose_config`: at most 4 k-groups, capped by the
+    ring, so a deeper prefetch cannot fill it before any barrier fires.
+    """
+    var prefetch_config = config
+    prefetch_config.prefetch_tiles_n = min(
+        4, config.num_pipeline_stages // config.k_group_size
+    )
+    return prefetch_config
+
+
 def select_and_launch_sm100_config[
     c_type: DType,
     a_type: DType,
@@ -1189,11 +1204,11 @@ def select_and_launch_sm100_config[
         TileTensor[a_type, ...],
         TileTensor[b_type, ...],
         DeviceContext,
-        OptionalReg[
+        Optional[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=EpilogueEngine,
             ]
         ],
@@ -1212,11 +1227,11 @@ def select_and_launch_sm100_config[
     a: TileTensor[a_type, ...],
     b: TileTensor[b_type, ...],
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             c_type,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1274,7 +1289,7 @@ def select_and_launch_sm100_config[
                     and m < tuning_config.M_end
                     and _outlier_fits_device[tuning_config](ctx, m, static_N)
                 ):
-                    comptime matmul_config = MatmulConfig[
+                    comptime row_config = MatmulConfig[
                         a_type, b_type, c_type, transpose_b
                     ](
                         mma_shape=tuning_config.mma_shape,
@@ -1294,6 +1309,13 @@ def select_and_launch_sm100_config[
                         use_tma_epilogue_load=has_epilogue_tensor,
                         epilogue_is_1d=epilogue_is_1d,
                     )
+                    comptime matmul_config = _with_weight_prefetch(
+                        row_config
+                    ) if tuning_config.weight_prefetch else row_config
+                    comptime assert (
+                        not tuning_config.weight_prefetch
+                        or matmul_config.prefetch_tiles_n > 0
+                    ), "a weight_prefetch row resolves to no prefetch"
 
                     logger.info(
                         "dispatching to outlier config: ", matmul_config
@@ -1423,8 +1445,7 @@ def matmul_dispatch_sm100_bf16[
     )
 
     comptime small_MN_gemms_configs = small_MN_gemms_table.find(
-        rule=lambda (x: TuningConfigSmallMNGemms) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     comptime if small_MN_gemms_configs and c_type in (DType.bfloat16,):
@@ -1873,11 +1894,11 @@ def _blackwell_matmul_with_epilogues[
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1921,11 +1942,11 @@ def sm100_heuristic_and_outliers_dispatch[
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             c.dtype,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1991,11 +2012,11 @@ def sm100_heuristic_and_outliers_dispatch[
         a_tensor: TileTensor[a_type, ...],
         b_tensor: TileTensor[b_type, ...],
         dispatch_ctx: DeviceContext,
-        dispatch_epilogue_tensor: OptionalReg[
+        dispatch_epilogue_tensor: Optional[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=EpilogueEngine,
             ]
         ],
@@ -2021,11 +2042,11 @@ def sm100_heuristic_and_outliers_dispatch[
             compute_fn,
             dispatch_ctx,
             epilogue_tensor=rebind[
-                OptionalReg[
+                Optional[
                     TileTensor[
                         config.c_type,
                         RowMajorLayout[Int64, Int64],
-                        ImmutAnyOrigin,
+                        ImmAnyOrigin,
                         Engine=EpilogueEngine,
                     ]
                 ]

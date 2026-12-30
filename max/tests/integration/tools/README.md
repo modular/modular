@@ -48,17 +48,17 @@ inputs/outputs. Supports MAX, PyTorch, and vLLM frameworks.
 # Run with MAX framework (default uses 1 hidden layer)
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it
+    --pipeline HuggingFaceTB/SmolLM2-135M
 
 # Run with PyTorch framework
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework torch \
-    --pipeline google/gemma-3-1b-it
+    --pipeline HuggingFaceTB/SmolLM2-135M
 
 # Export tensors to files for comparison
 bazel run //max/tests/integration/tools:debug_model -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     -o /tmp/max_tensors/
 ```
 
@@ -140,13 +140,13 @@ Used by the pipeline verification system to validate model accuracy.
 # Generate MAX logits
 bazel run //max/tests/integration/tools:generate_llm_logits -- \
     --framework max \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     --output /tmp/max_logits.json
 
 # Generate PyTorch reference logits
 bazel run //max/tests/integration/tools:generate_llm_logits -- \
     --framework torch \
-    --pipeline google/gemma-3-1b-it \
+    --pipeline HuggingFaceTB/SmolLM2-135M \
     --output /tmp/torch_logits.json
 ```
 

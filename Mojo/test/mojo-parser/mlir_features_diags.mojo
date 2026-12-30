@@ -85,8 +85,8 @@ struct Int(TrivialRegisterPassable):
 # Issue #7307: Error message can be improved when a user accidentally uses = instead of :
 def equal_instead_of_colon():
   var someInt : Int
-  # expected-error @+1 {{unable to infer result type from MLIR operation 'pop.array.gep'}}
-  var ptr = __mlir_op.`pop.array.gep`((((someInt))), index42)
+  # expected-error @+1 {{unable to infer result type from MLIR operation 'builtin.unrealized_conversion_cast'}}
+  var ptr = __mlir_op.`builtin.unrealized_conversion_cast`((((someInt))))
 
 def crash_on_invalid():
   # expected-error @+1 {{use of unregistered MLIR operation 'invalid_op'}}

@@ -61,11 +61,13 @@ def _to_device(x: np.ndarray, device: Accelerator) -> Buffer:
 
 
 def _from_device(buf: Buffer) -> np.ndarray:
+    buf.device.synchronize()
     bits = buf.copy(device=CPU()).view(DType.uint16).to_numpy()
     return bits.view(ml_dtypes.bfloat16).astype(np.float32)
 
 
 def _bits(buf: Buffer) -> np.ndarray:
+    buf.device.synchronize()
     return buf.copy(device=CPU()).view(DType.uint16).to_numpy()
 
 

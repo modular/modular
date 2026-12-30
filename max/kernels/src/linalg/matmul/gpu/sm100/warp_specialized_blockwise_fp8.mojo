@@ -74,7 +74,6 @@ from .pipeline import ProducerConsumerPipeline
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 
 
@@ -246,8 +245,8 @@ def load_AB[
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
     comptime a_scales_tma_load_size = _idx_product[a_scales_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = load_mma_pipeline.producer_stage()
 
@@ -268,36 +267,40 @@ def load_AB[
     var a_scales_smem_tile = a_scales_smem_tiles[stage]
 
     var a_smem_slice = type_of(a_smem_tile)(
-        a_smem_tile.ptr.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
+        a_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[2] * a_tma_load_size
+        ),
         a_smem_tile.layout,
     )
     var b_smem_slice = type_of(b_smem_tile)(
-        b_smem_tile.ptr.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
+        b_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[1] * b_tma_load_size
+        ),
         b_smem_tile.layout,
     )
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, a_gmem_slice_coord),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
 
         a_scales_tma_op.async_copy[cta_group](
             a_scales_smem_tile,
-            tma_mbar[0],
+            tma_mbar[],
             (work_tile_coord[0] * BM, iter_idx),
         )
 
@@ -764,7 +767,7 @@ def promote_accumulators[
 
     syncwarp()
     if lane_id() < Int(CLUSTER_SIZE):
-        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[0].arrive()
+        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[].arrive()
     syncwarp()
 
     comptime rep_frag_size = repeats * fragment_size
@@ -909,7 +912,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
     cluster_dim: StaticTuple[Int32, 3],
     num_iters: Int32,
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     problem_shape: StaticTuple[Int32, 3],
 ):
@@ -1006,8 +1009,8 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime a_scales_smem_tile_size = BM
 
     var base_ptr_smem = external_memory[
@@ -1048,14 +1051,14 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ]
     comptime assert (
         ASMemTiles.tile_size * num_pipeline_stages == a_smem_size
@@ -1168,8 +1171,8 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * config.cta_group))
 
     comptime for i in range(config.num_clc_pipeline_stages):
-        clc_full_mbar[i].init(clc_producer_arv_count)
-        clc_empty_mbar[i].init(Int32(clc_consumer_arv_count))
+        clc_full_mbar.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_mbar.unsafe_offset(i)[].init(Int32(clc_consumer_arv_count))
 
     fence_mbarrier_init()
     cluster_sync()
@@ -1241,9 +1244,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             if is_first_cta_in_cluster and required_clc_query:
                 load_clc_pipeline.wait_consumer()
                 var load_clc_producer_state = load_clc_pipeline.producer_stage()
-                _ = load_clc_pipeline.producer_mbar(load_clc_producer_state)[
-                    0
-                ].arrive()
+                _ = load_clc_pipeline.producer_mbar(
+                    load_clc_producer_state
+                )[].arrive()
                 load_clc_pipeline.producer_step()
 
             # DO TMA LOAD
@@ -1292,9 +1295,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             if required_clc_query:
                 load_clc_pipeline.wait_producer()
                 var load_clc_consumer_stage = load_clc_pipeline.consumer_stage()
-                _ = load_clc_pipeline.consumer_mbar(load_clc_consumer_stage)[
-                    0
-                ].arrive()
+                _ = load_clc_pipeline.consumer_mbar(
+                    load_clc_consumer_stage
+                )[].arrive()
                 load_clc_pipeline.consumer_step()
 
                 # advance to next work
@@ -1312,9 +1315,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
         # make sure all pipes are empty before kernel exit
         comptime for i in range(config.num_clc_pipeline_stages):
-            clc_empty_mbar[clc_pipe_producer_state.index()].wait(
-                clc_pipe_producer_state.phase()
-            )
+            clc_empty_mbar.unsafe_offset(
+                clc_pipe_producer_state.index()
+            )[].wait(clc_pipe_producer_state.phase())
             clc_pipe_producer_state.step()
 
     if WarpRole.is_mma():
@@ -1323,7 +1326,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         # non blocking, arrives and proceeds
         named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             # scheduler fetch next work
@@ -1391,7 +1394,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             comptime reg_info = _get_accumulator_size[
@@ -1576,7 +1579,7 @@ def sm100_warp_specialized_blockwise_fp8[
         swizzle_mode=config.c_swizzle,
     ](ctx, c)
 
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     comptime a_scales_smem_bytes_per_stage = BM * size_of[a_scales_type]()

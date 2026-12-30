@@ -370,10 +370,22 @@ def list_scenarios() -> None:
     print(f"  {DIM}Total: {len(scenarios)} scenarios{RESET}")
     if model_scenarios:
         profiles = sorted(
-            {cls.model_filter for _, cls in model_scenarios if cls.model_filter}
+            {
+                profile
+                for _, cls in model_scenarios
+                if cls.model_filter
+                for profile in _profiles(cls.model_filter)
+            }
         )
         print(f"  {DIM}Model profiles: {', '.join(profiles)}{RESET}")
     print()
+
+
+def _profiles(model_filter: str | tuple[str, ...]) -> tuple[str, ...]:
+    """The profiles a scenario's `model_filter` runs under."""
+    if isinstance(model_filter, str):
+        return (model_filter,)
+    return model_filter
 
 
 def select_scenarios(
@@ -417,7 +429,8 @@ def select_scenarios(
         selected = [
             s
             for s in selected
-            if s.model_filter is None or s.model_filter == model_profile
+            if s.model_filter is None
+            or model_profile in _profiles(s.model_filter)
         ]
     else:
         selected = [s for s in selected if s.model_filter is None]

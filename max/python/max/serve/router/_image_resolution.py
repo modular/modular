@@ -635,8 +635,8 @@ def _max_media_bytes(settings: Settings | None) -> int | None:
     return limit if isinstance(limit, int) and limit > 0 else None
 
 
-def _request_media_budget(settings: Settings | None) -> _MediaByteBudget:
-    """Build the per-request media budget from ``Settings.max_media_bytes``."""
+def request_media_budget(settings: Settings | None) -> _MediaByteBudget:
+    """Builds the per-request media budget from ``Settings.max_media_bytes``."""
     return _MediaByteBudget(_max_media_bytes(settings))
 
 
@@ -916,7 +916,7 @@ async def resolve_image_from_url(
     falls back to :attr:`Settings.media_kind` and then ``"image"``.
     """
     if budget is None:
-        budget = _request_media_budget(settings)
+        budget = request_media_budget(settings)
     if media_kind is None:
         settings_kind = getattr(settings, "media_kind", None)
         media_kind = (

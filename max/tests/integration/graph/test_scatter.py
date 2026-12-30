@@ -32,6 +32,16 @@ from max.graph import (
 
 device_ref = DeviceRef.GPU() if accelerator_count() > 0 else DeviceRef.CPU()
 
+# The CPU and GPU kernels are separate implementations, so the value checks
+# run on both.
+_DEVICES = [
+    DeviceRef.CPU(),
+    pytest.param(
+        DeviceRef.GPU(),
+        marks=pytest.mark.skipif(accelerator_count() == 0, reason="no GPU"),
+    ),
+]
+
 
 @pytest.mark.parametrize(
     "input,updates,indices,axis,expected",
@@ -52,8 +62,10 @@ device_ref = DeviceRef.GPU() if accelerator_count() > 0 else DeviceRef.CPU()
         ),
     ],
 )
+@pytest.mark.parametrize("device", _DEVICES)
 def test_scatter(
     session: InferenceSession,
+    device: DeviceRef,
     input: list[list[float]],
     updates: list[list[float]],
     indices: list[list[int]],
@@ -61,15 +73,15 @@ def test_scatter(
     expected: list[list[float]],
 ) -> None:
     input_np = np.array(input, dtype=np.float32)
-    input_type = TensorType(DType.float32, input_np.shape, device_ref)
+    input_type = TensorType(DType.float32, input_np.shape, device)
     with Graph(
         "scatter",
         input_types=[input_type],
         strict_device_placement=DevicePlacementPolicy.Error,
     ) as graph:
         input_val = graph.inputs[0].tensor
-        updates_val = ops.constant(updates, DType.float32, device=device_ref)
-        indices_val = ops.constant(indices, DType.int32, device=device_ref)
+        updates_val = ops.constant(updates, DType.float32, device=device)
+        indices_val = ops.constant(indices, DType.int32, device=device)
         out = ops.scatter(input_val, updates_val, indices_val, axis)
         graph.output(out)
 
@@ -124,8 +136,10 @@ def test_scatter(
         ),
     ],
 )
+@pytest.mark.parametrize("device", _DEVICES)
 def test_scatter_nd(
     session: InferenceSession,
+    device: DeviceRef,
     input_data: list[float] | list[list[float]],
     updates_data: list[float] | list[list[float]],
     indices_data: list[list[int]] | np.ndarray,
@@ -133,12 +147,12 @@ def test_scatter_nd(
 ) -> None:
     """Test scatter_nd operation with various input configurations."""
     input_array = np.array(input_data, dtype=np.float32)
-    input_type = TensorType(DType.float32, input_array.shape, device_ref)
+    input_type = TensorType(DType.float32, input_array.shape, device)
 
     with Graph("scatter_nd", input_types=[input_type]) as graph:
         input_val = graph.inputs[0].tensor
-        updates = ops.constant(updates_data, DType.float32, device=device_ref)
-        indices = ops.constant(indices_data, DType.int32, device=device_ref)
+        updates = ops.constant(updates_data, DType.float32, device=device)
+        indices = ops.constant(indices_data, DType.int32, device=device)
         out = ops.scatter_nd(input_val, updates, indices)
         graph.output(out)
 
@@ -178,8 +192,9 @@ _SCATTER_ND_REDUCE_OPS = [
 ]
 
 
+@pytest.mark.parametrize("device", _DEVICES)
 def test_scatter_nd_reduce_duplicate_indices(
-    session: InferenceSession,
+    session: InferenceSession, device: DeviceRef
 ) -> None:
     """Duplicate index vectors must reduce, not race: 8192 update rows
     collide on 4 target rows, so on GPU thousands of threads reduce into the
@@ -201,17 +216,15 @@ def test_scatter_nd_reduce_duplicate_indices(
         for _, np_reduce in _SCATTER_ND_REDUCE_OPS
     ]
 
-    input_type = TensorType(DType.float32, input_array.shape, device_ref)
+    input_type = TensorType(DType.float32, input_array.shape, device)
     with Graph("scatter_nd_reduce_dup", input_types=[input_type]) as graph:
         input_val = graph.inputs[0].tensor
-        indices = ops.constant(indices_data, DType.int32, device=device_ref)
+        indices = ops.constant(indices_data, DType.int32, device=device)
         graph.output(
             *(
                 op(
                     input_val,
-                    ops.constant(
-                        updates_data, DType.float32, device=device_ref
-                    ),
+                    ops.constant(updates_data, DType.float32, device=device),
                     indices,
                 )
                 for (op, _), updates_data in zip(
@@ -243,8 +256,9 @@ _SCATTER_REDUCE_OPS = [
 ]
 
 
+@pytest.mark.parametrize("device", _DEVICES)
 def test_scatter_reduce_parallel_duplicate_indices(
-    session: InferenceSession,
+    session: InferenceSession, device: DeviceRef
 ) -> None:
     """Duplicate indices must reduce atomically: 100k updates collide on 8
     target rows, which on CPU exceeds the elementwise grain size (32768) and
@@ -264,21 +278,19 @@ def test_scatter_reduce_parallel_duplicate_indices(
         for _, np_reduce in _SCATTER_REDUCE_OPS
     ]
 
-    input_type = TensorType(DType.float32, input_array.shape, device_ref)
+    input_type = TensorType(DType.float32, input_array.shape, device)
     with Graph(
         "scatter_reduce_dup",
         input_types=[input_type],
         strict_device_placement=DevicePlacementPolicy.Error,
     ) as graph:
         input_val = graph.inputs[0].tensor
-        indices = ops.constant(indices_data, DType.int32, device=device_ref)
+        indices = ops.constant(indices_data, DType.int32, device=device)
         graph.output(
             *(
                 op(
                     input_val,
-                    ops.constant(
-                        updates_data, DType.float32, device=device_ref
-                    ),
+                    ops.constant(updates_data, DType.float32, device=device),
                     indices,
                     axis=0,
                 )

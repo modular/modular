@@ -90,7 +90,7 @@ def wgmma_tf32_tf32_f32_kernel[
         barrier()
 
         var mat_a_desc = _lhs_descriptor(a_smem_tile)
-        var mat_b_desc = WGMMADescriptor.create[1, 8](b_smem_tile.ptr)
+        var mat_b_desc = WGMMADescriptor.create[1, 8](b_smem_tile.unsafe_ptr())
 
         wgmma_fence_aligned()
 
@@ -1077,7 +1077,7 @@ def wgmma_f16_f16_f16_kernel[
         barrier()
 
         var mat_a_desc = _lhs_descriptor(a_smem_tile)
-        var mat_b_desc = WGMMADescriptor.create[1, 8](b_smem_tile.ptr)
+        var mat_b_desc = WGMMADescriptor.create[1, 8](b_smem_tile.unsafe_ptr())
 
         wgmma_fence_aligned()
 

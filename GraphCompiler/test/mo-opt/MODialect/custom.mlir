@@ -1,13 +1,13 @@
 // RUN: mo-opt --canonicalize %s| FileCheck %s
 
 // CHECK-LABEL: mo.graph @custom_dynamic
-// CHECK-SAME:  (%[[ARG0:.*]]: !mo.tensor<[?], f32>) -> !mo.tensor<[?], f32>
+// CHECK-SAME:  (%[[ARG0:.*]]: !mo.tensor<[N], f32>) -> !mo.tensor<[N], f32>
 // CHECK-NEXT:  %[[CUSTOM:.*]] = mo.custom [symbol = "test_custom_op"](%[[ARG0]])
 // CHECK-NEXT:  mo.output %[[CUSTOM]]
 
-mo.graph @custom_dynamic(%arg0 : !mo.tensor<[?], f32>) -> !mo.tensor<[?], f32> {
-  %0 = mo.custom [symbol = "test_custom_op", device = #M.device_ref<"cpu", 0>](%arg0) : (!mo.tensor<[?], f32>) -> !mo.tensor<[?], f32>
-  mo.output %0 : !mo.tensor<[?], f32>
+mo.graph @custom_dynamic<N>(%arg0 : !mo.tensor<[N], f32>) -> !mo.tensor<[N], f32> {
+  %0 = mo.custom [symbol = "test_custom_op", device = #M.device_ref<"cpu", 0>](%arg0) : (!mo.tensor<[N], f32>) -> !mo.tensor<[N], f32>
+  mo.output %0 : !mo.tensor<[N], f32>
 }
 
 // CHECK-LABEL: mo.graph @inplace_custom_op

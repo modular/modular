@@ -17,8 +17,46 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from max.pipelines.lib import MemoryPlan, PipelineConfig
+from max.pipelines.lib import PIPELINE_REGISTRY, MemoryPlan, PipelineConfig
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
+
+
+def check_spec_decode_mixed_batches(pipeline_config: PipelineConfig) -> None:
+    """Refuses in-flight batching that speculative decoding can't verify.
+
+    With in-flight batching, this scheduler puts prefill rows into decode
+    steps, and the decode rows verify their drafts on those mixed steps. That
+    needs a unified speculative graph that commits per row
+    (``supports_spec_decode_mixed_batches``). Mach checks its own artifact
+    when it boots, so only the Python engine runs this check: the model
+    worker runs it before it loads the model, and
+    :meth:`TokenGenerationSchedulerConfig.from_pipeline_config` runs it for
+    every caller that builds a scheduler.
+
+    Args:
+        pipeline_config: The config the Python engine serves.
+
+    Raises:
+        ValueError: If in-flight batching and speculative decoding are both
+            on and the config's architecture can't verify drafts on mixed
+            batches.
+    """
+    speculative = pipeline_config.speculative
+    if (
+        not pipeline_config.runtime.enable_in_flight_batching
+        or speculative is None
+        or speculative.speculative_method is None
+    ):
+        return
+    arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config)
+    if arch is None or arch.supports_spec_decode_mixed_batches:
+        return
+    raise ValueError(
+        "Speculative decoding with --enable-in-flight-batching verifies"
+        " drafts on batches that mix prefill and decode requests, which"
+        f" architecture '{arch.name}' can't do on the Python engine. Drop"
+        " --enable-in-flight-batching or speculative decoding."
+    )
 
 
 @dataclass
@@ -89,16 +127,6 @@ class TokenGenerationSchedulerConfig:
     spec_decode_mixed_verify_width: int = 0
     """Most drafts a decode row verifies on a mixed prefill+decode step,
     which the batch constructor reserves before it admits prompt tokens."""
-
-    decode_stall_timeout_s: float | None = None
-    """Seconds of no-batch-activity after which the decode worker exits to trigger a pod restart. None disables the watchdog."""
-
-    decode_request_ttl_s: float | None = None
-    """Per-request TTL (seconds) for entries in the decode scheduler's
-    ``prefill_reqs`` and ``inflight_transfers`` dicts. Expired entries are
-    evicted individually (KV blocks released, failure surfaced to the
-    client) so a stuck PD pipeline does not force the stall watchdog to
-    kill the whole engine. ``None`` disables eviction."""
 
     dp_ce_balance_timeout_ms: float = -1.0
     """Max time (ms) a CE request's work may be deferred, from arrival,
@@ -202,7 +230,12 @@ class TokenGenerationSchedulerConfig:
 
         ``memory_plan`` carries the planned sequence length and batch token
         budget; ``None`` only for pipelines sized without a plan (test echoes).
+
+        Raises:
+            ValueError: If :func:`check_spec_decode_mixed_batches` refuses
+                ``pipeline_config``.
         """
+        check_spec_decode_mixed_batches(pipeline_config)
         assert pipeline_config.model is not None
         speculative = pipeline_config.speculative
         num_speculative_tokens = (
@@ -215,7 +248,7 @@ class TokenGenerationSchedulerConfig:
             num_speculative_tokens,
             max_batch_size,
             mixed_steps_verify=(
-                pipeline_config.runtime.enable_spec_decode_mixed_batches
+                pipeline_config.runtime.enable_in_flight_batching
             ),
         )
 
@@ -246,8 +279,6 @@ class TokenGenerationSchedulerConfig:
                 pipeline_config.runtime.prefill_schedule_interval
             ),
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            decode_stall_timeout_s=pipeline_config.runtime.decode_stall_timeout_s,
-            decode_request_ttl_s=pipeline_config.runtime.decode_request_ttl_s,
             dp_ce_balance_timeout_ms=pipeline_config.runtime.dp_ce_balance_timeout_ms,
             dp_ce_balance_threshold=pipeline_config.runtime.dp_ce_balance_threshold,
             dp_ce_balance_enable_dynamic_chunk_size=pipeline_config.runtime.dp_ce_balance_enable_dynamic_chunk_size,

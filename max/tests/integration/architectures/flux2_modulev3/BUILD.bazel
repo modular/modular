@@ -1,0 +1,60 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+load(
+    "//max/tests/integration/xarch_warm:eager_py_test.bzl",
+    "modular_eager_py_test",
+)
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+modular_py_test(
+    name = "tests",
+    srcs = glob(
+        ["*.py"],
+        exclude = ["test_fused_projections.py"],
+    ),
+    ignore_extra_deps = [
+        # ModuleV3 runs eager ops through the interpreter.
+        "//max/python/max/_interpreter_ops",
+        # The registry resolves the ModuleV2 FLUX.2 architectures by name at
+        # runtime.
+        "//max/python/max/pipelines/architectures/flux2",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/weights",
+        requirement("numpy"),
+        requirement("pytest-asyncio"),
+    ],
+)
+
+# The interpreter serves this file's eager ops from the build-warmed eager
+# cache: compiling each op and dtype on first use, about 6 s apiece on a fast
+# host, put the file past its CPU timeout.
+modular_eager_py_test(
+    name = "test_fused_projections",
+    srcs = ["test_fused_projections.py"],
+    cpu_only = True,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+        requirement("numpy"),
+    ],
+)

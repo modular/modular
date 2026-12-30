@@ -18,9 +18,44 @@
 #include "Memory.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
+#include <mutex>
 #include <new>
 
 using M::Target::HIP::hipErrorStatus;
+
+namespace {
+// ROCm indexes registrations by start address, so overlaps resolve wrongly.
+class RegisteredHostRanges {
+public:
+  bool claim(void *hostPtr, uint64_t size) {
+    std::lock_guard<std::mutex> lock(mu_);
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(hostPtr);
+    auto next = endByBegin_.lower_bound(begin);
+    if (next != endByBegin_.end() && next->first < begin + size)
+      return false;
+    if (next != endByBegin_.begin() && std::prev(next)->second > begin)
+      return false;
+    endByBegin_[begin] = begin + size;
+    return true;
+  }
+
+  void release(void *hostPtr) {
+    std::lock_guard<std::mutex> lock(mu_);
+    endByBegin_.erase(reinterpret_cast<uintptr_t>(hostPtr));
+  }
+
+private:
+  std::mutex mu_;
+  std::map<uintptr_t, uintptr_t> endByBegin_;
+};
+
+RegisteredHostRanges &registeredHostRanges() {
+  static auto *ranges = new RegisteredHostRanges();
+  return *ranges;
+}
+} // namespace
 
 DriverResult<M_driver_context_t>
 M_driver_context::create(M_driver_device &dev) {
@@ -89,9 +124,89 @@ M_driver_context::wrapSync(uint64_t address, uint64_t size, bool owning) {
   return memory;
 }
 
+DriverResult<M_driver_memory_t>
+M_driver_context::hostRegister(void *hostPtr, uint64_t size, uint32_t flags) {
+  if (hostPtr == nullptr || size == 0)
+    return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
+
+  M_driver_device &dev = getDevice();
+  if (auto preamble = dev.deviceMethodPreamble(); !preamble)
+    return tl::unexpected(preamble.error());
+
+  if (!registeredHostRanges().claim(hostPtr, size))
+    return tl::unexpected(dev.getDriver().status.create(
+        "host range overlaps memory that is already registered"));
+  HIPApi &hip = dev.getDriver().hip();
+  // Portable lets every device in the process copy the range.
+  unsigned int registerFlags = hipHostRegisterPortable;
+  // A BAR range needs an explicit device mapping for hipHostGetDevicePointer.
+  if (flags & M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY)
+    registerFlags |= hipHostRegisterMapped | hipHostRegisterIoMemory;
+  if (hipError_t r = hip.hipHostRegister(hostPtr, size, registerFlags);
+      r != hipSuccess) {
+    registeredHostRanges().release(hostPtr);
+    return tl::unexpected(
+        hipErrorStatus(&dev.getDriver(), r, "hipHostRegister"));
+  }
+
+  // The device address is driver-chosen, not `hostPtr`.
+  void *mapped = nullptr;
+  if (hipError_t r = hip.hipHostGetDevicePointer(&mapped, hostPtr, 0);
+      r != hipSuccess) {
+    (void)hip.hipHostUnregister(hostPtr);
+    registeredHostRanges().release(hostPtr);
+    return tl::unexpected(
+        hipErrorStatus(&dev.getDriver(), r, "hipHostGetDevicePointer"));
+  }
+
+  auto *memory = new (std::nothrow) M_driver_memory{mapped, /*owning=*/false};
+  if (!memory) {
+    (void)hip.hipHostUnregister(hostPtr);
+    registeredHostRanges().release(hostPtr);
+    return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  }
+  memory->hostAccessible = true;
+  memory->registeredHost = hostPtr;
+  return memory;
+}
+
+M_driver_status_t M_driver_context::hostUnregister(M_driver_memory_t memory) {
+  if (memory == nullptr || memory->registeredHost == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  // No preamble: a pending error would skip the unregister and leak the pin.
+  M_driver_driver &driver = getDevice().getDriver();
+  if (hipError_t r = driver.hip().hipHostUnregister(memory->registeredHost);
+      r != hipSuccess)
+    return hipErrorStatus(&driver, r, "hipHostUnregister");
+  registeredHostRanges().release(memory->registeredHost);
+  delete memory;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t
+M_driver_context::bytesToAllocationEnd(M_driver_memory_t memory,
+                                       uint64_t offset, uint64_t *bytes) {
+  if (memory->registeredHost || memory->hostAccessible)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  M_driver_device &dev = getDevice();
+  if (auto preamble = dev.deviceMethodPreamble(); !preamble)
+    return preamble.error();
+  const uintptr_t address = reinterpret_cast<uintptr_t>(memory->ptr) + offset;
+  hipDeviceptr_t base = nullptr;
+  size_t size = 0;
+  if (hipError_t r = dev.getDriver().hip().hipMemGetAddressRange(
+          &base, &size, reinterpret_cast<hipDeviceptr_t>(address));
+      r != hipSuccess)
+    return hipErrorStatus(&dev.getDriver(), r, "hipMemGetAddressRange");
+  *bytes = reinterpret_cast<uintptr_t>(base) + size - address;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;
+  if (memory->registeredHost != nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
 
   M_driver_device &dev = getDevice();
   if (auto preamble = dev.deviceMethodPreamble(); !preamble)
@@ -113,6 +228,8 @@ M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
 M_driver_status_t M_driver_context::freeSync(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;
+  if (memory->registeredHost != nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
 
   M_driver_device &dev = getDevice();
   if (auto preamble = dev.deviceMethodPreamble(); !preamble)

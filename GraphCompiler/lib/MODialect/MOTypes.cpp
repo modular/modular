@@ -551,21 +551,13 @@ TensorType TensorType::cloneWith(DeviceRefAttr deviceRef) const {
   return TensorType::get(getShape(), getDtype(), deviceRef, getMetadata());
 }
 
-bool TensorType::hasRank() const {
-  // verify guarantees a ShapeAttr, which is always ranked. Kept for parity
-  // with ShapedTypeInterface.
-  return true;
-}
-
 size_t TensorType::getRank() const { return getShape().getRank(); }
 
 size_t TensorType::getRankNonZero() const {
   return std::max<size_t>(1, getRank());
 }
 
-bool TensorType::hasStaticShape() const {
-  return hasRank() && getShape().isStatic();
-}
+bool TensorType::hasStaticShape() const { return getShape().isStatic(); }
 
 Type TensorType::getElementType() const {
   ErrorOr<Type> errOrType = toMLIRType(getContext(), getDtype());
@@ -621,9 +613,6 @@ TypedAttr TensorType::getSymbolicNumElements() const {
 }
 
 std::optional<int64_t> TensorType::getNumElements() const {
-  if (!hasRank())
-    return {};
-
   TypedAttr attr = getSymbolicNumElements();
   auto numElements = ShapeAttr::getStaticDim(attr);
   if (!numElements.has_value())
@@ -643,38 +632,6 @@ TensorType TensorType::cloneWithNewDim(uint64_t dim, uint64_t size) {
   auto shapeAttr = ShapeAttr::get(shape, ShapeType::get(getContext()));
 
   return cloneWith(shapeAttr);
-}
-
-//===----------------------------------------------------------------------===//
-// ListType
-//===----------------------------------------------------------------------===//
-
-LogicalResult ListType::verify(function_ref<InFlightDiagnostic()> emitError,
-                               Type elementType) {
-  // check against things like `!mo.list<f32>`
-  auto tensorTy = llvm::dyn_cast<TensorType>(elementType);
-  if (!tensorTy) {
-    return emitError() << "list can only contain tensor elements, but got "
-                       << elementType;
-  }
-
-  // check against things like `!mo.list<!mo.tensor<[20, D0], f32>>`
-  for (TypedAttr dimAttr : tensorTy.getShape().getValues()) {
-    if (llvm::isa<KGEN::ParamDeclRefAttr>(dimAttr))
-      return emitError() << "tensor element dimensions cannot have parameter";
-  }
-
-  return success();
-}
-
-DeviceRefAttr ListType::getDeviceRef() const {
-  auto tensorType = llvm::cast<TensorType>(getElementType());
-  return tensorType.getDeviceRef();
-}
-
-Type ListType::cloneWithNewDevice(DeviceRefAttr device) const {
-  auto tensorType = llvm::cast<TensorType>(getElementType());
-  return ListType::get(getContext(), tensorType.cloneWithNewDevice(device));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1004,12 +961,6 @@ KernelOperandKind BufferType::getKernelOperandKind() const {
 KernelOperandKind ScalarType::getKernelOperandKind() const {
   return KernelOperandKind::Scalar;
 }
-KernelOperandKind OpaqueType::getKernelOperandKind() const {
-  return KernelOperandKind::Opaque;
-}
-mlir::StringAttr OpaqueType::getKernelOperandOpaqueName() const {
-  return getSymbol();
-}
 
 //===----------------------------------------------------------------------===//
 // MODialect type support
@@ -1199,26 +1150,6 @@ size_t BufferType::getRank() const { return getShape().getRank(); }
 size_t BufferType::getRankNonZero() const {
   size_t rank = getRank();
   return rank == 0 ? rank + 1 : rank;
-}
-
-//===----------------------------------------------------------------------===//
-// OpaqueType
-//===----------------------------------------------------------------------===//
-
-OpaqueType OpaqueType::get(MLIRContext *ctx, StringAttr symbol,
-                           DictionaryAttr parameters) {
-  if (!parameters)
-    parameters = DictionaryAttr::get(ctx);
-  return Base::get(ctx, symbol, parameters);
-}
-
-OpaqueType OpaqueType::get(StringAttr symbol) {
-  auto ctx = symbol.getContext();
-  return get(ctx, symbol, DictionaryAttr::get(ctx));
-}
-
-OpaqueType OpaqueType::get(StringAttr symbol, DictionaryAttr parameters) {
-  return get(symbol.getContext(), symbol, parameters);
 }
 
 //===----------------------------------------------------------------------===//

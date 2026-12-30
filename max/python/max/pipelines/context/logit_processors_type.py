@@ -15,7 +15,8 @@
 A callable for processing model logits, taking a `ProcessorInputs` object as
 input. The `ProcessorInputs` dataclass contains the following fields:
 
-    - logits: The model logits, a float32 tensor with shape `(N, vocab_size)`.
+    - logits: The model logits, a tensor with shape `(N, vocab_size)` in the
+    dtype the model returns.
     `N` is the number of logits returned by the model.
     - context: The context containing the inputs to the model.
 
@@ -64,7 +65,8 @@ class ProcessorInputs:
     """Inputs passed to a logits processor callback."""
 
     logits: md.Buffer
-    """The model logits buffer with shape ``(N, vocab_size)`` and ``float32`` dtype."""
+    """The model logits buffer with shape ``(N, vocab_size)``, in the dtype the
+    model returns."""
 
     context: TextContext
     """The generation context containing request state and sampling configuration."""
@@ -82,19 +84,15 @@ suppress tokens or apply a bias.
 class BatchProcessorInputs:
     """Arguments for a batch logits processor.
 
-    - logits: The model logits, a float32 tensor with shape ``(N_batch, vocab_size)``.
-      ``N_batch`` is the number of logits returned by the model for each sequence in the batch.
-    - logit_offsets: If the model returns multiple logits, this is a tensor with
-      shape ``(batch_size + 1, 1)`` that contains the offsets of each sequence in
-      the batch. Otherwise, this is ``None``.
+    - logits: The model logits, a tensor with shape ``(N_batch, vocab_size)``
+      in the dtype the model returns;
+      one row per request in the batch.
     - context_batch: The batch of contexts containing the inputs to the model.
     """
 
     logits: md.Buffer
-    """The model logits buffer with shape ``(N_batch, vocab_size)`` and ``float32`` dtype."""
-
-    logit_offsets: md.Buffer | None
-    """Offsets tensor with shape ``(batch_size + 1, 1)`` for multi-logit models, or ``None``."""
+    """The model logits buffer with shape ``(N_batch, vocab_size)``, in the
+    dtype the model returns."""
 
     context_batch: Sequence[TextContext]
     """The ordered sequence of generation contexts corresponding to each batch entry."""
@@ -103,6 +101,6 @@ class BatchProcessorInputs:
 BatchLogitsProcessor: TypeAlias = Callable[[BatchProcessorInputs], None]
 """Callback that rewrites logits for a whole batch before sampling.
 
-Implementations mutate the ``logits`` buffer in place, using
-``logit_offsets`` to locate each sequence's slice.
+Implementations mutate the ``logits`` buffer in place; each row is one
+request's logits.
 """

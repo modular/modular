@@ -23,11 +23,7 @@ from max.gpu import (
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorEngine,
@@ -173,7 +169,7 @@ def _repeat_offset_map_kernel[
     MapEngine: TensorEngine,
 ](
     repeats: TileTensor[
-        type_repeats, RepeatsLayout, ImmutAnyOrigin, Engine=RepeatsEngine
+        type_repeats, RepeatsLayout, ImmAnyOrigin, Engine=RepeatsEngine
     ],
     offset_map: TileTensor[
         mut=True, DType.int32, MapLayout, MutAnyOrigin, Engine=MapEngine
@@ -239,13 +235,13 @@ def _repeat_interleave_emit_kernel[
     MapEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     output_buffer: TileTensor[
         mut=True, dtype, OutputLayout, MutAnyOrigin, Engine=OutputEngine
     ],
     offset_map: TileTensor[
-        DType.int32, MapLayout, ImmutAnyOrigin, Engine=MapEngine
+        DType.int32, MapLayout, ImmAnyOrigin, Engine=MapEngine
     ],
     in_axis_arg: Int64,
     out_axis_arg: Int64,
@@ -393,9 +389,11 @@ def _repeat_interleave_gpu[
         repeats_imm,
         map_mut,
         Int64(in_axis),
-        grid_dim=1,
-        block_dim=map_block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=map_block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     var map_imm = offset_map.as_imm().as_unsafe_any_origin()
@@ -430,9 +428,11 @@ def _repeat_interleave_gpu[
         Int64(out_axis),
         Int64(collapsed_input_shape[0]),
         Int64(collapsed_input_shape[2]),
-        grid_dim=num_emit_blocks,
-        block_dim=emit_block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_emit_blocks,
+            block_dim=emit_block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

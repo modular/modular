@@ -74,9 +74,11 @@ struct StableStorage[
         """
         self = Self(
             StableAddr(
-                ptr.unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
+                ptr.unsafe_bitcast[
+                    Pointer[NoneType, MutUnsafeUntrackedOrigin]
+                ]()
                 .as_imm()
-                .unsafe_origin_cast[ImmUntrackedOrigin]()
+                .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             ),
             0,
         )
@@ -529,7 +531,7 @@ struct StableAddrEngine[*, element_width: Int = 1](TensorEngine):
 comptime StableTileTensor = TileTensor[
     _,
     _,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=StableAddrEngine[element_width=1],
     address_space=.generic,
 ]
@@ -571,6 +573,6 @@ def stable_tile_tensor[
         A slot-backed tile tensor at element offset zero.
     """
     comptime Storage = StableStorage[
-        dtype, MutUntrackedOrigin, AddressSpace.generic
+        dtype, MutUnsafeUntrackedOrigin, AddressSpace.generic
     ]
     return StableTileTensor[dtype, LayoutType](Storage(addr, 0), layout)

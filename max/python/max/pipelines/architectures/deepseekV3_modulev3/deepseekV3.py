@@ -22,7 +22,6 @@ from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import (
@@ -40,8 +39,15 @@ from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.norm import RMSNorm
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import (
@@ -59,38 +65,19 @@ from .layers.transformer_block import DeepseekV3TransformerBlock
 from .model_config import DeepseekV3Config
 
 
-def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    """Gathers the last token of each request from the ragged batch, per shard.
-
-    Under data parallelism ``input_row_offsets`` is rebased into each replica's
-    local frame, so its values only address that replica's own rows; the gather
-    runs on each device's own rows, never through the auto-sharded
-    ``F.gather``.
-    """
-
-    def _body(h: TensorValue, offsets: TensorValue) -> TensorValue:
-        return ops.gather(h, offsets[1:] - 1, axis=0)
-
-    if not h.is_distributed:
-        return F.gather(h, input_row_offsets[1:] - 1, axis=0)
-    # The rule-less body runs on each device's own rows; its result keeps h's
-    # placements.
-    return F.functional(_body)(h, input_row_offsets).rebind_mapping(h.mapping)
-
-
 class DeepseekV3TextModel(
     Module[
         [
             Tensor,
             PagedCacheValues,
-            Tensor,
+            LogitRowsArg,
             Tensor,
             Tensor,
             Tensor | None,
             Tensor | None,
             EPBuffers | None,
         ],
-        ModuleV3Outputs,
+        TailOutputs,
     ]
 ):
     """The DeepseekV3 language model.
@@ -161,13 +148,13 @@ class DeepseekV3TextModel(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         data_parallel_splits: Tensor | None = None,
         input_row_offsets_i64: Tensor | None = None,
         ep: EPBuffers | None = None,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the embedding and decoder stack over the tokens."""
         if self.mesh is not None:
             tokens = F.distributed_broadcast(tokens, self.mesh)
@@ -228,17 +215,28 @@ class DeepseekV3TextModel(
                 ep,
             )
 
-        last_token_h = gather_last_tokens(h, input_row_offsets)
-        if self.config.data_parallel_degree > 1:
-            last_token_h = F.allgather(last_token_h)
-        last_logits = self.lm_head(self.norm(last_token_h))
-        if self.mesh is not None:
-            last_logits = last_logits.to(self.mesh.devices[0])
-        last_logits = F.cast(last_logits, DType.float32)
-        return ModuleV3Outputs(next_token_logits=last_logits)
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            self.logits_head(),
+            rows=self.config,
+            input_row_offsets=input_row_offsets,
+        )
+
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that projects the final hidden rows to logits."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._project,
+        )
+
+    def _project(self, rows: Tensor) -> Tensor:
+        """Returns the logits of normed rows, vocabulary gathered."""
+        return gather_vocabulary(self.lm_head(rows))
 
 
-class DeepseekV3Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class DeepseekV3Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """The DeepSeek-V3 MLA decoder, registered for the ``DECODER`` role.
 
     It runs tensor-parallel attention over a ``tp`` mesh, or one attention
@@ -264,7 +262,7 @@ class DeepseekV3Decoder(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the decoder over the batch."""
         mesh = self.config.mesh
         assert mesh is not None
@@ -311,7 +309,7 @@ class DeepseekV3Decoder(Module[[DecoderInputs], DecoderOutputs]):
         return self.language_model(
             inputs.tokens,
             kv_collection,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             batch_context_length,
             data_parallel_splits,

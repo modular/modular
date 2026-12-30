@@ -65,7 +65,6 @@ modular_cc_test(
 modular_python_binding_library_test(
     name = "PythonTests",
     srcs = [
-        "MOGGAnnotateDiags.cpp",
         "NotebookTest.cpp",
     ],
     data = [

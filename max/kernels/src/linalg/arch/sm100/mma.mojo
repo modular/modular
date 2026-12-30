@@ -305,7 +305,7 @@ struct MmaOpSM100_SS[
         Returns:
             The K-major MMA shared-memory descriptor for `a`.
         """
-        return _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.ptr)
+        return _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.unsafe_ptr())
 
     @inline(.always)
     def make_b_desc(
@@ -322,7 +322,7 @@ struct MmaOpSM100_SS[
         Returns:
             The K-major MMA shared-memory descriptor for `b`.
         """
-        return _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.ptr)
+        return _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.unsafe_ptr())
 
     @inline(.always)
     def mma(
@@ -567,8 +567,12 @@ struct MmaOpSM100_BlockScaled_SS[
         """
 
         # A/B descriptors: compute directly from swizzle mode (no legacy Layout).
-        var a_desc = _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.ptr)
-        var b_desc = _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.ptr)
+        var a_desc = _create_mma_desc_k_major[a.dtype, Self.a_swizzle](
+            a.unsafe_ptr()
+        )
+        var b_desc = _create_mma_desc_k_major[b.dtype, Self.b_swizzle](
+            b.unsafe_ptr()
+        )
 
         comptime assert (
             Self.block_tile_shape[2] == 128 and Self.mma_shape[2] == 32
@@ -789,7 +793,7 @@ struct MmaOpSM100_BlockScaled_SS[
             )
             var sf_desc = MMASmemDescriptor.create[
                 8 * 16, 0, TensorMapSwizzle.SWIZZLE_NONE
-            ](sf_smem.ptr.unsafe_offset(sf_offset))
+            ](sf_smem.unsafe_ptr().unsafe_offset(sf_offset))
             tcgen05_cp[
                 cta_group=Int32(Self.cta_group),
                 datapaths=32,

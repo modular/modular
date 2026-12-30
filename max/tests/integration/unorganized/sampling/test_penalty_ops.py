@@ -13,6 +13,7 @@
 """Tests for sampler penalty ops (apply_penalties, update_frequency_data)."""
 
 import numpy as np
+import pytest
 import torch
 from max.driver import CPU, Buffer
 from max.dtype import DType
@@ -20,7 +21,16 @@ from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 
 
-def test_apply_penalties_to_logits(session: InferenceSession) -> None:
+@pytest.mark.parametrize(
+    ("dtype", "torch_dtype"),
+    [(DType.float32, torch.float32), (DType.bfloat16, torch.bfloat16)],
+)
+def test_apply_penalties_to_logits(
+    session: InferenceSession, dtype: DType, torch_dtype: torch.dtype
+) -> None:
+    """The kernel penalizes in float32 and stores the logits' dtype, so a
+    bfloat16 row matches the float32 reference on its widened values,
+    rounded to bfloat16."""
     BATCH_SIZE = 14
     VOCAB_SIZE = 1024
     FREQ_PENALTY_SCALAR = 0.5
@@ -30,7 +40,7 @@ def test_apply_penalties_to_logits(session: InferenceSession) -> None:
     device = session.devices[0]
     device_ref = DeviceRef.from_device(device)
     logits_in_type = BufferType(
-        DType.float32,
+        dtype,
         ["total_output_len", "vocab_size"],
         device=device_ref,
     )
@@ -76,7 +86,7 @@ def test_apply_penalties_to_logits(session: InferenceSession) -> None:
         : frequency_offsets_np[BATCH_SIZE], :
     ]
 
-    logits_np = torch.randn([BATCH_SIZE, VOCAB_SIZE], dtype=torch.float32)
+    logits_np = torch.randn([BATCH_SIZE, VOCAB_SIZE]).to(torch_dtype)
 
     with Graph(
         "apply_penalties_to_logits",
@@ -131,7 +141,7 @@ def test_apply_penalties_to_logits(session: InferenceSession) -> None:
     max_result = torch.from_dlpack(logits_out)
 
     # create reference result
-    ref_result = logits_np.clone()
+    ref_result = logits_np.to(torch.float32)
     for i in range(BATCH_SIZE):
         unique_tokens, counts = np.unique(prompt_tokens[i], return_counts=True)
         for token, count in zip(unique_tokens, counts, strict=True):
@@ -142,7 +152,7 @@ def test_apply_penalties_to_logits(session: InferenceSession) -> None:
             ref_result[i][token] -= FREQ_PENALTY_SCALAR * count
             ref_result[i][token] -= PRESENCE_PENALTY_SCALAR
 
-    torch.testing.assert_close(max_result.to("cpu"), ref_result)
+    torch.testing.assert_close(max_result.to("cpu"), ref_result.to(torch_dtype))
 
 
 def test_update_frequency_data(session: InferenceSession) -> None:

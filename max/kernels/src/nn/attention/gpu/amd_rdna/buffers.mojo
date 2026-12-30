@@ -136,7 +136,7 @@ struct KBufferRDNA[
     # DRAM tile + strip iterator state.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var load_tile_id: Int
@@ -147,7 +147,7 @@ struct KBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
@@ -358,7 +358,7 @@ struct VBufferRDNA[
     # `strip_idx` over BK strips internally on each load_from_dram.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var current_stage: Int
@@ -370,7 +370,7 @@ struct VBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
@@ -636,9 +636,7 @@ struct QRegisterBufferRDNA[
         q_engine: TensorEngine,
     ](
         out self,
-        tensor: TileTensor[
-            Self.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
-        ],
+        tensor: TileTensor[Self.dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         valid_rows: Int,
     ):
         """Load each warp's Q sub-tile from DRAM into register MMA
@@ -892,7 +890,9 @@ struct PRegisterBufferRDNA[
             comptime for k in range(Self.mma_shape[2]):
                 var key = k_key_base + k
                 var smem_offset = key * Self.BM + seq
-                mma_reg_tile[m_mma, k] = self.shared_memory_ptr[smem_offset]
+                mma_reg_tile[m_mma, k] = self.shared_memory_ptr.unsafe_offset(
+                    smem_offset
+                )[]
 
         return mma_reg_tile
 
@@ -941,7 +941,7 @@ struct PRegisterBufferRDNA[
         var lane = lane_id()
         var lane_key_group, lane_seq_offset = divmod(lane, 16)
 
-        var reg_ptr = self.reg_tile.ptr
+        var reg_ptr = self.reg_tile.unsafe_ptr()
 
         comptime for m_mma in range(Self.num_m_mmas):
             comptime for n_mma_local in range(num_n_mmas_per_bk):
@@ -963,7 +963,9 @@ struct PRegisterBufferRDNA[
                     var global_key = mma_key_base + key_in_mma
 
                     var smem_offset = global_key * Self.BM + global_seq
-                    var fp32_val = reg_ptr[reg_base_offset + elem]
-                    self.shared_memory_ptr[smem_offset] = fp32_val.cast[
-                        Self.dtype
-                    ]()
+                    var fp32_val = reg_ptr.unsafe_offset(
+                        reg_base_offset + elem
+                    )[]
+                    self.shared_memory_ptr.unsafe_offset(
+                        smem_offset
+                    )[] = fp32_val.cast[Self.dtype]()

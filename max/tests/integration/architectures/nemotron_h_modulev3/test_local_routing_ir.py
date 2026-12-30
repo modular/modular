@@ -130,7 +130,10 @@ def _production_graph(tmp_path: Path) -> tuple[Graph, dict[str, Tensor]]:
     assert [kind.value for kind in model.backbone.layer_kinds] == LAYERS
     staged, registry = _DecoderGraph(model).stage(
         decoder_input_types(
-            config.kv_params, refs[0], input_layout=NemotronH.input_layout
+            config.kv_params,
+            refs[0],
+            logit_rows=True,
+            input_layout=NemotronH.input_layout,
         ),
         weights=_zeros(model.parameters),
     )

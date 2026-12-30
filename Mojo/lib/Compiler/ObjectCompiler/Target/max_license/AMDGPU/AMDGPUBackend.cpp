@@ -76,7 +76,7 @@ public:
 
 class AMDGPUBackend final : public HostBackend {
 public:
-  const TargetTraits *traits() const override { return &AMDGPUTraits::get(); }
+  const TargetTraits *traits() const override { return &getAMDGPUTraits(); }
 
   bool isCodegenInterprocedural() const override { return true; }
 

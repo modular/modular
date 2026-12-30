@@ -13,13 +13,13 @@
 
 from std.sys.info import simd_bit_width, simd_width_of
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from std.testing import assert_equal
 
 
 def test_simd_bit_width() raises:
-    assert_equal(128, simd_bit_width[target=get_gpu_target()]())
-    assert_equal(4, simd_width_of[Float32, target=get_gpu_target()]())
+    assert_equal(128, simd_bit_width[target=default_accelerator()]())
+    assert_equal(4, simd_width_of[Float32, target=default_accelerator()]())
 
 
 def main() raises:

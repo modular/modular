@@ -1,0 +1,30 @@
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test", "rust_library")
+
+# Re-export non-bazel sources (Cargo.toml, ...) so the find_unreferenced_files
+# lint still sees them; this subpackage hides them from the parent workspace's
+# exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Bazel builds the crate without its `ffmpeg` feature, as it builds
+# vision-preprocess without `hevc`: no Bazel target links FFmpeg, so only the
+# FFmpeg-free WAV encoder is built and tested here. Neither `av-mux/ffmpeg`
+# nor the `h3_av_e2e` binary is built or tested in CI today. They require
+# manual Cargo feature tests and a real-checkpoint h3_av_e2e run with an LGPL
+# FFmpeg build (see max/mach/docs/diffusion.md). Bazel coverage needs an FFmpeg
+# toolchain first.
+rust_library(
+    name = "av-mux",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [],
+    edition = "2024",
+    # Only cargo's h3-e2e binary links it; no Bazel target depends on it yet.
+    tags = ["maybe-unused"],
+    visibility = ["//max/mach:__subpackages__"],
+)
+
+modular_rust_test(
+    name = "av-mux_test",
+    crate = ":av-mux",
+    edition = "2024",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+)

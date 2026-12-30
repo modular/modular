@@ -552,8 +552,8 @@ def matmul_kernel[
     M: Int, N: Int, K: Int
 ](
     c: TileTensor[.bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[N]], MutAnyOrigin],
-    a: TileTensor[.bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[K]], ImmutAnyOrigin],
-    b: TileTensor[.bfloat16, RowMajorLayout[ComptimeInt[N], ComptimeInt[K]], ImmutAnyOrigin],
+    a: TileTensor[.bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[K]], ImmAnyOrigin],
+    b: TileTensor[.bfloat16, RowMajorLayout[ComptimeInt[N], ComptimeInt[K]], ImmAnyOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x

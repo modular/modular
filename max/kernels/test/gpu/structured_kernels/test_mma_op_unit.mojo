@@ -230,7 +230,7 @@ def kernel_mma_QK[
             var frag = att_v[n, m, 0]
             comptime for k_local in range(16):
                 var idx = lid * _per_lane + (n * _AW + m) * 16 + k_local
-                dump_ptr[idx] = frag[k_local]
+                dump_ptr.unsafe_offset(idx)[] = frag[k_local]
 
 
 def test_mma_QK[T: DType](ctx: DeviceContext) raises -> Bool:
@@ -454,7 +454,7 @@ def kernel_mma_PV[
             var frag = o_v[n, m, 0]
             comptime for k_local in range(16):
                 var idx = lid * _per_lane + (n * _OW + m) * 16 + k_local
-                dump_ptr[idx] = frag[k_local]
+                dump_ptr.unsafe_offset(idx)[] = frag[k_local]
 
 
 def test_mma_PV[T: DType](ctx: DeviceContext) raises -> Bool:

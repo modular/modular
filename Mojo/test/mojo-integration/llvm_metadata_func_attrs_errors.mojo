@@ -17,10 +17,10 @@
 # CHECK-SAME: expected "none", "non-leaf", "all", or "reserved"
 @export
 @__llvm_metadata(`llvm.frame_pointer`=__mlir_attr.`"bogus"`)
-def fn_bad_frame_pointer() abi("Mojo"):
+def fn_bad_frame_pointer() abi(.mojo):
     pass
 
 
 @export
-def use() abi("Mojo"):
+def use() abi(.mojo):
     fn_bad_frame_pointer()

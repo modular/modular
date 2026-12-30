@@ -72,11 +72,16 @@ def pipeline_encode(
     prompt: str,
     num_warmups: int = 0,
 ) -> None:
+    # Config resolution selects the architecture by task, and a text
+    # generation architecture can share the embedding model's name.
+    pipeline_args = pipeline_args.model_copy(
+        update={"task": PipelineTask.EMBEDDINGS_GENERATION}
+    )
     # Run timed run & print results.
     with EmbeddingsMetrics(print_report=True) as metrics:
         tokenizer, pipeline = PIPELINE_REGISTRY.retrieve(
             PipelineConfig.from_args(pipeline_args),
-            task=PipelineTask.EMBEDDINGS_GENERATION,
+            task=pipeline_args.task,
         )
 
         # Cast pipeline to the expected type for embeddings generation

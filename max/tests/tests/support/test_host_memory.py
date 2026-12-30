@@ -16,18 +16,24 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import mock_open, patch
+from unittest.mock import patch
 
 import pytest
 from max.support import host_memory
 from max.support.host_memory import (
     _cgroups,
     _headroom,
+    _parse_cgroups,
     _v1,
     _v2,
     available_host_memory,
     host_memory_limit,
 )
+
+CGROUP_ROOTS = [
+    "/sys/fs/cgroup/memory.max",
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+]
 
 GIB = 1024**3
 
@@ -73,41 +79,52 @@ def test_available_host_memory__never_exceeds_the_limit() -> None:
     ("proc_self_cgroup", "expected"),
     [
         pytest.param(
-            "0::/system.slice/max-serve.service\n",
-            "/sys/fs/cgroup/system.slice/max-serve.service/memory.max",
-            id="v2-systemd-unit",
+            # Slurm limits the job cgroup while the task runs below it.
+            "0::/slurm/uid_1000/job_42/step_0\n",
+            [
+                "/sys/fs/cgroup/slurm/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/job_42/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/job_42/step_0/memory.max",
+            ],
+            id="v2-every-parent",
         ),
         pytest.param(
-            "4:memory:/docker/abc123\n",
-            "/sys/fs/cgroup/memory/docker/abc123/memory.limit_in_bytes",
-            id="v1-memory-controller",
+            "8:cpu,cpuacct:/user.slice\n4:memory:/docker/abc123\n",
+            [
+                "/sys/fs/cgroup/memory/docker/memory.limit_in_bytes",
+                "/sys/fs/cgroup/memory/docker/abc123/memory.limit_in_bytes",
+            ],
+            id="v1-every-parent",
         ),
+        pytest.param("", [], id="empty-proc-self-cgroup"),
+        pytest.param("0::/\n", [], id="process-at-the-mount-root"),
+        pytest.param("3:cpu,cpuacct:/docker/abc\n", [], id="no-memory-cgroup"),
     ],
 )
-def test_cgroups__include_this_process_own_cgroup(
-    proc_self_cgroup: str, expected: str
+def test_parse_cgroups__walks_up_to_the_mount_root(
+    proc_self_cgroup: str, expected: list[str]
 ) -> None:
-    with patch("builtins.open", mock_open(read_data=proc_self_cgroup)):
-        cgroups = _cgroups()
-
-    assert expected in [cgroup.limit for cgroup in cgroups]
-    assert cgroups[0].limit == "/sys/fs/cgroup/memory.max"
+    cgroups = _parse_cgroups(proc_self_cgroup)
+    assert [cgroup.limit for cgroup in cgroups] == CGROUP_ROOTS + expected
 
 
-def test_cgroups__root_cgroup_adds_nothing() -> None:
-    with patch("builtins.open", mock_open(read_data="0::/\n")):
-        assert [cgroup.limit for cgroup in _cgroups()] == [
-            "/sys/fs/cgroup/memory.max",
-            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-        ]
+def test_parse_cgroups__checks_use_hierarchy_on_v1_ancestors() -> None:
+    cgroups = _parse_cgroups(
+        "0::/system.slice\n4:memory:/user.slice/session-3.scope\n"
+    )
+    assert [cgroup.use_hierarchy for cgroup in cgroups] == [
+        None,
+        None,
+        None,
+        "/sys/fs/cgroup/memory/user.slice/memory.use_hierarchy",
+        None,
+    ]
 
 
-def test_cgroups__unreadable_proc_falls_back() -> None:
+def test_cgroups__unreadable_proc_falls_back_to_the_roots() -> None:
     with patch("builtins.open", side_effect=OSError):
-        assert [cgroup.limit for cgroup in _cgroups()] == [
-            "/sys/fs/cgroup/memory.max",
-            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-        ]
+        assert [cgroup.limit for cgroup in _cgroups()] == CGROUP_ROOTS
 
 
 def test_headroom__is_the_limit_less_what_is_charged(tmp_path: Path) -> None:
@@ -180,6 +197,23 @@ def test_headroom__reads_the_v1_spelling(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("use_hierarchy", "expected"),
+    [
+        pytest.param("1", 700, id="charged-to-the-ancestor"),
+        pytest.param("0", None, id="children-not-charged"),
+        pytest.param(None, 700, id="unreadable"),
+    ],
+)
+def test_headroom__a_v1_ancestor_binds_only_with_use_hierarchy(
+    use_hierarchy: str | None, expected: int | None, tmp_path: Path
+) -> None:
+    directory = write_cgroup(tmp_path, limit="1000", usage="300", v1=True)
+    if use_hierarchy is not None:
+        (tmp_path / "memory.use_hierarchy").write_text(use_hierarchy)
+    assert _headroom(_v1(directory, ancestor=True)) == expected
+
+
+@pytest.mark.parametrize(
     ("machine_free", "expected"),
     [
         pytest.param(2048 * GIB, 60 * GIB, id="cgroup-binds"),
@@ -201,6 +235,25 @@ def test_available_host_memory__takes_the_smaller_bound(
     )
 
     assert available_host_memory() == expected
+
+
+def test_available_host_memory__a_parent_limit_binds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Slurm shape: memory.max is set on the job cgroup, while the task's
+    # own cgroup below it reports "max".
+    job = write_cgroup(tmp_path, limit=str(64 * GIB), usage=str(4 * GIB))
+    step = tmp_path / "step_0"
+    step.mkdir()
+    task = write_cgroup(step, limit="max", usage=str(4 * GIB))
+    monkeypatch.setattr(host_memory, "_cgroups", lambda: [_v2(job), _v2(task)])
+    monkeypatch.setattr(
+        host_memory.psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=1024 * GIB),
+    )
+
+    assert available_host_memory() == 60 * GIB
 
 
 def test_available_host_memory__unknown_when_nothing_can_be_read(

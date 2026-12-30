@@ -40,6 +40,9 @@ _R = TypeVar("_R")
 _SIGTERM_GRACE = 5.0
 _SIGKILL_GRACE = 1.0
 
+MODEL_WORKER_NAME = "Model Worker"
+"""The process name of the subprocess that loads and runs the model."""
+
 
 def _event_wait_clear(event: Event, timeout: float) -> None:
     if not event.wait(timeout):
@@ -88,7 +91,12 @@ class Liveness:
 class SubprocessExit(Exception):
     """A worker subprocess exited; the message carries its exit status."""
 
-    def __init__(self, info: str | int | None):
+    def __init__(
+        self, info: str | int | None, *, process_name: str | None = None
+    ):
+        # Negative for a signal; None when only a message is known.
+        self.exitcode = info if isinstance(info, int) else None
+        self.process_name = process_name
         if isinstance(info, int):
             try:
                 info = signal.strsignal(-info)
@@ -167,7 +175,7 @@ async def run_subprocess(
         await _read_ready(proc._popen.sentinel)  # type: ignore[attr-defined]
         proc.join()
         if proc.exitcode != 0:
-            raise SubprocessExit(proc.exitcode)
+            raise SubprocessExit(proc.exitcode, process_name=name)
     finally:
         if proc.is_alive():
             proc.terminate()

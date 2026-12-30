@@ -401,8 +401,8 @@ M::MGP::getAllocUses(MGP::BufferAllocOp allocOp) {
 
       // Follow into `owner`'s results when this operand aliases or extends the
       // lifetime of one. Querying the interface (not the operand type) crosses
-      // tensor-typed hops like tensor.create -> tensor.slice, so a zero-copy
-      // view keeps the buffer live until the view's users.
+      // tensor-typed hops like tensor.create, so a zero-copy view keeps the
+      // buffer live until the view's users.
       unsigned operandNumber = use.getOperandNumber();
       bool aliasesResult = false;
       if (auto mayAlias = dyn_cast<MLRT::GRT::GRTMayAliasInterface>(owner)) {

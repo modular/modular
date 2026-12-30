@@ -12,10 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import abort
-from std.pathlib import Path
+from std.path import Path
 from std.ffi import _find_dylib
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import _Global, OwnedDLHandle
+from std.memory import OpaquePointer
 
 from max.gpu.host import CUstream
 
@@ -75,9 +76,9 @@ def _get_dylib_function[
 # function signatures. AnyOrigin will still extend the lifetime of any structs
 # that pass their pointers into the functions below. It turns off the check for
 # aliasing mutable pointers, but the pointers are passed directly to an external
-# library, the data isn't mutated from Mojo. Do not use UntrackedOrigin here, as
-# that turns off extending the lifetime of Mojo objects e.g. CuDNNConvMeta in
-# conv.mojo destroys the tensor descriptors on last use.
+# library, the data isn't mutated from Mojo. Do not use UnsafeUntrackedOrigin
+# here, as that turns off extending the lifetime of Mojo objects e.g.
+# CuDNNConvMeta in conv.mojo destroys the tensor descriptors on last use.
 comptime AnyOpaquePointer = OpaquePointer[AnyOrigin[mut=True]]
 
 # This is for calls that have two levels of nesting i.e. 3 Pointers.
@@ -510,10 +511,12 @@ struct cudnnConvolutionBwdDataAlgo_t(
 
 def cudnnGetErrorString(
     status: cudnnStatus_t,
-) raises -> ImmPointer[Int8, ImmUntrackedOrigin]:
+) raises -> ImmPointer[Int8, ImmUnsafeUntrackedOrigin]:
     return _get_dylib_function[
         "cudnnGetErrorString",
-        def(type_of(status),) thin -> ImmPointer[Int8, ImmUntrackedOrigin],
+        def(
+            type_of(status),
+        ) thin -> ImmPointer[Int8, ImmUnsafeUntrackedOrigin],
     ]()(status)
 
 

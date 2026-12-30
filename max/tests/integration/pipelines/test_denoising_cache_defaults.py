@@ -144,24 +144,29 @@ def test_resolver_disabled_partial_tuning_fills_benign_values() -> None:
     assert resolved.taylorseer_max_order == 1
 
 
-# Architectures that declare TaylorSeer defaults: (interval, warmup, max_order).
+# Architectures that declare TaylorSeer defaults:
+# (class name, prefer_module_v3, (interval, warmup, max_order)).
 _ARCH_DEFAULTS = [
-    pytest.param("Flux2Pipeline", (5, 9, 1), id="flux2"),
-    pytest.param("Flux2KleinPipeline", (5, 9, 1), id="flux2_klein"),
-    pytest.param("WanPipeline", (5, 4, 1), id="wan"),
-    pytest.param("WanImageToVideoPipeline", (5, 4, 1), id="wan_i2v"),
+    pytest.param("Flux2Pipeline", False, (5, 9, 1), id="flux2"),
+    pytest.param("Flux2Pipeline", True, (5, 9, 1), id="flux2_modulev3"),
+    pytest.param("Flux2KleinPipeline", False, (5, 9, 1), id="flux2_klein"),
+    pytest.param(
+        "Flux2KleinPipeline", True, (5, 9, 1), id="flux2_klein_modulev3"
+    ),
 ]
 
 
-@pytest.mark.parametrize("class_name, expected", _ARCH_DEFAULTS)
+@pytest.mark.parametrize(
+    "class_name, prefer_module_v3, expected", _ARCH_DEFAULTS
+)
 def test_from_args_merges_arch_denoising_cache_defaults(
-    class_name: str, expected: tuple[int, int, int]
+    class_name: str, prefer_module_v3: bool, expected: tuple[int, int, int]
 ) -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         args = PipelineArgs(
             models=_component_manifest(tmpdir, class_name),
             denoising_cache=DenoisingCacheSettings(taylorseer=True),
-            runtime=PipelineRuntimeConfig(prefer_module_v3=False),
+            runtime=PipelineRuntimeConfig(prefer_module_v3=prefer_module_v3),
         )
         config = PipelineConfig.from_args(args)
 

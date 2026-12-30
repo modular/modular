@@ -20,11 +20,12 @@ from std.hash.hasher import Hasher
 from std.os import abort
 from std.sys import bit_width_of
 
-comptime _mIsSigned = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
-comptime _mIsInteger = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
-comptime _mIsFloat = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
+comptime _is_signed_mask = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
+comptime _is_integer_mask = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
+comptime _is_float_mask = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
 
 
+@__transparent_wrapper
 struct DType(
     Equatable,
     Hashable,
@@ -331,7 +332,7 @@ struct DType(
 
     @always_inline("builtin")
     def __init__(out self, *, mlir_value: Self._mlir_type):
-        """Construct a DType from MLIR dtype.
+        """Constructs a DType from MLIR dtype.
 
         Args:
             mlir_value: The MLIR dtype.
@@ -340,7 +341,7 @@ struct DType(
 
     @staticmethod
     def _from_str(str: StringSpan) -> Optional[DType]:
-        """Construct a DType from a string.
+        """Constructs a DType from a string.
 
         Args:
             str: The name of the DType.
@@ -495,7 +496,7 @@ struct DType(
 
     @inline(.nodebug)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the DType.
+        """Writes the string representation of the DType.
 
         Args:
             writer: The value to write to.
@@ -602,7 +603,7 @@ struct DType(
         return (
             self == DType.uint
             or self._is_non_index_integral()
-            and not self._match(_mIsSigned)
+            and not self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -613,7 +614,7 @@ struct DType(
             Returns True if the input type parameter is signed.
         """
         return self.is_floating_point() or (
-            self.is_integral() and self._match(_mIsSigned)
+            self.is_integral() and self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -623,7 +624,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a non-index integer.
         """
-        return self._match(_mIsInteger)
+        return self._match(_is_integer_mask)
 
     @always_inline("builtin")
     def is_integral(self) -> Bool:
@@ -646,7 +647,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a floating-point.
         """
-        return self._match(_mIsFloat)
+        return self._match(_is_float_mask)
 
     @always_inline("builtin")
     def is_float8(self) -> Bool:
@@ -941,7 +942,7 @@ def _unsigned_integral_type_of[dtype: DType]() -> DType:
 def _scientific_notation_digits[
     dtype: DType
 ]() -> StaticString where dtype.is_floating_point():
-    """Get the number of digits as a StaticString for the scientific notation
+    """Gets the number of digits as a StaticString for the scientific notation
     representation of a float.
     """
 

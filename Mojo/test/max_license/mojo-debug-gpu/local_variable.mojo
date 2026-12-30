@@ -57,9 +57,9 @@ def vec_func(
     var point = Point(Int(thread_idx.x), Int(tid))
     var val = Float32(tid) * 7.7
     if tid < len:
-        output[tid] = val  # breakpoint1
+        output.unsafe_offset(tid)[] = val  # breakpoint1
     else:
-        output[tid] = Float32(point.x) + Float32(point.y)
+        output.unsafe_offset(tid)[] = Float32(point.x) + Float32(point.y)
 
 
 def run_vec_func(ctx: DeviceContext) raises:

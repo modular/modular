@@ -165,6 +165,10 @@ private:
   /// Set states to Unknown.
   static void setAllToEntryStates(ArrayRef<ConstantState *> states);
 
+  /// Set to Unknown each value that has no lattice value yet.
+  static void setUninitializedToEntryStates(ValueRange values,
+                                            AnalysisStateType &state);
+
   /// Merge lattice from state to current. Join the lattice if exist in both.
   static ChangeResult mergeStates(AnalysisStateType &current,
                                   AnalysisStateType &state);
@@ -277,6 +281,15 @@ void SCCPAnalysis::setToEntryState(ConstantState *state) {
 void SCCPAnalysis::setAllToEntryStates(ArrayRef<ConstantState *> states) {
   for (ConstantState *state : states)
     setToEntryState(state);
+}
+
+void SCCPAnalysis::setUninitializedToEntryStates(ValueRange values,
+                                                 AnalysisStateType &state) {
+  for (Value value : values) {
+    ConstantState *lattice = getLatticeElement(value, state);
+    if (lattice->getValue().isUninitialized())
+      setToEntryState(lattice);
+  }
 }
 
 void SCCPAnalysis::visitOperation(Operation *op, AnalysisStateType &state) {
@@ -469,6 +482,10 @@ FailureOr<SCCPAnalysis::ExitOutcome> SCCPAnalysis::processControlFlowNode(
     }
     (void)mergeStates(state, getOrCreateCFState(node)->exitStates);
     controlFlowOperationStates.erase(node.getOperation());
+    // A result is still uninitialized when no executed region reached a yield.
+    // The walk can continue past this op when the exit outcome is unknown, so
+    // later ops may read the result.
+    setUninitializedToEntryStates(node->getResults(), state);
     return allExitWithOutcome(node, /*regionIndex=*/std::nullopt, state,
                               /*root=*/node);
   }
@@ -733,6 +750,9 @@ SCCPAnalysis::processRegion(Region &region, AnalysisStateType &state,
         (void)mergeStates(state, nestedState);
         leavesParent |= *nestedOutcome == kLeavesParent;
       }
+      // No terminator in these regions sets this op's results, and a later
+      // fold would read them uninitialized.
+      setUninitializedToEntryStates(op.getResults(), state);
       if (leavesParent)
         return kLeavesParent;
     } else {

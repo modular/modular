@@ -14,7 +14,7 @@
 #ifndef KGEN_UNITTESTS_MOJO_LSP_SERVER_SUPPORT_H
 #define KGEN_UNITTESTS_MOJO_LSP_SERVER_SUPPORT_H
 
-#include "../tools/mojo-lsp-test-client/LSPBatchClient.h"
+#include "Mojo/tools/mojo-lsp-test-client/LSPBatchClient.h"
 
 namespace lsp = llvm::lsp;
 

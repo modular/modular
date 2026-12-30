@@ -125,14 +125,11 @@ std::optional<Layout> M::MAP::layoutOf(Value value) {
 }
 
 // Whether the slice keeps all of dim `d` from its start: start 0 and the same
-// extent in and out. Equal unknown extents (`?`) can be different values, so
-// with a run-time stop only a static extent shows the dim is whole.
+// extent in and out.
 static bool keepsWholeDim(SliceSpecAttr spec, size_t d) {
   TypedAttr in = spec.getSignature().getIn().getValues()[d];
   TypedAttr out = spec.getSignature().getOut().getValues()[d];
-  return spec.getStarts()[d] == 0 && out == in &&
-         (!ShapedType::isDynamic(spec.getStops()[d]) ||
-          MOSH::ShapeAttr::getStaticDim(out));
+  return spec.getStarts()[d] == 0 && out == in;
 }
 
 static bool isCut(SliceSpecAttr spec, size_t d) {
@@ -331,6 +328,11 @@ std::optional<Layout> SliceStrideOp::getOutputLayout(std::optional<Layout> in) {
   return sliceLayout(getSpec(), in);
 }
 
+std::optional<Layout>
+StaticSliceStrideOp::getOutputLayout(std::optional<Layout> in) {
+  return sliceLayout(getSpec(), in);
+}
+
 // A broadcast replicates a dim by giving it stride 0. Two replicated dims
 // merge, and so do two kept dims that were contiguous in the input, but a
 // replicated dim and a kept one never do. A symbolic input dim could be 1 at
@@ -427,6 +429,11 @@ ReshapeIndexOp::getOutputLayout(std::optional<Layout> in) {
 }
 
 std::optional<Layout> SliceIndexOp::getOutputLayout(std::optional<Layout> in) {
+  return sliceLayout(getSpec(), in);
+}
+
+std::optional<Layout>
+StaticSliceIndexOp::getOutputLayout(std::optional<Layout> in) {
   return sliceLayout(getSpec(), in);
 }
 

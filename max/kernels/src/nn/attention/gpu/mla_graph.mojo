@@ -23,7 +23,7 @@ from std.collections import Optional, OptionalReg
 from std.math import abs, align_up, ceildiv
 from std.memory import bitcast
 
-from std.sys import simd_width_of, size_of
+from std.sys import get_defined_int, simd_width_of, size_of
 from std.sys.info import align_of
 
 from max.algorithm.functional import _elementwise_impl_gpu
@@ -37,10 +37,13 @@ from max.gpu import (
     thread_idx,
 )
 import max.gpu.primitives.block as block
+from max.gpu.compute.mma import mma
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    launch_dependent_grids,
+    pdl_launch_config,
+    wait_on_dependent_grids,
 )
 from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import _is_sm10x_gpu
@@ -58,7 +61,7 @@ from layout.layout import ComptimeInt, RowMajorLayout
 from linalg.bmm import _batched_matmul_gpu, batched_matmul_dynamic_scaled_fp8
 from linalg.matmul import matmul
 from std.utils.index import StaticTuple
-from std.utils.numerics import get_accum_type
+from std.utils.numerics import get_accum_type, nan
 from linalg.fp8_quantization import (
     matmul_dynamic_scaled_fp8,
     quantize_dynamic_scaled_fp8,
@@ -110,6 +113,7 @@ from nn.attention.gpu.mla import (
 from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_bf16_num_partitions,
     amd_sparse_mla_decode_num_partitions,
+    amd_sparse_mla_inplace_decode_num_partitions,
 )
 from nn.attention.mha_operand import KVCacheMHAOperand, SparseRowsMHAOperand
 from nn.attention.gpu.mla_common import (
@@ -126,7 +130,10 @@ from nn.attention.mha_utils import (
     null_pointer,
     unread_pointer,
 )
-from nn.attention.gpu.nvidia.sm100.mla_prefill import mla_sm100_prefill_sparse
+from nn.attention.gpu.nvidia.sm100.mla_prefill import (
+    mla_sm100_prefill_sparse,
+    mla_sm100_prefill_sparse_window,
+)
 from nn.attention.gpu.nvidia.sm100.mla_nvfp4_kv_to_fp8 import (
     mla_prefill_sparse_nvfp4_via_fp8,
     nvfp4_prefill_converts_once,
@@ -284,6 +291,7 @@ trait MLAGraphKernels:
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -293,7 +301,7 @@ trait MLAGraphKernels:
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -310,6 +318,10 @@ trait MLAGraphKernels:
             nvfp4_convert_ratio: See `nvfp4_prefill_converts_once`; 0 always
                 runs the NVFP4 kernel.
             nvfp4_convert_max_rows: See `nvfp4_prefill_converts_once`.
+            index_is_window: Whether row `t` of `d_indices` is the causal
+                window of token `t`, which lets a vendor with a packed-window
+                kernel run it. A vendor without one ignores it: the plain
+                sparse prefill gives the same result.
 
         Args:
             raw_output: Latent attention output, `[seq_len, heads, latent]`.
@@ -391,6 +403,7 @@ struct AMDMLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -400,7 +413,7 @@ struct AMDMLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -468,6 +481,7 @@ struct SM100MLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -477,7 +491,7 @@ struct SM100MLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -579,6 +593,31 @@ struct SM100MLAGraph(MLAGraphKernels):
                     Int32(indices_stride),
                     ctx,
                 )
+        elif (
+            index_is_window
+            and num_heads == 16
+            and indices_stride % 128 == 0
+            and k_cache_dim == 576
+        ):
+            mla_sm100_prefill_sparse_window[
+                num_q_heads=num_heads,
+                qk_depth=k_cache_dim,
+                v_depth=kv_latent_dim,
+                window=indices_stride,
+            ](
+                raw_output,
+                q,
+                k_cache,
+                indices_tt,
+                topk_lengths_tt,
+                attn_sink_opt,
+                scale,
+                Optional[ImmPointer[UInt32, ImmAnyOrigin]](
+                    input_row_offsets.unsafe_ptr().as_unsafe_any_origin()
+                ),
+                Int(input_row_offsets.dim(0)) - 1,
+                ctx,
+            )
         else:
             mla_sm100_prefill_sparse[
                 num_q_heads=num_heads,
@@ -653,6 +692,7 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -662,7 +702,7 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -837,26 +877,29 @@ def _fused_rope_rmsnorm_quantization_body[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -886,11 +929,15 @@ def _fused_rope_rmsnorm_quantization_body[
 
     # Evidence asserts for TileTensor load/store Coord constraints.
     comptime assert (
-        TileTensor[freq_dtype, FreqsCisLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            freq_dtype, FreqsCisLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 2
     )
     comptime assert (
-        TileTensor[gamma_dtype, GammaLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            gamma_dtype, GammaLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 1
     )
 
@@ -1086,26 +1133,29 @@ def fused_rope_rmsnorm_quantization_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1240,26 +1290,29 @@ def _fused_rope_rmsnorm_quantization_cp_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1467,10 +1520,12 @@ def mla_fused_rope_rmsnorm_quantization[
             k_cache,
             epsilon,
             Int32(dcp_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+                block_dim=block_size,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(kv_input_fn,),
-            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
         return
 
@@ -1507,10 +1562,690 @@ def mla_fused_rope_rmsnorm_quantization[
         gamma.as_imm(),
         k_cache,
         epsilon,
+        execution_config=pdl_launch_config(
+            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
         host_args=(kv_input_fn,),
-        grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+
+
+# ===-----------------------------------------------------------------------===#
+# MLA decode: absorbed query projection folded into the RoPE/RMSNorm launch
+# ===-----------------------------------------------------------------------===#
+
+
+@always_inline
+def _ssmax_load[T: OptionalPointer](ptr: T, i: Int) -> Scalar[DType.bfloat16]:
+    """Element `i` of a bf16 SSMax operand."""
+    comptime assert T.dtype == DType.bfloat16, "SSMax operands are bf16"
+    return rebind[Scalar[DType.bfloat16]](ptr.value().unsafe_load[width=1](i))
+
+
+@always_inline
+def _ssmax_factor(
+    log_pos: Scalar[DType.bfloat16],
+    s: Scalar[DType.bfloat16],
+    b: Scalar[DType.bfloat16],
+) -> Scalar[DType.bfloat16]:
+    """SSMax's per-(row, head) factor as the graph computes it.
+
+    The graph compiler contracts `log * s + b` into one fused multiply-add
+    (checked bit for bit against the compiled graph), so the product is not
+    rounded to bf16 before the add. Float32 holds the exact bf16 product.
+    """
+    return (
+        log_pos.cast[DType.float32]() * s.cast[DType.float32]()
+        + b.cast[DType.float32]()
+    ).cast[DType.bfloat16]()
+
+
+comptime _SSMAX_SCALE_THREADS = 128
+
+
+def _ssmax_scale_q_kernel[
+    SsmaxPtrType: OptionalPointer,
+    num_heads: Int,
+    head_dim: Int,
+](
+    out_ptr: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    q_ptr: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    num_vecs: Int32,
+):
+    """Writes `q * ssmax_factor` as bf16, eight head elements a thread."""
+    comptime vecs_per_head = head_dim // 8
+    var i = Int(global_idx.x)
+    if i >= Int(num_vecs):
+        return
+    var row_head, vec = divmod(i, vecs_per_head)
+    var row, head = divmod(row_head, num_heads)
+    var f = _ssmax_factor(
+        _ssmax_load(ssmax_log, row),
+        _ssmax_load(ssmax_s, head),
+        _ssmax_load(ssmax_b, head),
+    )
+    var val = q_ptr.unsafe_load[width=8, alignment=16](i * 8)
+    out_ptr.unsafe_store[alignment=16](i * 8, val * SIMD[DType.bfloat16, 8](f))
+
+
+def _ssmax_scale_q[
+    SsmaxPtrType: OptionalPointer, //, num_heads: Int, head_dim: Int
+](
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    ctx: DeviceContext,
+) raises -> DeviceBuffer[DType.bfloat16]:
+    """Returns `q * ssmax_factor` in a new `[rows, heads, head_dim]` buffer.
+
+    The route for a query that cannot take the factor inside the absorbed-query
+    launch: a prefill batch, or a decode that does not take the fold.
+    """
+    comptime assert head_dim % 8 == 0, "the scale takes 8 elements a thread"
+    var rows = Int(q.dim(0))
+    var num_vecs = rows * num_heads * (head_dim // 8)
+    var scaled = ctx.enqueue_create_buffer[DType.bfloat16](
+        rows * num_heads * head_dim
+    )
+    var q_mut = (
+        q.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    ctx.enqueue_function[
+        _ssmax_scale_q_kernel[SsmaxPtrType, num_heads, head_dim]
+    ](
+        scaled.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        q_mut,
+        ssmax_log,
+        ssmax_s,
+        ssmax_b,
+        Int32(num_vecs),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=max(1, ceildiv(num_vecs, _SSMAX_SCALE_THREADS)),
+            block_dim=_SSMAX_SCALE_THREADS,
+        ),
+    )
+    return scaled
+
+
+comptime _ABSORB_TILE_ROWS = 16
+"""Query rows of one absorb tile: the rows of an `m16n8k16` MMA."""
+comptime _ABSORB_K_CHUNK = 32
+"""Contraction elements a lane loads per chunk: four lanes of 8 contiguous."""
+
+
+@always_inline
+def mla_absorb_q_core[
+    dtype: DType,
+    out_dtype: DType,
+    freq_dtype: DType,
+    PosFnType: ImplicitlyCopyable & RegisterPassable & def(Int) -> Int,
+    //,
+    num_heads: Int,
+    nope_dim: Int,
+    latent_dim: Int,
+    rope_dim: Int,
+    n_split: Int,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_ptr: ImmPointer[Scalar[dtype], _],
+    w_ptr: ImmPointer[Scalar[dtype], _],
+    out_ptr: MutPointer[Scalar[out_dtype], _],
+    freqs_ptr: ImmPointer[Scalar[freq_dtype], _],
+    freq_stride: Int,
+    num_rows: Int,
+    pos_of_row: PosFnType,
+    absorb_block: Int,
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+):
+    """One CTA's share of the absorbed query: head `absorb_block // n_split`,
+    columns `absorb_block % n_split` of the latent, every 16-row tile of the
+    worker's stride.
+
+    `staged[row, head, :latent_dim] = e4m3(q_nope[row, head] @ w_uk[head]^T)` on
+    `m16n8k16` MMAs, and with `ns == 0` the same CTA writes the rotated rope
+    slice `staged[row, head, latent_dim:]`. This replaces the W_UK batched matmul
+    and the query half of `mla_fused_rope_rmsnorm_quantization`.
+
+    A warp owns 8-column tiles of the latent and keeps its slice of `w_uk` in
+    registers across the row tiles. The weight does not depend on the previous
+    kernel, so it is read before the programmatic wait.
+
+    The contraction order is permuted: lane `t` of a group holds the 8
+    contiguous elements `32c + 8t ..` of the chunk, so both operands load 16
+    bytes a lane; A and B use the same permutation, so the sum is the same up
+    to float32 association.
+
+    `q_ptr` is `[rows, heads, nope + rope]`, `w_ptr` is `[heads, latent, nope]`
+    and `out_ptr` is `[rows, heads, latent + rope]`, all contiguous;
+    `freqs_ptr` is the RoPE table with `freq_stride` elements a position, and
+    `pos_of_row` maps a row to its position.
+
+    With `SsmaxPtrType` non-null the query is the unscaled one and the role
+    applies SSMax itself: `ssmax_log` is each row's `log(pos + 1)` and
+    `ssmax_s` and `ssmax_b` are each head's scale and bias, all bf16. A query
+    element is scaled as `bf16(q * factor)`, the graph multiply's rounding,
+    before the projection and before the rope rotation, so the staged query is
+    bit-identical to the one a separate multiply gives. The log is read after
+    the programmatic wait because an earlier launch of the step wrote it.
+
+    The staged-query kernel and its Moka component (`Kernels/moka/kernels/moka_mla/absorb_q_plan.mojo`)
+    both call this.
+    """
+    comptime assert dtype == DType.bfloat16, "the absorb role takes bf16"
+    comptime assert WARP_SIZE == 32, "needs 32-lane warps"
+    comptime q_head_dim = nope_dim + rope_dim
+    comptime out_head_dim = latent_dim + rope_dim
+    comptime chunks = nope_dim // _ABSORB_K_CHUNK
+    comptime n_cta = latent_dim // n_split
+    comptime n_warp = n_cta // 4
+    comptime n_tiles = n_warp // 8
+    comptime assert nope_dim % _ABSORB_K_CHUNK == 0
+    comptime assert latent_dim % (n_split * 32) == 0
+    comptime assert rope_dim == 0 or rope_dim == 64, "rope_dim is 0 or 64"
+
+    # A worker past the last tile has no rows, so it skips the weight load.
+    if Int(block_idx.y) >= ceildiv(num_rows, _ABSORB_TILE_ROWS):
+        return
+
+    var head, ns = divmod(absorb_block, n_split)
+    var warp = thread_idx.x // WARP_SIZE
+    var lane = thread_idx.x % WARP_SIZE
+    var g = lane // 4
+    var t = lane % 4
+    var n_w0 = ns * n_cta + warp * n_warp
+
+    var s_head = Scalar[DType.bfloat16](1)
+    var b_head = Scalar[DType.bfloat16](0)
+    comptime if not SsmaxPtrType.is_null:
+        s_head = _ssmax_load(ssmax_s, head)
+        b_head = _ssmax_load(ssmax_b, head)
+
+    var w = StaticTuple[SIMD[DType.bfloat16, 8], n_tiles * chunks]()
+    comptime for j in range(n_tiles):
+        comptime for c in range(chunks):
+            w[j * chunks + c] = w_ptr.unsafe_load[width=8, alignment=16](
+                (head * latent_dim + n_w0 + 8 * j + g) * nope_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+
+    wait_on_dependent_grids()
+
+    var num_tiles = ceildiv(num_rows, _ABSORB_TILE_ROWS)
+    for tile in range(Int(block_idx.y), num_tiles, Int(grid_dim.y)):
+        var row0 = tile * _ABSORB_TILE_ROWS
+        var row_t = row0 + g
+        var row_b = row0 + g + 8
+        # Rows past the end read the last row; their results are never stored.
+        var ld_t = min(row_t, num_rows - 1)
+        var ld_b = min(row_b, num_rows - 1)
+
+        var top = StaticTuple[SIMD[DType.bfloat16, 8], chunks]()
+        var bottom = StaticTuple[SIMD[DType.bfloat16, 8], chunks]()
+        comptime for c in range(chunks):
+            top[c] = q_ptr.unsafe_load[width=8, alignment=16](
+                (ld_t * num_heads + head) * q_head_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+            bottom[c] = q_ptr.unsafe_load[width=8, alignment=16](
+                (ld_b * num_heads + head) * q_head_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+
+        comptime if not SsmaxPtrType.is_null:
+            var f_t = _ssmax_factor(
+                _ssmax_load(ssmax_log, ld_t), s_head, b_head
+            )
+            var f_b = _ssmax_factor(
+                _ssmax_load(ssmax_log, ld_b), s_head, b_head
+            )
+            comptime for c in range(chunks):
+                top[c] = top[c] * SIMD[DType.bfloat16, 8](f_t)
+                bottom[c] = bottom[c] * SIMD[DType.bfloat16, 8](f_b)
+
+        comptime for j in range(n_tiles):
+            var acc = SIMD[DType.float32, 4](0)
+            comptime for c in range(chunks):
+                comptime for h in range(2):
+                    comptime o = 4 * h
+                    # A fragment order: (g, k), (g + 8, k), (g, k + 8),
+                    # (g + 8, k + 8), two values each.
+                    var a = (
+                        top[c]
+                        .slice[2, offset=o]()
+                        .join(bottom[c].slice[2, offset=o]())
+                        .join(
+                            top[c]
+                            .slice[2, offset=o + 2]()
+                            .join(bottom[c].slice[2, offset=o + 2]())
+                        )
+                    )
+                    mma(acc, a, w[j * chunks + c].slice[4, offset=o](), acc)
+            var col = n_w0 + 8 * j + 2 * t
+            if row_t < num_rows:
+                out_ptr.unsafe_store[alignment=2](
+                    (row_t * num_heads + head) * out_head_dim + col,
+                    cast_saturating[out_dtype](
+                        SIMD[DType.float32, 2](acc[0], acc[1])
+                    ),
+                )
+            if row_b < num_rows:
+                out_ptr.unsafe_store[alignment=2](
+                    (row_b * num_heads + head) * out_head_dim + col,
+                    cast_saturating[out_dtype](
+                        SIMD[DType.float32, 2](acc[2], acc[3])
+                    ),
+                )
+
+        comptime if rope_dim > 0:
+            if ns == 0:
+                # 16 rows x 8 lanes of 8 rope elements.
+                var row = row0 + thread_idx.x // 8
+                var part = thread_idx.x % 8
+                if row < num_rows:
+                    var f_c = freqs_ptr.unsafe_load[width=8](
+                        pos_of_row(row) * freq_stride + 8 * part
+                    )
+                    var val = q_ptr.unsafe_load[width=8, alignment=16](
+                        (row * num_heads + head) * q_head_dim
+                        + nope_dim
+                        + 8 * part
+                    )
+                    comptime if not SsmaxPtrType.is_null:
+                        val = (
+                            val.cast[DType.bfloat16]()
+                            * SIMD[DType.bfloat16, 8](
+                                _ssmax_factor(
+                                    _ssmax_load(ssmax_log, row),
+                                    s_head,
+                                    b_head,
+                                )
+                            )
+                        ).cast[dtype]()
+                    out_ptr.unsafe_store[alignment=8](
+                        (row * num_heads + head) * out_head_dim
+                        + latent_dim
+                        + 8 * part,
+                        cast_saturating[out_dtype](rope_value(val, f_c)),
+                    )
+
+    launch_dependent_grids()
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(block_size))
+)
+@__name(
+    t"mla_absorb_q_rope_rmsnorm_{dtype}_{out_rope_dtype}{"_round_once" if kv_norm_multiply_before_cast else ""}{"" if SsmaxPtrType.is_null else "_ssmax"}"
+)
+def mla_absorb_q_rope_rmsnorm_kernel[
+    dtype: DType,
+    freq_dtype: DType,
+    gamma_dtype: DType,
+    QRopeOutputLayoutType: TensorLayout,
+    QRopeLayoutType: TensorLayout,
+    InputRowOffsetsLayoutType: TensorLayout,
+    FreqsCisLayoutType: TensorLayout,
+    GammaLayoutType: TensorLayout,
+    QLayoutType: TensorLayout,
+    WLayoutType: TensorLayout,
+    cache_t: KVCacheT,
+    block_size: Int,
+    n_rope_blocks: Int,
+    n_rms_blocks: Int,
+    out_rope_dtype: DType,
+    num_heads: Int,
+    nope_dim: Int,
+    latent_dim: Int,
+    n_split: Int,
+    KVInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
+    *,
+    QRopeOutputEngine: TensorEngine,
+    QRopeEngine: TensorEngine,
+    InputRowOffsetsEngine: TensorEngine,
+    FreqsCisEngine: TensorEngine,
+    GammaEngine: TensorEngine,
+    QEngine: TensorEngine,
+    WEngine: TensorEngine,
+    kv_norm_multiply_before_cast: Bool = False,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_rope_output: TileTensor[
+        mut=True,
+        out_rope_dtype,
+        QRopeOutputLayoutType,
+        MutUnsafeUntrackedOrigin,
+        Engine=QRopeOutputEngine,
+    ],
+    q_rope: TileTensor[
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32,
+        InputRowOffsetsLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=InputRowOffsetsEngine,
+    ],
+    freqs_cis: TileTensor[
+        freq_dtype,
+        FreqsCisLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=FreqsCisEngine,
+    ],
+    gamma: TileTensor[
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
+    ],
+    q: TileTensor[dtype, QLayoutType, ImmUnsafeUntrackedOrigin, Engine=QEngine],
+    w_uk: TileTensor[
+        dtype, WLayoutType, ImmUnsafeUntrackedOrigin, Engine=WEngine
+    ],
+    k_cache: cache_t,
+    epsilon: Float32,
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    kv_input_fn: KVInputFnType,
+) -> None:
+    """One launch for the key half of `fused_rope_rmsnorm_quantization_kernel`
+    and the whole query side of an absorbed MLA decode.
+
+    The first `n_rope_blocks + n_rms_blocks` blocks of x run the store-only
+    RoPE and RMSNorm of the new latent rows. The remaining `num_heads *
+    n_split` blocks of x run `mla_absorb_q_core`: the W_UK projection of the nope
+    query and the RoPE of the rope query, written to the staged
+    `[rows, heads, latent + rope]` query, which starts `latent_dim` columns
+    before `q_rope_output`. Block y is the row worker of both
+    roles.
+
+    Parameters:
+        dtype: Data type of the query and weights, bf16.
+        freq_dtype: Data type of the RoPE coefficients.
+        gamma_dtype: Data type of the RMSNorm gamma.
+        QRopeOutputLayoutType: Layout of the staged rope output view.
+        QRopeLayoutType: Layout of the query rope view.
+        InputRowOffsetsLayoutType: Layout of the row offsets.
+        FreqsCisLayoutType: Layout of the frequency table.
+        GammaLayoutType: Layout of the gamma.
+        QLayoutType: Layout of the query, `[rows, heads, nope + rope]`.
+        WLayoutType: Layout of `w_uk`, `[heads, latent, nope]`.
+        cache_t: Type of the KV cache.
+        block_size: Threads per block.
+        n_rope_blocks: Blocks of the key RoPE.
+        n_rms_blocks: Blocks of the latent RMSNorm.
+        out_rope_dtype: Data type of the staged query.
+        num_heads: Query heads.
+        nope_dim: Contraction width of `w_uk`.
+        latent_dim: Latent width, the projection's output columns.
+        n_split: Blocks that share one head's latent columns.
+        KVInputFnType: Type of the closure that loads the latent rows.
+        QRopeOutputEngine: Engine of `q_rope_output`.
+        QRopeEngine: Engine of `q_rope`.
+        InputRowOffsetsEngine: Engine of `input_row_offsets`.
+        FreqsCisEngine: Engine of `freqs_cis`.
+        GammaEngine: Engine of `gamma`.
+        QEngine: Engine of `q`.
+        WEngine: Engine of `w_uk`.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
+            `gamma` in float32 and rounds once.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands; a null
+            type leaves `q` as given.
+
+    Args:
+        q_rope_output: The staged query's rope view, `[rows, heads, rope]`.
+        q_rope: Shape and rope width only; never read.
+        input_row_offsets: Row offsets of the requests.
+        freqs_cis: The RoPE table.
+        gamma: The latent RMSNorm gamma.
+        q: The query, `[rows, heads, nope + rope]`, contiguous.
+        w_uk: The projection, `[heads, latent, nope]`, contiguous.
+        k_cache: The latent cache to store into.
+        epsilon: The RMSNorm epsilon.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[rows]`.
+        ssmax_s: Each head's SSMax scale in bf16, `[heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[heads]`.
+        kv_input_fn: Loads the new latent rows.
+    """
+    if block_idx.x >= n_rope_blocks + n_rms_blocks:
+
+        def pos_of_row(row: Int) {var input_row_offsets, var k_cache} -> Int:
+            var batch_idx, token_idx = get_batch_and_token_idx_from_row_offsets(
+                input_row_offsets, row
+            )
+            return k_cache.cache_length(batch_idx) + token_idx
+
+        mla_absorb_q_core[
+            num_heads,
+            nope_dim,
+            latent_dim,
+            q_rope.static_shape[2],
+            n_split,
+        ](
+            q.unsafe_ptr(),
+            w_uk.unsafe_ptr(),
+            q_rope_output.unsafe_ptr().unsafe_offset(-latent_dim),
+            freqs_cis.unsafe_ptr(),
+            Int(freqs_cis.dim(1)),
+            Int(q.dim(0)),
+            pos_of_row,
+            Int(block_idx.x) - n_rope_blocks - n_rms_blocks,
+            ssmax_log,
+            ssmax_s,
+            ssmax_b,
+        )
+    else:
+        _fused_rope_rmsnorm_quantization_body[
+            dtype,
+            freq_dtype,
+            gamma_dtype,
+            QRopeOutputLayoutType,
+            QRopeLayoutType,
+            InputRowOffsetsLayoutType,
+            FreqsCisLayoutType,
+            GammaLayoutType,
+            cache_t,
+            block_size,
+            n_rope_blocks,
+            n_rms_blocks,
+            out_rope_dtype,
+            True,
+            KVInputFnType,
+            QRopeOutputEngine=QRopeOutputEngine,
+            QRopeEngine=QRopeEngine,
+            InputRowOffsetsEngine=InputRowOffsetsEngine,
+            FreqsCisEngine=FreqsCisEngine,
+            GammaEngine=GammaEngine,
+            dcp_size=1,
+            dcp_interleave=1,
+            zero_rope=False,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            q_rope_output,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            gamma,
+            k_cache,
+            epsilon,
+            kv_input_fn,
+            ContextParallelLayout(0),
+        )
+
+
+@inline(.always)
+def mla_absorb_q_rope_rmsnorm[
+    dtype: DType,
+    freq_dtype: DType,
+    gamma_dtype: DType,
+    collection_t: KVCollectionT,
+    out_dtype: DType,
+    KVInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
+    //,
+    n_split: Int = 4,
+    kv_norm_multiply_before_cast: Bool = False,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_rope_output: TileTensor[mut=True, out_dtype, ...],
+    q_rope: TileTensor[mut=False, dtype, ...],
+    q: TileTensor[mut=False, dtype, ...],
+    w_uk: TileTensor[mut=False, dtype, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
+    freqs_cis: TileTensor[mut=False, freq_dtype, ...],
+    gamma: TileTensor[mut=False, gamma_dtype, ...],
+    kv_collection: collection_t,
+    layer_idx: UInt32,
+    epsilon: Float32,
+    kv_input_fn: KVInputFnType,
+    ctx: DeviceContext,
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+) raises:
+    """Launches the absorbed-query and key-store kernel of an MLA decode.
+
+    Replaces `mla_fused_rope_rmsnorm_quantization` followed by the W_UK
+    batched matmul of `mla_decode_branch_bf16`, for a bf16 query, an FP8
+    staged query and no decode context parallelism. `q_rope_output` is the
+    rope view of the staged query `[rows, heads, latent + rope]`;
+    `q_rope` is the query's rope view, read only for its shape.
+
+    Parameters:
+        dtype: Data type of the query and weights.
+        freq_dtype: Data type of the RoPE coefficients.
+        gamma_dtype: Data type of the RMSNorm gamma.
+        collection_t: Type of the KV cache collection.
+        out_dtype: Data type of the staged query.
+        KVInputFnType: Type of the closure that loads the latent rows.
+        n_split: Blocks that share one head's latent columns.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
+            `gamma` in float32 and rounds once.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands; a null
+            type takes `q` as already scaled.
+
+    Args:
+        q_rope_output: The rope view of the staged query the attention reads.
+        q_rope: The query's rope view.
+        q: The query, `[rows, heads, nope + rope]`.
+        w_uk: `[heads, latent, nope]`.
+        input_row_offsets: Row offsets of the requests.
+        freqs_cis: The RoPE table.
+        gamma: The latent RMSNorm gamma.
+        kv_collection: Paged KV cache collection.
+        layer_idx: Index of the current transformer layer.
+        epsilon: The RMSNorm epsilon.
+        kv_input_fn: Loads the new latent rows.
+        ctx: Device context.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[rows]`; see
+            `mla_absorb_q_core`.
+        ssmax_s: Each head's SSMax scale in bf16, `[heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[heads]`.
+    """
+    comptime hw_info = ctx.default_device_info
+    comptime sm_count = hw_info.sm_count
+    comptime num_heads = q.static_shape[1]
+    comptime rope_dim = q_rope_output.static_shape[2]
+    comptime kv_norm_dim = gamma.static_shape[0]
+    comptime nope_dim = w_uk.static_shape[2]
+    comptime latent_dim = w_uk.static_shape[1]
+    comptime assert kv_norm_dim == latent_dim, "the cache latent is w_uk's"
+    comptime assert (
+        _mla_cache_row_elems[
+            collection_t.kv_params, collection_t.CacheType.dtype
+        ]()
+        == latent_dim + rope_dim
+    ), "the staged query is a cache row wide"
+
+    comptime block_size = 128
+    comptime kernel_simd_width = simd_width_of[dtype, target=ctx.target]()
+    comptime n_rope_blocks = ceildiv(
+        ceildiv(rope_dim, kernel_simd_width), block_size
+    )
+    comptime n_rms_blocks = 1
+    comptime absorb_blocks = num_heads * n_split
+    comptime assert kv_norm_dim <= block_size * kernel_simd_width
+
+    var num_rows = Int(q.dim(0))
+    var max_workers = (
+        sm_count
+        * (hw_info.max_thread_block_size // block_size)
+        // (n_rope_blocks + n_rms_blocks + absorb_blocks)
+    )
+    var num_workers = min(max_workers, num_rows)
+
+    var k_cache = kv_collection.get_key_cache(Int(layer_idx))
+
+    comptime kernel = mla_absorb_q_rope_rmsnorm_kernel[
+        dtype,
+        freq_dtype,
+        gamma_dtype,
+        q_rope_output.LayoutType,
+        q_rope.LayoutType,
+        input_row_offsets.LayoutType,
+        freqs_cis.LayoutType,
+        gamma.LayoutType,
+        q.LayoutType,
+        w_uk.LayoutType,
+        type_of(k_cache),
+        block_size,
+        n_rope_blocks,
+        n_rms_blocks,
+        out_dtype,
+        num_heads,
+        nope_dim,
+        latent_dim,
+        n_split,
+        KVInputFnType=KVInputFnType,
+        QRopeOutputEngine=q_rope_output.Engine,
+        QRopeEngine=q_rope.Engine,
+        InputRowOffsetsEngine=input_row_offsets.Engine,
+        FreqsCisEngine=freqs_cis.Engine,
+        GammaEngine=gamma.Engine,
+        QEngine=q.Engine,
+        WEngine=w_uk.Engine,
+        kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        SsmaxPtrType=SsmaxPtrType,
+    ]
+
+    ctx.enqueue_function[kernel](
+        q_rope_output,
+        q_rope.as_imm(),
+        input_row_offsets.as_imm(),
+        freqs_cis.as_imm(),
+        gamma.as_imm(),
+        q.as_imm(),
+        w_uk.as_imm(),
+        k_cache,
+        epsilon,
+        ssmax_log,
+        ssmax_s,
+        ssmax_b,
+        host_args=(kv_input_fn,),
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                n_rope_blocks + n_rms_blocks + absorb_blocks,
+                num_workers,
+                1,
+            ),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -1785,7 +2520,7 @@ def mla_prefill_branch_fp8[
 
     # In-place update of the rope part of the `q` tensor
     var q_rope_mut = TileTensor(
-        q_rope.ptr.unsafe_mut_cast[True](),
+        q_rope.unsafe_ptr().unsafe_mut_cast[True](),
         q_rope.layout,
     )
 
@@ -2136,6 +2871,37 @@ def quantize_and_bmm_fp8_helper[
 comptime _AMD_SPARSE_MLA_GATHER_VEC = 16
 
 
+def _amd_sparse_mla_split_len(
+    indices_stride: Int, split_len_bound: Int, honor_bound: Bool
+) -> Int:
+    """Returns the selected-row count an AMD sparse arm sizes its split from.
+
+    `indices_stride` is the sparse index row stride, an upper bound on the
+    rows a token attends. A decode context-parallel caller compacts each
+    token's selection to its owned rows and passes the tight count as
+    `split_len_bound`; 0 means no bound.
+
+    The bound applies only when the launch writes `lse_out` (`honor_bound`),
+    as on the dense path (`flare_mla_decoding` sizes its split from the bound
+    under `if not LseOutPtrType.is_null`): the captured decode graph sizes its
+    grid from the stride alone, so a bound that changed the count would change
+    the grid shape of a captured launch.
+
+    Args:
+        indices_stride: The sparse index row stride.
+        split_len_bound: The caller's tight upper bound on a token's selected
+            rows, or 0.
+        honor_bound: Whether this launch writes the LSE and so may honour
+            `split_len_bound`.
+
+    Returns:
+        The row count the arm's partition heuristic should see.
+    """
+    if honor_bound and split_len_bound > 0:
+        return min(indices_stride, split_len_bound)
+    return indices_stride
+
+
 @__name(t"amd_sparse_mla_gather_kv_rows_{k_cache_dim}_{rows_per_block}")
 def _amd_sparse_mla_gather_kv_rows[
     CacheT: KVCacheT,
@@ -2181,10 +2947,10 @@ def _amd_sparse_mla_gather_kv_rows[
             vec_off
         )
 
-        var encoded = d_indices[slot]
+        var encoded = d_indices.unsafe_offset(slot)[]
         var topk_len = indices_stride_i
         comptime if has_topk_lengths:
-            topk_len = Int(topk_lengths[batch_idx])
+            topk_len = Int(topk_lengths.unsafe_offset(batch_idx)[])
         if col < topk_len and encoded >= 0:
             var virtual_row = Int(k_cache.get_tma_row(encoded))
             var src = blocks_base.unsafe_offset(
@@ -2236,7 +3002,9 @@ def _amd_sparse_mla_gather_kv_rows_and_lengths[
         var stride = Int(indices_stride)
         var topk_len = stride
         comptime if has_topk_lengths:
-            topk_len = min(max(Int(topk_lengths[batch_idx]), 0), stride)
+            topk_len = min(
+                max(Int(topk_lengths.unsafe_offset(batch_idx)[]), 0), stride
+            )
         # Decode reads one new token per sequence, so it sees the cached
         # keys plus itself.
         var visible = k_cache.cache_length(batch_idx) + 1
@@ -2248,7 +3016,7 @@ def _amd_sparse_mla_gather_kv_rows_and_lengths[
             Int(selection_lag),
             topk_len,
         )
-        valid_lengths[batch_idx] = UInt32(
+        valid_lengths.unsafe_offset(batch_idx)[] = UInt32(
             min(topk_len, max(visible - Int(selection_lag), 0))
         )
 
@@ -2291,7 +3059,7 @@ def _amd_sparse_mla_row_valid_lengths[
     var row = block_idx.x
     if row == 0:
         for i in range(thread_idx.x, Int(zero_row_bytes), BLOCK_SIZE):
-            zero_row[i] = 0
+            zero_row.unsafe_offset(i)[] = 0
     var base = row * Int(indices_stride)
 
     # Strided scan: thread `t` examines columns `t, t+BLK, t+2*BLK, ...`
@@ -2300,7 +3068,7 @@ def _amd_sparse_mla_row_valid_lengths[
     var stride = Int(indices_stride)
     var local_length = stride
     for col in range(tid, stride, BLOCK_SIZE):
-        if d_indices[base + col] < 0:
+        if d_indices.unsafe_offset(base + col)[] < 0:
             local_length = col
             break
 
@@ -2314,8 +3082,12 @@ def _amd_sparse_mla_row_valid_lengths[
     )[0]
 
     if tid == 0:
-        var topk_len = min(max(Int(topk_lengths[row]), 0), stride)
-        valid_lengths[row] = UInt32(min(Int(block_min), topk_len))
+        var topk_len = min(
+            max(Int(topk_lengths.unsafe_offset(row)[]), 0), stride
+        )
+        valid_lengths.unsafe_offset(row)[] = UInt32(
+            min(Int(block_min), topk_len)
+        )
 
 
 @__name("amd_sparse_mla_compact_indices")
@@ -2358,11 +3130,11 @@ def _amd_sparse_mla_compact_indices[
     # be zero before any partition runs; the compaction launch precedes it.
     if row == 0:
         for i in range(thread_idx.x, Int(zero_row_bytes), BLOCK_SIZE):
-            zero_row[i] = 0
+            zero_row.unsafe_offset(i)[] = 0
     var stride = Int(indices_stride)
     var base = row * stride
     var tid = thread_idx.x
-    var scan_len = min(max(Int(topk_lengths[row]), 0), stride)
+    var scan_len = min(max(Int(topk_lengths.unsafe_offset(row)[]), 0), stride)
 
     # Each thread owns one contiguous run of the row, so a single block scan
     # places every index. Scanning BLOCK_SIZE-wide chunks instead costs two
@@ -2372,21 +3144,21 @@ def _amd_sparse_mla_compact_indices[
     var end = min(begin + run, scan_len)
     var count = Int32(0)
     for col in range(begin, end):
-        if d_indices[unsafe_offset=base + col] >= 0:
+        if d_indices.unsafe_offset(base + col)[] >= 0:
             count += 1
     var offset = block.prefix_sum[block_size=BLOCK_SIZE, exclusive=True](count)
     var written = block.sum[block_size=BLOCK_SIZE, broadcast=True](count)
     var dst = base + Int(offset)
     for col in range(begin, end):
-        var index = d_indices[unsafe_offset=base + col]
+        var index = d_indices.unsafe_offset(base + col)[]
         if index >= 0:
-            compact_indices[unsafe_offset=dst] = index
+            compact_indices.unsafe_offset(dst)[] = index
             dst += 1
 
     for col in range(Int(written) + tid, stride, BLOCK_SIZE):
-        compact_indices[base + col] = -1
+        compact_indices.unsafe_offset(base + col)[] = -1
     if tid == 0:
-        valid_lengths[row] = UInt32(written)
+        valid_lengths.unsafe_offset(row)[] = UInt32(written)
 
 
 # At most MI355X's `grid.z` extent (`MAX_GRID_DIM_Z`, 65536). The decode and
@@ -2402,6 +3174,8 @@ def _amd_sparse_mla_bf16_rows[
     k_cache_dim: Int,
     kv_latent_dim: Int,
     max_launch_tokens: Int = _AMD_SPARSE_MLA_MAX_LAUNCH_TOKENS,
+    # Presence of the `float32` LSE output; see `mla_splitk_reduce`.
+    LseO: OptionalPointer = NullPointer[DType.float32],
 ](
     output: TileTensor[mut=True, address_space=.generic, ...],
     q: TileTensor[dtype, address_space=.generic, ...],
@@ -2415,12 +3189,18 @@ def _amd_sparse_mla_bf16_rows[
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
+    lse_out: LseO = null_pointer[LseO](),
+    split_len_bound: Int = 0,
 ) raises:
-    """Attends each token's selected rows in place: the AMD BF16 sparse arm.
+    """Attends each token's selected rows in place: the AMD sparse rows arm.
 
     Compacts every token's selection with `_amd_sparse_mla_compact_indices`,
     then decodes over the compacted rows straight from the paged cache, at
     most `max_launch_tokens` tokens per launch.
+
+    `q` and the cache share a dtype in the unit-scale FP8 case, because the
+    AMD decode kernel has no BF16-Q / FP8-KV arm below the 576-wide rotary
+    row; the caller converts the absorbed query (`mla_decode_branch_bf16`).
 
     Parameters:
         dtype: Q element type (inferred).
@@ -2429,6 +3209,7 @@ def _amd_sparse_mla_bf16_rows[
         k_cache_dim: Latent plus RoPE width of a cache row.
         kv_latent_dim: Latent width, the output's last dimension.
         max_launch_tokens: Tokens per decode launch.
+        LseO: `OptionalPointer` type of `lse_out` (inferred, default null).
 
     Args:
         output: `[seq_len, num_heads, kv_latent_dim]` row-major output.
@@ -2443,6 +3224,10 @@ def _amd_sparse_mla_bf16_rows[
         scale: The softmax scale.
         ctx: The device context.
         scalar_args_buf: Precomputed dispatch scalars.
+        lse_out: Optional `[seq_len, num_heads]` float32 attention LSE in base
+            2, or null. Chunk offsets keep the token rows in order.
+        split_len_bound: With `lse_out`, an upper bound on the per-token key
+            count that sizes split-K (0 keeps `indices_stride`).
     """
     var seq_len = Int(q.dim[0]())
     ctx.enqueue_function[
@@ -2468,7 +3253,7 @@ def _amd_sparse_mla_bf16_rows[
     for token0 in range(0, seq_len, max_launch_tokens):
         var tokens = min(max_launch_tokens, seq_len - token0)
         var q_rows = TileTensor(
-            q.ptr.unsafe_offset(token0 * q_row_stride),
+            q.unsafe_ptr().unsafe_offset(token0 * q_row_stride),
             Layout(
                 (tokens, Idx[1], Idx[num_heads], Idx[k_cache_dim]),
                 (
@@ -2480,7 +3265,7 @@ def _amd_sparse_mla_bf16_rows[
             ),
         )
         var output_rows = TileTensor(
-            output.ptr.unsafe_offset(token0 * output_row_stride),
+            output.unsafe_ptr().unsafe_offset(token0 * output_row_stride),
             Layout(
                 (tokens, Idx[1], Idx[num_heads], Idx[kv_latent_dim]),
                 (
@@ -2491,6 +3276,16 @@ def _amd_sparse_mla_bf16_rows[
                 ),
             ),
         )
+        var lse_chunk = lse_out
+        comptime if not LseO.is_null:
+            # The plane is [token, head], so a chunk starts at its first token.
+            lse_chunk = rebind[LseO](
+                NonNullPointer[LseO.dtype, LseO.address_space](
+                    as_optional_reg(lse_out)
+                    .value()
+                    .unsafe_offset(token0 * num_heads)
+                )
+            )
         var token_valid_lengths = valid_lengths.unsafe_offset(token0)
         var k_rows = SparseRowsMHAOperand[row_width=k_cache_dim](
             KVCacheMHAOperand(k_cache),
@@ -2512,8 +3307,15 @@ def _amd_sparse_mla_bf16_rows[
             ctx,
             scalar_args_buf,
             num_partitions=amd_sparse_mla_bf16_num_partitions(
-                tokens, indices_stride, num_heads, sm_count
+                tokens,
+                _amd_sparse_mla_split_len(
+                    indices_stride, split_len_bound, not LseO.is_null
+                ),
+                num_heads,
+                sm_count,
             ),
+            lse_out=lse_chunk,
+            split_len_bound=split_len_bound,
         )
 
 
@@ -2583,7 +3385,7 @@ def mla_decode_branch_fp8[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -2762,7 +3564,7 @@ def mla_decode_branch_fp8[
         and not has_extra_k
         and not fold_shared_index
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -2865,11 +3667,12 @@ def mla_decode_branch_fp8[
                 return
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
-        comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
         # Gather top-k rows into scratch, reuse the dense decode kernel (top-k
         # selection gives causality). Guards reject unsupported features first.
+        # The LSE is produced by both sub-arms: each token is its own S=1
+        # decode row there, so `lse_out[row, head]` needs no re-keying. An
+        # attention sink is refused below unless it is inert, and an inert one
+        # adds nothing to the LSE.
         if d_indices is None:
             raise Error("AMD sparse MLA decode requires d_indices.")
         if extra_k is not None:
@@ -3028,20 +3831,29 @@ def mla_decode_branch_fp8[
     var raw_output_buf = ctx.enqueue_create_buffer[dtype](
         seq_len * num_heads * kv_latent_dim
     )
+    # initcheck does not track the SM100 decode's TMA stores, so the quantize
+    # below reads `raw_output` as uninitialized. Under the initcheck lane's
+    # `FA4_WS_POISON`, the NaN fill silences that false report, and a row the
+    # decode fails to write reaches the output as NaN. See KERN-4148.
+    comptime if get_defined_int["FA4_WS_POISON", 0]() != 0:
+        ctx.enqueue_memset(raw_output_buf, nan[dtype]())
     var raw_output = TileTensor(
         raw_output_buf,
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),
     )
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
-        comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
         # Guards for this arm (d_indices presence, extra_k,
         # attn_sink_ptr, logical_indices, fold_shared_index, S=1) already
         # ran above, before the up-projection/RoPE preamble.
         var batch_size = seq_len
         var k_cache = kv_collection.get_key_cache(Int(layer_idx))
+        var sm_count = ctx.device().multiprocessor_count()
+        # Rows this arm may split over: the index row stride, or the caller's
+        # tighter bound when this launch writes the LSE.
+        var sparse_split_len = _amd_sparse_mla_split_len(
+            indices_stride, split_len_bound, not LseOutPtrType.is_null
+        )
 
         # The graph omits `topk_lengths` when every token keeps the full top-k
         # stride. The kernels then cap at the stride and never read the
@@ -3089,7 +3901,17 @@ def mla_decode_branch_fp8[
         # split a 2048-row selection only 8 ways, where in place loses to
         # gather-then-decode (+3.6 us per layer on GLM-5.3, MI355X), so keep
         # the gather.
-        if case .Some(num_partitions) = num_partitions_in:
+        if case .some(num_partitions) = num_partitions_in:
+            # A caller's bound re-sizes the count it also passed
+            # (`amd_sparse_mla_inplace_decode_num_partitions` over the stride):
+            # the compacted selection is shorter than the stride.
+            var inplace_partitions = num_partitions
+            if sparse_split_len < indices_stride:
+                inplace_partitions = (
+                    amd_sparse_mla_inplace_decode_num_partitions(
+                        batch_size, sparse_split_len, num_heads, sm_count
+                    )
+                )
             var k_rows = SparseRowsMHAOperand[
                 row_width=k_cache_dim, predicated=True
             ](
@@ -3112,7 +3934,9 @@ def mla_decode_branch_fp8[
                 scale,
                 ctx,
                 scalar_args_buf,
-                num_partitions=num_partitions,
+                num_partitions=inplace_partitions,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
             )
         else:
             var scratch_buf = ctx.enqueue_create_buffer[mla_decode_input_dtype](
@@ -3181,11 +4005,10 @@ def mla_decode_branch_fp8[
                 ctx,
                 scalar_args_buf,
                 num_partitions=amd_sparse_mla_decode_num_partitions(
-                    batch_size,
-                    indices_stride,
-                    num_heads,
-                    ctx.device().multiprocessor_count(),
+                    batch_size, sparse_split_len, num_heads, sm_count
                 ),
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
             )
             _ = valid_lengths_buf^
     else:
@@ -3409,9 +4232,9 @@ def mla_prefill_branch_sparse_fp8[
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),
     )
 
-    var attn_sink_opt = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
-    if case .Some(attn_sink_ptr) = attn_sink_ptr:
-        attn_sink_opt = ImmPointer[Float32, ImmutAnyOrigin](attn_sink_ptr)
+    var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
+    if case .some(attn_sink_ptr) = attn_sink_ptr:
+        attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink_ptr)
 
     var k_cache = kv_collection.get_key_cache(Int(layer_idx))
 
@@ -3588,7 +4411,7 @@ def _sparse_prefill_rows[
     prefill_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]],
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
     """Returns the paged physical rows the sparse prefill branch gathers."""
-    if case .Some(prefill_d_indices) = prefill_d_indices:
+    if case .some(prefill_d_indices) = prefill_d_indices:
         return prefill_d_indices
     comptime if not physical_indices:
         raise Error(
@@ -3775,7 +4598,7 @@ def mla_prefill_decode_graph_fp8[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -3915,7 +4738,7 @@ def mla_prefill_decode_graph_fp8[
         and not has_extra_k
         and not fold_shared_index
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -4248,6 +5071,66 @@ def convert_bf16_to_fp8_e4m3fn(
 # ===-----------------------------------------------------------------------===#
 
 
+@inline(.always)
+@__allow_legacy_any_origin_fields
+def _mla_q_nope_fp8_w_uk[
+    num_heads: Int, kv_latent_dim: Int, k_cache_dim: Int
+](
+    staging_nope: TileTensor[mut=True, _, address_space=.generic, ...],
+    q_nope_t: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uk: TileTensor[.bfloat16, address_space=.generic, ...],
+    q_fp8: MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin],
+    seq_len: Int,
+    ctx: DeviceContext,
+) raises:
+    """Computes the `q_nope @ w_uk` projection straight into FP8 Q.
+
+    The sparse FP8 arm's Q buffer holds `[seq_len, num_heads, k_cache_dim]`
+    FP8; this fills its first `kv_latent_dim` columns per head, which the
+    rope kernel's `out_rope_dtype` output fills the rest of. The matmul's
+    epilogue stores `cast_saturating[float8_e4m3fn]` of its BF16-rounded
+    result -- the same saturating cast the staging pass applied -- so the FP8
+    bytes match a BF16 staging write followed by a convert pass bit for bit.
+    `staging_nope` only lends the output's shape and strides; the epilogue
+    replaces its store, so it is never written.
+
+    Parameters:
+        num_heads: Number of query heads.
+        kv_latent_dim: Latent columns each Q head's projection writes.
+        k_cache_dim: Row width of the FP8 Q buffer.
+
+    Args:
+        staging_nope: `[num_heads, seq_len, kv_latent_dim]` view of the BF16
+            staging, for the output's shape and strides.
+        q_nope_t: `[num_heads, seq_len, qk_nope_head_dim]` transposed Q view.
+        w_uk: `[num_heads, kv_latent_dim, qk_nope_head_dim]` projection.
+        q_fp8: The FP8 Q buffer's base pointer.
+        seq_len: Number of rows.
+        ctx: Device context.
+    """
+    var q_attn_nope = TileTensor(
+        q_fp8,
+        Layout(
+            (Idx[num_heads], seq_len, Idx[kv_latent_dim]),
+            (Idx[k_cache_dim], Idx[num_heads * k_cache_dim], Idx[1]),
+        ),
+    )
+
+    @inline(.always)
+    def store_q_fp8[
+        dtype: DType, width: SIMDLength, *, alignment: Int
+    ](idx: Coord, val: SIMD[dtype, width]) {var}:
+        comptime assert (
+            idx.rank == 3
+        ), "the `w_uk` output is [num_heads, seq_len, kv_latent_dim]"
+        comptime assert dtype == .bfloat16, "the staged Q is bfloat16"
+        q_attn_nope.store(idx, cast_saturating[.float8_e4m3fn](val))
+
+    _batched_matmul_gpu[
+        transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
+    ](staging_nope, q_nope_t, w_uk, store_q_fp8, ctx)
+
+
 def _mla_gated_w_uv(
     output_t: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
     raw_output_t: TileTensor[.bfloat16, address_space=.generic, ...],
@@ -4482,7 +5365,7 @@ def mla_prefill_branch_bf16[
 
     # In-place update of the rope part of the `q` tensor
     var q_rope_mut = TileTensor(
-        q_rope.ptr.unsafe_mut_cast[True](),
+        q_rope.unsafe_ptr().unsafe_mut_cast[True](),
         q_rope.layout,
     )
 
@@ -4733,6 +5616,12 @@ def mla_decode_branch_bf16[
     OutputGatePtrType: OptionalPointer = NullPointer[DType.bfloat16],
     # Whether `q` and `kv_input_fn` carry no rope columns; see the docstring.
     nope_inputs: Bool = False,
+    # Whether the bf16-query, FP8-staged decode runs the W_UK projection and
+    # the query rope in the key-store launch; off keeps the batched matmul.
+    fused_absorb: Bool = True,
+    # Presence of the SSMax operands (inferred from them): the query is the
+    # unscaled one and the folded absorbed-query launch applies SSMax.
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -4780,6 +5669,11 @@ def mla_decode_branch_bf16[
     # The validated split of the batch into a decode and a prefill view;
     # a split runs one self-call per view, None keeps the whole-batch route.
     mixed_split: Optional[MixedSplit] = None,
+    # SSMax operands, bf16: each row's `log(pos + 1)` `[rows]` and each head's
+    # scale and bias `[heads]`. See the docstring.
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
 ) raises:
     """BF16 MLA decode path.
 
@@ -4823,6 +5717,13 @@ def mla_decode_branch_bf16[
             without rope whose cache keeps the rope geometry (defaults to
             `False`). Both rope parts are then the zeros a zero-padded
             input holds, and neither is read.
+        fused_absorb: Whether an FP8-staged decode without context
+            parallelism folds the W_UK projection and the query rope into the
+            key-store launch (defaults to True).
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands (inferred,
+            defaults to `NullPointer`). When set, `q` is the unscaled query and
+            the folded launch applies SSMax before the projection; that needs
+            the fold (`fused_absorb` and the configuration it requires).
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
         kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
             `gamma` in float32 and rounds once, rather than rounding before
@@ -4886,6 +5787,10 @@ def mla_decode_branch_bf16[
         mixed_split: The validated split of the batch into a decode and a
             prefill view (defaults to None, one whole-batch route); the
             caller checks the record against the batch before passing one.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[tot_seq_len]`
+            (defaults to null).
+        ssmax_s: Each head's SSMax scale in bf16, `[num_heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[num_heads]`.
     """
     comptime kv_params = collection_t.kv_params
     comptime assert kv_params.is_mla, "kv_params.is_mla should be true"
@@ -4941,8 +5846,10 @@ def mla_decode_branch_bf16[
 
     # One self-call per view, so each view's kernel geometry and split-K
     # count follow its own max query length; refused splits stay whole.
-    comptime if allow_split and ctx.target.is_nvidia_gpu():
-        if case .Some(split) = mixed_split:
+    comptime if allow_split and (
+        ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu()
+    ):
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -4990,6 +5897,7 @@ def mla_decode_branch_bf16[
                         q_absorbed=q_absorbed,
                         latent_output=latent_output,
                         nope_inputs=nope_inputs,
+                        fused_absorb=fused_absorb,
                         kernels=kernels,
                         kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
                         allow_split=False,
@@ -5032,6 +5940,11 @@ def mla_decode_branch_bf16[
                             first_token * output_gate_row_stride,
                         ),
                         output_gate_row_stride=output_gate_row_stride,
+                        ssmax_log=_mla_split_offset_pointer(
+                            ssmax_log, first_token
+                        ),
+                        ssmax_s=ssmax_s,
+                        ssmax_b=ssmax_b,
                     )
                     _ = args_owned^
                     _ = rebased^
@@ -5049,18 +5962,62 @@ def mla_decode_branch_bf16[
         and _mla_native_fp8_cache[collection_t.CacheType]()
         and _is_sm10x_gpu(ctx.default_device_info)
     )
+
+    # One launch folds the W_UK projection and the query rope into the key
+    # store, for a bf16 query staged as FP8 without decode context parallelism.
+    comptime absorb_fused = (
+        fused_absorb
+        and native_fp8_sparse
+        and not q_absorbed
+        and not nope_inputs
+        and dcp_size == 1
+        and (qk_rope_head_dim == 0 or qk_rope_head_dim == 64)
+    )
+    comptime assert (
+        SsmaxPtrType.is_null or absorb_fused
+    ), "SSMax operands need the folded absorbed-query launch"
     comptime mla_decode_input_dtype = (
         DType.float8_e4m3fn if native_fp8_sparse else (
             DType.bfloat16 if sparse_mla else collection_t.CacheType.dtype
         )
     )
+
+    # An AMD sparse decode over a unit-scale FP8 cache stages Q in FP8. Rather
+    # than fill the BF16 staging and cast it in a second pass, write each part
+    # of Q in FP8 as it is produced: the rope kernel stores its rotated columns
+    # through `out_rope_dtype`, and the `w_uk` projection below stores its
+    # BF16-rounded result through an epilogue with the same saturating cast.
+    # Both round to BF16 exactly as the staging write did, so the FP8 bytes
+    # match the two-pass cast bit for bit.
+    comptime sparse_fp8_cache = (
+        sparse_mla
+        and ctx.target.is_amd_gpu()
+        and collection_t.CacheType.dtype == .float8_e4m3fn
+        and not collection_t.CacheType.quantization_enabled
+    )
+    comptime assert not (sparse_fp8_cache and q_absorbed), (
+        "AMD sparse MLA over an FP8 cache writes Q in FP8 from its rope and"
+        " w_uk producers; an absorbed query has neither"
+    )
+    comptime fold_q_fp8 = sparse_fp8_cache
+    var q_num_elems = seq_len * num_heads * k_cache_dim
+    # With `fold_q_fp8` the producers write the FP8 buffer directly and this
+    # staging is only a shape for the views below, never written or read, so
+    # it is sized to one element.
     var mla_decode_input_buf = ctx.enqueue_create_buffer[
         mla_decode_input_dtype
-    ](seq_len * num_heads * k_cache_dim)
+    ](1 if fold_q_fp8 else q_num_elems)
     var mla_decode_input = TileTensor(
         mla_decode_input_buf,
         row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
     )
+
+    comptime q_attn_dtype = (
+        DType.float8_e4m3fn if sparse_fp8_cache else DType.bfloat16
+    )
+    var q_attn_buf = DeviceBuffer[q_attn_dtype].empty(ctx)
+    comptime if fold_q_fp8:
+        q_attn_buf = ctx.enqueue_create_buffer[q_attn_dtype](q_num_elems)
 
     # =========================================================================#
     # QK RoPE and K cache RMSNorm                                              #
@@ -5090,24 +6047,76 @@ def mla_decode_branch_bf16[
         )
     )
 
-    mla_fused_rope_rmsnorm_quantization[
-        dcp_size=dcp_size,
-        dcp_interleave=dcp_interleave,
-        zero_rope=nope_inputs,
-        kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
-    ](
-        mla_decode_input_rope,
-        q_rope,
-        input_row_offsets,
-        freqs_cis,
-        kv_norm_gamma,
-        kv_collection,
-        layer_idx,
-        epsilon,
-        kv_input_fn,
-        ctx,
-        dcp_rank,
-    )
+    comptime if absorb_fused:
+        mla_absorb_q_rope_rmsnorm[
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast
+        ](
+            mla_decode_input_rope,
+            q_rope,
+            q,
+            w_uk,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            ssmax_log,
+            ssmax_s,
+            ssmax_b,
+        )
+    elif fold_q_fp8:
+        var q_attn = TileTensor(
+            rebind[MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin]](
+                q_attn_buf.unsafe_ptr()
+            ),
+            row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
+        )
+        var q_attn_rope = q_attn[:, :, Idx[kv_latent_dim] :].reshape(
+            Layout(
+                (seq_len, Idx[num_heads], Idx[qk_rope_head_dim]),
+                (Idx[num_heads * k_cache_dim], Idx[k_cache_dim], Idx[1]),
+            )
+        )
+        mla_fused_rope_rmsnorm_quantization[
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
+            zero_rope=nope_inputs,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            q_attn_rope,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            dcp_rank,
+        )
+    else:
+        mla_fused_rope_rmsnorm_quantization[
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
+            zero_rope=nope_inputs,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            mla_decode_input_rope,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            dcp_rank,
+        )
 
     # =========================================================================#
     # Project the non-rope part of each query head to kv_latent_dim            #
@@ -5132,12 +6141,26 @@ def mla_decode_branch_bf16[
         )
     )
 
-    comptime if q_absorbed:
+    comptime if absorb_fused:
+        pass
+    elif q_absorbed:
         _copy_latent_q(mla_decode_input_nope, q_nope_t, ctx)
     else:
-        _batched_matmul_gpu[
-            transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
-        ](mla_decode_input_nope, q_nope_t, w_uk, ctx)
+        comptime if fold_q_fp8:
+            _mla_q_nope_fp8_w_uk[num_heads, kv_latent_dim, k_cache_dim](
+                mla_decode_input_nope,
+                q_nope_t,
+                w_uk,
+                rebind[MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin]](
+                    q_attn_buf.unsafe_ptr()
+                ),
+                seq_len,
+                ctx,
+            )
+        else:
+            _batched_matmul_gpu[
+                transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
+            ](mla_decode_input_nope, q_nope_t, w_uk, ctx)
 
     # Perform MLA decode. A latent output is the attention's own output, so
     # it needs no staging buffer.
@@ -5146,19 +6169,20 @@ def mla_decode_branch_bf16[
     )
     var raw_output_ptr = raw_output_buf.unsafe_ptr()
     comptime if latent_output:
-        raw_output_ptr = rebind[type_of(raw_output_ptr)](output.ptr)
+        raw_output_ptr = rebind[type_of(raw_output_ptr)](output.unsafe_ptr())
     var raw_output = TileTensor(
         raw_output_ptr,
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),
     )
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
+        # A unit-scale FP8 leaf is the other arm; a quantized one (NVFP4) has
+        # no sparse row loader here. `sparse_fp8_cache` is computed before the
+        # RoPE call, which writes the FP8 rope columns directly when
+        # `fold_q_fp8` holds.
         comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
-        comptime assert (
-            collection_t.CacheType.dtype == DType.bfloat16
-        ), "the BF16 AMD sparse MLA arm requires a BF16 latent cache"
+            collection_t.CacheType.dtype == .bfloat16 or sparse_fp8_cache
+        ), "the AMD sparse MLA arm reads a BF16 or unit-scale FP8 latent cache"
         comptime assert (
             AttnSinkPtrType.is_null
         ), "AMD sparse MLA decode does not consume attention sinks"
@@ -5169,7 +6193,7 @@ def mla_decode_branch_bf16[
             "the AMD sparse MLA arm reads paged physical rows; the graph op"
             " remaps logical indices before calling it"
         )
-        if case .Some(indices) = d_indices:
+        if case .some(indices) = d_indices:
             var k_cache = kv_collection.get_key_cache(Int(layer_idx))
             var topk_lengths_ptr = rebind[MutPointer[Int32, MutAnyOrigin]](
                 as_optional_reg(topk_lengths).value()
@@ -5183,9 +6207,35 @@ def mla_decode_branch_bf16[
             var zero_row_buf = ctx.enqueue_create_buffer[
                 type_of(k_cache).dtype
             ](k_cache_dim)
-            _amd_sparse_mla_bf16_rows[num_heads, k_cache_dim, kv_latent_dim](
+            # An FP8 leaf needs FP8 Q: stage the absorbed query with the same
+            # saturating cast the fused store quantizes the cache rows with,
+            # so both operands share the cache's unit scale. A BF16 leaf
+            # consumes the absorbed query in place. With `fold_q_fp8` the rope
+            # and `w_uk` producers already wrote the FP8 buffer directly, so
+            # each rebind names the dtype its own buffer holds: the staging
+            # one when folded, the absorbed query's otherwise.
+            var q_attn_ptr = rebind[
+                MutPointer[Scalar[q_attn_dtype], MutAnyOrigin]
+            ](q_attn_buf.unsafe_ptr())
+            comptime if not sparse_fp8_cache:
+                q_attn_ptr = rebind[
+                    MutPointer[Scalar[q_attn_dtype], MutAnyOrigin]
+                ](
+                    mla_decode_input.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ]()
+                )
+            var q_attn_tt = TileTensor(
+                q_attn_ptr,
+                row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
+            )
+            _amd_sparse_mla_bf16_rows[
+                num_heads,
+                k_cache_dim,
+                kv_latent_dim,
+            ](
                 raw_output,
-                mla_decode_input,
+                q_attn_tt,
                 k_cache,
                 indices,
                 topk_lengths_ptr,
@@ -5196,7 +6246,10 @@ def mla_decode_branch_bf16[
                 scale,
                 ctx,
                 scalar_args_buf,
+                lse_out,
+                split_len_bound,
             )
+            _ = q_attn_buf^
             _ = compact_buf^
             _ = valid_lengths_buf^
             _ = zero_row_buf^
@@ -5291,6 +6344,9 @@ def mla_prefill_branch_sparse_bf16[
     nvfp4_convert_ratio: Int = 0,
     nvfp4_convert_max_rows: Int = 0,
     AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+    # Whether the sparse index rows are causal windows; see
+    # `MLAGraphKernels.sparse_prefill`.
+    index_is_window: Bool = False,
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -5429,11 +6485,11 @@ def mla_prefill_branch_sparse_bf16[
 
     # The NVFP4 convert-once path keeps the sink's comptime type; the other
     # sparse prefill kernels branch on it at runtime.
-    var attn_sink_opt = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
-    if case .Some(attn_sink) = rebind[
+    var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
+    if case .some(attn_sink) = rebind[
         OptionalReg[MutPointer[Float32, MutAnyOrigin]]
     ](as_optional_reg(attn_sink_ptr)):
-        attn_sink_opt = ImmPointer[Float32, ImmutAnyOrigin](attn_sink)
+        attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink)
 
     kernels.sparse_prefill[
         num_heads=num_heads,
@@ -5442,6 +6498,7 @@ def mla_prefill_branch_sparse_bf16[
         indices_stride=indices_stride,
         nvfp4_convert_ratio=nvfp4_convert_ratio,
         nvfp4_convert_max_rows=nvfp4_convert_max_rows,
+        index_is_window=index_is_window,
     ](
         raw_output,
         mla_decode_input,
@@ -5489,7 +6546,7 @@ def _mla_split_token_rows(
     RowMajorLayout[
         *Coord[
             Int, ComptimeInt[t.static_shape[1]], ComptimeInt[t.static_shape[2]]
-        ].element_types
+        ].Ts
     ],
     t.origin,
 ]:
@@ -5499,7 +6556,7 @@ def _mla_split_token_rows(
     comptime depth = t.static_shape[2]
     comptime row_width = num_heads * depth
     return {
-        ptr = t.ptr.unsafe_offset(first_token * row_width),
+        ptr = t.unsafe_ptr().unsafe_offset(first_token * row_width),
         layout = row_major(tokens, Idx[num_heads], Idx[depth]),
     }
 
@@ -5512,7 +6569,7 @@ def _mla_split_scalar_args(
     """Returns a width-3 view of the dispatch values starting at
     `element_offset`."""
     return {
-        ptr = scalar_args_buf.ptr.unsafe_offset(element_offset),
+        ptr = scalar_args_buf.unsafe_ptr().unsafe_offset(element_offset),
         layout = row_major((Idx[3],)),
     }
 
@@ -5525,9 +6582,9 @@ def _mla_split_dispatch_triple_kernel(
 ):
     """Writes one view's dispatch triple: its own rows and max query length,
     then the batch's third element, which this route does not read."""
-    dst[0] = Int64(rows)
-    dst[1] = Int64(max_q_len)
-    dst[2] = src[2]
+    dst[] = Int64(rows)
+    dst.unsafe_offset(1)[] = Int64(max_q_len)
+    dst.unsafe_offset(2)[] = src.unsafe_offset(2)[]
 
 
 def _mla_split_dispatch_args(
@@ -5546,17 +6603,19 @@ def _mla_split_dispatch_args(
     if view.is_decode():
         var decode_args = _mla_split_scalar_args(scalar_args_buf, 3)
         return (
-            decode_args.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutAnyOrigin
-            ](),
+            decode_args.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutAnyOrigin](),
             None,
         )
     var triple = ctx.enqueue_create_buffer[.int64](3)
     var triple_ptr = triple.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     var batch_args = _mla_split_scalar_args(scalar_args_buf, 0)
-    var batch_args_ptr = batch_args.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
+    var batch_args_ptr = (
+        batch_args.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
     ctx.enqueue_function[_mla_split_dispatch_triple_kernel](
         triple_ptr,
         batch_args_ptr,
@@ -5602,7 +6661,7 @@ def _mla_split_indices(
     offset: Int,
 ) -> OptionalReg[MutPointer[Int32, MutAnyOrigin]]:
     """Returns `indices` advanced by `offset` rows; `None` stays `None`."""
-    if case .Some(ptr) = indices:
+    if case .some(ptr) = indices:
         return OptionalReg[MutPointer[Int32, MutAnyOrigin]](
             ptr.unsafe_offset(offset)
         )
@@ -5620,9 +6679,11 @@ def _mla_split_row_offsets(
 ]:
     """Returns the view's row-offset pointer, rebased, and the buffer to keep
     alive; the buffer is None when the view starts at row 0."""
-    var row_offsets = input_row_offsets.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
+    var row_offsets = (
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
     var rebased: Optional[DeviceBuffer[.uint32]] = None
     if view.first_row != 0:
         var rebased_buf = rebase_row_offsets[with_cache_offsets=False](
@@ -5711,7 +6772,9 @@ def _mla_split_row_lengths_kernel(
     """Writes each view row's last-token top-k length."""
     var b = global_idx.x
     if b < Int(rows):
-        dst[b] = token_lengths[Int(row_offsets[Int(first_row) + b + 1]) - 1]
+        dst.unsafe_offset(b)[] = token_lengths.unsafe_offset(
+            Int(row_offsets.unsafe_offset(Int(first_row) + b + 1)[]) - 1
+        )[]
 
 
 @inline(.always)
@@ -5752,9 +6815,9 @@ def _mla_split_topk_lengths[
                 rebind[MutPointer[Int32, MutAnyOrigin]](
                     as_optional_reg(topk_lengths).value()
                 ),
-                input_row_offsets.ptr.unsafe_mut_cast[
-                    True
-                ]().unsafe_origin_cast[MutAnyOrigin](),
+                input_row_offsets.unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutAnyOrigin](),
                 Int32(first_row),
                 Int32(rows),
                 execution_config=GridBlockLaunchConfig(
@@ -5802,7 +6865,7 @@ struct _MLASplitView[
     var plan_row_offsets: MutPointer[UInt32, MutAnyOrigin]
 
     @__allow_legacy_any_origin_fields
-    var plan_cache_offsets: ImmPointer[UInt32, ImmutAnyOrigin]
+    var plan_cache_offsets: ImmPointer[UInt32, ImmAnyOrigin]
     var plan_rows: Int
     var _rebased: Optional[DeviceBuffer[.uint32]]
     var _scalar_args: Optional[DeviceBuffer[.int64]]
@@ -5870,11 +6933,13 @@ def _mla_split_view[
     # The whole-batch plan describes rows this view does not hold, so a view
     # that takes the prefill branch plans its own rows.
     var plan: Optional[_MLASplitPrefillPlan] = None
-    var plan_row_offsets = buffer_row_offsets.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
-    var plan_cache_offsets = cache_offsets.ptr.unsafe_origin_cast[
-        ImmutAnyOrigin
+    var plan_row_offsets = (
+        buffer_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var plan_cache_offsets = cache_offsets.unsafe_ptr().unsafe_origin_cast[
+        ImmAnyOrigin
     ]()
     var plan_rows = batch + 1
     comptime if not sparse_mla:
@@ -5892,7 +6957,7 @@ def _mla_split_view[
             plan_cache_offsets = (
                 plan_pointers[1]
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin]()
+                .unsafe_origin_cast[ImmAnyOrigin]()
             )
             plan_rows = view.rows + 1
             plan = view_plan^
@@ -5944,6 +7009,13 @@ def mla_prefill_decode_graph_bf16[
     nvfp4_convert_max_rows: Int = 0,
     # Presence of `output_gate` (inferred from its type); see the docstring.
     OutputGatePtrType: OptionalPointer = NullPointer[DType.bfloat16],
+    # Whether the sparse index rows are causal windows, which the prefill
+    # branch's packed-window kernel needs; see `MLAGraphKernels.sparse_prefill`.
+    index_is_window: Bool = False,
+    # Presence of the SSMax operands (inferred from them): `q` is unscaled and
+    # the op applies SSMax itself, in the decode branch's absorbed-query launch
+    # or in a scale pass before any other branch.
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -5989,6 +7061,11 @@ def mla_prefill_decode_graph_bf16[
     # docstring.
     output_gate: OutputGatePtrType = null_pointer[OutputGatePtrType](),
     output_gate_row_stride: Int = 0,
+    # SSMax operands, bf16: each row's `log(pos + 1)` `[rows]` and each head's
+    # scale and bias `[heads]`. See the docstring.
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
 ) raises:
     """BF16 MLA prefill/decode graph.
 
@@ -6019,6 +7096,13 @@ def mla_prefill_decode_graph_bf16[
             (defaults to 0).
         OutputGatePtrType: `OptionalPointer` type of `output_gate` (inferred,
             defaults to `NullPointer`); a null type applies no gate.
+        index_is_window: Whether the sparse index rows are causal windows,
+            which the prefill branch's packed-window kernel needs (defaults to
+            False); see `MLAGraphKernels.sparse_prefill`.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands (inferred,
+            defaults to `NullPointer`). When set, `q` is the unscaled query:
+            the decode branch applies SSMax in its absorbed-query launch, and
+            any other branch runs on `bf16(q * factor)` from a scale pass.
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
         allow_split: Whether a passed `mixed_split` may run as two
             self-calls (defaults to True); the per-view calls pass False.
@@ -6096,6 +7180,10 @@ def mla_prefill_decode_graph_bf16[
             falls back to one gated pass, which keeps the result identical at
             every row count. Null applies no gate.
         output_gate_row_stride: Row stride of `output_gate`, in elements.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[tot_seq_len]`
+            (defaults to null).
+        ssmax_s: Each head's SSMax scale in bf16, `[num_heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[num_heads]`.
     """
     comptime assert not sparse_mla or OutputGatePtrType.is_null, (
         "the sparse MLA prefill branch ignores the output gate; gate the"
@@ -6112,7 +7200,7 @@ def mla_prefill_decode_graph_bf16[
         ctx.target.is_nvidia_gpu()
         or (ctx.target.is_amd_gpu() and not sparse_mla)
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             var split_pays = True
             comptime if ctx.target.is_amd_gpu():
                 # Past the AMD fold's cap the decode view prefills too, over
@@ -6184,6 +7272,7 @@ def mla_prefill_decode_graph_bf16[
                         nvfp4_convert_ratio=nvfp4_convert_ratio,
                         nvfp4_convert_max_rows=nvfp4_convert_max_rows,
                         OutputGatePtrType=OutputGatePtrType,
+                        index_is_window=index_is_window,
                         kernels=kernels,
                         allow_split=False,
                         kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
@@ -6230,9 +7319,83 @@ def mla_prefill_decode_graph_bf16[
                             first_token * output_gate_row_stride,
                         ),
                         output_gate_row_stride=output_gate_row_stride,
+                        ssmax_log=_mla_split_offset_pointer(
+                            ssmax_log, first_token
+                        ),
+                        ssmax_s=ssmax_s,
+                        ssmax_b=ssmax_b,
                     )
                     _ = args^
                 return
+
+    # Only the decode branch folds SSMax; any other branch reads `q` scaled, so
+    # scale it once and run the whole call again without the operands. Past
+    # this point an instance with SSMax operands runs the decode branch only.
+    comptime if not SsmaxPtrType.is_null:
+        comptime ssmax_heads = q.static_shape[1]
+        if not mla_graph_takes_decode_branch[
+            collection_t.CacheType.dtype,
+            ssmax_heads,
+            sparse_mla,
+            mla_mask_places_query_span[mask_str](),
+        ](max_seq_len):
+            var scaled_q = _ssmax_scale_q[ssmax_heads, q.static_shape[2]](
+                q, ssmax_log, ssmax_s, ssmax_b, ctx
+            )
+            mla_prefill_decode_graph_bf16[
+                mask_str=mask_str,
+                sparse_mla=sparse_mla,
+                sparse_indices_stride=sparse_indices_stride,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                AttnSinkPtrType=AttnSinkPtrType,
+                TopkLengthsPtrType=TopkLengthsPtrType,
+                nvfp4_convert_ratio=nvfp4_convert_ratio,
+                nvfp4_convert_max_rows=nvfp4_convert_max_rows,
+                OutputGatePtrType=OutputGatePtrType,
+                index_is_window=index_is_window,
+                kernels=kernels,
+                allow_split=False,
+                kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+            ](
+                output,
+                TileTensor(
+                    scaled_q.unsafe_ptr(),
+                    row_major(
+                        Int(seq_len), Idx[ssmax_heads], Idx[q.static_shape[2]]
+                    ),
+                ),
+                input_row_offsets,
+                freqs_cis,
+                kv_norm_gamma,
+                kv_collection,
+                layer_idx,
+                scale,
+                epsilon,
+                buffer_row_offsets,
+                cache_offsets,
+                buffer_length,
+                max_seq_len,
+                w_k,
+                w_uk,
+                w_uv,
+                scalar_args_buf,
+                kv_input_fn,
+                ctx,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                num_partitions_in,
+                prefill_d_indices,
+                selection_lag,
+                decode_num_partitions=decode_num_partitions,
+                row_invariant_verify=row_invariant_verify,
+                output_gate=output_gate,
+                output_gate_row_stride=output_gate_row_stride,
+            )
+            _ = scaled_q^
+            return
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
@@ -6269,6 +7432,9 @@ def mla_prefill_decode_graph_bf16[
             row_invariant_verify=row_invariant_verify,
             output_gate=output_gate,
             output_gate_row_stride=output_gate_row_stride,
+            ssmax_log=ssmax_log,
+            ssmax_s=ssmax_s,
+            ssmax_b=ssmax_b,
         )
 
     comptime num_heads = q.static_shape[1]
@@ -6306,6 +7472,7 @@ def mla_prefill_decode_graph_bf16[
             nvfp4_convert_ratio=nvfp4_convert_ratio,
             nvfp4_convert_max_rows=nvfp4_convert_max_rows,
             AttnSinkPtrType=AttnSinkPtrType,
+            index_is_window=index_is_window,
             kernels=kernels,
             kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
         ](

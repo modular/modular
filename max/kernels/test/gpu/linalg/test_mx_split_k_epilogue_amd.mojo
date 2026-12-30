@@ -85,20 +85,20 @@ def _assert_epilogue_arm(
     )
     var live = 0
     for i in range(n_elems):
-        if reduced[i] != 0.0:
+        if reduced.unsafe_offset(i)[] != 0.0:
             live += 1
         assert_equal(
-            epi[i],
-            reduced[i] * 2.0 + 1.0,
+            epi.unsafe_offset(i)[],
+            reduced.unsafe_offset(i)[] * 2.0 + 1.0,
             msg=String(arm, ": epilogue value mismatch at ", i),
         )
         assert_equal(
-            Int(fire[i]),
+            Int(fire.unsafe_offset(i)[]),
             1,
             msg=String(arm, ": epilogue fired more than once at ", i),
         )
         assert_equal(
-            c[i],
+            c.unsafe_offset(i)[],
             SENTINEL,
             msg=String(arm, ": stored to c despite an epilogue at ", i),
         )
@@ -211,10 +211,12 @@ def test_split_k_epilogue[
     }:
         comptime assert idx.rank == 2, "the matmul epilogue contract is rank 2"
         comptime if width > 1:
-            wide_ptr[0] = Int32(1)
+            wide_ptr[] = Int32(1)
         var base = Int(idx[0]) * N_static + Int(idx[1])
         comptime for w in range(width):
-            epi_ptr[base + w] = val[w].cast[.float32]() * 2.0 + 1.0
+            epi_ptr.unsafe_offset(base + w)[] = (
+                val[w].cast[.float32]() * 2.0 + 1.0
+            )
             _ = Atomic[Int32].fetch_add(
                 fire_ptr.unsafe_offset(base).unsafe_offset(w), Int32(1)
             )
@@ -227,7 +229,7 @@ def test_split_k_epilogue[
     ]:
         comptime assert idx.rank == 2, "the matmul epilogue contract is rank 2"
         comptime if width > 1:
-            wide_ptr[0] = Int32(1)
+            wide_ptr[] = Int32(1)
         return val * 2 + 1
 
     var c_h = ctx.enqueue_create_host_buffer[.float32](N_ELEMS)
@@ -425,7 +427,7 @@ def test_dispatch_workspace_cap[
     ](idx: Coord, val: SIMD[_dtype, width]) {var seen_ptr, var wide_ptr}:
         comptime assert idx.rank == 2, "the matmul epilogue contract is rank 2"
         comptime if width > 1:
-            wide_ptr[0] = Int32(1)
+            wide_ptr[] = Int32(1)
         _ = Atomic[Int32].fetch_add(seen_ptr, Int32(width))
 
     var wide_out_h = ctx.enqueue_create_host_buffer[.int32](1)

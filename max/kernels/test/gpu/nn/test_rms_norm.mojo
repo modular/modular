@@ -70,7 +70,7 @@ def run_rms_norm_gpu[
     # that each element is loaded before it is overwritten.
     var data_buf = TileTensor(
         data_d, row_major(Coord(shape))
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var gamma = TileTensor(gamma_d, row_major(Coord(param_shape)))
     comptime epsilon = Float32(0.001)
     comptime weight_offset = Float32(0.0)
@@ -150,7 +150,7 @@ def run_rms_norm_gpu_static_dims[
     # FIXME: This test normalizes in place, but origin tracking cannot express
     # that each element is loaded before it is overwritten.
     var data_buf = TileTensor(data_d, row_major(shape)).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var gamma = TileTensor(gamma_d, row_major(Coord(Index(cols))))
     comptime epsilon = Float32(0.001)
@@ -222,7 +222,7 @@ def run_rms_norm_gpu_zero_rows[dtype: DType](ctx: DeviceContext) raises:
     # that each element is loaded before it is overwritten.
     var data_buf = TileTensor(
         data_d, row_major(Coord(Index(0, cols)))
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var gamma = TileTensor(gamma_d, row_major(Coord(Index(cols))))
 
     @inline(.always)

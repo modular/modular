@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
+from max import functional as F
 from max.driver import Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
@@ -34,10 +35,14 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     BlockDriver,
     DraftSampler,
+    batch_verify_width_scalar,
 )
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
+from max.tensor import Tensor
+from max.tensor.realization_context import ensure_context
 from spec_step_stubs import outputs_to_numpy, stub_kv_leaf
 
 VOCAB = 64
@@ -71,6 +76,9 @@ class _PerRowProposer:
 
     accepted: Accepted
     host_offsets: TensorValue | None
+    verify_width: TensorValue
+    merged_counts: TensorValue | None
+    prompt_chunk: TensorValue | None
 
     def materialize(self, *_args: object) -> None:
         return None
@@ -94,6 +102,11 @@ class _PerRowProposer:
     ) -> TensorValue:
         self.accepted = accepted
         self.host_offsets = batch.host_merged_offsets
+        self.verify_width = batch_verify_width_scalar(
+            batch, DeviceRef.CPU()
+        ).broadcast_to([1])
+        self.merged_counts = batch.verify_lengths
+        self.prompt_chunk = batch.prompt_chunk
         return batch.merged_tokens
 
 
@@ -102,24 +115,48 @@ def _per_row_driver(
     *,
     per_row: bool,
     stochastic: bool = False,
+    gather_logits: bool = False,
 ) -> BlockDriver[None, None]:
     """Builds a block driver with real merge, selection and acceptance.
 
     The verify is a stub that returns the batch's own logits input, so the
     accept judges the drafts the test binds; the proposer stubs the block
-    phases after it.
+    phases after it. With ``gather_logits`` the verify instead gathers
+    ``return_n_logits`` slots per row like a per-row adapter, so the step
+    reads the batch field the driver rebinds.
     """
     cpu = DeviceRef.CPU()
+
+    def verify(batch: BlockBatch) -> Verified[None]:
+        logits = batch.extra["logits"]
+        if not gather_logits or batch.verify_lengths is None:
+            return Verified(logits=logits, hidden=None)
+        assert batch.merged_live_ends is not None
+        # The adapter's own gather: K + 1 slots per row off the merged
+        # window, whatever the staged scalar says.
+        with ensure_context():
+            rows = verify_rows(
+                Tensor.from_graph_value(batch.merged_offsets),
+                Tensor.from_graph_value(batch.return_n_logits),
+                lengths=Tensor.from_graph_value(batch.verify_lengths),
+                live_ends=Tensor.from_graph_value(batch.merged_live_ends),
+            )
+            gathered_rows = F.gather(
+                Tensor.from_graph_value(logits), rows, axis=0
+            )
+        gathered = gathered_rows.graph_values[0]
+        assert isinstance(gathered, TensorValue)
+        return Verified(logits=gathered, hidden=None)
+
     driver: BlockDriver[None, None] = BlockDriver.__new__(BlockDriver)
     vars(driver).update(
         _proposer=proposer,
-        _verify=lambda batch: Verified(
-            logits=batch.extra["logits"],
-            hidden=None,
-        ),
+        _verify=verify,
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
+        _watermark=None,
         _sampled=False,
+        _replica_verify=False,
         _replica_probs=False,
         _ctx_at_draft_cache_length=False,
         block_size=PER_ROW_K + 1,
@@ -162,6 +199,9 @@ def build_block_step(
     host_mirror: bool = False,
     stochastic: bool = False,
     splits: bool = False,
+    gather_logits: bool = False,
+    expose_verify: bool = False,
+    expose_prompt_chunk: bool = False,
 ) -> Model:
     """Compiles a block step that returns the stub's merged tokens.
 
@@ -172,12 +212,22 @@ def build_block_step(
         stochastic: Whether to use sampled acceptance.
         splits: Whether to bind the per-replica row boundaries the
             selector budgets by.
+        gather_logits: Whether the verify gathers its logit rows per row
+            off the merged window, like a per-row adapter, instead of
+            returning the logits input whole.
+        expose_verify: Whether to also return the verify width the
+            target reads and, under a per-row verify, each row's merged
+            draft count.
+        expose_prompt_chunk: Whether to also return the driver's
+            prompt-chunk flag, or -1 when the export leaves it unset.
 
     Returns:
         The compiled block step.
     """
     cpu = DeviceRef.CPU()
     input_types = _per_row_graph_inputs()
+    if gather_logits:
+        input_types.append(TensorType(DType.int64, [1], cpu))
     if host_mirror:
         input_types.append(
             TensorType(DType.uint32, ["input_row_offsets_len"], cpu)
@@ -195,11 +245,15 @@ def build_block_step(
             logits_in,
             *extra_inputs,
         ) = (v.tensor for v in graph.inputs)
+        return_n_logits_in = extra_inputs.pop(0) if gather_logits else None
         host_offsets = extra_inputs[0] if host_mirror else None
         splits_in = extra_inputs[-1] if splits else None
         proposer = _PerRowProposer()
         driver = _per_row_driver(
-            proposer, per_row=per_row, stochastic=stochastic
+            proposer,
+            per_row=per_row,
+            stochastic=stochastic,
+            gather_logits=gather_logits,
         )
         leaf = stub_kv_leaf(
             ops.constant(0, DType.int64, cpu).broadcast_to(["batch_size"]),
@@ -233,8 +287,10 @@ def build_block_step(
             kv_collections=[leaf],
             draft_kv_collections=[leaf],
             passthrough_kv={},
-            return_n_logits=ops.constant(
-                PER_ROW_K + 1, DType.int64, device=cpu
+            return_n_logits=(
+                return_n_logits_in
+                if return_n_logits_in is not None
+                else ops.constant(PER_ROW_K + 1, DType.int64, device=cpu)
             ),
             seed=ops.constant(0, DType.uint64, device=cpu),
             temperature=temperature,
@@ -257,6 +313,32 @@ def build_block_step(
                 if proposer.host_offsets is not None
                 else ()
             ),
+            *(
+                (proposer.verify_width,)
+                + (
+                    (proposer.merged_counts,)
+                    if proposer.merged_counts is not None
+                    else ()
+                )
+                if expose_verify
+                else ()
+            ),
+            *(
+                (
+                    # -1 stands for the None a non-per-row export leaves.
+                    (
+                        proposer.prompt_chunk.cast(DType.int64).broadcast_to(
+                            [1]
+                        )
+                        if proposer.prompt_chunk is not None
+                        else ops.constant(-1, DType.int64, cpu).broadcast_to(
+                            [1]
+                        )
+                    ),
+                )
+                if expose_prompt_chunk
+                else ()
+            ),
         )
     return session.load(graph)
 
@@ -272,6 +354,7 @@ def run_per_row(
     *,
     host_offsets: npt.NDArray[np.uint32] | None = None,
     splits: npt.NDArray[np.int64] | None = None,
+    return_n_logits: int | None = None,
 ) -> tuple[np.ndarray, ...]:
     """Runs the step with prompt tokens and synthetic verification logits.
 
@@ -285,6 +368,9 @@ def run_per_row(
         merged_len: The packed token extent.
         host_offsets: The host row boundaries for a graph with a host mirror.
         splits: The per-replica row boundaries for a graph with splits.
+        return_n_logits: The staged trailing-logit count, for a graph
+            built with ``gather_logits``. Omit it for the flag-off
+            graphs, which bind the full-width constant.
 
     Returns:
         Flattened accepted counts, next tokens and merged tokens, followed
@@ -310,6 +396,11 @@ def run_per_row(
         Buffer.from_numpy(coeffs),
         Buffer.from_numpy(np.zeros(merged_len, dtype=np.uint8)),
         Buffer.from_numpy(logits),
+        *(
+            [Buffer.from_numpy(np.array([return_n_logits], dtype=np.int64))]
+            if return_n_logits is not None
+            else []
+        ),
         *(
             [Buffer.from_numpy(host_offsets)]
             if host_offsets is not None

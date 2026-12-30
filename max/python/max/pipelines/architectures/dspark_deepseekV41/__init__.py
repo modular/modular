@@ -10,16 +10,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The DSpark stages DeepSeek-V4.1's checkpoint ships beside its trunk."""
+"""DeepSeek-V4.1's DSpark stages on ModuleV3, drafting for its ModuleV3 trunk."""
 
 from .arch import dspark_deepseekV41_draft_arch
 from .model import (
-    DSparkDeepseekV41DraftArchConfig,
+    DSparkDeepseekV41Draft,
     DSparkDeepseekV41DraftConfig,
+    dspark_draft_registration,
 )
 
 __all__ = [
-    "DSparkDeepseekV41DraftArchConfig",
+    "DSparkDeepseekV41Draft",
     "DSparkDeepseekV41DraftConfig",
     "dspark_deepseekV41_draft_arch",
+    "dspark_draft_registration",
 ]

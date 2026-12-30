@@ -1,0 +1,595 @@
+---
+title: 'Tour of collections'
+sidebar_label: Collections
+description: >
+  Organize values in lists, arrays, and dictionaries: element access,
+  iteration, comprehensions, and sorting.
+---
+
+<!--
+Compiler verified: 2026-10-27, Mojo 1.2.0.dev2026100205.
+Last updated: 2026-10-27 (rewrite as a feature guide).
+Code: /Mojo/docs/site/code/manual/tour/collections/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+Mojo's collection types are standard-library structs. Each collection
+type defines how it stores, organizes, and provides access to its
+elements.
+
+An `Array` holds a fixed number of elements, while a `List` can grow
+and shrink. Both store elements of the same type. A dictionary (`Dict`)
+maps keys to values. The element, key, and value types are determined
+at compile time.
+
+Mojo supports indexing, slicing, iteration, and comprehensions.
+A contiguous slice can provide a view of existing elements without
+copying them.
+
+## Create an array
+
+A collection literal without a specified type produces an `Array`:
+
+```mojo
+var numbers = [1, 2, 3, 4]
+```
+
+The compiler infers the type `Array[Int, 4]` from the literal. Both the
+element type (`Int`) and the length (`4`) are fixed.
+
+To create an array with default-initialized elements, call the `Array`
+constructor with the element type and length in square brackets:
+
+```mojo
+var numbers = Array[Int, 4]()
+numbers[0] = 1
+```
+
+The values in square brackets are *parameters*. In Mojo, parameters
+are compile-time values. Here, they define the array's type and can't
+change at run time.
+
+An array's length is fixed, but its elements aren't immutable.
+Variables declared with `var` are mutable by default:
+
+```mojo
+def main():
+    var numbers = [1, 2, 3, 4]
+    numbers[0] = 5
+    print(numbers)
+```
+
+```output
+[5, 2, 3, 4]
+```
+
+:::note Takeaways
+
+- A collection literal made up of comma-separated values in square brackets
+  without a specified type produces an
+  [`Array`](/docs/std/collections/array/Array/).
+- An `Array` has a fixed length and element type. You can change its
+  element values.
+- Specifying compile-time values in square brackets, as in
+  `Array[Int, 4]`, is called
+  [parameterization](/docs/manual/parameters/). Different parameter
+  values produce different types.
+
+:::
+
+## Create a list
+
+Unlike an `Array`, a `List` can grow and shrink at run time. Its element
+type is fixed, but you can add, remove, replace, and reorder elements
+in place.
+
+To create a `List` from a collection literal, annotate the variable
+with `: List`. The compiler infers the element type:
+
+```mojo
+def main():
+    var colors: List = ["red", "green", "blue"]
+    colors.append("yellow")
+    colors.insert(3, "purple")
+    print(colors.pop(2))
+    print(colors)
+```
+
+```output
+blue
+[red, green, purple, yellow]
+```
+
+:::note Takeaways
+
+- All elements in a [`List`](/docs/std/collections/list/List/) have the
+  same type. The list can grow and shrink.
+- Annotate a variable with `: List` to create a list from a collection
+  literal. Mojo infers the element type. In this example, `colors`
+  has type `List[String]`.
+- Mojo infers integer literals as `Int` and floating-point literals
+  as `Float64`. To use a different element type, specify it as a
+  parameter, such as `List[Int16]` or `List[Float32]`.
+- Use an `Array` when the length is fixed and known at compile time.
+  Use a `List` when you need to add or remove elements.
+
+:::
+
+## Access elements and slices
+
+Use an index to access an individual element of an `Array` or `List`.
+Use a slice to access a range of elements. A contiguous slice returns
+a span, a non-owning *view* of the original elements. A noncontiguous
+slice returns a copy:
+
+```mojo
+def main():
+    var colors: List = ["red", "green", "blue", "yellow"]
+    print(colors[0])  # index, first element
+    print(colors[len(colors) - 1])  # index, last element
+    print(colors[1:3])  # span, elements at positions 1 and 2
+```
+
+```output
+red
+yellow
+[green, blue]
+```
+
+A slice uses the syntax `start:stop:step`. Each of these three values
+is optional. The start position defaults to the beginning of the
+collection, the stop position defaults to the end, and the step
+defaults to `1`. For example:
+
+- `colors[1:]` selects all elements starting at index `1`
+  (green, blue, and yellow).
+- `colors[:2]` selects the first two elements (red and green).
+- `colors[0::2]` selects every second element (red and blue).
+  Because these elements aren't contiguous, the slice returns a copy.
+
+A span shares memory with the original collection instead of copying
+its elements. Changes to the underlying elements are visible through
+the span. A span can't outlive the data it views.
+
+:::note Takeaways
+
+- Indexing starts at `0`. The last element is at `len(colors) - 1`.
+- Mojo doesn't support negative indexes such as `colors[-1]`. A
+  negative literal index causes a compilation error. A negative
+  index stored in a variable stops the program at run time.
+- An index past the end of a `List` stops the program with an
+  out-of-bounds error.
+- The stop position of a slice is exclusive. For example,
+  `colors[1:3]` selects elements at indexes `1` and `2`.
+- A contiguous slice returns a
+  [`Span`](/docs/std/collections/span/Span/), which views existing
+  elements without copying them. A noncontiguous slice returns
+  a copy.
+
+:::
+
+## Loop over a collection
+
+Most collection types are iterable. A `for` loop visits each element
+in turn, binding the loop variable to an immutable reference to that
+element. To modify elements in place, use `for ref` to bind a mutable
+reference instead:
+
+```mojo
+def main():
+    var values = [1, 2, 3, 4]
+    for ref value in values:
+        value *= 2
+
+    for value in values:
+        print(value)
+```
+
+```output
+2
+4
+6
+8
+```
+
+If you need the index, loop over `range(len(values))`. For example:
+
+```mojo
+def main():
+    var values = [1, 2, 3]
+    for i in range(len(values)):
+        print(values[i])
+```
+
+:::note Takeaways
+
+- `for value in values` binds `value` to an immutable reference to
+  each element in turn. Loop variables don't need a `var` declaration.
+- `for ref value in values` binds `value` to a mutable reference.
+  Assigning to `value` updates the element in the collection.
+- Variables declared inside the loop body are local to that block.
+  To use a variable after the loop ends, declare it before the loop.
+- [`range(x)`](/docs/std/builtin/range/range/) produces a sequence of
+  integers from `0` to `x - 1`.
+
+:::
+
+## Test membership in a sequence
+
+Use `in` to test whether an `Array` or `List` contains a value.
+Use `not in` to test whether it doesn't:
+
+```mojo
+def main():
+    var colors = ["red", "green", "blue"]
+    var sizes: List = ["small", "medium", "large"]
+    print("green" in colors)
+    print("extra-large" not in sizes)
+```
+
+```output
+True
+True
+```
+
+:::note Takeaways
+
+- For an `Array` or `List`, `in` tests membership by comparing the
+  requested value with elements using `==`.
+- The element type must support equality. Standard-library types
+  such as `String` and `Int` already do.
+- For a dictionary, `in` tests membership among keys rather than
+  values.
+
+:::
+
+## Store and look up values in a dictionary
+
+A dictionary (`Dict`) stores key-value pairs. Use a key to look up
+its associated value, insert a new entry, or update an existing
+entry. Like a `List`, a dictionary can grow and shrink at run time:
+
+```mojo
+def main():
+    var scores = {"Ada": 95, "Grace": 92}
+    scores["Linus"] = 88
+    scores["Grace"] = 94
+
+    for entry in scores.items():
+        print(t"{entry.key}: {entry.value}")
+
+    print(scores.get("Ada", 0))
+    print(scores.get("Alan", 0))
+    print("Chris" in scores)
+```
+
+```output
+Ada: 95
+Grace: 94
+Linus: 88
+95
+0
+False
+```
+
+:::note Takeaways
+
+- In a [`Dict`](/docs/std/collections/dict/Dict/), all keys share
+  one type, and all values share one type.
+- A dictionary literal uses curly braces with `key: value` pairs.
+  Mojo infers the key and value types. In this example, `scores`
+  has type `Dict[String, Int]`. These parameters are fixed at
+  compile time.
+- Assigning a value to a new key inserts an entry. Assigning a
+  value to an existing key replaces its associated value.
+- [`items()`](/docs/std/collections/dict/Dict/#items) iterates over
+  entries, each with a `key` and `value` field.
+- [`get()`](/docs/std/collections/dict/Dict/#get) returns the value
+  associated with a key, or the supplied default if the key
+  doesn't exist.
+- The `in` operator tests whether a key exists in the dictionary.
+
+:::
+
+:::tip Worth knowing
+
+Calling `get()` without a default value returns an `Optional`.
+Use `guard case` to extract the value or leave scope if the
+key doesn't exist:
+
+```mojo
+    guard case .some(value) = scores.get("Ada") else:
+        return
+    print("Got:", value)
+```
+
+If the pattern matches, `value` remains available after the
+`guard` statement. Otherwise, the `else` block exits the function.
+
+:::
+
+## Create a collection with a comprehension
+
+A comprehension is an expression that builds a new collection by
+iterating over existing values. It consists of three parts: an
+expression that produces each new element, a `for` clause that
+provides the input values, and an optional `if` clause that filters
+those values:
+
+```mojo
+def main():
+    var values = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+    # A comprehension that doubles each value if it's an even number
+    var even_doubles = [value + value  # Double the value
+        for value in values            # All values
+        if value % 2 == 0]             # Only evens
+    print(even_doubles)
+```
+
+Mojo evaluates the filter before evaluating the expression. In this
+example, `value + value` runs only for even numbers. The comprehension
+produces a `List`:
+
+```output
+[4, 8, 16, 20, 24]
+```
+
+To build a dictionary with a comprehension, use curly braces and
+a `key: value` expression instead of square brackets:
+
+```mojo
+def main():
+    var names: List = ["Ada", "Grace", "Alan", "Linus"]
+    var name_lengths = {name: name.byte_length() for name in names}
+    print(name_lengths)
+```
+
+```output
+{Ada: 3, Grace: 5, Alan: 4, Linus: 5}
+```
+
+:::note Takeaways
+
+- A [comprehension](/docs/reference/expressions/#comprehension-expressions)
+  builds a collection by evaluating an expression for each element
+  in an iterable that passes an optional filter.
+- The `if` clause is optional. When present, Mojo evaluates its
+  condition before evaluating the expression that produces the
+  new element.
+- A comprehension in square brackets (`[...]`) produces a
+  [`List`](/docs/std/collections/list/List/), not an `Array`.
+- A comprehension in curly braces (`{...}`) produces a
+  [`Set`](/docs/std/collections/set/Set/).
+- A comprehension in curly braces with a `key: value` expression
+  produces a [`Dict`](/docs/std/collections/dict/Dict/).
+
+:::
+
+## Sort a list
+
+The `sort()` function rearranges a list in place, in ascending order
+(smallest to largest):
+
+```mojo
+def main():
+    var names: List = ["Zoe", "Ada", "Grace", "Alan"]
+    sort(names)
+    print(names)
+```
+
+```output
+[Ada, Alan, Grace, Zoe]
+```
+
+[`sort()`](/docs/std/builtin/sort/sort/) is part of the prelude, so it
+doesn't require an import. By default, it requires elements that conform
+to [`Comparable`](/docs/std/builtin/comparable/Comparable/). Strings sort
+by their UTF-8 bytes, so uppercase ASCII letters sort before lowercase
+ASCII letters.
+
+To sort in a different order, pass a comparison function as the second
+argument. This function takes two elements and returns `True` if the
+first should come before the second. For example, the following
+comparison function sorts names by increasing byte length:
+
+```mojo
+def shorter(a: String, b: String) -> Bool:
+    return a.byte_length() < b.byte_length()
+
+def main():
+    var names: List = ["Grace", "Barbara", "Zoe"]
+    sort(names, shorter)
+    print(names)
+```
+
+The names are now ordered by byte length rather than alphabetically:
+
+```output
+[Zoe, Grace, Barbara]
+```
+
+:::note Takeaways
+
+- [`sort()`](/docs/std/builtin/sort/sort/) rearranges elements in place.
+  By default, it sorts in ascending order and requires elements that
+  conform to [`Comparable`](/docs/std/builtin/comparable/Comparable/).
+- Strings sort by their UTF-8 bytes.
+- To customize the sort order, pass a comparison function that takes
+  two elements and returns `True` if its first argument should come
+  before its second.
+
+:::
+
+## What you learned
+
+- **Literals**: array, list, and dictionary literals, with type inference
+- **Expressions**: indexing, slicing, comprehensions, and membership
+  tests with `in` and `not in`
+- **Statements**: iteration with `for`, mutable iteration with `for ref`,
+  and pattern matching with `guard case`
+- **Types**: `Array`, `List`, `Dict`, and `Span`, with compile-time
+  parameterization
+- **Standard library**: `len()`, `range()`, `append()`, `insert()`,
+  `pop()`, `items()`, `get()`, and `sort()` with default or custom
+  comparison functions
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Fix the growing collection
+
+What's wrong with this code?
+
+```mojo
+def main():
+    var colors = ["red", "green", "blue"]
+    colors.append("yellow")
+    print(colors)
+```
+
+<details>
+<summary>Answer</summary>
+
+The bare literal produces an `Array`, which has a fixed size and no
+`append()` method. To fix it, make `colors` a `List`:
+
+```mojo
+    var colors: List = ["red", "green", "blue"]
+```
+
+</details>
+
+### Fix dictionary iteration
+
+What's wrong with this code?
+
+```mojo
+def main():
+    var scores = {"Ada": 95, "Grace": 92}
+    for name, score in scores.items():
+        print(t"{name}: {score}")
+```
+
+<details>
+<summary>Answer</summary>
+
+`items()` yields a single entry with `key` and `value` fields,
+not a tuple of two values. Bind the entry and access its fields:
+
+```mojo
+    for entry in scores.items():
+        print(t"{entry.key}: {entry.value}")
+```
+
+</details>
+
+### Trace a list comprehension
+
+What does this print? Is there a bug?
+
+```mojo
+def main():
+    var values = [5, 2, 8]
+    var small = [value for value in values if value < 6]
+    small.append(1)
+    sort(small)
+    print(small)
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+[1, 2, 5]
+```
+
+There is no bug. Although `values` is an `Array`, the comprehension
+produces a `List`. You can append elements to `small` and sort it
+in place.
+
+</details>
+
+### Fix the dictionary lookup bug
+
+What does this print? How would you retrieve Ada's score instead?
+
+```mojo
+def main():
+    var scores = {"Ada": 95, "Grace": 92}
+    print(scores.get("ada", 0))
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+0
+```
+
+String comparisons are case-sensitive. The key `"ada"` doesn't match
+`"Ada"`, so `get()` returns the supplied default value. Use the
+matching key instead:
+
+```mojo
+    print(scores.get("Ada", 0))
+```
+
+</details>
+
+### Fix the loop that modifies elements
+
+Why doesn't this code compile? How would you fix it?
+
+```mojo
+def main():
+    var values = [1, 2, 3]
+    for value in values:
+        value *= 2
+    print(values)
+```
+
+<details>
+<summary>Answer</summary>
+
+A plain `for` loop binds an immutable reference to each element.
+Use `for ref` to bind a mutable reference instead:
+
+```mojo
+    for ref value in values:
+        value *= 2
+```
+
+The corrected program prints:
+
+```output
+[2, 4, 6]
+```
+
+</details>
+
+### Predict the sort order
+
+What does this print?
+
+```mojo
+def descending(a: Int, b: Int) -> Bool:
+    return a > b
+
+def main():
+    var values: List = [3, 1, 4, 2]
+    sort(values, descending)
+    print(values)
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+[4, 3, 2, 1]
+```
+
+The comparison function returns `True` when its first argument is
+greater than its second, placing larger values before smaller ones.
+
+</details>

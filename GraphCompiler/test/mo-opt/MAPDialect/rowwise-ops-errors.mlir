@@ -234,7 +234,7 @@ mo.graph @reduceResultCount(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1],
 !SIMDLength = !lit.struct<@std::@builtin::@simd_length::@SIMDLength>
 #SIMD = #lit<symbol@std::@builtin::@simd::@SIMD>
 !Int = !lit.struct<#SIMD <:!DType {:dtype index}, :!SIMDLength {1}>>
-mogg.kernel.decl @builtin_kernels.monoids.Welford registration = "reduction.mean_var.tmp" reduction = <<"dtype": !DType, "W": !Int>, "W", [#mogg.kernel_reduction_output<"count", #kgen.param.decl.ref<"dtype"> : !DType>, #mogg.kernel_reduction_output<"mean", #kgen.param.decl.ref<"dtype"> : !DType>, #mogg.kernel_reduction_output<"M2", #kgen.param.decl.ref<"dtype"> : !DType>]> struct_params = [#kgen<param.decl dtype : !DType>, #kgen<param.decl W : !Int>] is_user_defined = false
+mogg.kernel.decl @builtin_kernels.monoids.Welford registration = "mo.reduce.mean_var" reduction = <<"dtype": !DType, "W": !Int>, "W", [#mogg.kernel_reduction_output<"count", #kgen.param.decl.ref<"dtype"> : !DType>, #mogg.kernel_reduction_output<"mean", #kgen.param.decl.ref<"dtype"> : !DType>, #mogg.kernel_reduction_output<"M2", #kgen.param.decl.ref<"dtype"> : !DType>]> struct_params = [#kgen<param.decl dtype : !DType>, #kgen<param.decl W : !Int>] is_user_defined = false
 
 // Welford's three outputs share the `dtype` parameter.
 mo.graph @reduceParamTypes(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
@@ -539,7 +539,7 @@ mo.graph @cacheYieldType(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], 
     // expected-error @below{{body must yield one value of the result type}}
     %c = map.iter.cache index (%k: !map.index<2>) -> f32 {
       %xv = map.iter.tile.load %p[%k] : !map.index<2>, f32
-      %b = map.call.elementwise @builtin_kernels.elementwise.Cast(%k, %xv) : !map.index<2>, f32 -> bf16
+      %b = map.call.elementwise @builtin_kernels.elementwise.Cast(%xv) : f32 -> bf16
       map.yield %b : bf16
     }
     map.iter.map index (%j: !map.index<2>) {
@@ -681,7 +681,7 @@ mo.graph @cacheAndTileInOnePhase(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8
       // expected-error @below{{must be the only source of its phase}}
       %v = map.iter.cache.load %c[%j] : !map.index<2>, f32
       %t = map.iter.tile.load %p[%j] : !map.index<2>, f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Add(%j, %v, %t) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Add(%v, %t) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }

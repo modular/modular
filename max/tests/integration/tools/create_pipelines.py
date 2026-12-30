@@ -41,7 +41,7 @@ import transformers
 import transformers.integrations.peft as peft_integration
 from max import driver, pipelines
 from max.pipelines import TextGenerationPipelineInterface
-from max.pipelines.architectures.qwen3.text_encoder import (
+from max.pipelines.architectures.qwen3_common.text_encoder import (
     Qwen3TextEncoderKleinModel,
 )
 from max.pipelines.diffusion.config import DenoisingCacheSettings
@@ -51,10 +51,7 @@ from max.pipelines.modeling.types import PipelineTask, PipelineTokenizer
 from peft.peft_model import PeftModel
 from qwen3vl import generate_utils as qwen3vl_utils
 from test_common import test_data, torch_utils
-from test_common.test_data import (
-    WAN_PIXEL_GENERATION_T2I,
-    MockTextGenerationRequest,
-)
+from test_common.test_data import MockTextGenerationRequest
 
 
 # This is required since the presence of peft changes
@@ -951,92 +948,6 @@ class ImageGenerationOracle(PipelineOracle):
         )
 
 
-class WanGenerationOracle(ImageGenerationOracle):
-    """Pipeline oracle for Wan T2V single-frame (image) generation."""
-
-    def __init__(
-        self,
-        model_path: str = "Wan-AI/Wan2.1-T2V-14B-Diffusers",
-        num_steps: int = 20,
-        requests: list[Any] = WAN_PIXEL_GENERATION_T2I,
-    ) -> None:
-        super().__init__(
-            model_path=model_path,
-            num_steps=num_steps,
-            requests=requests,
-        )
-
-    def create_max_pipeline(
-        self,
-        *,
-        encoding: pipelines.SupportedEncoding,
-        device_specs: list[driver.DeviceSpec],
-    ) -> MaxPipelineAndTokenizer:
-        """Create MAX Wan pixel generation pipeline."""
-        models = ModelManifest.from_model_path(
-            self.model_path,
-            device_specs=device_specs,
-        )
-        config = pipelines.PipelineArgs(models=models)
-        # retrieve resolves the manifest and picks the tokenizer/executor
-        # from the arch registry (see ImageGenerationOracle).
-        tokenizer, pipeline = pipelines.PIPELINE_REGISTRY.retrieve(
-            PipelineConfig.from_args(config), task=self.task
-        )
-        return MaxPipelineAndTokenizer(
-            pipeline=pipeline,  # type: ignore
-            tokenizer=tokenizer,
-        )
-
-    def create_torch_pipeline(
-        self,
-        *,
-        encoding: pipelines.SupportedEncoding | None,
-        device: torch.device,
-    ) -> TorchModelAndDataProcessor:
-        """Load Wan diffusers pipeline with embed_tokens weight tie applied."""
-        import diffusers
-        from diffusers import AutoencoderKLWan
-
-        vae = AutoencoderKLWan.from_pretrained(
-            self.model_path,
-            subfolder="vae",
-            torch_dtype=torch.bfloat16,
-        )
-        pipeline = diffusers.WanPipeline.from_pretrained(
-            self.model_path,
-            vae=vae,
-            torch_dtype=torch.bfloat16,
-            low_cpu_mem_usage=True,
-        ).to(device)
-
-        # The HF checkpoint only ships shared.weight for the UMT5 text encoder,
-        # but config.json sets tie_word_embeddings=false so transformers randomly
-        # initializes encoder.embed_tokens.weight on load.  Force the tie to
-        # recover correct text conditioning.
-        pipeline.text_encoder.encoder.embed_tokens.weight = (
-            pipeline.text_encoder.shared.weight
-        )
-
-        return TorchModelAndDataProcessor(model=pipeline, data_processor=None)
-
-    def run_torch_image_generation(
-        self,
-        *,
-        torch_pipeline_and_tokenizer: TorchModelAndDataProcessor,
-        device: torch.device,
-        num_steps: int,
-        inputs: list[Any],
-    ) -> list[dict[str, Any]]:
-        """Run single-frame generation using diffusers WanPipeline."""
-        return torch_utils.run_wan_image_generation(
-            pipeline=torch_pipeline_and_tokenizer.model,
-            requests=inputs,
-            num_steps=num_steps,
-            print_outputs=True,
-        )
-
-
 class NemotronHOracle(GenericOracle):
     """Oracle for Nemotron-H (hybrid Mamba-2) ``trust_remote_code`` references.
 
@@ -1217,22 +1128,15 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
     "LiquidAI/LFM3-VL-2B": Qwen3VLPipelineOracle(
         model_path="LiquidAI/LFM3-VL-2B"
     ),
-    "meta-llama/Llama-4-Scout-17B-16E-Instruct": GenericOracle(
-        model_path="meta-llama/Llama-4-Scout-17B-16E-Instruct",
-        # BF16 weights use ~278/288 GB on MI355X; cap context + batch to fit KV cache in remaining ~10 GB.
-        config_params={"max_length": 8192, "max_batch_size": 16},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
     "meta-llama/Llama-3.1-8B-Instruct": GenericOracle(
         model_path="meta-llama/Llama-3.1-8B-Instruct",
         weight_path_map={
-            "q4_k": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
             "float32": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/Meta-Llama-3.1-8B-Instruct-f32.gguf",
         },
         config_params={"max_length": 512},
         device_encoding_map={
             "gpu": ["float32", "bfloat16"],
-            "cpu": ["float32", "q4_k"],
+            "cpu": ["float32"],
         },
     ),
     "meta-llama/Llama-3.1-8B-Instruct-data-parallel": GenericOracle(
@@ -1248,44 +1152,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
         # prompts=test_data.DEFAULT_PROMPTS[1:2] + test_data.DEFAULT_PROMPTS[1:3],
         # Run the 4 text prompts with batch sizes 1, 2, 1.
         batch_size=[1, 2, 1],
-    ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "nvidia/Llama-3.1-8B-Instruct-NVFP4": GenericOracle(
-        model_path="nvidia/Llama-3.1-8B-Instruct-NVFP4",
-        config_params={"max_length": 512},
-        device_encoding_map={"gpu": ["float4_e2m1fnx2"]},
-    ),
-    "nvidia/Llama-3.1-405B-Instruct-NVFP4": GenericOracle(
-        model_path="nvidia/Llama-3.1-405B-Instruct-NVFP4",
-        config_params={"max_length": 512},
-        device_encoding_map={"gpu": ["float4_e2m1fnx2"]},
-    ),
-    "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
-    "modularai/Llama-3.1-405B-Instruct-autofp8": GenericOracle(
-        model_path="modularai/Llama-3.1-405B-Instruct-autofp8",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
     ),
     "Qwen/Qwen3-VL-30B-A3B-Instruct": Qwen3VLPipelineOracle(
         "Qwen/Qwen3-VL-30B-A3B-Instruct"
@@ -1353,14 +1219,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
             "gpu": ["bfloat16"],
         },
     ),
-    "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA": LoRAOracle(
-        model_path="RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic",
-        lora_repo_id="FinGPT/fingpt-mt_llama3-8b_lora",
-        config_params={"max_length": 512},
-        device_encoding_map={
-            "gpu": ["float8_e4m3fn"],
-        },
-    ),
     "Qwen/Qwen3-Embedding-0.6B": GenericOracle(
         model_path="Qwen/Qwen3-Embedding-0.6B",
         config_params={"max_length": 8192, "pool_embeddings": True},
@@ -1390,44 +1248,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
             "cpu": ["float32"],
             "gpu": ["float32", "bfloat16"],
         },
-    ),
-    # GPTQ llama with perm_idx
-    "hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4": GenericOracle(
-        model_path="hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4",
-        auto_model_cls=transformers.AutoModelForCausalLM,
-        device_encoding_map={
-            "cpu": ["float32", "q4_k", "q4_0", "q6_k", "gptq"],
-            "gpu": ["float32", "bfloat16", "gptq"],
-        },
-    ),
-    # GPTQ llama without perm_idx
-    "kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit": GenericOracle(
-        model_path="kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit",
-        auto_model_cls=transformers.AutoModelForCausalLM,
-        device_encoding_map={
-            "cpu": ["float32", "q4_k", "q4_0", "q6_k", "gptq"],
-            "gpu": ["float32", "bfloat16", "gptq"],
-        },
-    ),
-    "google/gemma-3-1b-it": GenericOracle(
-        model_path="google/gemma-3-1b-it",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "google/gemma-3-27b-it": GenericOracle(
-        model_path="google/gemma-3-27b-it",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "google/gemma-3-12b-it": GenericOracle(
-        model_path="google/gemma-3-12b-it",
-        config_params={"max_length": 8192},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "RedHatAI/gemma-3-27b-it-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/gemma-3-27b-it-FP8-dynamic",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["float8_e4m3fn"]},
     ),
     "kathywu95/deepseek-v3-small-random": GenericOracle(
         model_path="kathywu95/deepseek-v3-small-random",
@@ -1475,7 +1295,7 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
     # transformers cannot load ML4's consolidated NVFP4 checkpoint, so the
     # reference has to be a vLLM golden. ep_size stays at its default
     # (TP-sharded routed experts), the layout Mach serves by default
-    # (mach/docs/models/mistral-large-4.md).
+    # (max/mach/docs/models/mistral-large-4.md).
     # TODO(CENG-1443): that golden also needs the Mistral-format load arguments
     # (`config_format`, `load_format` and `tokenizer_mode` set to "mistral",
     # passed as `vllm_extra_kwargs`) and a tokenizer from the base repo.
@@ -1586,9 +1406,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
     "black-forest-labs/FLUX.2-klein-4B": ImageGenerationOracle(
         "black-forest-labs/FLUX.2-klein-4B",
         num_steps=4,
-    ),
-    "Wan-AI/Wan2.1-T2V-14B-Diffusers": WanGenerationOracle(
-        "Wan-AI/Wan2.1-T2V-14B-Diffusers",
     ),
     "nvidia/NVIDIA-Nemotron-3-Nano-4B-FP8": NemotronHOracle(
         # A pre-dequantized local bf16 checkpoint can be substituted via

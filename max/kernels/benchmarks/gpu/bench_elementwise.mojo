@@ -110,7 +110,7 @@ def run_elementwise[
     for i in range(len(in_host_alloc.unsafe_span())):
         in_host_alloc.unsafe_span()[i] = Scalar[dtype](i)
 
-    ctx.enqueue_copy(cb_in.device_buffer(), in_host.ptr)
+    ctx.enqueue_copy(cb_in.device_buffer(), in_host.unsafe_ptr())
 
     def kernel_launch(
         ctx: DeviceContext[], iteration: Int
@@ -162,7 +162,7 @@ def run_elementwise[
     )
 
     ctx.synchronize()
-    ctx.enqueue_copy(out_host.ptr, cb_out.device_buffer())
+    ctx.enqueue_copy(out_host.unsafe_ptr(), cb_out.device_buffer())
     ctx.synchronize()
 
     _ = cb_in

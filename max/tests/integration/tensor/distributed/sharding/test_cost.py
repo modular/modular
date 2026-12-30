@@ -31,6 +31,7 @@ from max.tensor.sharding import (
     Unknown,
     match_operand_placement,
     replicated_rows,
+    row_sharded_rows,
 )
 from max.tensor.sharding._auto_reshard import pick_reshard_action
 from max.tensor.sharding.action import Action
@@ -115,6 +116,20 @@ class TestReplicatedRows:
     def test_requires_at_least_one_layout(self) -> None:
         with pytest.raises(ValueError):
             replicated_rows()
+
+
+class TestRowShardedRows:
+    def test_emits_a_single_row_keeping_each_devices_rows(self) -> None:
+        mesh = mesh_1d(2)
+        a = layout(mesh, (4, 3), (Sharded(0),))
+        b = layout(mesh, (4,), (Sharded(0),))
+        assert row_sharded_rows(a, b, 3, output_count=2) == [
+            AxisAssignment((Sharded(0), Sharded(0)), (Sharded(0), Sharded(0)))
+        ]
+
+    def test_requires_at_least_one_layout(self) -> None:
+        with pytest.raises(ValueError):
+            row_sharded_rows()
 
 
 class TestMatchOperandPlacement:

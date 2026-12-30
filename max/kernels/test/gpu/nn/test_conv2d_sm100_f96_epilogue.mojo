@@ -75,7 +75,9 @@ def _hash_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 9) % 5 - 2)
 
 
-def _fill[dt: DType](buf: HostBuffer[dt], n: Int, salt: Int, scale: Int = 1):
+def _fill[
+    dt: DType
+](mut buf: HostBuffer[dt], n: Int, salt: Int, scale: Int = 1):
     for i in range(n):
         buf[i] = (_hash_value(i, salt) * Float32(scale)).cast[dt]()
 
@@ -83,10 +85,10 @@ def _fill[dt: DType](buf: HostBuffer[dt], n: Int, salt: Int, scale: Int = 1):
 def ref_epilogue_kernel[
     dt: DType, mode: Int, MLayout: TensorLayout, BiasLayout: TensorLayout
 ](
-    conv: ImmTileTensor[dt, MLayout, ImmUntrackedOrigin],
-    bias: ImmTileTensor[dt, BiasLayout, ImmUntrackedOrigin],
-    src: ImmTileTensor[dt, MLayout, ImmUntrackedOrigin],
-    dst: MutTileTensor[dt, MLayout, MutUntrackedOrigin],
+    conv: ImmTileTensor[dt, MLayout, ImmUnsafeUntrackedOrigin],
+    bias: ImmTileTensor[dt, BiasLayout, ImmUnsafeUntrackedOrigin],
+    src: ImmTileTensor[dt, MLayout, ImmUnsafeUntrackedOrigin],
+    dst: MutTileTensor[dt, MLayout, MutUnsafeUntrackedOrigin],
     beta: Float32,
 ):
     """The epilogue as a separate elementwise kernel on the rounded
@@ -218,8 +220,12 @@ def run_case[
     var bias_tt = TileTensor(bias_dev, row_major(COUT))
     # The storing closures write through views of their own: a view that
     # borrowed the output would alias the tensor they are handed alongside.
-    var out_p = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var ref_p = ref_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_p = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var ref_p = ref_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var out_2d = TileTensor(out_p, row_major(m_total, COUT))
     var ref_2d = TileTensor(ref_p, row_major(m_total, COUT))
     var out_4d = TileTensor(out_p, row_major(batch, h, w, COUT))

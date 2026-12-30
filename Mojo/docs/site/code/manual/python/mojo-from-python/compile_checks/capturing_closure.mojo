@@ -18,7 +18,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_capturing_closure() abi("C") -> PythonObject:
+def PyInit_capturing_closure() abi(.c) -> PythonObject:
     var offset = 1
 
     def shifted(x: PythonObject) raises {var offset} -> PythonObject:

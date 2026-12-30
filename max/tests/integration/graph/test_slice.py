@@ -18,7 +18,14 @@ import pytest
 from max.driver import Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, StaticDim, TensorType, TensorValue
+from max.graph import (
+    DeviceRef,
+    Graph,
+    StaticDim,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from test_common.graph_utils import are_all_tensors_sequence
 
 device_ref = DeviceRef.GPU() if accelerator_count() > 0 else DeviceRef.CPU()
@@ -146,3 +153,39 @@ def test_slice_numpy(
     # Verify that the max.graph slicing matches NumPy.
     expected = input_arrays[i][indices]
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
+def test_row_at_unaligned_offset(session: InferenceSession) -> None:
+    """A row that starts at an offset that isn't 16-byte aligned is read
+    correctly by a matmul, through a view, and by a subgraph, from a copy.
+    """
+    batch = 1027
+    table_type = TensorType(DType.float32, [3, "batch"], device=device_ref)
+    row_type = TensorType(DType.float32, ["batch"], device=device_ref)
+    weight_type = TensorType(DType.float32, ["batch", 4], device=device_ref)
+    with Graph("unaligned_row", input_types=[table_type, weight_type]) as graph:
+        with graph.add_subgraph("scale", input_types=[row_type]) as sub:
+            sub.output(sub.inputs[0].tensor * 2.0 + 1.0)
+        row = graph.inputs[0].tensor[1]
+        graph.output(
+            ops.matmul(ops.unsqueeze(row, 0), graph.inputs[1].tensor),
+            *ops.call(sub, row),
+        )
+    model = session.load(graph)
+
+    # Row 1 starts 1027 floats in, 4-byte aligned only.
+    rng = np.random.default_rng(0)
+    table = rng.standard_normal((3, batch), np.float32)
+    weight = rng.standard_normal((batch, 4), np.float32)
+    device = model.input_devices[0]
+    product, scaled = model.execute(
+        Buffer.from_numpy(table).to(device),
+        Buffer.from_numpy(weight).to(device),
+    )
+    assert isinstance(product, Buffer)
+    assert isinstance(scaled, Buffer)
+    np.testing.assert_allclose(
+        product.to_numpy(), table[1:2] @ weight, rtol=1e-4, atol=1e-3
+    )
+    np.testing.assert_allclose(scaled.to_numpy(), table[1] * 2 + 1)

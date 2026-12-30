@@ -31,12 +31,10 @@ from std.math.uutils import umod, ufloordiv, udivmod, uceildiv
 from std.sys import align_of, is_nvidia_gpu, simd_width_of, size_of
 
 from std.bit import log2_floor
-from std.collections import OptionalReg
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,
     block_idx,
-    grid_dim,
     lane_id,
     thread_idx,
 )
@@ -46,7 +44,7 @@ from max.gpu.host.info import is_gpu
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.memory import (
@@ -69,7 +67,7 @@ from layout.tile_io import (
 from layout.tensor_core import TensorCore, get_fragment_size, get_mma_shape
 from linalg.matmul.gpu._multistage_gemm_gpu import warp_split_k_reduction
 from linalg.utils import ElementwiseEpilogueFn, GemmShape, no_epilogue_fn
-from linalg.utils_gpu import MatmulConfig, block_swizzle
+from linalg.utils_gpu import MatmulConfig
 from std.memory.unsafe import bitcast
 
 
@@ -604,8 +602,8 @@ def multistage_qgemm_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c_tt: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a_tt: TileTensor[mut=False, a_type, a_layout, ImmutAnyOrigin],
-    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmutAnyOrigin],
+    a_tt: TileTensor[mut=False, a_type, a_layout, ImmAnyOrigin],
+    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
 ):
     """Implements the GPU kernel for a multi-stage quantized GEMM with per-group scales.
@@ -695,13 +693,7 @@ def multistage_qgemm_kernel[
     )
     var warp_id = ufloordiv(umod(tid, num_threads_per_warp_k_part), WARP_SIZE)
 
-    # Only apply block swizzling for half precision types.
-    comptime swizzle_block = a_type.is_half_float() and b_type.is_half_float()
-
-    var block_idx = block_swizzle(
-        (block_idx.x, block_idx.y),
-        (grid_dim.x, grid_dim.y),
-    ) if swizzle_block else (block_idx.x, block_idx.y)
+    var block_idx = (block_idx.x, block_idx.y)
 
     # Coordinates of the current warp.
     var warp_y, warp_x = udivmod(warp_id, num_warps_n)
@@ -1149,7 +1141,7 @@ def repack_Q4_0_for_sm8x[
     repack_layout: TensorLayout,
     scales_type: DType,
 ](
-    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmutAnyOrigin],
+    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmAnyOrigin],
     q_packed_weight: TileTensor[mut=True, .uint8, repack_layout, MutAnyOrigin],
 ):
     """Repacks Q4_0 quantized weights into the tiled layout expected by the SM8x quantized GEMM kernel.
@@ -1284,7 +1276,7 @@ def repack_Q4_0_for_sm8x[
 # [K_groups, N]. The input is a uint8 tensor of shape
 # [K_groups * group_bytes, N].
 comptime _PermutationTensor = TileTensor[
-    .int32, type_of(row_major(Int(0))), ImmutAnyOrigin
+    .int32, type_of(row_major(Int(0))), ImmAnyOrigin
 ]
 
 
@@ -1298,7 +1290,7 @@ def repack_GPTQ_for_sm8x[
     group_size: Int,
     has_perm: Bool,
 ](
-    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmutAnyOrigin],
+    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmAnyOrigin],
     out_tensor: TileTensor[mut=True, .uint8, out_layout, MutAnyOrigin],
     perm_idx: _PermutationTensor,
 ):
@@ -1616,11 +1608,13 @@ def multistage_gemm_q[
                         c,
                         a,
                         b,
+                        execution_config=pdl_launch_config(
+                            grid_dim=adjusted_config.grid_dim(M, N),
+                            block_dim=adjusted_config.block_dim(),
+                            shared_mem_bytes=adjusted_smem,
+                            pdl_level=pdl_level,
+                        ),
                         host_args=(epilogue_fn,),
-                        grid_dim=adjusted_config.grid_dim(M, N),
-                        block_dim=adjusted_config.block_dim(),
-                        shared_mem_bytes=adjusted_smem,
-                        attributes=pdl_launch_attributes(pdl_level),
                     )
 
                     return
@@ -1645,11 +1639,13 @@ def multistage_gemm_q[
         c,
         a,
         b,
+        execution_config=pdl_launch_config(
+            grid_dim=runtime_config.grid_dim(M, N),
+            block_dim=runtime_config.block_dim(),
+            shared_mem_bytes=smem_usage,
+            pdl_level=pdl_level,
+        ),
         host_args=(epilogue_fn,),
-        grid_dim=runtime_config.grid_dim(M, N),
-        block_dim=runtime_config.block_dim(),
-        shared_mem_bytes=smem_usage,
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
 
@@ -2310,9 +2306,9 @@ def gpu_qint4_repack_Q4_0(
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    var b = rebind[
-        TileTensor[.uint8, type_of(b_tt).LayoutType, ImmutAnyOrigin]
-    ](b_tt.reshape(b_tt.layout))
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
     var b_packed = rebind[
         TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
     ](b_packed_tt.reshape(b_packed_tt.layout))
@@ -2338,7 +2334,7 @@ def gpu_qint4_repack_GPTQ[
 ](
     b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     b_packed_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
-    perm_idx: OptionalReg[_PermutationTensor] = None,
+    perm_idx: Optional[_PermutationTensor] = None,
     *,
     ctx: DeviceContext,
 ) raises:
@@ -2356,9 +2352,9 @@ def gpu_qint4_repack_GPTQ[
     Raises:
         An error if the input tensors are not rank-2, the target is not a GPU, or the input and output dimensions are mismatched.
     """
-    var b = rebind[
-        TileTensor[.uint8, type_of(b_tt).LayoutType, ImmutAnyOrigin]
-    ](b_tt.reshape(b_tt.layout))
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
     var b_packed = rebind[
         TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
     ](b_packed_tt.reshape(b_packed_tt.layout))
@@ -2384,7 +2380,7 @@ def gpu_qint4_repack_GPTQ[
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    if case .Some(perm_idx) = perm_idx:
+    if case .some(perm_idx) = perm_idx:
         comptime repack = repack_GPTQ_for_sm8x[
             b.LayoutType,
             b_packed.LayoutType,

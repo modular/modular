@@ -65,7 +65,8 @@ struct Depth512SM100Config[
 
     # --- Hardware limits ---
     comptime sm100_smem_carveout: Int = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols: Int = 512
     comptime mbar_size: Int = size_of[DType.int64]()

@@ -121,37 +121,13 @@ class TestApplyLogitsProcessorsGPU:
         ).to(device)
 
         apply_logits_processors(
-            self.create_context_batch(update_gpu_logits), logits, None
+            self.create_context_batch(update_gpu_logits), logits
         )
         final_array = logits.to_numpy()
         expected_array = np.arange(32).reshape(2, 16)
         expected_array[0, :] += 3
         expected_array[1, :] -= 1
 
-        assert np.all(final_array == expected_array)
-
-    def test_apply_logits_processors_with_offsets(
-        self, update_gpu_logits: Model
-    ) -> None:
-        """Test apply_logits_processors with offsets."""
-
-        # Assume these 3 logits are returned for the first context
-        # and 2 logits are returned for the second context.
-        device = Accelerator()
-        logits = Buffer.from_numpy(
-            np.arange(80).reshape(5, 16).astype(np.float32)
-        ).to(device)
-        logit_offsets = Buffer.from_numpy(
-            np.array([0, 3, 5]).astype(np.uint32)
-        ).to(device)
-
-        apply_logits_processors(
-            self.create_context_batch(update_gpu_logits), logits, logit_offsets
-        )
-        final_array = logits.to_numpy()
-        expected_array = np.arange(80).reshape(5, 16)
-        expected_array[0:3, :] += 3
-        expected_array[3:5, :] -= 1
         assert np.all(final_array == expected_array)
 
     def test_apply_logits_processors_with_batch_processors(
@@ -162,9 +138,6 @@ class TestApplyLogitsProcessorsGPU:
         device = Accelerator()
         logits = Buffer.from_numpy(
             np.arange(32).reshape(2, 16).astype(np.float32),
-        ).to(device)
-        logit_offsets = Buffer.from_numpy(
-            np.array([0, 3, 5]).astype(np.uint32)
         ).to(device)
         context_batch = [
             TextContext(
@@ -179,14 +152,13 @@ class TestApplyLogitsProcessorsGPU:
 
         def add_one(inputs: BatchProcessorInputs) -> None:
             assert inputs.logits is logits
-            assert inputs.logit_offsets is logit_offsets
             assert inputs.context_batch is context_batch
             update_gpu_logits(
                 inputs.logits,
                 Buffer.from_numpy(np.array([1], dtype=np.float32)),
             )
 
-        apply_logits_processors(context_batch, logits, logit_offsets, [add_one])
+        apply_logits_processors(context_batch, logits, [add_one])
         final_array = logits.to_numpy()
         expected_array = np.arange(32).reshape(2, 16)
         expected_array[:] += 1

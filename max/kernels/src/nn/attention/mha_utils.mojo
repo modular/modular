@@ -19,6 +19,7 @@ types used by both prefill and decode attention kernels.
 
 from std.math import align_up, ceildiv, iota
 from std.math.uutils import ufloordiv, ualign_up
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import OptionalReg
 from std.sys import (
@@ -34,16 +35,20 @@ from std.sys import (
 from std.sys.info import _accelerator_arch
 
 from std.bit import prev_power_of_two
+from std.memory import MutOpaquePointer
 from max.gpu import WARP_SIZE, lane_id
 from max.gpu.host import DeviceBuffer, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from layout import (
+    ComptimeInt,
     Coord,
     DefaultEngine,
+    TensorEngine,
     TensorLayout,
     TileTensor,
     row_major,
 )
+from layout.layout import Layout as InternalLayout
 from layout.tile_iterator import TileTensorIter
 from layout.swizzle import make_ldmatrix_swizzle
 from nn.attention.mha_mask import (
@@ -53,6 +58,7 @@ from nn.attention.mha_mask import (
     MaskName,
     MHAMask,
     NullMask,
+    SlidingWindowBandMask,
     SlidingWindowCausalMask,
     SlidingWindowNonCausalMask,
 )
@@ -72,7 +78,13 @@ from nn.attention.operand_masks import SegmentMask as OperandSegmentMask
 
 
 comptime is_sm90 = "sm_90" in _accelerator_arch()
-comptime is_sm100 = "sm_100" in _accelerator_arch() or "sm_103" in _accelerator_arch()
+# `_accelerator_arch()`, not `CompilationTarget.current()`: host code reads
+# these flags too, and there the compilation target is the CPU.
+comptime is_sm100 = (
+    "sm_100" in _accelerator_arch()
+    or "sm_103" in _accelerator_arch()
+    or "sm_107" in _accelerator_arch()
+)
 comptime is_sm90or100 = is_sm90 or is_sm100
 
 # Programmatic Dependent Launch level for the split-K decode producer/consumer
@@ -108,14 +120,14 @@ struct FlashAttentionAlgorithm(
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NAIVE".value,
         "FLASH_ATTENTION_1".value,
         "FLASH_ATTENTION_2".value,
         "FLASH_ATTENTION_3".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -355,7 +367,7 @@ struct MHAConfig[dtype: DType](TrivialRegisterPassable, Writable):
             # BM
             self.num_queries_per_block = num_queries_per_block.or_else(128)
             var reg_per = 224 if self.num_queries_per_block > 64 else 256
-            if case .Some(num_keys_per_block) = num_keys_per_block:
+            if case .some(num_keys_per_block) = num_keys_per_block:
                 self.num_keys_per_block = num_keys_per_block
             # FIXME: for depth == 64, larger num_keys_per_block values currently
             #        trigger correctness issues; this hardcoded value is a
@@ -456,7 +468,7 @@ struct MHAConfig[dtype: DType](TrivialRegisterPassable, Writable):
 
 @inline(.always)
 def indexer_key_bound[
-    kpool: Int = 1
+    kpool: Int = 1, own_group: Bool = False
 ](num_keys: Int, seq_len: Int, tok_local: Int, causal: Int) -> Int:
     """Candidate rows the sparse indexer defines for token `tok_local` of a row.
 
@@ -474,6 +486,12 @@ def indexer_key_bound[
     validity rule is needed. A non-positive token bound stays non-positive,
     which both call sites already treat as "no rows".
 
+    With `own_group` the query's own group is not a candidate even when the
+    query is its last token: the pooled bound counts the groups strictly before
+    the group of the query's last visible token, `(visible - 1) // kpool`. A
+    scorer that wrote more slots than this bound is harmless, because the
+    top-k only reads `[0, bound)`.
+
     Read side of the indexer's write/read contract: the SM100 scorers
     (`sparse_index_fp8_sm100[_prefill].mojo`) write score slots `[0, bound)`
     for each token and nothing else, computing this same bound inline in
@@ -484,7 +502,9 @@ def indexer_key_bound[
     the scorer never wrote.
     """
     comptime assert kpool >= 1, "kpool must be positive"
-    return (num_keys - (seq_len - 1 - tok_local) * causal) // kpool
+    return (
+        num_keys - (seq_len - 1 - tok_local) * causal - Int(own_group)
+    ) // kpool
 
 
 @inline(.always)
@@ -606,7 +626,9 @@ def _copy_frag_to_smem_nvidia[
                 comptime align = align_of[
                     SIMD[p_smem_iter.dtype, frag_simd_width]
                 ]()
-                tile_BMxBK.ptr.unsafe_store[alignment=align](offset_BMxBK, vec)
+                tile_BMxBK.unsafe_ptr().unsafe_store[alignment=align](
+                    offset_BMxBK, vec
+                )
 
 
 @inline(.always)
@@ -687,7 +709,7 @@ def _copy_frag_to_smem_amd[
                 var tile_BMxBK = p_smem_iter.next_unsafe(
                     Int((offset_BMxBN % OffsetType(BN)) // OffsetType(BK))
                 )[]
-                tile_BMxBK.ptr.unsafe_store(offset_BMxBK, vec)
+                tile_BMxBK.unsafe_ptr().unsafe_store(offset_BMxBK, vec)
 
 
 @inline(.always)
@@ -878,6 +900,13 @@ def dispatch_mask[
                     mask_operands
                 )
             )
+        case "sliding_window_band":
+            comptime assert (
+                local_window_size > 0
+            ), "You must specify local_window_size for SlidingWindowBandMask"
+            return outer_wrapper(
+                SlidingWindowBandMask[local_window_size].make(mask_operands)
+            )
         case "chunked_causal":
             comptime assert (
                 local_window_size > 0
@@ -908,7 +937,7 @@ def dispatch_mask[
 trait OptionallyStaticInt(Copyable, Intable, TrivialRegisterPassable):
     """Trait for integer values that may be statically known at compile time.
 
-    Implementors carry a `comptime static_value` that is `Some` when the
+    Implementors carry a `comptime static_value` that is `some` when the
     integer is a compile-time constant and `None` when it is a runtime value.
     This lets callers specialise code at compile time (eliminating kernel
     arguments) while retaining a uniform runtime interface through `__int__`
@@ -994,7 +1023,7 @@ trait OptionalPointer(Copyable, DevicePassable, TrivialRegisterPassable):
     def value(
         self,
     ) -> ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]:
         ...
 
@@ -1014,7 +1043,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     comptime is_null: Bool = False
     comptime address_space: AddressSpace = Self.address_space_
     comptime PtrType = ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]
 
     @__allow_legacy_any_origin_fields
@@ -1041,7 +1070,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
         out self,
         tensor: TileTensor[Self.dtype, address_space=Self.address_space, ...],
     ):
-        self.ptr = tensor.ptr.as_imm().as_unsafe_any_origin()
+        self.ptr = tensor.unsafe_ptr().as_imm().as_unsafe_any_origin()
 
     @inline(.always)
     def value(self) -> Self.PtrType:
@@ -1067,7 +1096,7 @@ struct NullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     comptime is_null: Bool = True
     comptime address_space: AddressSpace = Self.address_space_
     comptime PtrType = ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]
 
     comptime device_type: AnyType = Self
@@ -1338,3 +1367,56 @@ struct SplitKPartition[
     @inline(.always)
     def o_partial_pointer(self) -> Self.OPartialPointerType:
         return self.o_partial
+
+
+# TileTensor type alias for 1D row-major tensors with dynamic size, used for
+# kv_input_row_offsets and sink_weights dispatch params.
+comptime _1d_row_major_tt_layout = InternalLayout[
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
+]
+comptime ImmutTileTensor1D[
+    dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
+] = TileTensor[dtype, _1d_row_major_tt_layout, ImmAnyOrigin, Engine=Engine]
+
+
+def immut_tile_tensor_1d[
+    mut: Bool, dtype: DType, origin: Origin[mut=mut], //
+](ptr: Pointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[dtype]:
+    """Views `size` contiguous elements at `ptr` as an `ImmutTileTensor1D`.
+
+    Parameters:
+        mut: Mutability of `ptr`'s origin (inferred).
+        dtype: Element type of the viewed memory (inferred).
+        origin: Origin of `ptr` (inferred).
+
+    Args:
+        ptr: Pointer to the first element.
+        size: Number of elements.
+
+    Returns:
+        An immutable, untracked-origin 1-D view over the elements.
+    """
+    return ImmutTileTensor1D[dtype](
+        ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+        _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
+    )
+
+
+def immut_tile_tensor_1d[
+    dtype: DType, //
+](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
+    dtype
+]:
+    """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
+
+    Parameters:
+        dtype: Element type of the tensor (inferred).
+
+    Args:
+        tensor: Tensor whose elements are viewed as one flat dimension.
+
+    Returns:
+        An immutable, untracked-origin 1-D view over the elements.
+    """
+    return immut_tile_tensor_1d(tensor.unsafe_ptr(), tensor.num_elements())

@@ -38,15 +38,15 @@ from std.sys import is_apple_gpu, is_gpu
 from std.sys.defines import get_defined_string
 from std.utils.numerics import max_finite
 
-comptime _UNINIT_CHECK_MODE = get_defined_string[
+comptime _uninit_check_mode = get_defined_string[
     "MOJO_STDLIB_SIMD_UNINIT_CHECK", "false"
 ]()
 
-comptime _UNINIT_CHECK_ENABLED = (
-    _UNINIT_CHECK_MODE == "true" or _UNINIT_CHECK_MODE == "report"
+comptime _uninit_check_enabled = (
+    _uninit_check_mode == "true" or _uninit_check_mode == "report"
 )
 
-comptime _UNINIT_CHECK_ABORTS = _UNINIT_CHECK_MODE == "true"
+comptime _uninit_check_aborts = _uninit_check_mode == "true"
 
 
 # Float dtypes that participate in the poison check. The set must stay in
@@ -143,7 +143,7 @@ def _poison_abort[
             flush=True,
         )
 
-    comptime if _UNINIT_CHECK_ABORTS or is_apple_gpu():
+    comptime if _uninit_check_aborts or is_apple_gpu():
         abort()
 
 
@@ -155,7 +155,7 @@ def _check_not_poison[dtype: DType, width: Int](val: SIMD[dtype, width]):
     (abort on match) or `=report` (print and continue). Zero cost otherwise.
     """
 
-    comptime if not _UNINIT_CHECK_ENABLED:
+    comptime if not _uninit_check_enabled:
         return
 
     comptime if _is_poison_checked_dtype[dtype]():
@@ -178,7 +178,7 @@ def _check_not_poison_masked[
     (abort on match) or `=report` (print and continue). Zero cost otherwise.
     Masked-off lanes contain passthrough values and are not checked.
     """
-    comptime if not _UNINIT_CHECK_ENABLED:
+    comptime if not _uninit_check_enabled:
         return
 
     comptime if _is_poison_checked_dtype[dtype]():

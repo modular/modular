@@ -21,7 +21,6 @@ This serves as a baseline reference implementation.
 """
 
 from std.math import sqrt
-from std.memory.alloc import unsafe_alloc
 
 from dcs_utils import GridDim, init_atoms, compute_total_energy
 
@@ -60,13 +59,17 @@ def cenergy_cpu_unoptimized(
             var energy: Float32 = 0.0
 
             for n in range(0, atomarrdim, 4):
-                var dx = x - atoms[n]
-                var dy = y - atoms[n + 1]
-                var dz = z - atoms[n + 2]
-                energy += atoms[n + 3] / sqrt(dx * dx + dy * dy + dz * dz)
+                var dx = x - atoms.unsafe_offset(n)[]
+                var dy = y - atoms.unsafe_offset(n + 1)[]
+                var dz = z - atoms.unsafe_offset(n + 2)[]
+                energy += atoms.unsafe_offset(n + 3)[] / sqrt(
+                    dx * dx + dy * dy + dz * dz
+                )
 
             # Store result
-            energygrid[grid.x * grid.y * k + grid.x * j + i] = energy
+            energygrid.unsafe_offset(
+                grid.x * grid.y * k + grid.x * j + i
+            )[] = energy
 
 
 def main() raises:
@@ -82,25 +85,26 @@ def main() raises:
     var grid_size = grid.x * grid.y
 
     # Allocate memory
-    var h_atoms = unsafe_alloc[Float32](atoms_size)
-    var h_energygrid = unsafe_alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid = List(length=grid_size, fill=Float32(0))
 
     # Initialize
-    init_atoms(h_atoms, numatoms, gridspacing, grid.x, grid.y, 1)
-    for i in range(grid_size):
-        h_energygrid[i] = 0.0
+    init_atoms(h_atoms.unsafe_ptr(), numatoms, gridspacing, grid.x, grid.y, 1)
 
     # Run computation
     cenergy_cpu_unoptimized(
-        h_energygrid, grid, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid.unsafe_ptr(),
+        grid,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
     print("Figure 21.3 CPU Unoptimized Execution Completed.")
 
     # Simple check: sum energy
-    var total_energy = compute_total_energy(h_energygrid, grid_size)
+    var total_energy = compute_total_energy(
+        h_energygrid.unsafe_ptr(), grid_size
+    )
     print("Total Energy:", total_energy)
-
-    # Cleanup
-    h_atoms.unsafe_free()
-    h_energygrid.unsafe_free()

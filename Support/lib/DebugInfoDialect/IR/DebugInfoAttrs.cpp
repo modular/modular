@@ -38,6 +38,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 
 using namespace M;
@@ -522,6 +523,37 @@ FileLineColLoc DebugInfo::extractSourceLoc(Location callLoc) {
         return mlir::WalkResult::advance();
       });
   return resolvedLoc;
+}
+
+Location DebugInfo::appendCallee(Location caller, Location callee) {
+  if (auto call = dyn_cast<mlir::CallSiteLoc>(caller)) {
+    return appendCallee(call.getCaller(),
+                        appendCallee(call.getCallee(), callee));
+  }
+  return mlir::CallSiteLoc::get(callee, caller);
+}
+
+/// Return `loc` nested so that every caller is a single frame (see
+/// `appendCallee`).
+Location DebugInfo::flattenCallSites(Location loc) {
+  if (auto call = dyn_cast<mlir::CallSiteLoc>(loc))
+    return appendCallee(call.getCaller(), flattenCallSites(call.getCallee()));
+  return loc;
+}
+
+bool DebugInfo::isBeforeInSource(Location lhs, Location rhs) {
+  auto getFilePositions = [](Location loc) {
+    SmallVector<std::tuple<StringRef, unsigned, unsigned>> positions;
+    loc->walk([&](Location nested) {
+      if (auto fileLoc = dyn_cast<FileLineColLoc>(nested)) {
+        positions.emplace_back(fileLoc.getFilename().getValue(),
+                               fileLoc.getLine(), fileLoc.getColumn());
+      }
+      return WalkResult::advance();
+    });
+    return positions;
+  };
+  return getFilePositions(lhs) < getFilePositions(rhs);
 }
 
 Location DebugInfo::stripDebugScopesRecursively(Location loc) {

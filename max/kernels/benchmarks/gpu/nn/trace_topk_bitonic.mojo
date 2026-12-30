@@ -165,7 +165,7 @@ def _launch[
     ctx: DeviceContext,
     scores_t: TileTensor[in_dtype, ...],
     idxs_t: TileTensor[.int32, ...],
-    trace_ptr: MutPointer[UInt64, MutUntrackedOrigin],
+    trace_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
     N: Int,
     K: Int,
     rows: Int,
@@ -187,10 +187,10 @@ def _launch[
                     sig_bits=sched,
                 ]
             ](
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-                    scores_t.ptr
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                    scores_t.unsafe_ptr()
                 ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
+                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
                 Int32(N),
                 Int32(K),
                 GmemTrace(trace_ptr),
@@ -215,8 +215,10 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
-            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                scores_t.unsafe_ptr()
+            ),
+            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
             Int32(N),
             Int32(K),
             GmemTrace(trace_ptr),
@@ -234,8 +236,10 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
-            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                scores_t.unsafe_ptr()
+            ),
+            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
             Int32(N),
             Int32(K),
             GmemTrace(trace_ptr),
@@ -262,8 +266,10 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
-            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                scores_t.unsafe_ptr()
+            ),
+            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
             Int32(N),
             Int32(K),
             GmemTrace(trace_ptr),
@@ -286,8 +292,10 @@ def _launch[
             sig_bits=sched,
         ]
     ](
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+            scores_t.unsafe_ptr()
+        ),
+        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
         Int32(N),
         Int32(K),
         GmemTrace(trace_ptr),
@@ -332,7 +340,7 @@ def _run[
     var idxs_t = TileTensor(idxs_buf, row_major(rows, K))
     ctx.synchronize()
 
-    var trace_ptr = rebind[MutPointer[UInt64, MutUntrackedOrigin]](
+    var trace_ptr = rebind[MutPointer[UInt64, MutUnsafeUntrackedOrigin]](
         trace_buf.unsafe_ptr()
     )
 

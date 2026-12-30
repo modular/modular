@@ -48,39 +48,40 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Sequence
 from functools import partial
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from max import tree
-from max.dtype import DType
-from max.graph import (
-    BufferType,
-    BufferValue,
-    TensorType,
-    TensorValue,
+from max.graph import BufferValue, TensorValue
+from max.nn._graph_ops.state_space.kimi_delta import (
+    amd_kda_chunk_eligible,
+    kda_gate_mode,
 )
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
-    RecurrentStateParams,
 )
-from max.nn.legacy.comm import Signals
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+)
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 
 from ..kimi_k3 import KimiK3Decoder
 from ..model import KimiK3Model
+from ..model_config import KimiK3Config
 from ..spec_state import KimiK3RecurrentState
 from ..state_cache import (
     ATTN_CACHE_KEY,
-    CONV_LEAF_ID,
-    RECURRENT_LEAF_ID,
     STATE_CACHE_KEY,
-    VERIFY_RING_LEAF_ID,
     attn_cache,
     has_verify_ring,
 )
@@ -155,10 +156,16 @@ def target_kv_inputs(target: KimiK3Model, batch: BlockBatch) -> list[Tensor]:
     the driver hands the batch, which the graph's decode built from the same
     input values. Wrapping never copies: each returned tensor's graph value
     is the leaf it wraps.
+
+    Whatever the tree holds beyond the primary leaf rides in the batch's
+    ``passthrough_kv``, keyed by its name in the tree -- the KDA state on
+    K3, and on a K3.1 target the indexer's K leaf beside it -- so the
+    driver's own keying is the whole mapping and the tree supplies the
+    order.
     """
     per_child: dict[str, Sequence[Any]] = {
         ATTN_CACHE_KEY: batch.kv_collections,
-        STATE_CACHE_KEY: batch.passthrough_kv[STATE_CACHE_KEY],
+        **batch.passthrough_kv,
     }
     assert isinstance(target.kv_params, MultiKVCacheParams), (
         "a speculatively served Kimi K3 holds a cache tree with a state child"
@@ -211,11 +218,16 @@ class KimiK3BlockTarget:
         _require_own_draft_leaves(batch)
         state = _state_leaves(batch)
         extent = self._mla_extent(batch) if self._mla_params else None
+        offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.target.embed_tokens.weight.mesh
+        )
         with self.state.capturing(batch.num_draft_tokens, state):
             outputs = self.target(
                 Tensor.from_graph_value(batch.merged_tokens),
-                Tensor.from_graph_value(batch.return_n_logits),
-                Tensor.from_graph_value(batch.merged_offsets),
+                verify_rows(
+                    offsets, Tensor.from_graph_value(batch.return_n_logits)
+                ),
+                offsets,
                 *target_kv_inputs(self.target, batch),
                 *(() if extent is None else (Tensor.from_graph_value(extent),)),
             )
@@ -227,7 +239,9 @@ class KimiK3BlockTarget:
         )
         return Verified(
             logits=TensorValue(outputs.logits),
-            hidden=_taps_per_device(outputs.hidden_states),
+            # The pairing declares one fused tap, so the outputs carry its
+            # single tensor.
+            hidden=_taps_per_device(outputs.hidden_states[0]),
             roll_forward=partial(_roll_forward, self.state),
         )
 
@@ -285,7 +299,7 @@ def _taps_per_device(taps: Tensor) -> list[TensorValue]:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Kimi K3 target, on every device it runs on.
@@ -297,17 +311,39 @@ def verify(
         ValueError: If the target wasn't built to return the layers its
             draft names, or holds no KDA layer to record.
     """
-    del target_config, draft_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A Kimi K3 target verifies only for drafts that read its"
-            f" selected layers. Got {hidden_states.value}."
-        )
+    del target_config
     if isinstance(target, KimiK3Decoder):
         # The registered builder hands the pairing the constructed decoder;
         # the tower its model holds is what the verify drives.
         target = target.model
     assert isinstance(target, KimiK3Model)
+    layers = tuple(draft_config.target_layer_ids)
+    message = (
+        "A Kimi K3 target verifies only for drafts that read its"
+        " selected layers on every device."
+    )
+    if not layers or -1 in layers or any(b <= a for a, b in pairwise(layers)):
+        raise ValueError(f"{message} Got {layers}.")
+    if len(target.taps) != 1:
+        raise ValueError(
+            "A Kimi K3 target verifies one hidden-state tap, not"
+            f" {len(target.taps)}."
+        )
+    built = target.taps[0]
+    require_tap(
+        built,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
+    require_tap(
+        tap,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
     return KimiK3BlockTarget(target)
 
 
@@ -327,151 +363,36 @@ def block_proposer(
     return k3_dspark_block_proposer(verify, draft, draft_config, speculative)
 
 
-def export_contract(
-    speculative: SpeculativeConfig,
-    draft_config: Any,
-    target_config: Any,
-    kv_params: MultiKVCacheParams,
-    input_types: Sequence[TensorType | BufferType],
-    structured_output: bool,
-) -> dict[str, object] | None:
-    """Records the frozen export contract's resolved geometry.
+def _takes_prefill_rows(target_config: KimiK3Config) -> bool:
+    """Returns whether the verify commits a prompt row that rides it.
 
-    The record carries what Mach's engine checks the export's inputs
-    against, independently of the graph
-    (mach/docs/models/kimi-k3-inferact-dspark.md).
-
-    Called from ``_driver_call`` on every fused build of this pairing,
-    serving included -- so a build MAX legitimately serves must never raise
-    here. A pairing outside the frozen contract (a decompressed, non-MLA
-    target cache, a target with no KDA state, or no verify ring) records
-    nothing: MAX keeps serving, and Mach's exporter fails its own
-    "records no export contract" refusal rather than shipping a half-frozen
-    record. The traced signal buffers the compile appends past the declared
-    inputs are recorded by the exporter, which splices their types back in.
-
-    Raises:
-        ValueError: Only on a state MAX cannot build: a drafter whose block
-            is not its draft width, which ``_driver_call`` refuses earlier.
+    The KDA layers commit a prompt row's state on the gfx950 chunk pipeline
+    alone, which takes the bounded gate over a float32 pool; elsewhere a
+    mixed step raises, so the export declares no prompt rows.
     """
-    del target_config
-    devices = [device.id for device in kv_params.devices]
-    tp = len(devices)
-    target_tree = kv_params.children.get("target")
-    if not isinstance(target_tree, MultiKVCacheParams):
-        # No KDA state child: a target whose layers are all full attention.
-        return None
-    state_child = target_tree.children.get(STATE_CACHE_KEY)
-    if not isinstance(state_child, RecurrentStateParams):
-        return None
-    regions = {region.leaf_id: region for region in state_child.regions}
-    conv, recurrent = regions[CONV_LEAF_ID], regions[RECURRENT_LEAF_ID]
-    ring = regions.get(VERIFY_RING_LEAF_ID)
-    target_attn = attn_cache(target_tree)
-    draft_attn = kv_params.children.get("draft")
-    if (
-        not isinstance(target_attn, MLAKVCacheParams)
-        or not isinstance(draft_attn, MLAKVCacheParams)
-        or ring is None
-        or not ring.scratch
-    ):
-        # Outside the frozen contract: the decompressed target cache a
-        # narrow-latent build serves through (the fused kernels' fallback,
-        # not the frozen 576-wide latent), or a cache that declares no
-        # verify-ring scratch. The Rust validator would refuse the record,
-        # so none is written.
-        return None
-
-    def cache(params: MLAKVCacheParams) -> dict[str, object]:
-        return {
-            "kind": "mla",
-            "layers": params.num_layers,
-            "kv_heads": 1,
-            "head_dim": params.head_dim,
-            "page_size": params.page_size,
-            "dtype": str(params.dtype),
-        }
-
-    width = speculative.draft_width
-    block = draft_config.block_size
-    anchor = K3DSparkProposer.samples_from_anchor
-    if block != width or not anchor:
-        raise ValueError(
-            "The Inferact K3 drafter drafts its whole block, anchor included:"
-            f" block_size {block} must equal the draft width {width}"
-        )
-    draft_proposal = speculative.draft_proposal
-    return {
-        "devices": devices,
-        # The trace appends one signal buffer per device past every declared
-        # input; the class constant sizes it (Signals.NUM_BYTES).
-        "signal_bytes": Signals.NUM_BYTES,
-        "target": cache(target_attn),
-        "draft": cache(draft_attn),
-        "state": {
-            "layers": conv.num_layers,
-            "conv_dim": conv.row_shape[0] * tp,
-            "conv_span": conv.row_shape[1],
-            "heads": recurrent.row_shape[0] * tp,
-            "head_dim": recurrent.row_shape[1],
-            "conv_dtype": str(conv.dtype),
-            "recurrent_dtype": str(recurrent.dtype),
-            "ring": {
-                "length": ring.row_shape[1],
-                "record_stride": ring.row_shape[2],
-                "dtype": str(ring.dtype),
-                "scratch": True,
-            },
-        },
-        "spec_k": width,
-        "block_size": block,
-        "verify_width": width + 1,
-        "sample_from_anchor": anchor,
-        # The acceptance the built driver verifies with, which the sidecar's
-        # own top-level record must agree with: greedy rows on a greedy
-        # export, per-row sampled rows on a stochastic one.
-        "acceptance_mode": (
-            "greedy" if speculative.use_greedy_acceptance else "stochastic"
-        ),
-        # How the drafter proposes. ``sampled`` declares the draft
-        # distributions beside the drafts -- one ``[batch, K, vocab]``
-        # float32 input on device 0 -- and returns its own as the graph's
-        # fourth output, since a step verifies drafts the step before it
-        # drew: they cannot be produced and consumed in one fused step.
-        # ``vocab_size`` sizes them and is zero on an argmax export, which
-        # declares neither; the sidecar's own
-        # ``runtime_shapes.draft_proposal`` must agree with this record.
-        "draft_proposal": draft_proposal,
-        "vocab_size": (
-            draft_config.vocab_size if draft_proposal == "sampled" else 0
-        ),
-        # What the frozen export pins off. Logit penalties and pipeline
-        # stages are refused by the build itself (a block drafter takes no
-        # penalties; this pairing answers no stage speculation), so they hold
-        # unconditionally; the other two follow the build.
-        "refused": {
-            "logit_penalties": True,
-            "pipeline_stages": True,
-            "in_thinking_phase": not any(
-                isinstance(t, TensorType) and t.dtype == DType.bool
-                for t in input_types
-            ),
-            "structured_output": not structured_output,
-        },
-    }
+    model = target_config.model
+    return amd_kda_chunk_eligible(
+        model.kda_head_dim,
+        kda_gate_mode(model.kda_gate_lower_bound),
+        target_config.recurrent_state_dtype,
+    )
 
 
 ADAPTER = TargetAdapter(
     primary_kv=ATTN_CACHE_KEY,
     verify=verify,
     block_proposer=block_proposer,
-    export_contract=export_contract,
-    # The frozen DSpark input contract is text-only.
+    # The DSpark pairing serves text only.
     takes_vision_inputs=lambda _config: False,
+    # The KDA verify ops commit a prompt row's conv window and recurrent state
+    # at its last real token while recording decode rows into the verify ring,
+    # where `_takes_prefill_rows` holds.
+    verify_takes_prefill_rows=_takes_prefill_rows,
+    verify_commits_long_rows=True,
     # The pairing this fold was written for: K3's accept graph answers its
     # per-step index glue in one launch. Every other target keeps the chain.
     fold_index_glue=True,
     # K3 has no single-token think delimiters, so the thinking phase is not
-    # tracked, and the frozen DSpark contract refuses ``in_thinking_phase``.
+    # tracked.
     relaxed_thinking_acceptance=False,
 )

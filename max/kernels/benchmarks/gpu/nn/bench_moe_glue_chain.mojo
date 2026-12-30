@@ -220,15 +220,19 @@ def _gather_quantized_rows_kernel[
     in_scales_layout: TensorLayout,
     order_layout: TensorLayout,
 ](
-    out_data: TileTensor[.float8_e4m3fn, out_data_layout, MutUntrackedOrigin],
+    out_data: TileTensor[
+        .float8_e4m3fn, out_data_layout, MutUnsafeUntrackedOrigin
+    ],
     out_scales: TileTensor[
-        .float8_e8m0fnu, out_scales_layout, MutUntrackedOrigin
+        .float8_e8m0fnu, out_scales_layout, MutUnsafeUntrackedOrigin
     ],
-    in_data: TileTensor[.float8_e4m3fn, in_data_layout, ImmUntrackedOrigin],
+    in_data: TileTensor[
+        .float8_e4m3fn, in_data_layout, ImmUnsafeUntrackedOrigin
+    ],
     in_scales: TileTensor[
-        .float8_e8m0fnu, in_scales_layout, ImmUntrackedOrigin
+        .float8_e8m0fnu, in_scales_layout, ImmUnsafeUntrackedOrigin
     ],
-    order: TileTensor[.uint32, order_layout, ImmUntrackedOrigin],
+    order: TileTensor[.uint32, order_layout, ImmUnsafeUntrackedOrigin],
     topk: Int32,
 ):
     var row = block_idx.x
@@ -283,6 +287,41 @@ def launch_source_major(
     """The source-major kernel: one CTA per source row, restore-driven."""
     moe_source_scatter_quantize_mx_amd[num_cols=LATENT](
         ctx, quantized, scales, latent, restore, TOPK
+    )
+
+
+def launch_wide_source_major(
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    wide: ImmTileTensor[.float32, address_space=.generic, ...],
+    restore: ImmTileTensor[.uint32, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises:
+    """The source-major kernel on the producer's own row: the merged entry
+    GEMM's float32 latent, no window."""
+    moe_source_scatter_quantize_mx_amd[num_cols=LATENT](
+        ctx, quantized, scales, wide, restore, TOPK
+    )
+
+
+def launch_wide_source_major_window(
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    wide: ImmTileTensor[.float32, address_space=.generic, ...],
+    restore: ImmTileTensor[.uint32, address_space=.generic, ...],
+    window: MutTileTensor[.bfloat16, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises:
+    """The same launch with the token row's trailing window narrowed in-CTA --
+    the `moe_cast_window_bf16` launch folded into the scatter."""
+    moe_source_scatter_quantize_mx_amd[num_cols=LATENT, cast_cols=WINDOW](
+        ctx,
+        quantized,
+        scales,
+        wide,
+        restore,
+        TOPK,
+        window.as_unsafe_any_origin().unsafe_ptr(),
     )
 
 
@@ -355,7 +394,7 @@ def launch_sort_fused_window(
         stats,
         topk,
         TOPK,
-        window=window.as_unsafe_any_origin().ptr,
+        window=window.as_unsafe_any_origin().unsafe_ptr(),
     )
 
 
@@ -389,9 +428,12 @@ def check_create_indices(
 ) raises:
     """Checks the device output against a histogram + CSR host reference.
 
-    Within an expert group the kernel's slot order follows an atomic cursor
-    and is explicitly not load-bearing, so the order check is per-group
-    membership plus `restore` as its inverse, not exact positions.
+    Groups may be compacted (non-empty groups first, in id order, and the
+    last group in place), so group sizes and slot membership are checked
+    through `expert_ids`. Within an expert group the kernel's slot order
+    follows an atomic cursor and is explicitly not load-bearing, so the
+    order check is per-group membership plus `restore` as its inverse, not
+    exact positions.
     """
     var slots = len(topk)
     var counts = List[Int](length=NUM_EXPERTS, fill=0)
@@ -399,17 +441,32 @@ def check_create_indices(
         var e = Int(topk[i])
         assert_true(0 <= e and e < NUM_EXPERTS, "topk id out of expert range")
         counts[e] += 1
-    var ref_start = List[Int](length=NUM_EXPERTS + 1, fill=0)
     var max_count = 0
-    for g in range(NUM_EXPERTS):
-        ref_start[g + 1] = ref_start[g] + counts[g]
-        max_count = max(max_count, counts[g])
-    for g in range(NUM_EXPERTS + 1):
+    for e in range(NUM_EXPERTS):
+        max_count = max(max_count, counts[e])
+    var gof = group_of(start, ids, slots)
+    for e in range(NUM_EXPERTS):
+        var g = gof[e]
         assert_equal(
-            Int(start[g]), ref_start[g], "expert_start_indices mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            counts[e],
+            "expert group size differs from its token count",
         )
-    for g in range(NUM_EXPERTS):
-        assert_equal(Int(ids[g]), g, "expert_ids mismatch")
+    assert_equal(gof[NUM_EXPERTS - 1], NUM_EXPERTS - 1, "last group moved")
+    # With fewer slots than groups before the last one, the kernel puts the
+    # non-empty groups first, in id order. Otherwise it keeps id order.
+    var compact = slots < NUM_EXPERTS - 1
+    var prev_id = -1
+    for g in range(NUM_EXPERTS - 1):
+        if not compact:
+            assert_equal(Int(ids[g]), g, "expert_ids not in id order")
+        elif start[g + 1] > start[g]:
+            assert_true(
+                Int(ids[g]) > prev_id, "non-empty groups not first, in id order"
+            )
+            prev_id = Int(ids[g])
+        else:
+            prev_id = NUM_EXPERTS
     assert_equal(Int(stats[0]), max_count, "usage max count mismatch")
     assert_equal(Int(stats[1]), NUM_EXPERTS, "usage expert count mismatch")
 
@@ -419,9 +476,9 @@ def check_create_indices(
         assert_true(0 <= i and i < slots, "order value out of range")
         assert_true(not seen[i], "order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = gof[Int(topk[i])]
         assert_true(
-            ref_start[g] <= p and p < ref_start[g + 1],
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "slot sorted outside its expert's range",
         )
         assert_equal(Int(restore[i]), p, "restore is not order's inverse")
@@ -559,6 +616,76 @@ def check_fused_vs_chain(
             )
 
 
+def check_wide_window_bytes(
+    ref_quantized: HostBuffer[.float8_e4m3fn],
+    ref_scales: HostBuffer[.float8_e8m0fnu],
+    ref_window: HostBuffer[.bfloat16],
+    alt_quantized: HostBuffer[.float8_e4m3fn],
+    alt_scales: HostBuffer[.float8_e8m0fnu],
+    alt_window: HostBuffer[.bfloat16],
+    num_rows: Int,
+    num_windows: Int,
+) raises:
+    """Checks the window-folding arm against the unfolded chain's bytes.
+
+    Both arms read the same float32 producer row and the same
+    `moe_create_indices` order, so the payload, the scales and the narrowed
+    window must match byte for byte.
+    """
+    var alt_q = TileTensor(alt_quantized, row_major(num_rows, LATENT))
+    var ref_q = TileTensor(ref_quantized, row_major(num_rows, LATENT))
+    var alt_s = TileTensor(alt_scales, row_major(num_rows, SCALE_COLS))
+    var ref_s = TileTensor(ref_scales, row_major(num_rows, SCALE_COLS))
+    var alt_w = TileTensor(alt_window, row_major(num_windows, WINDOW))
+    var ref_w = TileTensor(ref_window, row_major(num_windows, WINDOW))
+    for p in range(num_rows):
+        for c in range(LATENT):
+            assert_equal(
+                bitcast[.uint8](alt_q[p, c]),
+                bitcast[.uint8](ref_q[p, c]),
+                "window-fold payload row differs from the chain's",
+            )
+        for c in range(SCALE_COLS):
+            assert_equal(
+                bitcast[.uint8](alt_s[p, c]),
+                bitcast[.uint8](ref_s[p, c]),
+                "window-fold scale row differs from the chain's",
+            )
+    for t in range(num_windows):
+        for c in range(WINDOW):
+            assert_equal(
+                bitcast[.uint16](alt_w[t, c]),
+                bitcast[.uint16](ref_w[t, c]),
+                "window-fold window row differs from the chain's",
+            )
+
+
+def group_of(
+    start: HostBuffer[.uint32], ids: HostBuffer[.int32], slots: Int
+) raises -> List[Int]:
+    """Returns each expert's group index in a CSR group table.
+
+    Checks that `ids` is a permutation of the experts and that `start` is a
+    non-decreasing prefix sum from 0 to `slots`. Slot membership must then
+    be checked through the returned map, so that a table that gives an
+    expert another expert's rows fails.
+    """
+    assert_equal(Int(start[0]), 0, "expert_start_indices[0] is not 0")
+    assert_equal(
+        Int(start[NUM_EXPERTS]), slots, "last group does not end at slots"
+    )
+    var out = List[Int](length=NUM_EXPERTS, fill=-1)
+    for g in range(NUM_EXPERTS):
+        var e = Int(ids[g])
+        assert_true(
+            0 <= e and e < NUM_EXPERTS and out[e] < 0,
+            "expert_ids is not a permutation",
+        )
+        assert_true(start[g] <= start[g + 1], "group starts decrease")
+        out[e] = g
+    return out^
+
+
 def check_sort_indices(
     topk: List[Int32],
     ref_start: HostBuffer[.uint32],
@@ -572,23 +699,24 @@ def check_sort_indices(
 ) raises:
     """Checks the sort-fused kernel's index outputs against the reference's.
 
-    `expert_start_indices`, `expert_ids` and `expert_usage_stats` must be
-    byte-equal to `moe_create_indices`'s outputs on the same ids.
+    Each expert's group must hold the same slots as in `moe_create_indices`'s
+    output on the same ids, which may order its groups differently, and
+    `expert_usage_stats` must be byte-equal.
     `token_expert_order`/`restore_token_order` follow a relaxed-atomic
     cursor in the reference, so the order check is per-group membership,
     bijection and `restore == order^-1` -- never exact intra-expert
     positions.
     """
     var slots = len(topk)
-    for g in range(NUM_EXPERTS + 1):
+    var want_of = group_of(ref_start, ref_ids, slots)
+    var got_of = group_of(start, ids, slots)
+    for e in range(NUM_EXPERTS):
+        var w = want_of[e]
+        var g = got_of[e]
         assert_equal(
-            Int(start[g]),
-            Int(ref_start[g]),
-            "sortfused expert_start_indices differs from moe_create_indices'",
-        )
-    for g in range(NUM_EXPERTS):
-        assert_equal(
-            Int(ids[g]), Int(ref_ids[g]), "sortfused expert_ids mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            Int(ref_start[w + 1]) - Int(ref_start[w]),
+            "sortfused expert group size differs from moe_create_indices'",
         )
     assert_equal(
         Int(stats[0]), Int(ref_stats[0]), "sortfused usage max count mismatch"
@@ -604,9 +732,9 @@ def check_sort_indices(
         assert_true(0 <= i and i < slots, "sortfused order value out of range")
         assert_true(not seen[i], "sortfused order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = got_of[Int(topk[i])]
         assert_true(
-            Int(ref_start[g]) <= p and p < Int(ref_start[g + 1]),
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "sortfused slot sorted outside its expert's range",
         )
         assert_equal(
@@ -1023,7 +1151,8 @@ def main() raises:
         "kernels",
         (
             "idx,gather,quant,chain,fused,fusedchain,opta,optachain,"
-            "sortfusedchain,wincast,sortwin,ab,abk,srcmajor,srcmajorchain,abc"
+            "sortfusedchain,wincast,sortwin,ab,abk,srcmajor,srcmajorchain,"
+            "widewin,widechain,widewinchain,abc"
         ),
     )
 
@@ -1337,6 +1466,57 @@ def main() raises:
                 "CHECK srcmajor ok (rows=", num_check_rows, " of ", slots, ")"
             )
 
+            # The window-folding arm against the unfolded chain, on the
+            # producer's own float32 row. Both arms read the same restore, so
+            # the payload, the scales and the window must match byte for byte.
+            var wide_ref_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+                num_check_rows * LATENT
+            )
+            var wide_ref_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+                num_check_rows * SCALE_COLS
+            )
+            var wide_ref_w_h = ctx.enqueue_create_host_buffer[.bfloat16](
+                m_tokens * WINDOW
+            )
+            var wide_alt_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+                num_check_rows * LATENT
+            )
+            var wide_alt_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+                num_check_rows * SCALE_COLS
+            )
+            var wide_alt_w_h = ctx.enqueue_create_host_buffer[.bfloat16](
+                m_tokens * WINDOW
+            )
+            # Reads the restore the source-major check left behind:
+            # `moe_create_indices` fills `order`/`restore` through a relaxed
+            # atomic cursor, so a re-run can permute intra-expert positions
+            # out from under the host copies the checks compare against.
+            launch_window_cast(window_tt, wide_tt, ctx)
+            launch_wide_source_major(
+                quantized_tt, scales_tt, wide_tt, restore_tt, ctx
+            )
+            ctx.enqueue_copy(wide_ref_q_h, quantized_d)
+            ctx.enqueue_copy(wide_ref_s_h, scales_d)
+            ctx.enqueue_copy(wide_ref_w_h, window_d)
+            launch_wide_source_major_window(
+                quantized_tt, scales_tt, wide_tt, restore_tt, window_tt, ctx
+            )
+            ctx.enqueue_copy(wide_alt_q_h, quantized_d)
+            ctx.enqueue_copy(wide_alt_s_h, scales_d)
+            ctx.enqueue_copy(wide_alt_w_h, window_d)
+            ctx.synchronize()
+            check_wide_window_bytes(
+                wide_ref_q_h,
+                wide_ref_s_h,
+                wide_ref_w_h,
+                wide_alt_q_h,
+                wide_alt_s_h,
+                wide_alt_w_h,
+                num_check_rows,
+                m_tokens,
+            )
+            print("CHECK widewin ok (rows=", num_check_rows, ")")
+
             if sort_probe_live:
                 # Refresh the fused bytes as the reference (the opta check
                 # reused the buffer), then run the sort-fused kernel.
@@ -1514,6 +1694,29 @@ def main() raises:
             launch_source_major(
                 quantized_tt, scales_tt, latent_tt, restore_tt, ctx
             )
+
+        @inline(.always)
+        def launch_wide_win_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_wide_source_major_window(
+                quantized_tt, scales_tt, wide_tt, restore_tt, window_tt, ctx
+            )
+
+        @inline(.always)
+        def launch_wide_chain_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_window_cast(window_tt, wide_tt, ctx)
+            launch_create_indices(
+                order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+            )
+            launch_wide_source_major(
+                quantized_tt, scales_tt, wide_tt, restore_tt, ctx
+            )
+
+        @inline(.always)
+        def launch_wide_win_chain_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_create_indices(
+                order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+            )
+            launch_wide_win_fn(ctx)
 
         if selected(kernels, "idx"):
             bench_and_probe(
@@ -1838,6 +2041,57 @@ def main() raises:
                 bench,
                 launch_source_major_chain,
                 "srcmajorchain",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widewin"):
+            bench_and_probe(
+                bench,
+                launch_wide_win_fn,
+                "widewin",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widechain"):
+            bench_and_probe(
+                bench,
+                launch_wide_chain_fn,
+                "widechain",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widewinchain"):
+            bench_and_probe(
+                bench,
+                launch_wide_win_chain_fn,
+                "widewinchain",
                 m_tokens,
                 spread,
                 reps,

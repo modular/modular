@@ -85,26 +85,7 @@ def test_worker_loads_them_once_headers_are_on(
         f"s = Settings(kernel_trace_headers={headers}, disable_telemetry=False)\n"
         "_tracing.configure_tracing(s)\n"
         "assert model_worker._configure_kernel_capture(\n"
-        "    s, 'prefill_and_decode', ProfilingConfig()\n"
+        "    s, ProfilingConfig()\n"
         ") is None\n"
     )
     assert _loaded(code, _TRACES if tracing else None) == expected
-
-
-def test_disaggregated_worker_skips_them() -> None:
-    # Only the prefill_and_decode scheduler takes a capture. Skipping the
-    # module also skips the plugin load.
-    code = (
-        "import max._core.profiler\n"
-        "max._core.profiler.load_profiler_plugin = lambda: False\n"
-        "from max.pipelines.lib import ProfilingConfig\n"
-        "from max.serve.config import Settings\n"
-        "from max.serve.pipelines import model_worker\n"
-        "from max.serve.telemetry import _tracing\n"
-        "s = Settings(kernel_trace_headers=True, disable_telemetry=False)\n"
-        "_tracing.configure_tracing(s)\n"
-        "model_worker._configure_kernel_capture(\n"
-        "    s, 'decode_only', ProfilingConfig()\n"
-        ")\n"
-    )
-    assert _loaded(code, _TRACES) == set()

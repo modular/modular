@@ -20,7 +20,6 @@ graph holds.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from max import functional as F
@@ -35,13 +34,18 @@ from max.pipelines.lib.interfaces.arch_config import (
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import device_mesh
 from max.pipelines.lib.utils import parse_state_dict_from_weights
-from max.pipelines.speculative import DrafterExport, sampleable_vocab_size
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightTransform,
+)
+from max.pipelines.speculative import sampleable_vocab_size
 from max.tensor import default_device, default_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
-from .dflash_laguna import DFlashLaguna
-from .model_config import (
+from ..laguna_modulev3.dflash import DFlashLaguna
+from ..laguna_modulev3.dflash_config import (
     DFlashLagunaConfig,
     DFlashLagunaDraftConfig,
     drafter_kv_params,
@@ -83,7 +87,7 @@ class DFlashLagunaDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -148,16 +152,9 @@ class DFlashLagunaDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
                 f" parameters: missing {sorted(names - stored)[:8]},"
                 f" unexpected {sorted(stored - names)[:8]}."
             )
-        paths = draft_model.resolved_weight_paths()
         return draft, DFlashLagunaDraftConfig(
             module=config,
             sampleable_vocab_size=sampleable_vocab_size(pipeline_config),
-            drafter_export=DrafterExport(
-                directory=Path(paths[0]).parent,
-                target_layer_ids=config.target_layer_ids,
-                num_speculative_tokens=speculative.draft_width,
-                spec_block_size=block,
-            ),
         )
 
     @classmethod
@@ -167,3 +164,15 @@ class DFlashLagunaDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         """Returns the weights the built drafter compiles with, by name."""
         del config
         return dict(_checkpoint(context))
+
+    @classmethod
+    def weight_entries(
+        cls, context: ModelLoadContext, config: DFlashLagunaDraftConfig
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the drafter's weights.
+
+        They come from its own checkpoint, named by its weight transform.
+        """
+        del config
+        assert isinstance(context.adapter, WeightTransform)
+        return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]

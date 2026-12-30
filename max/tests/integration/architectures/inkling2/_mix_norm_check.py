@@ -14,14 +14,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
+
 import numpy as np
-from max.driver import Accelerator
+from max.driver import CPU, Accelerator, Buffer
+from max.driver.bfloat16 import float32_to_bfloat16_as_uint16
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
 from max.pipelines.architectures.inkling2.layers.attn_res import (
     ATTN_RES_EPS,
     attn_res_mix_norm,
 )
-from max.tensor import Tensor, default_device
+from max.tensor import Tensor
+
+MixNormKey = tuple[int, int, DType, int]
+"""A compiled graph's ``(hidden, num_blocks, partial_dtype, query_row)``."""
 
 # Both sides round once to bfloat16 at the end. They reduce in different
 # orders (per-thread partials against whole-axis sums), so one rounding can
@@ -29,6 +37,59 @@ from max.tensor import Tensor, default_device
 _RTOL = 2 * 2**-8
 _ATOL = 2 * 2**-8
 _NORM_EPS = 1e-6
+
+
+class _MixNorm(Module[..., Tensor]):
+    def __init__(self, num_blocks: int, query_row: int) -> None:
+        super().__init__()
+        self.num_blocks = num_blocks
+        self.query_row = query_row
+
+    def forward(self, *args: Tensor) -> Tensor:
+        blocks = list(args[: self.num_blocks])
+        partial, queries, gamma = args[self.num_blocks :]
+        return attn_res_mix_norm(
+            blocks,
+            partial,
+            queries,
+            gamma,
+            query_row=self.query_row,
+            norm_eps=_NORM_EPS,
+            normalize_values=True,
+        ).cast(DType.float32)
+
+
+def compile_cases(
+    keys: Iterable[MixNormKey],
+) -> dict[MixNormKey, Callable[..., Tensor]]:
+    """Compiles each unique key with symbolic token and query counts."""
+    gpu = DeviceRef.GPU()
+    compiled: dict[MixNormKey, Callable[..., Tensor]] = {}
+    for key in keys:
+        if key in compiled:
+            continue
+        hidden, num_blocks, partial_dtype, query_row = key
+        block_type = TensorType(DType.bfloat16, ["tokens", hidden], gpu)
+        compiled[key] = _MixNorm(num_blocks, query_row).compile(
+            *(block_type for _ in range(num_blocks)),
+            TensorType(partial_dtype, ["tokens", hidden], gpu),
+            TensorType(DType.float32, ["num_queries", hidden], gpu),
+            TensorType(DType.bfloat16, [hidden], gpu),
+        )
+    return compiled
+
+
+def _to_device_tensor(
+    x: np.ndarray, dtype: DType, device: Accelerator
+) -> Tensor:
+    if dtype == DType.bfloat16:
+        bits = float32_to_bfloat16_as_uint16(x.astype(np.float32))
+        buf = Buffer.from_numpy(bits).view(DType.bfloat16).to(device)
+    else:
+        buf = Buffer.from_numpy(np.ascontiguousarray(x, dtype=np.float32)).to(
+            device
+        )
+    return Tensor(storage=buf)
 
 
 def _bf16(x: np.ndarray) -> np.ndarray:
@@ -61,6 +122,7 @@ def _reference(
 
 
 def run_case(
+    compiled: Mapping[MixNormKey, Callable[..., Tensor]],
     hidden: int,
     tokens: int,
     num_blocks: int,
@@ -81,38 +143,23 @@ def run_case(
         (1.0 + 0.1 * rng.standard_normal(hidden)).astype(np.float32)
     )
 
-    with default_device(Accelerator(0)):
-        blocks = [
-            Tensor(b, dtype=DType.float32).cast(DType.bfloat16)
-            for b in blocks_np
-        ]
-        partial = Tensor(partial_np, dtype=DType.float32).cast(partial_dtype)
-        queries = Tensor(queries_np, dtype=DType.float32)
-        gamma = Tensor(gamma_np, dtype=DType.float32).cast(DType.bfloat16)
-        for row in range(num_queries) if rows is None else rows:
-            want = _reference(
-                [*blocks_np, partial_np], queries_np[row], gamma_np
-            )
-            got = (
-                attn_res_mix_norm(
-                    blocks,
-                    partial,
-                    queries,
-                    gamma,
-                    query_row=row,
-                    norm_eps=_NORM_EPS,
-                    normalize_values=True,
-                )
-                .cast(DType.float32)
-                .to_numpy()
-            )
-            np.testing.assert_allclose(
-                got,
-                want,
-                rtol=_RTOL,
-                atol=_ATOL,
-                err_msg=(
-                    f"hidden={hidden} tokens={tokens} blocks={num_blocks}"
-                    f" partial={partial_dtype} row={row}"
-                ),
-            )
+    device = Accelerator(0)
+    blocks = [_to_device_tensor(b, DType.bfloat16, device) for b in blocks_np]
+    partial = _to_device_tensor(partial_np, partial_dtype, device)
+    queries = _to_device_tensor(queries_np, DType.float32, device)
+    gamma = _to_device_tensor(gamma_np, DType.bfloat16, device)
+
+    for row in range(num_queries) if rows is None else rows:
+        want = _reference([*blocks_np, partial_np], queries_np[row], gamma_np)
+        model = compiled[hidden, num_blocks, partial_dtype, row]
+        got = model(*blocks, partial, queries, gamma).to(CPU()).to_numpy()
+        np.testing.assert_allclose(
+            got,
+            want,
+            rtol=_RTOL,
+            atol=_ATOL,
+            err_msg=(
+                f"hidden={hidden} tokens={tokens} blocks={num_blocks}"
+                f" partial={partial_dtype} row={row}"
+            ),
+        )

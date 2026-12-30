@@ -131,7 +131,7 @@ from max.tensor.tensor import Tensor
 from ._signatures import install_tensor_signature
 from .collective_ops import _place_stack, transfer_to
 from .creation_ops import full, full_like
-from .dispatch import _graph_value, call_on_mesh
+from .dispatch import _graph_value, _op, call_on_mesh
 
 __all__ = ["ShardingError"]
 
@@ -331,14 +331,21 @@ def functional(
     graph_op: Callable[..., Any],
     rule: Callable[..., list[AxisAssignment]] | None = None,
 ) -> Callable[..., Any]:
-    """Wraps a graph op so that it works with eager tensors.
+    """Wraps a graph op, or a function that calls ops, to run on tensors.
 
-    The wrapped op takes :class:`Tensor` arguments where the graph op takes
-    graph values, and returns tensors. A parameter whose type hint names a
-    graph value, as a kernel binding's do, receives each tensor as that
-    value: ``TensorValue`` to read it, ``BufferValue`` to write it, and
-    ``Value`` as whichever the tensor holds. Any other parameter receives
-    the tensors themselves.
+    The wrapped op takes :class:`~max.tensor.Tensor` arguments where the
+    graph op takes graph values, and returns tensors. A parameter whose type
+    hint names a graph value, as a kernel binding's do, receives each tensor
+    as that value: ``TensorValue`` to read it, ``BufferValue`` to write it,
+    and ``Value`` as whichever the tensor holds. Any other parameter
+    receives the tensors themselves.
+
+    Called on single-device tensors outside any other realization context,
+    the wrapped op opens one context for ``graph_op``, so every op that
+    ``graph_op`` calls joins one graph that MAX runs when the call returns.
+    Apply it as a decorator to a function that calls several ops, such as a
+    module's ``forward()``, to run those ops as one graph, as `Tensor
+    realization </develop/tensor-realization>`_ shows.
 
     On distributed tensors, the op runs on each device's shards, and
     ``rule`` says how its inputs and results may be split across devices.
@@ -414,7 +421,8 @@ def functional(
             ),
             distributed[0].mesh,
         )
-        active_rule = getattr(wrapper, "rule", None)
+        # A caller assigns the rule on the op that ``functional`` returns.
+        active_rule = getattr(op, "rule", None)
         if active_rule is None:
             # Without a rule nothing relates the per-device results, so the op
             # runs on each device's own shards and its result is Unknown.
@@ -466,7 +474,8 @@ def functional(
     # Sphinx show ``Tensor`` instead of the graph op's ``TensorValueLike``
     # parameter types (reads graph_op via ``__wrapped__``). From #87216.
     install_tensor_signature(wrapper)
-    return wrapper
+    op = _op(wrapper)
+    return op
 
 
 def _binary_with_scalar_promotion(
@@ -507,7 +516,7 @@ def _binary_with_scalar_promotion(
     wrapper.__module__ = getattr(inner, "__module__", wrapper.__module__)
     wrapper.__name__ = getattr(inner, "__name__", wrapper.__name__)
     wrapper.__qualname__ = getattr(inner, "__qualname__", wrapper.__qualname__)
-    return wrapper
+    return _op(wrapper)
 
 
 #: Adds two tensors element-wise with SPMD distribution support.
@@ -870,6 +879,7 @@ Returns:
 _sigmoid_impl = functional(ops.sigmoid, rule=unary_rule)
 
 
+@_op
 def sigmoid(x: Tensor) -> Tensor:
     """Applies the sigmoid activation function element-wise.
 
@@ -900,6 +910,7 @@ def sigmoid(x: Tensor) -> Tensor:
 _silu_impl = functional(ops.silu, rule=unary_rule)
 
 
+@_op
 def silu(x: Tensor) -> Tensor:
     """Applies the SiLU (Swish) activation function element-wise.
 
@@ -928,6 +939,7 @@ def silu(x: Tensor) -> Tensor:
 _gelu_impl = functional(ops.gelu, rule=unary_rule)
 
 
+@_op
 def gelu(x: Tensor, approximate: str = "none") -> Tensor:
     """Applies the GELU (Gaussian Error Linear Unit) activation element-wise.
 
@@ -1254,6 +1266,7 @@ Returns:
 _acos_impl = functional(ops.acos, rule=unary_rule)
 
 
+@_op
 def acos(x: Tensor) -> Tensor:
     """Computes the arccosine of a tensor element-wise.
 
@@ -1268,9 +1281,7 @@ def acos(x: Tensor) -> Tensor:
 
     Args:
         x: The input tensor with values in ``[-1, 1]``. Must have a
-            floating-point dtype. For ``float16``, ``bfloat16``, and
-            ``float32``, values outside this domain are clamped to the valid
-            range. For ``float64``, out-of-domain values produce ``NaN``.
+            floating-point dtype. Values outside this domain produce ``NaN``.
 
     Returns:
         A ``Tensor`` of the same shape and dtype as ``x`` containing the
@@ -1500,6 +1511,7 @@ Returns:
 _where_inner = functional(ops.where, rule=ternary_rule)
 
 
+@_op
 def where(
     cond: Tensor,
     x: Tensor | float,
@@ -1640,17 +1652,20 @@ Returns:
 #: Performs matrix multiplication. Distributed via SPMD.
 #: See :func:`max.graph.ops.matmul` for details.
 matmul = functional(ops.matmul, rule=matmul_rule)
-matmul.__doc__ = """Performs matrix multiplication between two tensors.
+matmul.__doc__ = """Computes the matrix product of two tensors.
 
 Treats the innermost two dimensions of each input as a matrix: ``lhs``
 of shape ``(..., M, K)`` and ``rhs`` of shape ``(..., K, N)`` produce
 an output of shape ``(..., M, N)``. The ``K`` dimensions must match.
-Any outer batch dimensions are broadcast. Both inputs must share a dtype,
-which the result keeps; use :func:`max.graph.ops.matmul` with ``out_dtype``
-to pick a different result dtype.
+Any outer batch dimensions are broadcast. A 1-D ``lhs`` is treated as
+``1xK`` and a 1-D ``rhs`` as ``Kx1``, and the result drops the added
+dimension.
 
-When inputs are distributed across devices, the operation is sharded
-according to the matmul sharding rule.
+When the inputs are distributed tensors, each device multiplies its own
+shards. A matmul that contracts a sharded ``K`` axis, such as a
+column-sharded ``lhs`` times a row-sharded ``rhs``, returns a
+:class:`~max.tensor.sharding.Partial` result: each device holds a partial
+sum, and :func:`allreduce_sum` adds them.
 
 .. code-block:: python
 
@@ -1663,18 +1678,24 @@ according to the matmul sharding rule.
     # result has shape (2, 2):
     # [[19.0, 22.0], [43.0, 50.0]]
 
-    # The ``@`` operator on Tensor also calls matmul.
+    # The @ operator on Tensor also calls matmul.
     result = a @ b
 
 Args:
     lhs: The left-hand side input tensor.
     rhs: The right-hand side input tensor.
+    out_dtype: The dtype of the result. Defaults to the inputs' dtype,
+        which they must then share. MAX doesn't cast the inputs, so
+        ``bfloat16`` inputs with ``out_dtype=DType.float32`` return the
+        ``float32`` accumulator without rounding it to ``bfloat16``.
 
 Returns:
-    A tensor representing the matrix product of ``lhs`` and ``rhs``.
+    A tensor holding the matrix product of ``lhs`` and ``rhs``, with
+    dtype ``out_dtype``.
 
 Raises:
-    ValueError: If ``lhs`` and ``rhs`` have different dtypes.
+    ValueError: If ``out_dtype`` is not given and ``lhs`` and ``rhs``
+        have different dtypes.
 """
 
 #: Applies layer normalization. Distributed via SPMD.
@@ -1843,6 +1864,7 @@ squeeze = functional(ops.squeeze, rule=squeeze_rule)
 _reshape_impl = functional(ops.reshape, rule=reshape_rule)
 
 
+@_op
 def reshape(x: Tensor, shape: ShapeLike) -> Tensor:
     if isinstance(x, Tensor) and x.is_distributed:
         target = Shape(shape)
@@ -1962,6 +1984,7 @@ pad = functional(ops.pad, rule=pad_rule)
 _broadcast_to_impl = functional(ops.broadcast_to, rule=broadcast_to_rule)
 
 
+@_op
 def broadcast_to(x: Tensor, shape: ShapeLike) -> Tensor:
     """Broadcasts a tensor to a target shape.
 
@@ -2142,6 +2165,7 @@ Raises:
 _stack = functional(ops.stack, rule=stack_rule)
 
 
+@_op
 def stack(
     values: Iterable[Any],
     axis: int = 0,
@@ -2722,6 +2746,10 @@ Raises:
         leading ``batch_dims`` of ``input`` and ``indices`` don't match.
 """
 
+#: Looks up embeddings in one shard of a vocabulary, on one device.
+#: See :func:`max.graph.ops.vocab_shard_lookup` for details.
+vocab_shard_lookup = functional(ops.vocab_shard_lookup)
+
 masked_scatter = functional(ops.masked_scatter, rule=masked_scatter_rule)
 masked_scatter.__doc__ = """Updates tensor values at positions where ``mask`` is true.
 
@@ -2790,6 +2818,7 @@ Raises:
 _split_impl = functional(ops.split, rule=split_rule)
 
 
+@_op
 def split(
     x: Tensor,
     split_size_or_sections: int | Sequence[DimLike],
@@ -2987,16 +3016,15 @@ def _reduce_op(
             axis = 0
         return single_axis(x, axis, **kwargs)
 
-    return fn
+    fn.__name__ = getattr(graph_op, "__name__", fn.__name__)
+    return _op(fn)
 
 
 def _reduce_elementwise_op(
-    graph_op: Callable[..., object],
-    rule: Callable[..., list[AxisAssignment]],
+    reduce_fn: Callable[..., Tensor],
     elementwise_fn: Callable[[Tensor, Tensor], Tensor],
 ) -> Callable[..., Tensor]:
     """Builds a function that reduces (1 arg) or runs elementwise (2 args)."""
-    reduce_fn = _reduce_op(graph_op, rule)
 
     def fn(
         x: Tensor,
@@ -3011,16 +3039,18 @@ def _reduce_elementwise_op(
     return fn
 
 
-#: Computes the sum along one or more axes. Distributed via SPMD.
+#: Computes the sum along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.sum` for details.
 sum = _reduce_op(ops.sum, rule=linear_reduce_rule)
-#: Computes the mean along one or more axes. Distributed via SPMD.
+#: Computes the mean along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.mean` for details.
 mean = _reduce_op(ops.mean, rule=reduce_rule)
-#: Computes the product along one or more axes. Distributed via SPMD.
+#: Computes the product along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.prod` for details.
 prod = _reduce_op(ops.prod, rule=reduce_rule)
-prod.__doc__ = """Computes the product of elements along a specified axis.
+prod.__doc__ = """Computes the product of elements along an axis.
+
+The reduced axis stays in the result with size ``1``, as in :func:`sum`.
 
 Args:
     x: The input tensor.
@@ -3041,6 +3071,7 @@ _argmax_impl = _reduce_op(ops.argmax, rule=reduce_rule)
 _argmin_impl = _reduce_op(ops.argmin, rule=reduce_rule)
 
 
+@_op
 def argmax(
     x: Tensor,
     axis: int | None = -1,
@@ -3088,6 +3119,7 @@ def argmax(
     return _argmax_impl(x, axis, out_dtype=out_dtype)
 
 
+@_op
 def argmin(
     x: Tensor,
     axis: int | None = -1,
@@ -3125,11 +3157,9 @@ def argmin(
     return _argmin_impl(x, axis=axis)
 
 
-max = _reduce_elementwise_op(
-    ops.reduction.max,
-    rule=reduce_rule,
-    elementwise_fn=elementwise_max,
-)
+# The reduction is an op of its own: ``max`` picks it by argument count.
+_max = _reduce_op(ops.reduction.max, rule=reduce_rule)
+max = _reduce_elementwise_op(_max, elementwise_fn=elementwise_max)
 max.__doc__ = """Computes the maximum of a tensor, or the element-wise maximum of two tensors.
 
 Called with one argument, reduces ``x`` along ``axis``. Called with two
@@ -3167,11 +3197,8 @@ Raises:
     ValueError: If ``axis`` is out of range for ``x`` when reducing.
 """
 
-min = _reduce_elementwise_op(
-    ops.reduction.min,
-    rule=reduce_rule,
-    elementwise_fn=elementwise_min,
-)
+_min = _reduce_op(ops.reduction.min, rule=reduce_rule)
+min = _reduce_elementwise_op(_min, elementwise_fn=elementwise_min)
 min.__doc__ = """Computes the minimum of a tensor, or the element-wise minimum of two tensors.
 
 Called with one argument, reduces ``x`` along ``axis``. Called with two
@@ -3469,7 +3496,7 @@ Raises:
 #: Copies a tensor setting everything outside a central band to zero. Distributed via SPMD.
 #: See :func:`max.graph.ops.band_part` for details.
 band_part = functional(ops.band_part, rule=band_part_rule)
-band_part.__doc__ = """Set all values to zero except a diagonal band of an input matrix.
+band_part.__doc__ = """Zeroes the values of a matrix outside a diagonal band.
 
 All but the last two axes are treated as batches, and
 the last two axes define the matrices.
@@ -3829,6 +3856,7 @@ def _side_stream_graph(
 _side_stream_on_device = functional(_side_stream_graph)
 
 
+@_op
 def side_stream(
     inputs: Sequence[Tensor],
     body_fn: Callable[..., Tensor | Iterable[Tensor]],
@@ -3934,6 +3962,7 @@ def side_stream(
 # Mutation ops: hand-rolled because they write in-place via __buffervalue__().
 
 
+@_op
 def buffer_store(destination: Tensor, source: Tensor) -> None:
     """Stores values from a tensor into a tensor buffer.
 
@@ -3963,6 +3992,7 @@ def buffer_store(destination: Tensor, source: Tensor) -> None:
         )
 
 
+@_op
 def buffer_store_slice(
     destination: Tensor,
     source: Tensor,
@@ -3990,6 +4020,11 @@ def buffer_store_slice(
         return
     with ensure_context():
         destination.__buffervalue__()[indices] = source.__tensorvalue__()
+
+
+# Indexing a tensor that is not distributed: one op for every index,
+# so an interpreter's rule for it is found.
+_getitem = functional(TensorValue.__getitem__)
 
 
 #: Applies group normalization.
@@ -4096,7 +4131,41 @@ def clamp(
     lower_bound: TensorValueLike,
     upper_bound: TensorValueLike,
 ) -> Tensor:
-    """Clamps tensor values to ``[lower_bound, upper_bound]``."""
+    """Returns ``x`` limited to the range ``[lower_bound, upper_bound]``.
+
+    Computes ``max(min(x, upper_bound), lower_bound)`` element-wise, so an
+    element below ``lower_bound`` becomes ``lower_bound`` and an element
+    above ``upper_bound`` becomes ``upper_bound``. :func:`clip` is the same
+    function. Clamp a tensor to ``[0, 1]``:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor import Tensor
+
+        x = Tensor([-2.0, 0.5, 3.0], dtype=DType.float32, device=CPU())
+        result = F.clamp(x, 0.0, 1.0)
+        # result is [0.0, 0.5, 1.0].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        np.testing.assert_allclose(result.to_numpy(), [0.0, 0.5, 1.0])
+
+    Args:
+        x: The input tensor.
+        lower_bound: The smallest value in the result. A tensor that
+            broadcasts against ``x``, or a Python scalar.
+        upper_bound: The largest value in the result. A tensor that
+            broadcasts against ``x``, or a Python scalar.
+
+    Returns:
+        A tensor with the broadcast shape of the inputs, holding each
+        element of ``x`` limited to ``[lower_bound, upper_bound]``.
+    """
     return max(min(x, upper_bound), lower_bound)
 
 
@@ -4104,6 +4173,7 @@ clip = clamp
 _rebind_impl = functional(ops.rebind, rule=rebind_rule)
 
 
+@_op
 def rebind(
     x: Tensor, shape: ShapeLike, message: str = "", layout: object = None
 ) -> Tensor:
@@ -4213,7 +4283,9 @@ Returns:
     A ``Tensor`` of the same shape and dtype as ``value`` containing the
     log-softmax of ``value`` computed along ``axis``.
 """
-mean.__doc__ = """Computes the mean of elements along a specified axis.
+mean.__doc__ = """Computes the mean of elements along an axis.
+
+The reduced axis stays in the result with size ``1``, as in :func:`sum`.
 
 Args:
     x: The input tensor.
@@ -4515,7 +4587,34 @@ Raises:
     ValueError: If the dimension at ``axis`` does not have size ``1``.
     IndexError: If ``axis`` is out of range, including for a rank-zero input.
 """
-sum.__doc__ = """Computes the sum of elements along a specified axis.
+sum.__doc__ = """Computes the sum of elements along an axis.
+
+The reduced axis stays in the result with size ``1``. Sum each row of a
+``2x2`` tensor:
+
+.. code-block:: python
+
+    from max import functional as F
+    from max.driver import CPU
+    from max.dtype import DType
+    from max.tensor import Tensor
+
+    x = Tensor([[1.0, 2.0], [3.0, 4.0]], dtype=DType.float32, device=CPU())
+    row_sums = F.sum(x)
+    # row_sums has shape (2, 1): [[3.0], [7.0]].
+    total = F.sum(x, axis=None)
+    # total has shape (1,): [10.0].
+
+.. invisible-code-block: python
+
+    import numpy as np
+
+    np.testing.assert_allclose(row_sums.to_numpy(), [[3.0], [7.0]])
+    np.testing.assert_allclose(total.to_numpy(), [10.0])
+
+On a distributed tensor whose ``axis`` is sharded, each device sums its own
+shard and the result is a :class:`~max.tensor.sharding.Partial` sum across
+devices.
 
 Args:
     x: The input tensor.

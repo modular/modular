@@ -25,7 +25,7 @@ comptime OpTrace = Trace[TraceLevel.OP]
 # Safety: can't have inferred parameters with exported C ABI functions
 # so we set AnyOrigin here, which will still extend the lifetime of
 # any structs that pass their pointers to the below functions. Don't
-# use UntrackedOrigin here or it will turn off extending the lifetime
+# use UnsafeUntrackedOrigin here or it will turn off extending the lifetime
 # of Mojo structs that are responsible for deallocating the pointer.
 comptime TracePointer = Optional[Pointer[NoneType, AnyOrigin[mut=True]]]
 comptime NestedTracePointer = Optional[
@@ -46,7 +46,7 @@ def create_trace(
     trace: NestedTracePointer,
     message: StaticString,
     color: StaticString,
-) abi("C") -> Result:
+) abi(.c) -> Result:
     # Emplace a new trace object into the output pointer.
     # TODO(KERN-1052): amortize multiple calls with string registration.
     var ptr = OwnedPointer(OpTrace(message, color=Color(color)))
@@ -59,17 +59,17 @@ def create_trace(
 
 
 @export
-def destroy_trace(trace: TracePointer) abi("C"):
-    if case .Some(trace) = trace:
+def destroy_trace(trace: TracePointer) abi(.c):
+    if case .some(trace) = trace:
         _ = OwnedPointer[OpTrace](
             unsafe_from_opaque_pointer=trace.unsafe_origin_cast[
-                UntrackedOrigin[mut=True]
+                UnsafeUntrackedOrigin[mut=True]
             ]()
         )
 
 
 @export
-def start_trace(trace: TracePointer) abi("C"):
+def start_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # Start the profiling span.
@@ -80,7 +80,7 @@ def start_trace(trace: TracePointer) abi("C"):
 
 
 @export
-def end_trace(trace: TracePointer) abi("C"):
+def end_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # End the profiling span.
@@ -91,7 +91,7 @@ def end_trace(trace: TracePointer) abi("C"):
 
 
 @export
-def mark_trace(trace: TracePointer) abi("C"):
+def mark_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # Mark the profile span.

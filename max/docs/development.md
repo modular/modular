@@ -121,7 +121,6 @@ coverage:
 | Core Python logic and lightweight local regression               | `./bazelw test //max/tests/tests:cpu_local_tests`                                       | No GPU; usually no `HF_TOKEN`                         |
 | Serve process-control unit tests                                 | `./bazelw test //max/tests/tests/serve:tests`                                           | CPU-only, but slower than the default local suite     |
 | Pipeline library or architecture logic that should stay CPU-safe | `./bazelw test //max/tests/tests/pipelines/... //max/tests/integration/pipelines:tests` | Network may be needed for some pipeline tests         |
-| Tokenization or HF-backed pipeline integration                   | `./bazelw test //max/tests/integration/architectures/internvl_network_tests:tests`      | Hugging Face auth, network, and a GPU-capable machine |
 | GPU runtime, graph, or kernel-facing changes                     | `./bazelw test //max/tests/tests:test_interpreter_ops_gpu`                              | GPU required; network often required                  |
 
 If you are unsure whether a target needs network or GPUs, inspect its Bazel
@@ -154,7 +153,7 @@ generate`](https://max.modular.com/cli/generate):
 
 ```bash
 ./bazelw run //max/python/max/_entrypoints:pipelines -- generate \
-  --model OpenGVLab/InternVL3-8B-Instruct \
+  --model meta-llama/Llama-3.1-8B-Instruct \
   --prompt "Hello, world!"
 ```
 
@@ -163,8 +162,7 @@ serve`](https://max.modular.com/cli/serve):
 
 ```bash
 ./bazelw run //max/python/max/_entrypoints:pipelines -- serve \
-  --model OpenGVLab/InternVL3-8B-Instruct \
-  --trust-remote-code
+  --model meta-llama/Llama-3.1-8B-Instruct
 ```
 
 ## Start developing

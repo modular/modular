@@ -60,7 +60,7 @@ q-aliased o_smem region, then TMA-store it to gmem. Output partials remain
 in TMEM throughout the combine.
 """
 
-from std.sys import size_of, get_defined_bool
+from std.sys import size_of
 from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.memory import external_memory
 from layout.tma_async import SharedMemBarrier
@@ -78,13 +78,11 @@ struct SM100AttentionSMem[
     qkv_dtype: DType,
     rope_dtype_: Optional[DType],
     scale_dtype_: Optional[DType],
-    cross_p: Bool,
     //,
     config: FA4Config[
         qkv_dtype,
         rope_dtype_=rope_dtype_,
         scale_dtype_=scale_dtype_,
-        cross_p=cross_p,
     ],
     *,
     use_order_barriers: Bool = EnableForcedOrdering,
@@ -101,8 +99,6 @@ struct SM100AttentionSMem[
         rope_dtype_: Element type of Q and K rope (unset when there is no rope).
         scale_dtype_: Element type of the per-token scale used for Q and K
             (unset when there is no per-token scaling).
-        cross_p: Cross-stage P for this instantiation
-            (`FA4Config.cross_p`).
         config: FA4 configuration (tile sizes, depths, staging counts, etc.).
         use_order_barriers: Whether forced-ordering barriers are allocated.
     """
@@ -288,17 +284,6 @@ struct SM100AttentionSMem[
         Self.mbar_byte_offset + Self.mbar_bytes
     )
 
-    # BLASST (arXiv 2512.12087) per-warp skip-vote region, placed after
-    # tmem_addr so it's 0 bytes (byte-identical layout) when off. Slot =
-    # (wg*2+phase)*4+warp_in_wg; double-buffered on phase since softmax can run
-    # one block ahead of the MMA's P@V consumption.
-    comptime _enable_blasst: Bool = get_defined_bool["ENABLE_BLASST", False]()
-    comptime blasst_vote_slots: Int = 2 * 2 * 4 if Self._enable_blasst else 0
-    comptime blasst_vote_byte_offset: Int = (
-        Self.tmem_addr_byte_offset + size_of[UInt32]()
-    )
-    comptime blasst_vote_bytes: Int = Self.blasst_vote_slots * size_of[UInt8]()
-
     # ---- element-count offsets (for compatibility with existing callers) ------
 
     # Q offset in elements of qkv_dtype.
@@ -465,23 +450,8 @@ struct SM100AttentionSMem[
             Self.tmem_addr_byte_offset
         ).unsafe_bitcast[UInt32]()
 
-    @inline(.always)
-    def blasst_vote_smem(self) -> SharedMemPointer[UInt8]:
-        """Base of the BLASST per-warp skip-vote region (0-sized when off).
-
-        Slot `(wg*2 + phase)*4 + warp_in_wg` holds softmax warp `warp_in_wg`'s
-        skip vote for warp group `wg` at S-consumer phase `phase`.
-        """
-        return self.base.unsafe_offset(
-            Self.blasst_vote_byte_offset
-        ).unsafe_bitcast[UInt8]()
-
     @staticmethod
     @inline(.always)
     def smem_size() -> Int:
         """Total dynamic shared memory bytes required."""
-        return (
-            Self.tmem_addr_byte_offset
-            + size_of[UInt32]()
-            + Self.blasst_vote_bytes
-        )
+        return Self.tmem_addr_byte_offset + size_of[UInt32]()

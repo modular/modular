@@ -19,13 +19,14 @@ availability probes.
 """
 
 from std.sys import simd_width_of, size_of
-from std.pathlib import Path
+from std.path import Path
 from max.algorithm import elementwise
 from std.ffi import _get_global_or_null, external_call
 from std.ffi import _find_dylib
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import OwnedDLHandle, _Global
 from std.collections.optional import Optional
+from std.memory import OpaquePointer
 from layout import TensorLayout, TileTensor, row_major
 from std.memory.pointer import unsafe_cast
 from std.memory.alloc import Layout as AllocLayout
@@ -35,9 +36,10 @@ from max.gpu.host import CUDA
 from comm import MAX_GPUS, Signal
 from comm.reducescatter import CollectiveEpilogueFn
 from max.gpu.primitives.grid_controls import PDLLevel
+from std.memory import alloc
 from std.utils.coord import Coord
 
-comptime ncclComm_t = Optional[Pointer[NoneType, MutUntrackedOrigin]]
+comptime ncclComm_t = Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
 
 
 @fieldwise_init
@@ -274,7 +276,7 @@ def _ccl_broadcast(
 @inline(.always)
 def _ccl_stream_ptr(
     ctx: DeviceContext,
-) raises -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+) raises -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     comptime if ctx.target.is_amd_gpu():
         return unsafe_cast[Type=NoneType](HIP(ctx.stream()))
     else:
@@ -323,7 +325,7 @@ def _check_ccl_ok(status: ncclResult_t) raises:
 def _get_global_comms(ngpus: Int) raises -> Communicators:
     var NAME = String(t"COMM_VENDOR_CCL_{ngpus}")
     var global_ptr = _get_global_or_null(NAME)
-    if case .Some(global_ptr) = global_ptr:
+    if case .some(global_ptr) = global_ptr:
         return global_ptr.unsafe_bitcast[Communicators]()[]
 
     if ngpus > MAX_GPUS:
@@ -334,9 +336,7 @@ def _get_global_comms(ngpus: Int) raises -> Communicators:
     for i in range(ngpus):
         devlist[i] = Int32(i)
 
-    _check_ccl_ok(
-        ncclCommInitAll(comms.unsafe_ptr(), ngpus, devlist.unsafe_ptr())
-    )
+    _check_ccl_ok(ncclCommInitAll(comms.ptr(), ngpus, devlist.ptr()))
 
     var c = Communicators(ngpus=ngpus, comms=comms.copy())
 

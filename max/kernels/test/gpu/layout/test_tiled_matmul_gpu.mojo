@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 from max.gpu.host import DeviceContext
@@ -494,16 +493,9 @@ def test_sram_blocked_matmul_dynamic_nd_buffer(ctx: DeviceContext) raises:
 
     comptime thread_layout = row_major[TH_M, TH_N]()
 
-    var mat_c_ptr = unsafe_alloc[Float32](M * N)
-    var mat_a_ptr = unsafe_alloc[Float32](M * K)
-    var mat_b_ptr = unsafe_alloc[Float32](K * N)
-
-    for i in range(M * K):
-        mat_a_ptr[i] = Float32(i)
-    for i in range(K * N):
-        mat_b_ptr[i] = Float32(i)
-    for i in range(M * N):
-        mat_c_ptr[i] = 0
+    var mat_c_ptr = List(length=M * N, fill=Float32(0))
+    var mat_a_ptr = List[Float32](length=M * K, fill_with=lambda i: Float32(i))
+    var mat_b_ptr = List[Float32](length=K * N, fill_with=lambda i: Float32(i))
 
     var mat_c_dev = ctx.enqueue_create_buffer[.float32](M * N)
     var mat_a_dev = ctx.enqueue_create_buffer[.float32](M * K)
@@ -543,6 +535,9 @@ def test_sram_blocked_matmul_dynamic_nd_buffer(ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(mat_c_ptr, mat_c_dev)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = mat_a_ptr^
+    _ = mat_b_ptr^
 
     for m in range(M):
         for n in range(N):

@@ -37,7 +37,7 @@ from max.driver import buffer as driver_buffer
 from max.driver._hazard import render_producer_error, stamp_device_write
 from max.dtype import DType
 from max.tensor import realization_context as rc
-from max.tensor.executor import UnsupportedGraphError
+from max.tensor._executor import UnsupportedGraphError
 from max.tensor.tensor import Tensor, realization_context
 
 

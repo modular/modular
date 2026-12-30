@@ -21,14 +21,14 @@
 // CHECK-NEXT:   @inline(.always)
 // CHECK-NEXT:   def [[INPUTS:concat_inputs_+[0-9]+]][input_index : Int](i: layout.Coord) {var} -> SIMD[DType.float32, width]:
 // CHECK-NEXT:     comptime if input_index == 0:
-// CHECK-NEXT:       var [[X0:var_+[0-9]+]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = width, element_alignment = element_alignment]({{.*}}, i)
+// CHECK-NEXT:       var [[X0:var_+[0-9]+]] = extensibility.simd_load_from_tile[{{.*}}simd_width = width, element_alignment = element_alignment]({{.*}}, i)
 // CHECK-NEXT:       return rebind[SIMD[DType.float32, width]]([[X0]])
 // CHECK:          else:
-// CHECK-NEXT:       var [[X1:var_+[0-9]+]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = width, element_alignment = element_alignment]({{.*}}, i)
+// CHECK-NEXT:       var [[X1:var_+[0-9]+]] = extensibility.simd_load_from_tile[{{.*}}simd_width = width, element_alignment = element_alignment]({{.*}}, i)
 // CHECK-NEXT:       return rebind[SIMD[DType.float32, width]]([[X1]])
 // CHECK:        var [[SIZES:var_+[0-9]+]] = layout.Coord(layout.Idx[8], layout.Idx[16])
 // CHECK-NEXT:   var [[V:var_+[0-9]+]] = builtin_primitives.primitives.mogg_index_concat_select[dtype = DType.float32, width = width, axis = 1](idx, [[INPUTS]], [[SIZES]])
-// CHECK-NEXT:   managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}]({{.*}}, rebind[SIMD[{{.*}}, width]]([[V]]))
+// CHECK-NEXT:   extensibility.simd_store_into_tile[{{.*}}]({{.*}}, rebind[SIMD[{{.*}}, width]]([[V]]))
 // CHECK:      builtin_primitives.primitives._foreach[simd_width = builtin_primitives.primitives.get_simd_width_for_dtypes[{{.*}}]()]({{[^,]+}}, {{[^,]+}}, {{[^,]+}}, max_simd_width = layout.Idx[8])
 mo.graph @concatStatic(%arg0: !mo.tensor<[4, 8], f32>, %arg1: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 24], f32> {
   %0 = map.iter.opaque

@@ -70,5 +70,5 @@ def test_different_signature_closures():
         return arg
 
     var c = closure_int
-    # expected-error @+1 {{cannot implicitly convert 'def(arg: Float64) -> Float64' value to 'def(arg: Int) -> Int'}}
+    # expected-error @+1 {{cannot implicitly convert 'def(arg: Float64) -> Float64' value to 'def(arg: Int) -> Int': no implicit constructor found}}
     c = closure_float

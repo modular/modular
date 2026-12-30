@@ -20,6 +20,7 @@ from std.memory import AddressSpace
 """
 
 from std._plugin import CurrentPlugin
+from std.builtin._enum import EnumLike
 
 
 struct AddressSpace(
@@ -67,44 +68,16 @@ struct AddressSpace(
     comptime buffer_resource = AddressSpace(8)
     """Buffer resource GPU memory address space (AMD-specific)."""
 
-    @deprecated(use=generic)
-    comptime GENERIC = Self.generic
-    """Deprecated: The former name of `generic`."""
-
-    @deprecated(use=`global`)
-    comptime GLOBAL = Self.global
-    """Deprecated: The former name of `global`."""
-
-    @deprecated(use=shared)
-    comptime SHARED = Self.shared
-    """Deprecated: The former name of `shared`."""
-
-    @deprecated(use=constant)
-    comptime CONSTANT = Self.constant
-    """Deprecated: The former name of `constant`."""
-
-    @deprecated(use=local)
-    comptime LOCAL = Self.local
-    """Deprecated: The former name of `local`."""
-
-    @deprecated(use=shared_cluster)
-    comptime SHARED_CLUSTER = Self.shared_cluster
-    """Deprecated: The former name of `shared_cluster`."""
-
-    @deprecated(use=buffer_resource)
-    comptime BUFFER_RESOURCE = Self.buffer_resource
-    """Deprecated: The former name of `buffer_resource`."""
-
-    comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+    comptime _enum_case_names = ParameterList.Of[
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
     comptime _enum_is_exhaustive = False
@@ -157,7 +130,7 @@ struct AddressSpace(
             `name` must be defined by the active `PluginHooks` backend;
             otherwise this is a compile-time error.
         """
-        comptime if case .Some(space) = CurrentPlugin.address_space_fn[name]:
+        comptime if case .some(space) = CurrentPlugin.address_space_fn[name]:
             return space
         else:
             comptime assert False, "unknown address space: '" + name + "'"
@@ -209,23 +182,23 @@ struct AddressSpace(
             writer: The object to write to.
         """
         match self:
-            case .GENERIC:
-                writer.write("AddressSpace.GENERIC")
-            case .GLOBAL:
-                writer.write("AddressSpace.GLOBAL")
-            case .SHARED:
-                writer.write("AddressSpace.SHARED")
-            case .CONSTANT:
-                writer.write("AddressSpace.CONSTANT")
-            case .LOCAL:
-                writer.write("AddressSpace.LOCAL")
-            case .SHARED_CLUSTER:
-                writer.write("AddressSpace.SHARED_CLUSTER")
+            case .generic:
+                writer.write("AddressSpace.generic")
+            case .global:
+                writer.write("AddressSpace.global")
+            case .shared:
+                writer.write("AddressSpace.shared")
+            case .constant:
+                writer.write("AddressSpace.constant")
+            case .local:
+                writer.write("AddressSpace.local")
+            case .shared_cluster:
+                writer.write("AddressSpace.shared_cluster")
             case _:
                 writer.write("AddressSpace(", Int(self.value()), ")")
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the AddressSpace.
+        """Writes the string representation of the AddressSpace.
 
         Args:
             writer: The object to write to.

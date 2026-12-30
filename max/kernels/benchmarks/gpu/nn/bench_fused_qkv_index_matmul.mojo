@@ -112,8 +112,8 @@ comptime MainCollection = PagedKVCacheCollection[
     main_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 comptime IndexCollection = PagedKVCacheCollection[
@@ -121,8 +121,8 @@ comptime IndexCollection = PagedKVCacheCollection[
     index_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 

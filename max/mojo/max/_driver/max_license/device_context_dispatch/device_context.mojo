@@ -22,11 +22,11 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.atomic import Atomic
 from std.ffi import _Global, c_size_t
-from std.iter import downcast
-from std.memory import ArcPointer, Pointer
+from std.memory import ArcPointer, OpaquePointer, Pointer
+from std.memory.arc_pointer import WeakPointer
 from std.os import abort, getenv
 from std.runtime import parallelism_level
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import ForkJoin
 from std.time import monotonic
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 from std.reflection import (
@@ -35,7 +35,7 @@ from std.reflection import (
     get_linkage_name,
 )
 from std.memory.unsafe import bitcast
-from std.sys import bit_width_of, size_of
+from std.sys import size_of
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.backend_selection import (
@@ -44,49 +44,52 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _DispatchEnqueuer,
-)
-from ._hal_launch import (
-    _hal_enqueue_compiled,
-    _hal_enqueue_external,
 )
 from max._driver.max_license.hal import (
     Buffer,
+    BufferView,
     Context,
     Device as _HALDevice,
     Driver,
     Event,
     MEMORY_UNKNOWN,
     Stream,
-    get_device_spec,
+)
+from max._driver.max_license.hal.device import _DeviceCore
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+)
+from max._driver.max_license.hal.extensions.host_register import (
+    HostRegistration,
+    RawPluginHostRegister,
+)
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
+from max._driver.max_license.hal.context import (
+    _ContextCore,
+    _comptime_assert_known_static_target,
 )
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagResetV1,
+from max._driver.max_license.hal.stream import _is_same_stream
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagReset,
+)
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
 )
 from max._driver.max_license.hal.plugin_spec import (
     DriverPluginEntry,
     parse_driver_plugins,
 )
 from max._plugin import MaxPluginForTarget
-from max._driver.max_license.hal._machine import DeviceRef, DeviceSpec
-from max.gpu.host import (
-    ClusterExecutionConfig,
-    ClusterLaunchConfig,
-    GridBlockLaunchConfig,
-)
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
-from max.gpu.host.nvidia import (
-    ClusterAttributeLaunchConfig,
-    GridBlockAttributeLaunchConfig,
-    LaunchAttributeHolderExecutionConfig,
-)
+from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -94,22 +97,17 @@ from max.gpu.host._legacy.func_attribute import Attribute, FuncAttribute
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host._legacy.device_context import (
     LegacyDeviceContext,
-    LegacyDeviceFunction,
     _LegacyDeviceContextScope,
 )
-from max.gpu.host._driver_common import _DumpPath
-from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
+from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
+    HostRegisterFlags,
     StreamPriorityRange as _OverlayStreamPriorityRange,
     _check_dim_in_range,
 )
 from max.gpu.host._driver_handles import _DeviceContextPtr
-from max.gpu.host.info import default_accelerator, get_gpu_info
-from max.gpu.host.launch_config import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-)
+from max.gpu.host.info import default_accelerator
+from max.gpu.host.launch_config import ExecutionConfig
 from .host_types import (
     CompletionFlag,
     _CompletionFlagBox,
@@ -120,12 +118,13 @@ from .host_types import (
 )
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
+    _HALBufferInner,
     _HALDeviceBuffer,
+    _HostRegisterHold,
 )
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
 )
-from ._device_context_extras import *
 
 
 # ===-------------------------------------------------------------------===#
@@ -196,7 +195,7 @@ struct _CPUPlugin(Copyable, Movable):
     """The CPU plugin's driver and its device 0."""
 
     var driver: ArcPointer[Driver]
-    var device: ArcPointer[_HALDevice[get_device_spec[0]()]]
+    var device_core: ArcPointer[_DeviceCore]
 
 
 def _open_cpu_plugin() raises -> _CPUPlugin:
@@ -209,8 +208,8 @@ def _open_cpu_plugin() raises -> _CPUPlugin:
         If the plugin is not named, does not load, or has no device 0.
     """
     var driver = Driver.create(_plugin_spec_entry("cpu"))
-    var device = driver[].get_device[0]()
-    return _CPUPlugin(driver=driver^, device=device^)
+    var device_core = ArcPointer(_DeviceCore(driver[], 0))
+    return _CPUPlugin(driver=driver^, device_core=device_core^)
 
 
 def _load_cpu_plugin() -> Optional[_CPUPlugin]:
@@ -249,7 +248,7 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
         API name, or the plugin has no arch for the device.
     """
     var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-    guard case .Some(driver) = maybe_driver[] else:
+    guard case .some(driver) = maybe_driver[] else:
         raise Error("no accelerator driver plugin is loaded")
     var api = String(driver[].name()).lower()
     # A plugin listed as a bare path, without a `name@`, is named after
@@ -257,10 +256,73 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
     # either.
     if "/" in api or api.endswith(".so"):
         raise Error("the accelerator plugin has no API name: ", api)
-    var device = driver[].get_device_dynamic[Optional[Int64](0)](
-        Int64(device_id)
+    # The arch is read from the device, which needs no static target.
+    var device = _HALDevice[CompilationTarget._unknown()](
+        driver[], Int64(device_id)
     )
-    return (api, device[].arch())
+    return (api, device.arch())
+
+
+def _open_cpu_driver_and_device_core() raises -> (
+    Tuple[ArcPointer[Driver], ArcPointer[_DeviceCore]]
+):
+    """Opens the CPU plugin's driver and its device 0 core."""
+    # `_open_cpu_plugin` only loads a plugin that satisfies "cpu", so the
+    # driver needs no api check here.
+    var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
+    guard case .some(plugin) = maybe_plugin[] else:
+        # The cached load drops its error; load again to raise it.
+        _ = _open_cpu_plugin()
+        raise Error("failed to load the CPU plugin")
+    return (plugin.driver.copy(), plugin.device_core.copy())
+
+
+def _open_accelerator_driver_and_device_core(
+    api: String, device_id: Int
+) raises -> Tuple[ArcPointer[Driver], ArcPointer[_DeviceCore]]:
+    """Opens the accelerator driver and the core of one of its devices."""
+    var chosen = _plugin_spec_entry(api)
+    # Shared so peer calls get both contexts from one driver.
+    var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
+    guard case .some(driver) = maybe_driver[] else:
+        # `_Global` init drops the load error; reload to raise it.
+        _ = Driver.create(chosen)
+        raise Error(String(t"failed to load accelerator plugin '{chosen}'"))
+    var driver_name = driver[].name()
+    if not _driver_satisfies_api(String(driver_name), api):
+        raise Error(
+            String(t"Requested API {api} not supported by driver {driver_name}")
+        )
+    var count = Int(driver[].device_count())
+    if device_id < 0 or device_id >= count:
+        raise Error(String(t"device_id {device_id} out of range [0, {count})"))
+    return (
+        driver.copy(),
+        ArcPointer(_DeviceCore(driver[], Int64(device_id))),
+    )
+
+
+def _open_driver_and_device_core[
+    is_cpu: Optional[Bool] = None
+](api: String, device_id: Int) raises -> Tuple[
+    ArcPointer[Driver], ArcPointer[_DeviceCore]
+]:
+    """Opens the driver and device core that serve `api`.
+
+    Parameters:
+        is_cpu: Whether `api` is "cpu", if the caller knows at compile time.
+            Then only the matching branch is compiled, which cuts compile time
+            for CPU-only code by leaving out the accelerator path.
+    """
+    comptime if is_cpu:
+        comptime if is_cpu.value():
+            return _open_cpu_driver_and_device_core()
+        else:
+            return _open_accelerator_driver_and_device_core(api, device_id)
+    else:
+        if api.lower() == "cpu":
+            return _open_cpu_driver_and_device_core()
+        return _open_accelerator_driver_and_device_core(api, device_id)
 
 
 struct _PeerState(Movable):
@@ -276,7 +338,7 @@ struct _PeerState(Movable):
     var device_count: Int
     var enabled: List[Bool]
     # Releasing the last ref resets the CUDA primary context and its peer grant.
-    var contexts: List[Optional[ArcPointer[Context[get_device_spec[0]()]]]]
+    var contexts: List[Optional[Context.Unknown]]
 
     def __init__(out self, device_count: Int):
         self.lock = BlockingSpinLock()
@@ -285,24 +347,20 @@ struct _PeerState(Movable):
         self.enabled = List[Bool](
             length=device_count * device_count, fill=False
         )
-        self.contexts = List[
-            Optional[ArcPointer[Context[get_device_spec[0]()]]]
-        ](length=device_count, fill=None)
+        self.contexts = List[Optional[Context.Unknown]](
+            length=device_count, fill=None
+        )
 
-    def retain(
-        mut self,
-        device_id: Int,
-        context: ArcPointer[Context[get_device_spec[0]()]],
-    ):
+    def retain(mut self, device_id: Int, context: Context[_]):
         if not self.contexts[device_id]:
-            self.contexts[device_id] = context
+            self.contexts[device_id] = context.copy().into_unknown_target()
 
     def record_enabled(
         mut self,
         src: Int,
-        src_context: ArcPointer[Context[get_device_spec[0]()]],
+        src_context: Context[_],
         dst: Int,
-        dst_context: ArcPointer[Context[get_device_spec[0]()]],
+        dst_context: Context[_],
     ):
         """Records a granted `src` -> `dst` pair. Call with `lock` held."""
         self.retain(src, src_context)
@@ -325,7 +383,7 @@ def _init_peer_state() -> _PeerState:
     # `_Global` initializers must not raise; no plugin means zero devices.
     try:
         var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-        if case .Some(driver) = maybe_driver[]:
+        if case .some(driver) = maybe_driver[]:
             return _PeerState(Int(driver[].device_count()))
         return _PeerState(0)
     except:
@@ -335,15 +393,57 @@ def _init_peer_state() -> _PeerState:
 comptime _PEER_STATE = _Global["MODULAR_HAL_PEER_STATE", _init_peer_state]
 
 
-def _check_copy_src_size(
-    dst: Buffer[get_device_spec[0]()], src: Buffer[get_device_spec[0]()]
-) raises:
+@fieldwise_init
+struct _SharedContexts(Movable):
+    """One HAL context per device: plugins keep buffer tables per context."""
+
+    var lock: BlockingSpinLock
+    # Device ids repeat across drivers, so the key includes the driver.
+    var contexts: Dict[Tuple[Int, Int], WeakPointer[_ContextCore]]
+
+
+def _init_shared_contexts() -> _SharedContexts:
+    return _SharedContexts(
+        lock=BlockingSpinLock(),
+        contexts=Dict[Tuple[Int, Int], WeakPointer[_ContextCore]](),
+    )
+
+
+comptime _SHARED_CONTEXTS = _Global[
+    "MODULAR_HAL_SHARED_CONTEXTS", _init_shared_contexts
+]
+
+
+# TODO(DRIV-839): move into the HAL as an explicit `Device.shared_context()`.
+def _shared_context[
+    target: CompilationTarget
+](driver: ArcPointer[Driver], device: _HALDevice[target]) raises -> Context[
+    target
+]:
+    """Returns the device's live context, or creates and records one."""
+    # Each `DeviceContext` makes its own stream, so a plugin that limits the
+    # queues per context gets a context per `DeviceContext`.
+    if Bool(device.max_queues_per_context()):
+        return device.get_context()
+    var key = (Int(Pointer(to=driver[])), Int(device._core[].id))
+    var shared = _SHARED_CONTEXTS.get_or_create_ptr()
+    # Create under the lock: a one-context-per-device plugin refuses a second.
+    with BlockingScopedLock(shared[].lock):
+        if case .some(weak) = shared[].contexts.get(key):
+            if case .some(core) = weak.try_upgrade():
+                return Context[target](core)
+        var context = device.get_context()
+        shared[].contexts[key] = WeakPointer(downgrade=context._core)
+        return context
+
+
+def _check_copy_src_size(dst: Buffer[_], src: Buffer[_]) raises:
     """Raises if `src` holds fewer bytes than a copy sized by `dst` reads."""
-    if src.byte_size < dst.byte_size:
+    if src._core.byte_size < dst._core.byte_size:
         raise Error(
             String(
-                t"enqueue_copy: src is {src.byte_size} bytes but dst needs"
-                t" {dst.byte_size} bytes"
+                t"enqueue_copy: src is {src._core.byte_size} bytes but dst"
+                t" needs {dst._core.byte_size} bytes"
             )
         )
 
@@ -354,11 +454,13 @@ def _memset_value_as_u64[dtype: DType](val: Scalar[dtype]) -> UInt64:
     This logic is copied directly from the existing DeviceContext, but is
     refactored into a separate function for conciceness.
     """
-    comptime bitwidth = bit_width_of[dtype]()
+    comptime bitwidth = 8 * size_of[dtype]()
     comptime assert (
         bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
     ), "bitwidth of memset dtype must be one of [8, 16, 32, 64]"
-    comptime if bitwidth == 8:
+    comptime if dtype == .bool:
+        return UInt64(val.cast[.uint8]())
+    elif bitwidth == 8:
         return UInt64(Int(bitcast[.uint8, 1](val)))
     elif bitwidth == 16:
         return UInt64(Int(bitcast[.uint16, 1](val)))
@@ -377,17 +479,17 @@ def _check_device_to_device_copy[
 ) raises:
     # Runs before any cross-stream wait, which would hand this plugin
     # another driver's event.
-    var dst_device = dst_buf._inner[]._context[].device_id()
-    if dst_device != ctx._device[].id:
+    var dst_device = dst_buf._inner[]._buffer._context[].device_id()
+    if dst_device != ctx._device[]._core[].id:
         raise Error(
             String(
                 t"enqueue_copy destination is on device {dst_device}, not"
-                t" on this context's device {ctx._device[].id}"
+                t" on this context's device {ctx._device[]._core[].id}"
             )
         )
-    var src_context = src_buf._inner[]._context
-    if src_context[].device_id() != ctx._device[].id and not (
-        src_context[]._raw is ctx._context[]._raw
+    var src_context = src_buf._inner[]._buffer._context
+    if src_context[].device_id() != ctx._device[]._core[].id and not (
+        src_context[]._core[]._raw is ctx._context[]._core[]._raw
     ):
         raise Error(
             "enqueue_copy source is on another driver; cross-device"
@@ -402,15 +504,24 @@ def _enqueue_copy_device_to_device[
     dst_buf: _HALDeviceBuffer[dtype],
     src_buf: _HALDeviceBuffer[dtype],
 ) raises:
-    var src_context = src_buf._inner[]._context
-    var dst_view = dst_buf._inner[]._buffer.view()
-    var src_view = src_buf._inner[]._buffer.view()
-    if src_context[].device_id() == ctx._device[].id:
-        ctx._stream[].copy_intra_device(dst_view, src_view)
+    ref src = src_buf._inner[]._buffer
+    _enqueue_copy_device_to_device(
+        ctx, dst_buf._inner[]._buffer.view(), src.view(), src._context[]
+    )
+
+
+def _enqueue_copy_device_to_device[
+    target: CompilationTarget, src_target: CompilationTarget
+](
+    ctx: _HALDeviceContext[target],
+    dst: BufferView,
+    src: BufferView,
+    src_context: Context[src_target],
+) raises:
+    if src_context.device_id() == ctx._device[]._core[].id:
+        ctx._stream[].copy_intra_device(dst, src)
     else:
-        ctx._stream[].copy_inter_device(
-            dst_view, src_view, src_context[]._handle
-        )
+        ctx._stream[].copy_inter_device(dst, src, src_context._core[]._handle)
 
 
 def use_legacy_backend() -> Bool:
@@ -429,7 +540,7 @@ def use_legacy_backend() -> Bool:
 
 
 @fieldwise_init
-struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
+struct _HALDeviceContext[target: CompilationTarget](
     ImplicitlyCopyable, RegisterPassable
 ):
     """The state of a `DeviceContext` on the HAL backend."""
@@ -437,17 +548,14 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
     comptime Unknown = _HALDeviceContext[CompilationTarget._unknown()]
     """DeviceContext type whose compilation target is not statically known."""
 
-    comptime device_spec = get_device_spec[0]()
-    """`DeviceSpec` describing the device this context targets."""
-
     var _driver: ArcPointer[Driver]
-    var _device: ArcPointer[_HALDevice[Self.device_spec]]
-    var _context: ArcPointer[Context[Self.device_spec]]
-    var _stream: ArcPointer[Stream[Self.device_spec]]
+    var _device: _HALDevice[Self.target]
+    var _context: Context[Self.target]
+    var _stream: ArcPointer[Stream[Self.target]]
 
 
 struct DeviceContext[target: CompilationTarget = default_accelerator()](
-    ImplicitlyCopyable, RegisterPassable, _DispatchEnqueuer
+    ImplicitlyCopyable, RegisterPassable
 ):
     """Represents a single stream of execution on a particular accelerator
     (GPU).
@@ -462,7 +570,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](/docs/manual/errors/#use-a-context-manager). For example:
+    [context manager](https://mojolang.org/docs/manual/errors/context-managers/).
+    For example:
 
     ```mojo
     from max.gpu.host import DeviceContext
@@ -485,7 +594,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     comptime _HAL = _HALDeviceContext[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
-    comptime _HALHooks = MaxPluginForTarget[Self.target].HalHooks
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+    """The MAX plugin selected for this context's target."""
 
     # ===-------------------------------------------------------------------===#
     # Aliases
@@ -538,54 +648,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     ```
     """
 
-    comptime default_device_info = (
-        Self._Legacy.default_device_info if use_legacy_backend() else get_gpu_info[
-            Self.target._arch()
-        ]()
-    )
+    comptime default_device_info = Self.target.gpu_info()
     """`GPUInfo` object for the default accelerator."""
-
-    comptime FunctionWrapper: DeviceFunctionWrapper = MaxPluginForTarget[
-        Self.target
-    ].FunctionWrapper
-    """Selects the function `compile_function` compiles for a user kernel."""
-
-    comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
-        DeviceSpec.target[Self._HAL.device_spec]()
-    ].HalHooks.ExecutionConfigType[
-        DeviceRef(Self._HAL.device_spec, 0, private=())
-    ]
-    comptime _plugin_has_clusters = conforms_to(
-        Self._PluginExecutionConfigType, ClusterExecutionConfig
-    )
-    comptime _plugin_has_attributes = conforms_to(
-        Self._PluginExecutionConfigType, LaunchAttributeHolderExecutionConfig
-    )
-
-    comptime ExecutionConfigType: ExecutionConfig = (
-        Self._Legacy.ExecutionConfigType if use_legacy_backend() else (
-            (
-                ClusterAttributeLaunchConfig if Self._plugin_has_clusters else GridBlockAttributeLaunchConfig
-            ) if Self._plugin_has_attributes else (
-                ClusterLaunchConfig if Self._plugin_has_clusters else (
-                    GridBlockLaunchConfig if conforms_to(
-                        Self._PluginExecutionConfigType,
-                        GridBlockExecutionConfig,
-                    ) else Self._PluginExecutionConfigType
-                )
-            )
-        )
-    )
-    """The launch configuration type with every launch capability this target
-    supports.
-
-    On NVIDIA targets it carries launch attributes, and from sm_90 on also
-    thread block clusters. When the plugin's own configuration isn't
-    grid/block shaped, it's that configuration.
-
-    Generic code checks for a capability with `conforms_to`, for example
-    `conforms_to(DeviceContext[].ExecutionConfigType, ClusterExecutionConfig)`.
-    """
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -609,13 +673,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             `"cpu"` for a CPU target, otherwise the API of the target
             accelerator.
         """
-        comptime if use_legacy_backend():
-            return LegacyDeviceContext[Self.target]._default_api()
+        comptime if Self.target.is_cpu():
+            return "cpu"
         else:
-            comptime if Self.target.is_cpu():
-                return "cpu"
-            else:
-                return String(Self.default_device_info.api)
+            return String(Self.default_device_info.api)
 
     @staticmethod
     def _api_matches_target(api: String) -> Bool:
@@ -683,67 +744,75 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 )
 
-            var hal_driver: ArcPointer[Driver]
-            var hal_device: ArcPointer[_HALDevice[get_device_spec[0]()]]
-            # `_api_matches_target` above pairs a CPU target with the "cpu" api,
-            # so the branch is known at compile time. Choosing it here keeps
-            # the accelerator path out of CPU-only code. The CPU branch also
-            # skips parsing `MODULAR_DRIVER_PLUGINS`, which the cached load
-            # already did.
-            comptime if Self.target.is_cpu():
-                # `_open_cpu_plugin` only loads a plugin that satisfies "cpu",
-                # so the driver needs no api check here.
-                var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
-                guard case .Some(plugin) = maybe_plugin[] else:
-                    # The cached load drops its error; load again to raise it.
-                    _ = _open_cpu_plugin()
-                    raise Error("failed to load the CPU plugin")
-                hal_driver = plugin.driver
-                hal_device = plugin.device
-            else:
-                # Load the first plugin whose name satisfies the requested api:
-                # its concrete vendor name, or the generic accelerator alias
-                # "gpu".
-                var chosen = _plugin_spec_entry(api)
-                # Shared so peer calls get both contexts from one driver.
-                var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-                if case .Some(driver) = maybe_driver[]:
-                    hal_driver = driver
-                else:
-                    # `_Global` init drops the load error; reload to raise it.
-                    _ = Driver.create(chosen)
-                    raise Error(
-                        String(t"failed to load accelerator plugin '{chosen}'")
-                    )
-                var driver_name = hal_driver[].name()
-                if not _driver_satisfies_api(String(driver_name), api):
-                    raise Error(
-                        String(
-                            t"Requested API {api} not supported by driver"
-                            t" {driver_name}"
-                        )
-                    )
-                var count = Int(hal_driver[].device_count())
-                if device_id < 0 or device_id >= count:
-                    raise Error(
-                        String(
-                            t"device_id {device_id} out of range [0, {count})"
-                        )
-                    )
-                # The spec stays id 0 for typing; the runtime id picks the
-                # device.
-                hal_device = rebind[
-                    ArcPointer[_HALDevice[get_device_spec[0]()]]
-                ](
-                    hal_driver[].get_device_dynamic[Optional[Int64](0)](
-                        Int64(device_id)
-                    )
+            var hal_driver, hal_device_core = _open_driver_and_device_core[
+                Self.target.is_cpu()
+            ](api, device_id)
+
+            self = Self(unchecked_from_core=hal_device_core, driver=hal_driver^)
+
+    @doc_hidden
+    def __init__(
+        out self,
+        *,
+        unchecked_from_core: ArcPointer[_DeviceCore],
+        var driver: ArcPointer[Driver],
+    ) raises where not use_legacy_backend():
+        """Constructs a HAL `DeviceContext` from a device core, without
+        checking its target or API.
+
+        The runtime device behind the core must exactly match the static
+        `target`.
+
+        Args:
+            unchecked_from_core: The target-independent state of the device.
+            driver: The driver the device belongs to.
+        """
+        var hal_device = _HALDevice[Self.target](
+            unchecked_from_core=unchecked_from_core
+        )
+        var hal_context = _shared_context(driver, hal_device)
+        var hal_stream = ArcPointer(hal_context[].create_stream())
+        self._impl = Self._HAL(driver^, hal_device^, hal_context^, hal_stream^)
+
+    @doc_hidden
+    def __init__(
+        out self, *, try_cast_target: DeviceContext.Unknown
+    ) raises where not use_legacy_backend():
+        """Recovers the static target of a context with an unknown target.
+
+        Finds the extension set of `target` for the context's driver, and
+        builds it on first use.
+
+        Args:
+            try_cast_target: The context to recover the target of.
+
+        Raises:
+            If the context's API does not match `target`.
+        """
+        var api = try_cast_target.api()
+        if api != Self._default_api():
+            raise Error(
+                String(
+                    t"casting a DeviceContext with api '{api}' to target"
+                    t" {StaticString(Self.target.__triple())} is not supported"
                 )
-            var hal_context = hal_device[].get_context()
-            var hal_stream = hal_context[].create_stream()
-            self._impl = Self._HAL(
-                hal_driver^, hal_device^, hal_context^, hal_stream^
             )
+        var hal = try_cast_target.unwrap_hal()
+        var hal_device = _HALDevice[Self.target](
+            unchecked_from_core=hal._device._core
+        )
+        var hal_context = Context[Self.target](hal._context._core)
+        # FIXME: Avoid a fragile rebind by moving to storing reference counted
+        #   non-generic stream core data.
+        # A `Stream` stores no extension set, so `Stream[A]` and `Stream[B]`
+        # have the same layout. The shared pointer has to be retyped, because
+        # its payload cannot move out of the `ArcPointer`.
+        var hal_stream = rebind_var[ArcPointer[Stream[Self.target]]](
+            hal._stream.copy()
+        )
+        self._impl = Self._HAL(
+            hal._driver.copy(), hal_device^, hal_context^, hal_stream^
+        )
 
     # ===-------------------------------------------------------------------===#
     # Factory methods
@@ -783,9 +852,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     t" from: {call_location()}"
                 )
             )
-        comptime guard not use_legacy_backend() else:
-            return DeviceContext.CPU(_impl=self._impl.assert_cpu_target())
-
         return rebind_var[DeviceContext.CPU](self^)
 
     # FIXME: The more obvious spelling of this currently crashes the compiler:
@@ -795,7 +861,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ctx: DeviceContext.Optional,
     ) -> Optional[DeviceContext.CPU]:
         var cpu_ctx = Optional[DeviceContext.CPU]()
-        if case .Some(gpu_ctx) = ctx:
+        if case .some(gpu_ctx) = ctx:
             cpu_ctx = gpu_ctx.assert_cpu_target()
         return cpu_ctx^
 
@@ -829,21 +895,19 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
 
     @inline(.always)
-    def into_unknown_target(self) -> DeviceContext.Unknown:
-        """Erases this DeviceContext's static target.
+    def into_unknown_target(deinit self) -> DeviceContext.Unknown:
+        """Consumes this DeviceContext and erases its static target.
 
         For code that only uses the context's handle, so it neither needs nor
-        should assume a target.
+        should assume a target. Copy the context first to keep using the
+        original.
 
         Returns:
             This device context with an unknown target.
         """
-        comptime if use_legacy_backend():
-            return DeviceContext.Unknown(_impl=self._impl.into_unknown_target())
-        else:
-            return DeviceContext.Unknown(
-                _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl.copy())
-            )
+        return DeviceContext.Unknown(
+            _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl^)
+        )
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches
@@ -884,9 +948,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 .unsafe_bitcast[NoneType]()
                 .unsafe_bitcast[Self._HAL]()[]
             )
+            # The runtime built this context for an unknown target, so the
+            # driver has no extension set for `Self.target` yet.
+            try:
+                ref raw = self._impl._context._core[]._raw[]
+                _ = raw._unsafe_mut_extension_cache().get_or_build[
+                    Context[Self.target].HALExtensions
+                ](raw._raw._lib, raw._raw.so_path)
+            except e:
+                abort(t"DeviceContext: failed to build the extension set: {e}")
 
     @doc_hidden
-    def __init__(out self, handle: OpaquePointer[MutUntrackedOrigin]):
+    def __init__(out self, handle: OpaquePointer[MutUnsafeUntrackedOrigin]):
         """Wraps an opaque pointer to the runtime's native context.
 
         Args:
@@ -894,7 +967,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         """
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(
-                rebind[OpaquePointer[UntrackedOrigin[mut=True]]](handle)
+                rebind[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](handle)
             )
         else:
             self._impl = handle.unsafe_bitcast[Self._HAL]()[]
@@ -928,38 +1001,63 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         return self._impl
 
     @doc_hidden
+    def _hal_stream(
+        ref self,
+    ) -> ref[self] ArcPointer[
+        Stream[Self.target]
+    ] where not use_legacy_backend():
+        """Returns the HAL stream this context copies and launches on.
+
+        Unlike `unwrap_hal()`, this returns a reference, so it copies no
+        `ArcPointer`.
+
+        Constraints:
+            The build must use the HAL backend.
+
+        Returns:
+            A reference to the context's HAL stream.
+        """
+        return self._impl._stream
+
+    @doc_hidden
     def _handle_ptr(self) -> _DeviceContextPtr[mut=True]:
         """Returns the backend's native context handle.
 
         For the AsyncRT calls that the shared kernel-load and capture helpers
         make on the context directly.
 
+        Legacy backend only: a HAL build that calls it does not compile.
+
         Returns:
-            The handle of the backend context this wrapper holds, or null for
-            the HAL backend, which has no native context handle.
+            The handle of the backend context this wrapper holds.
         """
         comptime if use_legacy_backend():
             return self._impl._handle
         else:
+            # The HAL backend has no native context handle. An AsyncRT call
+            # given null fails far from its cause, or reads freed state.
+            comptime assert use_legacy_backend(), (
+                "DeviceContext._handle_ptr: the HAL backend has no native"
+                " context handle; use a HAL API instead"
+            )
             return None
 
-    # ===-------------------------------------------------------------------===#
-    # Function enqueuer
-    # ===-------------------------------------------------------------------===#
+    @doc_hidden
+    def _identity(self) -> Int:
+        """Returns a value that identifies this context.
 
-    comptime _LegacyEnqueuer = Self._Legacy
+        Copies of a context share its identity. Use it to key per-context
+        state.
 
-    def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
-        comptime assert (
-            use_legacy_backend()
-        ), "this context is not on the legacy backend"
-        return self._impl
-
-    def _hal_stream(self) -> ArcPointer[Stream[get_device_spec[0]()]]:
-        comptime assert (
-            not use_legacy_backend()
-        ), "this context is not on the HAL backend"
-        return self._impl._stream
+        Returns:
+            On the HAL backend, the id the context's stream got when it was
+            created, which the process never reuses. On the legacy backend,
+            the native handle's address, which a later context can reuse.
+        """
+        comptime if use_legacy_backend():
+            return Int(self._impl._handle.value())
+        else:
+            return self._impl._stream[]._id
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -1284,7 +1382,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 return 0
             # Reuse the process-global accelerator driver (loaded once).
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-            if case .Some(driver) = maybe_driver[]:
+            if case .some(driver) = maybe_driver[]:
                 if _driver_satisfies_api(driver[].name(), api):
                     return Int(driver[].device_count())
             return 0
@@ -1295,7 +1393,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     # Streams, events and completion flags
     # ===-------------------------------------------------------------------===#
 
-    def stream(self) raises -> DeviceStream:
+    def stream(self) raises -> DeviceStream[Self.target]:
         """Returns the context's default stream.
 
         Returns:
@@ -1305,21 +1403,21 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the stream cannot be created.
         """
         comptime if use_legacy_backend():
-            return DeviceStream(_impl=self._impl.stream())
+            return DeviceStream[Self.target](_impl=self._impl.stream())
         else:
-            return DeviceStream(
-                _impl=rebind_var[DeviceStream._Impl](
-                    _HALDeviceStream(self, self._impl._stream)
-                )
+            return DeviceStream[Self.target](
+                _impl=_HALDeviceStream(self, self._impl._stream)
             )
 
-    def create_stream(self, *, priority: Int = 0) raises -> DeviceStream:
+    def create_stream(
+        self, *, priority: Int = 0
+    ) raises -> DeviceStream[Self.target]:
         """Creates a new stream on this context's device.
 
         Args:
-            priority: Requested stream priority. The HAL queue API has no
-                priority support, so the HAL backend accepts it for parity with
-                the legacy backend and ignores it.
+            priority: Requested stream priority (0 for default). A backend
+                without stream priorities ignores it and creates a default
+                stream; `stream_priority_range()` then reports `(0, 0)`.
 
         Returns:
             The new `DeviceStream`.
@@ -1328,15 +1426,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the stream cannot be created.
         """
         comptime if use_legacy_backend():
-            return DeviceStream(
+            return DeviceStream[Self.target](
                 _impl=self._impl.create_stream(priority=priority)
             )
         else:
-            return DeviceStream(
-                _impl=rebind_var[DeviceStream._Impl](
-                    _HALDeviceStream(
-                        self, self._impl._context[].create_stream()
-                    )
+            return DeviceStream[Self.target](
+                _impl=_HALDeviceStream(
+                    self,
+                    ArcPointer(
+                        self._impl._context[].create_stream(
+                            priority_hint=Int32(priority)
+                        )
+                    ),
                 )
             )
 
@@ -1378,7 +1479,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # backing HAL event and let the first `record_event` fill it in.
         return DeviceEvent(
             _impl=DeviceEvent._HAL(
-                self.into_unknown_target(),
+                self.copy().into_unknown_target(),
                 ArcPointer(Optional[Event[EVENT_FLAG_CPU_VISIBLE]](None)),
             )
         )
@@ -1408,6 +1509,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Returns:
             True when flag waits are supported.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime if use_legacy_backend():
             return self._impl.supports_flag_wait()
         else:
@@ -1417,11 +1519,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             if self.api() != Self._default_api():
                 return False
             comptime Ext = type_of(self._impl._context[].extensions())
-            comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
+            comptime if (
+                Ext.has[RawPluginCompletionFlag]()
+                and Ext.has[RawPluginCompletionFlagReset]()
+            ):
                 ref ext = self._impl._context[].extensions()
-                return Bool(ext.completion_flag()) and Bool(
-                    ext.completion_flag_reset()
-                )
+                return Bool(
+                    try_extension[RawPluginCompletionFlag](ext)
+                ) and Bool(try_extension[RawPluginCompletionFlagReset](ext))
             return False
 
     def num_streams(self) -> Int:
@@ -1458,7 +1563,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     def create_external_stream(
         self, external_stream: Optional[MutPointer[NoneType, _]]
-    ) raises -> DeviceStream:
+    ) raises -> DeviceStream[Self.target]:
         """Wraps a stream created outside of MAX.
 
         Args:
@@ -1474,7 +1579,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "create_external_stream is only available on the legacy"
             " DeviceContext"
         )
-        return DeviceStream(
+        return DeviceStream[Self.target](
             _impl=self._impl.create_external_stream(external_stream)
         )
 
@@ -1484,7 +1589,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Returns:
             A `StreamPriorityRange` containing the minimum and maximum stream
-            priorities.
+            priorities. It is `(0, 0)` when the backend has no stream
+            priorities, in which case `create_stream` ignores `priority`.
 
         Raises:
             If the query fails.
@@ -1492,8 +1598,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         comptime guard not use_legacy_backend() else:
             return self._impl.stream_priority_range()
 
-        # TODO: HAL stub - returns the trivial range.
-        return _OverlayStreamPriorityRange(0, 0)
+        var lo: Int32
+        var hi: Int32
+        lo, hi = self._impl._context[].stream_priority_range()
+        return _OverlayStreamPriorityRange(Int(lo), Int(hi))
 
     def push_context(self) raises -> _DeviceContextScope[Self.target]:
         """Returns a context manager that makes this device's driver context
@@ -1570,7 +1678,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 Pointer(to=self._impl)
                 .as_imm()
                 .unsafe_origin_cast[ImmOrigin(origin_of(self))](),
-                self._impl._device[].id,
+                self._impl._device[]._core[].id,
             )
         )
 
@@ -1641,7 +1749,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Pinned memory is guaranteed to remain resident in the host's RAM, not be
         paged/swapped out to disk. Memory allocated normally (for example, using
-        [`alloc()`](/docs/std/memory/alloc/alloc/))
+        [`alloc()`](https://mojolang.org/docs/std/memory/alloc/alloc/))
         is pageable—individual pages of memory can be moved to secondary storage
         (disk/SSD) when main memory fills up.
 
@@ -1690,6 +1798,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> DeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -1698,7 +1808,21 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         only the access.
 
         Address the range through the returned buffer, not through `host_ptr`:
-        only on CUDA are the two the same address.
+        on any backend the two can be different addresses.
+
+        For I/O memory, use the device address only for kernel loads and
+        stores. Copies are undefined and the driver does not check for them.
+
+        The range stays registered until the last view of the buffer drops.
+        Before that drop, finish and synchronize all work that uses the
+        buffer on other contexts and streams; the driver does not wait for
+        it. On the HAL backend, dropping the last view waits for the work
+        queued on this context, then unregisters. If that wait fails, the
+        error is reported only as a printed warning and the unregister still
+        runs; a refused unregister is also only a printed warning. On the
+        legacy backend the unregister runs at the next `synchronize()` after
+        the drop, so call `synchronize()` once more after the drop, before you
+        unmap or register the pages again.
 
         Parameters:
             origin: The origin of `host_ptr`.
@@ -1707,6 +1831,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: The host memory to make accessible.
             size: Number of elements in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A device buffer addressing the same memory.
@@ -1714,12 +1840,62 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the range cannot be registered with the driver.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "wrap_host_memory is only available on the legacy DeviceContext"
-        return DeviceBuffer[dtype](
-            _impl=self._impl.wrap_host_memory(host_ptr, size)
-        )
+        comptime guard not use_legacy_backend() else:
+            return DeviceBuffer[dtype](
+                _impl=self._impl.wrap_host_memory(host_ptr, size, flags=flags)
+            )
+
+        if size < 0:
+            raise Error("wrap_host_memory: size is negative")
+        if size == 0:
+            raise Error("wrap_host_memory: size is zero")
+        if flags._value & ~HostRegisterFlags.IO_MEMORY._value:
+            raise Error("wrap_host_memory: unsupported host registration flags")
+        ref hal_ctx = self._impl._context
+        comptime Ext = type_of(hal_ctx.extensions())
+        if flags._value & ~Ext.HostRegisterFlags:
+            raise Error("registration flags are not supported on this device")
+        comptime if Ext.has[RawPluginHostRegister]():
+            if case .some(group) = try_extension[RawPluginHostRegister](
+                hal_ctx.extensions()
+            ):
+                ref raw = hal_ctx._core[]._raw[]
+                var registration = HostRegistration(
+                    group,
+                    hal_ctx._core,
+                    group.register(
+                        raw,
+                        hal_ctx._core[]._handle,
+                        host_ptr.unsafe_bitcast[NoneType]().unsafe_origin_cast[
+                            MutUnsafeUntrackedOrigin
+                        ](),
+                        UInt64(size * size_of[dtype]()),
+                        flags._value,
+                    ),
+                )
+                # The device may address the range at its own address.
+                var address = raw.get_memory_property["address", UInt64](
+                    registration.memory()
+                )
+                var buffer = DeviceBuffer[dtype](
+                    self,
+                    DeviceBuffer[dtype]._DevicePtr(
+                        unsafe_from_address=Int(address)
+                    ),
+                    size,
+                    owning=False,
+                )
+                # Views share the parent, so the last view drops the
+                # registration.
+                buffer._impl._inner[]._parent = _HALBufferInner.Parent(
+                    ArcPointer(
+                        _HostRegisterHold(
+                            registration^, self.copy().into_unknown_target()
+                        )
+                    )
+                )
+                return buffer^
+        raise Error("wrap_host_memory is not supported on this device")
 
     # ===-------------------------------------------------------------------===#
     # Copies and fills
@@ -1867,7 +2043,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # stream can't overwrite or free it until the copy has read it.
         _check_device_to_device_copy(self._impl, dst_buf._impl, src_buf._impl)
         var src_ctx = src_buf._impl._ctx
-        var sync = not (src_ctx._hal_stream() is self._hal_stream())
+        var sync = not _is_same_stream(
+            src_ctx._impl._stream, self._impl._stream
+        )
         if sync:
             self.enqueue_wait_for(src_ctx)
         _enqueue_copy_device_to_device(self._impl, dst_buf._impl, src_buf._impl)
@@ -1930,8 +2108,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # `copy_from_device` copies the whole source view, so narrow it to the
         # destination's size.
         self._impl._stream[].copy_from_device(
-            dst_buf.unsafe_ptr().unsafe_bitcast[UInt8](),
-            src_mem.view(byte_offset=0, byte_size=dst_mem.byte_size),
+            dst_buf._untracked_ptr().unsafe_bitcast[UInt8](),
+            src_mem.view(byte_offset=0, byte_size=dst_mem._core.byte_size),
         )
 
     def enqueue_copy[
@@ -2224,18 +2402,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             func(0)
             return
 
-        @inline(.always)
-        __async def run(i: Int) {imm} -> None:
-            func(i)
-
         # Spread instances over the workers the way the legacy CPU context
         # does. Running one on this thread instead measured slower: a worker
         # that waits here leaves its own queued instance to be stolen late.
         var num_workers = max(parallelism_level(), 1)
-        var group = TaskGroup()
+        var group = ForkJoin(count, func)
         for i in range(count):
-            group._create_task(run(i), desired_worker_id=i % num_workers)
-        group.wait[origin_of(func)._mlir_origin]()
+            group.start(i, desired_worker_id=i % num_workers)
+        group.wait()
 
     def enqueue_cpu_function[
         FuncType: ImplicitlyCopyable & Deinitable & def() -> None,
@@ -2269,21 +2443,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *,
         compile_options: StaticString = (Self.target.default_compile_options()),
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *,
         func_attribute: OptionalReg[FuncAttribute] = None,
         out result: DeviceFunction[
             func,
-            Self.FunctionWrapper,
+            Self.MaxPlugin.FunctionWrapper,
             target=Self.target,
             compile_options=compile_options,
             link_options=link_options,
-            _ptxas_info_verbose=_ptxas_info_verbose,
         ],
     ) raises:
         """Compiles the provided function for execution on this device.
@@ -2294,16 +2463,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             compile_options: Change the compile options to different options
                 than the ones associated with this `DeviceContext`.
             link_options: Additional linker flags and options as a string.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func_attribute: An attribute to use when compiling the code (such
@@ -2318,7 +2477,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the operation fails.
         """
         comptime if use_legacy_backend():
-            if case .Some(attr) = func_attribute:
+            if case .some(attr) = func_attribute:
                 assert (
                     attr.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES
                     or attr.value
@@ -2327,7 +2486,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 ), "Requested more than available shared memory."
 
-            comptime if Self.FunctionWrapper != _IdentityWrapper:
+            comptime if Self.MaxPlugin.FunctionWrapper != _IdentityWrapper:
                 # Surface the user kernel's name (not the wrapper name) as the
                 # dispatch printName for device-level profiling.
                 comptime user_name = get_linkage_name[
@@ -2346,22 +2505,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                         self._impl, func_attribute=func_attribute
                     )
                 )
-
-            result._impl.dump_rep[
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
-            ]()
         else:
-            # The HAL backend ignores the compile options, link options and
-            # dump flags; they are accepted for parity with the legacy backend.
             result = type_of(result)(self, func_attribute=func_attribute)
+
+        result._dump()
 
     def compile_closure[
         ClosureType: RegisterPassable & def() -> None,
-    ](self) raises -> MaxPluginForTarget[Self.target].ClosureKernel[
-        ClosureType, Self.target
-    ]:
+    ](self) raises -> Self.MaxPlugin.ClosureKernel[ClosureType, Self.target]:
         """Compiles a closure as a kernel that takes no arguments.
 
         Launch the result with `enqueue_closure(kernel, closure, ...)`, which
@@ -2384,11 +2535,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If compilation or loading fails.
         """
-        comptime plugin = MaxPluginForTarget[Self.target]
         comptime assert (
-            plugin._handles_closure_kernels
+            Self.MaxPlugin._handles_closure_kernels
         ), "compile_closure is not supported on this target"
-        return plugin.compile_closure_fn[ClosureType](self)
+        return Self.MaxPlugin.compile_closure_fn[ClosureType](self)
 
     def load_function[
         ret_type: AnyType,
@@ -2444,11 +2594,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *Ts: AnyType
     ](
         self,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2507,37 +2657,38 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-            f._impl._call_with_pack(
-                self._impl,
-                *args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location.or_else(call_location()),
-            )
-            return
-
-        _hal_enqueue_external[Self.target, "DeviceContext.enqueue_function"](
-            self,
-            f,
-            *args,
+        _ = M_driver_dim.checked["DeviceContext.enqueue_function", "grid_dim"](
+            grid_dim, location=location.or_else(call_location())
+        )
+        _ = M_driver_dim.checked["DeviceContext.enqueue_function", "block_dim"](
+            block_dim, location=location.or_else(call_location())
+        )
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
-            location=location.or_else(call_location()),
+        )
+        comptime guard not use_legacy_backend() else:
+            f._impl._legacy_external_call_with_pack(
+                self._impl,
+                *args,
+                config=config,
+                location=location.or_else(call_location()),
+            )
+            return
+
+        var dense_args = DenseArgs(*args)
+        self._impl._stream[].execute_grid_block(
+            f._impl._inner[]._func_handle,
+            config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
     @inline(.always)
@@ -2549,7 +2700,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2559,9 +2710,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         The function must have been compiled with type checking enabled (via
         `compile_function`), which verifies at compile time that the argument
-        types match the declared types. When the MAX plugin for `f`'s target
-        handles launches, the plugin's `enqueue_function_fn` launches it
-        instead.
+        types match the declared types.
 
         ```mojo
         from max.gpu.host import DeviceContext
@@ -2592,51 +2741,25 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
-            comptime plugin = MaxPluginForTarget[Self.target]
-            comptime if plugin._handles_enqueue_function:
-                plugin.enqueue_function_fn(
-                    self,
-                    f,
-                    *args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
-                    location=location.or_else(call_location()),
-                )
-            else:
-                _check_dim_in_range[
-                    "DeviceContext.enqueue_function", "grid_dim"
-                ](grid_dim, location=call_location())
-                _check_dim_in_range[
-                    "DeviceContext.enqueue_function", "block_dim"
-                ](block_dim, location=call_location())
-                f._impl._call_with_pack_checked(
-                    self._impl,
-                    *args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
-                    location=location.or_else(call_location()),
-                )
-            return
-
-        _hal_enqueue_compiled[Self.target, "DeviceContext.enqueue_function"](
-            self,
-            f,
-            *args,
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        comptime if use_legacy_backend():
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+        f._call_with_pack_checked(
+            self,
+            *args,
+            config=config,
             location=location.or_else(call_location()),
         )
 
@@ -2687,12 +2810,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime assert not use_legacy_backend(), (
-            "enqueue_function with an execution config is only available on a"
-            " HAL DeviceContext"
-        )
-        _hal_enqueue_compiled[Self.target, "DeviceContext.enqueue_function"](
-            self,
+        self.stream().enqueue_function(
             execution_config,
             f,
             *args,
@@ -2707,17 +2825,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: def(*args: *declared_arg_types) thin -> None,
         *encoded_types: DevicePassable,
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *encoded_args: *encoded_types,
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2748,14 +2862,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             func: The function to compile and launch.
             encoded_types: The types of the device arguments.
             link_options: The link options for the function.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
 
         Args:
             encoded_args: The device arguments to pass to the kernel.
@@ -2772,66 +2878,29 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-            comptime plugin = MaxPluginForTarget[Self.target]
-            var gpu_kernel = self.compile_function[
-                func,
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                link_options=link_options,
-                _dump_sass=_dump_sass,
-                _ptxas_info_verbose=_ptxas_info_verbose,
-            ](func_attribute=func_attribute)
-            comptime if plugin._handles_enqueue_function:
-                comptime assert (
-                    HostArgs.length == 0
-                ), "host_args is not supported on this target"
-                plugin.enqueue_function_fn(
-                    self,
-                    gpu_kernel,
-                    *encoded_args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
-                    location=location.or_else(call_location()),
-                )
-            else:
-                gpu_kernel._call_with_pack_checked(
-                    self,
-                    *encoded_args,
-                    host_args=host_args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
-                    location=location.or_else(call_location()),
-                )
-            return
-
-        var gpu_kernel = self.compile_function[func](
-            func_attribute=func_attribute
-        )
-        gpu_kernel._call_with_pack_checked(
-            self,
-            *encoded_args,
-            host_args=host_args,
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        comptime if use_legacy_backend():
+            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
+                grid_dim, location=call_location()
+            )
+            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
+                block_dim, location=call_location()
+            )
+        var gpu_kernel = self.compile_function[func, link_options=link_options](
+            func_attribute=func_attribute
+        )
+        gpu_kernel._call_with_pack_checked(
+            self,
+            *encoded_args,
+            host_args=host_args,
+            config=config,
             location=location.or_else(call_location()),
         )
 
@@ -2886,76 +2955,41 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
+        var gpu_kernel = self.compile_function[func]()
+        var plugin_config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
+
         comptime guard not use_legacy_backend() else:
-            # The legacy backend doesn't support the full
-            # `DeviceContext.ExecutionConfigType`, so the legacy
-            # context's launch configurations are asserted here.
-            comptime assert conforms_to(ConfigType, GridBlockExecutionConfig), (
-                "the legacy DeviceContext launches only grid and block"
-                " configurations"
+            # The plugin conversion rejects what the target cannot take. This
+            # one gives every field a value to pass on.
+            var config = plugin_config.normalize_to[
+                GPUExecutionConfiguration[
+                    has_cluster_dim=True,
+                    has_launch_attributes=True,
+                    has_constant_memory=True,
+                ]
+            ]()
+            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
+                config.grid_dim, location=call_location()
             )
-            comptime assert (
-                ConfigType == GridBlockLaunchConfig
-                or ConfigType == ClusterLaunchConfig
-                or ConfigType == GridBlockAttributeLaunchConfig
-                or ConfigType == ClusterAttributeLaunchConfig
-            ), (
-                "this DeviceContext launches only a GridBlockLaunchConfig,"
-                " ClusterLaunchConfig, GridBlockAttributeLaunchConfig, or"
-                " ClusterAttributeLaunchConfig"
+            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
+                config.block_dim, location=call_location()
             )
-
-            var cluster_dim = OptionalReg[Dim](None)
-            comptime if conforms_to(ConfigType, ClusterExecutionConfig):
-                comptime assert conforms_to(
-                    Self.ExecutionConfigType, ClusterExecutionConfig
-                ), "this target does not support thread block cluster launch"
-                cluster_dim = execution_config.get_cluster_dim()
-
-            var shared_mem_bytes = OptionalReg[Int](None)
-            comptime if conforms_to(
-                ConfigType, NearComputeGeneralPurposeScratchpadExecutionConfig
-            ):
-                shared_mem_bytes = (
-                    execution_config.get_near_compute_scratchpad_usage()
-                )
-
-            var attributes = List[LaunchAttribute]()
-            comptime if conforms_to(
-                ConfigType, LaunchAttributeHolderExecutionConfig
-            ):
-                comptime assert conforms_to(
-                    Self.ExecutionConfigType,
-                    LaunchAttributeHolderExecutionConfig,
-                ), "this target does not support launch attributes"
-                if _holds_cluster_dim_attribute(
-                    execution_config.get_launch_attributes()
-                ):
-                    raise Error(_CLUSTER_DIM_ATTRIBUTE_ERROR)
-                attributes = List(execution_config.get_launch_attributes())
-
-            self.enqueue_function[func](
+            gpu_kernel._call_with_pack_checked(
+                self,
                 *encoded_args,
                 host_args=host_args,
-                grid_dim=execution_config.get_grid_dim(),
-                block_dim=execution_config.get_block_dim(),
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 location=location.or_else(call_location()),
             )
             return
 
-        var gpu_kernel = self.compile_function[func]()
-        comptime for idx in range(HostArgs.length):
-            type_of(gpu_kernel)._check_trailing_host[
-                HostArgs[idx], encoded_types.length + idx
-            ]()
-        gpu_kernel._do_call_with_pack_checked(
-            self._hal_stream(),
-            execution_config,
+        gpu_kernel._call_with_pack_checked_hal(
+            self._impl._stream[],
             *encoded_args,
             host_args=host_args,
+            execution_config=plugin_config,
             location=location.or_else(call_location()),
         )
 
@@ -2964,9 +2998,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ClosureType: RegisterPassable & def() -> None,
     ](
         self,
-        f: MaxPluginForTarget[Self.target].ClosureKernel[
-            ClosureType, Self.target
-        ],
+        f: Self.MaxPlugin.ClosureKernel[ClosureType, Self.target],
         closure: ClosureType,
         *,
         grid_dim: Dim,
@@ -2995,7 +3027,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        MaxPluginForTarget[Self.target].enqueue_closure_fn[ClosureType](
+        Self.MaxPlugin.enqueue_closure_fn[ClosureType](
             self,
             f,
             closure,
@@ -3007,18 +3039,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
 
     def enqueue_closure[
-        FuncType: DevicePassable & def() -> None,
+        FuncType: def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3035,14 +3063,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Parameters:
             FuncType: The type of the capturing kernel.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
 
         Args:
             func: The capturing kernel function to compile and launch.
@@ -3091,157 +3111,50 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
+        )
         comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-
-            var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__,
-                target=Self.target,
-                _ptxas_info_verbose=_ptxas_info_verbose,
-            ](
-                self._impl,
-                func_attribute=func_attribute,
-            )
-            gpu_kernel.dump_rep[
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
-            ]()
-
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
+            self, func_attribute=func_attribute
+        )
+        gpu_kernel._dump()
+        comptime if conforms_to(FuncType, DevicePassable):
+            comptime if not use_legacy_backend():
+                comptime assert conforms_to(
+                    FuncType, ImplicitlyCopyable & RegisterPassable
+                ), (
+                    "the HAL backend launches only copyable, register-passable"
+                    " closures"
+                )
             gpu_kernel._call_with_pack_checked(
-                self._impl,
+                self,
                 func,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
+                config=config,
                 location=location.or_else(call_location()),
             )
-        else:
-            comptime assert conforms_to(
-                FuncType, ImplicitlyCopyable & RegisterPassable
-            ), (
-                "the HAL backend launches only copyable, register-passable"
-                " closures"
-            )
-            self._enqueue_closure_hal(
-                rebind[
-                    downcast[FuncType, ImplicitlyCopyable & RegisterPassable]
-                ](func),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                func_attribute=func_attribute,
-                location=location,
-            )
-
-    def enqueue_closure[
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-        //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
-    ](
-        self,
-        func: FuncType,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
-        func_attribute: OptionalReg[FuncAttribute] = None,
-        location: Optional[SourceLocation] = None,
-    ) raises where not conforms_to(FuncType, DevicePassable):
-        """Compiles and enqueues a capturing kernel whose captures are plain
-        register-passable values.
-
-        Callable structs that store a capturing function value cannot implement
-        `DevicePassable` (that generic bound makes every method `capturing
-        thin`). This overload compiles `FuncType.__call__` and passes `func`
-        by its host layout as the kernel's single argument. Capturing closures
-        that do conform to `DevicePassable` use the encoding overload instead.
-
-        Parameters:
-            FuncType: The type of the capturing kernel.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
-
-        Args:
-            func: The capturing kernel function to compile and launch.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory in bytes.
-            attributes: The launch attributes.
-            constant_memory: The constant memory mappings.
-            func_attribute: An attribute to use when compiling the function.
-            location: The source location of the call.
-
-        Raises:
-            If the compilation or the launch fails.
-        """
-        comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-
-            var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__,
-                target=Self.target,
-                _ptxas_info_verbose=_ptxas_info_verbose,
-            ](
-                self._impl,
-                func_attribute=func_attribute,
-            )
-            gpu_kernel.dump_rep[
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
-            ]()
-
+        elif conforms_to(FuncType, ImplicitlyCopyable & RegisterPassable):
             gpu_kernel._call_with_pack_checked(
-                self._impl,
+                self,
                 host_args=(func,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
+                config=config,
                 location=location.or_else(call_location()),
             )
         else:
-            self._enqueue_closure_hal(
-                func,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                func_attribute=func_attribute,
-                location=location,
+            comptime assert False, (
+                "enqueue_closure requires a DevicePassable closure, or a"
+                " copyable, register-passable one"
             )
 
     @inline(.always)
@@ -3251,29 +3164,29 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         func: FuncType,
         *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
+        execution_config: Self.MaxPlugin.ExecutionConfigType,
         func_attribute: OptionalReg[FuncAttribute],
         location: Optional[SourceLocation],
     ) raises where not use_legacy_backend():
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self, func_attribute=func_attribute
         )
-        gpu_kernel._call_closure_checked(
-            self,
-            func,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
-            location=location.or_else(call_location()),
-        )
+        gpu_kernel._dump()
+        # Encoding makes a captured `DevicePointer` a device address.
+        comptime if conforms_to(FuncType, DevicePassable):
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                func,
+                execution_config=execution_config,
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                host_args=(func,),
+                execution_config=execution_config,
+                location=location.or_else(call_location()),
+            )
 
     @inline(.always)
     def enqueue_closure[
@@ -3309,14 +3222,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config and a closure is only"
             " available on the HAL DeviceContext"
         )
-        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
-            self
-        )
-
-        gpu_kernel._do_call_closure_checked(
-            self._hal_stream(),
-            execution_config,
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
+        self._enqueue_closure_hal(
             func,
+            execution_config=config,
+            func_attribute=None,
             location=location.or_else(call_location()),
         )
 
@@ -3451,6 +3363,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If enabling peer access fails: the build or `peer`'s driver lacks
             peer access, or the plugin refuses the pair.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime guard not use_legacy_backend() else:
             self._impl.enable_peer_access(peer._impl)
             return
@@ -3458,14 +3371,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         if not (self._impl._driver is peer._impl._driver):
             raise Error("Peer access not implemented")
         comptime Ext = type_of(self._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            self._impl._context[].extensions().enable_peer_access(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            extension[RawPluginPeerAccess](
+                self._impl._context[].extensions()
+            ).enable_peer_access(
                 self._impl._context[].raw_driver()[],
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
             )
-            var src = Int(self._impl._device[].id)
-            var dst = Int(peer._impl._device[].id)
+            var src = Int(self._impl._device[]._core[].id)
+            var dst = Int(peer._impl._device[]._core[].id)
             var state = _PEER_STATE.get_or_create_ptr()
             with BlockingScopedLock(state[].lock):
                 state[].record_enabled(
@@ -3488,11 +3403,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             LegacyDeviceContext[Self.target].enable_all_peer_access()
             return
 
-        comptime device_spec = _HALDeviceContext[Self.target].device_spec
-        comptime Ext = _HALDevice[device_spec].Extensions
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
+        comptime Ext = _HALDevice[Self.target].Extensions
+        comptime if Ext.has[RawPluginPeerAccess]():
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-            guard case .Some(driver) = maybe_driver[] else:
+            guard case .some(driver) = maybe_driver[] else:
                 return
             var count = Int(driver[].device_count())
             if count <= 1:
@@ -3500,23 +3414,27 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var state = _PEER_STATE.get_or_create_ptr()
             if state[].all_enabled.load() != 0:
                 return
-            var contexts = List[ArcPointer[Context[device_spec]]]()
+            var contexts = List[Context[Self.target]]()
             for i in range(count):
                 # Matches `__init__`'s lookup, so the contexts are shared.
-                var device = rebind[ArcPointer[_HALDevice[device_spec]]](
-                    driver[].get_device_dynamic[Optional[Int64](0)](Int64(i))
+                var device = driver[].get_device_dynamic[0, Self.target](
+                    Int64(i)
                 )
                 # A non-vendor `.so` may lack the group; stay a no-op.
-                if not device[].extensions().supports_peer_access():
+                if not try_extension[RawPluginPeerAccess](
+                    device[].extensions()
+                ):
                     return
-                contexts.append(device[].get_context())
+                contexts.append(_shared_context(driver, device))
             # Concurrent callers may repeat a grant; the plugin treats an
             # already-enabled pair as success.
             for i in range(count):
                 for j in range(count):
                     if i == j:
                         continue
-                    contexts[i][].extensions().enable_peer_access(
+                    extension[RawPluginPeerAccess](
+                        contexts[i][].extensions()
+                    ).enable_peer_access(
                         contexts[i][].raw_driver()[],
                         contexts[i][].handle(),
                         contexts[j][].handle(),
@@ -3601,10 +3519,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
 
 @fieldwise_init
-struct _HALDeviceContextScope(Movable):
+struct _HALDeviceContextScope[target: CompilationTarget](Movable):
     """The state of a `_DeviceContextScope` on the HAL backend."""
 
-    var _device_context: DeviceContext.Unknown
+    var _device_context: DeviceContext[Self.target]
     # Driver-context handle to restore on exit; only meaningful when `_active`
     # (any value, including zero, can be a live handle).
     var _prev_driver_ctx: Int
@@ -3615,7 +3533,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
     """Makes a device's driver context current for a `with` block."""
 
     comptime _Legacy = _LegacyDeviceContextScope[Self.target]
-    comptime _HAL = _HALDeviceContextScope
+    comptime _HAL = _HALDeviceContextScope[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
     var _impl: Self._Impl
@@ -3629,7 +3547,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(ctx._impl)
         else:
-            self._impl = Self._HAL(ctx.into_unknown_target(), 0, False)
+            self._impl = Self._HAL(ctx.copy(), 0, False)
 
     def __enter__(mut self) raises -> DeviceContext[Self.target]:
         """Makes the driver context current.
@@ -3643,14 +3561,14 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             return DeviceContext[Self.target](_impl=self._impl.__enter__())
         else:
-            self._impl._prev_driver_ctx = (
-                self._impl._device_context._impl._context[].get_current_driver_context()
-            )
-            self._impl._device_context._impl._context[].set_current()
-            self._impl._active = True
-            return rebind_var[DeviceContext[Self.target]](
-                self._impl._device_context.copy()
-            )
+            # TODO(https://github.com/modular/modular/issues/7978): Use `ref`;
+            # a plain `=` to a field of `self._impl` destroys its old value.
+            ref impl = self._impl
+            ref context = impl._device_context._impl._context
+            impl._prev_driver_ctx = context.get_current_driver_context()
+            context.set_current()
+            impl._active = True
+            return impl._device_context.copy()
 
     def __exit__(mut self) raises:
         """Restores the previous driver context.
@@ -3661,19 +3579,22 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl.__exit__()
         else:
-            if self._impl._active:
-                self._impl._device_context._impl._context[].set_current_driver_context(
-                    self._impl._prev_driver_ctx
+            # See the TODO in `__enter__`.
+            ref impl = self._impl
+            if impl._active:
+                impl._device_context._impl._context.set_current_driver_context(
+                    impl._prev_driver_ctx
                 )
-                self._impl._active = False
+                impl._active = False
 
     def __deinit__(deinit self):
         # Ensure restoration in all cases.
         comptime if not use_legacy_backend():
-            if self._impl._active:
+            ref impl = self._impl
+            if impl._active:
                 try:
-                    self._impl._device_context._impl._context[].set_current_driver_context(
-                        self._impl._prev_driver_ctx
+                    impl._device_context._impl._context.set_current_driver_context(
+                        impl._prev_driver_ctx
                     )
                 except e:
                     print("warning: restoring driver context failed:", e)

@@ -106,8 +106,8 @@ struct BinaryHeap[T: Copyable & Comparable & Deinitable](
         var child = 2 * pos + 1
         while child <= max(len(self) - 2, 0):
             child += (
-                1 if data_ptr[unsafe_offset=child]
-                <= data_ptr[unsafe_offset=child + 1] else 0
+                1 if data_ptr.unsafe_offset(child)[]
+                <= data_ptr.unsafe_offset(child + 1)[] else 0
             )
             (data_ptr.unsafe_offset(pos)).unsafe_write(
                 (data_ptr.unsafe_offset(child)).unsafe_take_pointee()

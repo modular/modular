@@ -175,6 +175,12 @@ struct ContextParams(TrivialRegisterPassable):
     the wait. `NO_WAIT_OVERLAP_AT_END` is unsupported, and the per-element
     split-K tier always releases at exit. Scaffolder-internal — a body never
     reads it."""
+    var row_lanes: Int
+    """Lanes that cover one row on the warp tier: `0` for the whole warp,
+    or a power of two below the warp size when the tier packs
+    `WARP_SIZE // row_lanes` short rows per warp, one per aligned group of
+    lanes. A body that splits a row's work across lanes itself reads it to
+    find its row's lanes."""
 
     @inline(.always)
     def __init__(
@@ -188,6 +194,7 @@ struct ContextParams(TrivialRegisterPassable):
         num_phases: Int = 0,
         name: StaticString = "rowwise",
         pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
+        row_lanes: Int = 0,
     ):
         """Initializes a `ContextParams` from per-tier comptime values.
 
@@ -204,6 +211,7 @@ struct ContextParams(TrivialRegisterPassable):
             name: Operation name for the tier kernels' `@__name`
                 (defaults to `"rowwise"`).
             pdl_level: PDL level of the GPU tier kernels.
+            row_lanes: Lanes per row on the warp tier (`0`: the whole warp).
         """
         debug_assert(
             not is_cpu(target) or BLOCK_SIZE == 1,
@@ -218,6 +226,7 @@ struct ContextParams(TrivialRegisterPassable):
         self._num_phases = num_phases
         self.name = name
         self.pdl_level = pdl_level
+        self.row_lanes = row_lanes
 
 
 # ===-----------------------------------------------------------------------===#
@@ -298,7 +307,7 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
         Returns:
             The alignment in elements -- matches `element_alignment` in
             `graph_compiler/extensibility/tensor_arg_traits.mojo` and
-            `managed_tensor_slice.mojo`, which multiply this by
+            `tile_load_store.mojo`, which multiply this by
             `align_of[dtype]()` to get the byte alignment passed to the
             backend. Named to match that convention explicitly, since a
             caller that instead hands this straight to a raw byte-level
@@ -309,10 +318,10 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
         """
         return tile_alignment[dtype, ws, Self.target]()
 
-    var _partials_base: MutPointer[UInt8, MutUntrackedOrigin]
+    var _partials_base: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     """Split-K partials scratch (GPU only; sentinel on CPU)."""
 
-    var _counters_base: MutPointer[Int32, MutUntrackedOrigin]
+    var _counters_base: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Split-K per-row counters (GPU only; sentinel on CPU)."""
 
     var _blocks_per_row: Int32
@@ -339,8 +348,8 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
     @inline(.always)
     def __init__(
         out self,
-        partials_base: MutPointer[UInt8, MutUntrackedOrigin],
-        counters_base: MutPointer[Int32, MutUntrackedOrigin],
+        partials_base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        counters_base: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         blocks_per_row: Int32,
         block_in_row: Int32,
         row_idx: Int32,
@@ -377,10 +386,10 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
             A `Context[params]` with sentinel pointers and zero counters.
         """
         return Self(
-            partials_base=MutPointer[UInt8, MutUntrackedOrigin](
+            partials_base=MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=1
             ),
-            counters_base=MutPointer[Int32, MutUntrackedOrigin](
+            counters_base=MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=1
             ),
             blocks_per_row=Int32(0),
@@ -392,7 +401,7 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
     @inline(.always)
     def partial_slot[
         S: AnyType
-    ](self, slot: Int) -> MutPointer[S, MutUntrackedOrigin]:
+    ](self, slot: Int) -> MutPointer[S, MutUnsafeUntrackedOrigin]:
         """Returns split-K partials slot `slot`, typed as `S`.
 
         The scratch is an array of fixed `_SPLITK_STATE_BYTES` slots, so it is
@@ -415,7 +424,7 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
     @inline(.always)
     def row_partial[
         S: AnyType
-    ](self, split: Int) -> MutPointer[S, MutUntrackedOrigin]:
+    ](self, split: Int) -> MutPointer[S, MutUnsafeUntrackedOrigin]:
         """Returns split `split`'s partial for this row in the reduce-shaped
         split-K scratch, laid out `[num_rows x blocks_per_row]`.
 
@@ -435,7 +444,9 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
     @inline(.always)
     def phase_partial[
         S: AnyType
-    ](self, reduce_index: Int, split: Int) -> MutPointer[S, MutUntrackedOrigin]:
+    ](self, reduce_index: Int, split: Int) -> MutPointer[
+        S, MutUnsafeUntrackedOrigin
+    ]:
         """Returns split `split`'s partial for reduce `reduce_index` of this
         row in the per-element split-K scratch, laid out
         `[num_rows x num_reduces x blocks_per_row]` with

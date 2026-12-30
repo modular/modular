@@ -81,7 +81,7 @@ _MIN_CLIENT_API_LEVEL = 1
 
 
 class DkvClientTooOldError(RuntimeError):
-    """The installed dkv_connector extension predates what this shim calls."""
+    """The installed ``dkv_connector`` extension lacks the API this shim requires."""
 
 
 def _require_client_api_level(client_cls: type) -> None:
@@ -493,9 +493,10 @@ def _shard_unit_strides(kv_memory: Sequence[KVCacheMemory]) -> list[int]:
 #
 # Sized above a worst-case cold carve, which budgets to roughly 600s for a
 # 1.6 TiB slab. A single attempt does not have to cover that carve, because the
-# server builds a share single-flight and a retry blocks on the in-flight build
-# rather than starting a second one, so what matters is that the budget spans
-# enough attempts to outlast it.
+# server builds a share single-flight and answers NotReady within about 10s
+# while it builds, and a retry joins the in-flight build rather than starting a
+# second one, so what matters is that the budget spans enough attempts to
+# outlast it.
 _DEFAULT_ADMISSION_TIMEOUT_S = 600.0
 
 # The Rust client's default per-attempt handshake bound, mirrored from
@@ -516,11 +517,12 @@ _DEFAULT_HANDSHAKE_TIMEOUT_S = 60.0
 #
 # The floor is computed against the DEFAULT per-attempt timeout, not the
 # configured one. An operator raising the handshake timeout is covering one long
-# cold carve, not asking for a proportionally longer budget: a retry blocks on
+# cold carve on a dKV that builds inside the RPC (one that predates its 10s
+# NotReady answer), not asking for a proportionally longer budget: a retry joins
 # the in-flight single-flight build rather than starting a second one, so the
 # per-attempt bound does not multiply the work. Scaling the floor by it would
-# reject configurations that raise both together, which is exactly what the
-# in-tree kimi26 deployment and transport.rs both instruct.
+# reject configurations that raise both together, as the in-tree kimi26
+# deployment does.
 _MIN_ADMISSION_ATTEMPTS = 4
 
 
@@ -1416,7 +1418,7 @@ class DKVConnector(KVConnector):
         params: KVCacheParamInterface,
         sequence_major_striping: bool = False,
     ) -> None:
-        """Constructs and admits one dKV Rust client per DP replica.
+        """Constructs and admits one dKV client per leaf and data-parallel replica.
 
         Args:
             leaves: Mapping from leaf identity to attention group.
@@ -1425,17 +1427,22 @@ class DKVConnector(KVConnector):
             devices: The pipeline's flat, ordered device list across replicas.
             params: KV-cache parameters, folded into the tenant store's layout
                 ``kv_config_hash``.
-            sequence_major_striping: Targets new blocks with equal placement
-                keys to one dKV region per TP shard. Deduplicated blocks keep
-                their stored locations. Advertises this in the handshake.
+            sequence_major_striping: Whether dKV targets new blocks with equal
+                placement keys to one dKV region per tensor-parallel shard.
+                Deduplicated blocks keep their stored locations. The Rust
+                client advertises this setting in the handshake. Defaults to
+                ``False``.
 
         Raises:
-            ValueError: If either operator-injected variable is missing —
-                ``MODULAR_NIXL_TRANSFER_BACKEND`` (dKV auto-selects no
-                transport) or ``MODULAR_DKV_TENANT_ID`` (dKV has no
-                default/legacy single-tenant path, so it fails model load
-                rather than silently keying an unfenced shared store). Both are
-                checked in one pass, so a pod missing both is told about both.
+            DkvClientTooOldError: If the installed ``dkv_connector`` extension
+                has no ``API_LEVEL`` or its value is below
+                ``_MIN_CLIENT_API_LEVEL``.
+            ValueError: If a connector argument or environment variable is
+                invalid. This includes an empty or unsupported leaf tree,
+                mismatched replica KV memory, an unsupported NIXL transport,
+                and missing ``MODULAR_NIXL_TRANSFER_BACKEND`` or
+                ``MODULAR_DKV_TENANT_ID``. The constructor reports missing
+                operator variables together.
         """
         # First, and before the deferred import below: this is a pure check on
         # the leaf tree, it is the cheapest thing here, and an unsupported tree
@@ -3048,6 +3055,15 @@ class DKVConnector(KVConnector):
                     dkv_prepare_load_degraded=m["prepare_load_degraded"],
                     dkv_load_with_plan_degraded=m["load_with_plan_degraded"],
                     dkv_load_with_plan_expired=m["load_with_plan_expired"],
+                    # leases of lookups held past their deadline that the
+                    # per step poll released, which an extension predating
+                    # them reports as none
+                    dkv_expired_leases_released=m.get(
+                        "expired_leases_released", 0
+                    ),
+                    dkv_expired_lease_keys_released=m.get(
+                        "expired_lease_keys_released", 0
+                    ),
                     # What the peers covered of those fail-opens. An
                     # extension predating it reports none, read as no round.
                     dkv_peer_rounds_while_degraded=m.get(

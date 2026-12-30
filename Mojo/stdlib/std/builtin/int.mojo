@@ -28,7 +28,7 @@ trait Indexer:
     """
 
     def __mlir_index__(self) -> __mlir_type.index:
-        """Convert to index.
+        """Converts to index.
 
         Returns:
             The corresponding __mlir_type.index value.
@@ -96,7 +96,7 @@ trait Intable:
     """
 
     def __int__(self) -> Int:
-        """Get the integral representation of the value.
+        """Gets the integral representation of the value.
 
         Returns:
             The integral representation of the value.
@@ -135,7 +135,7 @@ trait IntableRaising:
     """
 
     def __int__(self) raises -> Int:
-        """Get the integral representation of the value.
+        """Gets the integral representation of the value.
 
         Returns:
             The integral representation of the type.

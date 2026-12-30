@@ -13,7 +13,9 @@
 
 # RUN: %parse-mojo-isolated %s -verify-diagnostics
 
-struct SomeNonTrivRegPassable(RegisterPassable): pass
+struct SomeNonTrivRegPassable(RegisterPassable):
+    def __deinit__(deinit self):
+        pass
 
 struct MemType(Movable where False):
   def __init__(out self):
@@ -161,7 +163,7 @@ def invalid_conversion(a: Int) raises:
   _ = __mlir_type.index(4)
 
   # expected-error @+1 {{cannot construct type 'Never'}}
-  _ = Never()
+  _ = __mlir_type.`!kgen.never`()
 
 struct NotBoolConvertible(Movable where False):
   pass
@@ -193,8 +195,6 @@ def throws_int() raises Int:
 def test_func_type():
     # expected-error @below {{def(Int) thin -> Int}}
     comptime float0: def(Int) thin -> Int = test_func_type
-    # expected-error @below {{__async def() thin -> None}}
-    comptime float1: __async def() thin -> None = test_func_type
     # expected-error @below {{def[a: Int]() thin -> MemType}}
     comptime float2: def[a: Int]() thin -> MemType = test_func_type
     # expected-error @below {{def[a: Int](var Int) thin -> MemType}}
@@ -621,9 +621,6 @@ def unused_assignments():
   a = a  # ok of course.
   a := a # expected-warning {{'Int' value is unused; assign to '_' to discard the result}}
 
-__async def async_function() -> Int:
-    return 0
-
 # See Issue #15578
 def doIs(a: Int, b: Int) raises:
   # expected-error @+1 {{'Int' does not implement the '__is__' method}}
@@ -701,39 +698,23 @@ def type_subscript(t0 : t):
 
 ##===----------------------------------------------------------------------===##
 # lambda errors. The capture list and return type may be elided (omitted capture
-# list -> {imm}/thin; omitted return type -> None); arguments must be
-# parenthesized and typed. The cases below are forms that remain rejected;
-# successful construction is covered by mojo-parser/exprs/lambda.mojo.
+# list -> {imm}/thin; omitted return type -> None). Unparenthesized arguments
+# must be untyped. The cases below are forms that remain rejected; successful
+# construction is covered by mojo-parser/exprs/lambda.mojo.
 ##===----------------------------------------------------------------------===##
 
-# Unparenthesized (Python-style) arguments are guided to the parenthesized form.
-# This fires at parse time, before any elision or type check.
-def testLambdaUnparenthesizedArgs() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
-  _ = lambda x, y: x + y
-
-# Adding types to unparenthesized arguments does not help.
+# Unparenthesized arguments cannot be typed: the first ':' starts the body.
 def testLambdaTypedArgWithoutParens() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
+  # TODO: the parsing error here is not very intuitive.
+  # expected-error @+1 {{use of unknown declaration 'x'}}
   _ = lambda x: Int: x + 1
 
-# A parenthesized but untyped arg keeps its own clear error (shown with an
+# An untyped arg needs a contextual type to infer it from (shown with an
 # explicit `{}`/`-> Int` so the untyped arg is what is rejected).
 def testLambdaParenthesizedUntypedArg() raises:
-  # expected-error @+1 {{argument type must be specified}}
+  # expected-error @+1 {{lambda is not fully typed, add missing type annotations on arguments and parameters}}
   _ = lambda (x) {} -> Int: x
 
-# Fully bare `lambda: EXPR` is arg-less, thin, and `None`-returning, so a non-None
-# body is rejected (like an elided-return `def`).
-def testLambdaBareNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'IntLiteral[5]' value to 'None' in return value}}
-  _ = lambda: 5
-
-# Elided return type defaults to None (like a `def` with no `->`), so a non-None body is
-# rejected just as `def f(x: Int): return x + 1` is.
-def testLambdaElidedReturnNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'Int' value to 'None' in return value}}
-  _ = lambda (x: Int) {}: x + 1
 
 # A specific capture list names some outer vars but not others; a used-but-unnamed
 # outer var has no capture convention (and there's no capture-all), so it is rejected.
@@ -810,7 +791,8 @@ def takesFnParam[F: def(x: Int) -> Int]():
   pass
 
 def testLambdaNonThinCallParam() raises:
-  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_5(x: Int) thin -> Int'}}
+  # TODO: the error message is pretty bad here.
+  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_3(x: Int) thin -> Int'}}
   takesFnParam[lambda (x: Int) {} -> Int: x + 1]()
 
 # A `def` reference is rejected identically -- def-parity, not a lambda-specific
@@ -1134,7 +1116,7 @@ def test_mixedkw_only[a: Int](arg: HasMultipleOnlyParam[1, a]):
 def int_fn(arg: Int) -> Int: return arg+1
 struct HasDependent[x: Int, y: Int = int_fn(x)](Movable where False): pass
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def test_dependent[a: Int](arg: HasDependent[a], arg2: HasDependent[a, 4]):
   # expected-error @+1 {{invalid call to 'test_dependent': value passed to 'arg' cannot be converted from 'HasDependent[a]' to 'HasDependent[Int(42)]'}}
   test_dependent[42](arg, arg2)
@@ -1270,10 +1252,47 @@ def test_mergewith(cond: Bool, a: TypeA, b: TypeB, c: TypeC):
   # expected-note @+1 {{'TypeC' does not implicitly convert to 'Int'}}
   _ = a if cond else c
 
+struct LiteralA:
+    pass
+
+
+struct LiteralB:
+    pass
+
+
+# Regression test for https://github.com/modular/modular/issues/8037.
+def incompatible_collection_elements(a: LiteralA, b: LiteralB):
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var list = [a, b]
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var items = {a, b}
+
+
 def test_var_decl_error():
   var a = Y # expected-error {{use of unknown declaration 'Y'}}
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
+
+def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUnsafeUntrackedOrigin]):
+    # expected-warning @below {{'__get_address_as_uninit_lvalue' is deprecated; use '__unsafe_assume_referent_lifetime' with 'initialize' mode and a mutable '!lit.ref' operand}}
+    __get_address_as_uninit_lvalue(p._get_kgen_pointer()) = 42
+    # expected-warning @below {{'__get_address_as_owned_value' is deprecated; use '__unsafe_assume_referent_lifetime' with 'take_ownership' mode and a mutable '!lit.ref' operand}}
+    _ = __get_address_as_owned_value(p._get_kgen_pointer())
+
+
+def invalid_referent_lifetime(
+    p: Pointer[Int, MutUnsafeUntrackedOrigin], imm_p: Pointer[Int, ImmUnsafeUntrackedOrigin]
+):
+    _ = __unsafe_assume_referent_lifetime[
+        # expected-error @below {{expected a '#lit.referent_lifetime_mode' attribute}}
+        __mlir_attr.`#lit.type_convention<memory_only>`
+    ](p._mlir_value)
+
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`,
+        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUnsafeUntrackedOrigin] Int'}}
+    ](imm_p._mlir_value)
+
 
 # MOCO-2094 - String memory leak observed in _get_dylib_function
 def test_comptime_materialize():
@@ -1287,6 +1306,15 @@ def test_comptime_materialize():
   # expected-error @below {{cannot materialize compile-time value of type 'Pointer[UInt8, ComptimeOrigin]' to a runtime value}}
   # expected-note @below {{the type contains an origin referring to a compile-time value}}
   var use_bad = bad
+
+comptime comptime_list: List[Int] = [10, 20, 30]
+
+# MOCO-5061 - An interior origin of comptime memory is comptime memory.
+def test_comptime_materialize_interior():
+  comptime span = comptime_list[0:2]
+  # expected-error @below {{cannot materialize compile-time value of type 'Span[Int, origin_of(ComptimeOrigin["element"])]' to a runtime value}}
+  # expected-note @below {{the type contains an origin referring to a compile-time value}}
+  var use_span = span
 
 struct BoolParam[value: Bool](Movable where False):
   pass
@@ -1383,7 +1411,7 @@ struct MemberAliasSugarCrash(TrivialRegisterPassable):
         self._value = v
 
     def method(self) -> Self:
-      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash'}}
+      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash': no implicit constructor found}}
       # expected-note @below {{'MemberAliasSugarCrash.ValueType' is aka 'Int'}}
         return self._value
 
@@ -1487,10 +1515,10 @@ def test_inferred_attribute_ref():
   var palette: List[Color] = [.red, .hsb_to_rgb(120, 100, 50)]
 
   # The member resolves on Color, but its type is Int rather than Color.
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   var wrong: Color = .size
 
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   takes_color(.size)
 
 def test_dtype_error_message():

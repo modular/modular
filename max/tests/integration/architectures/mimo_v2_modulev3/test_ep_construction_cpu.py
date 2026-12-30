@@ -50,14 +50,12 @@ from max.graph.weights import SafetensorWeights, WeightData
 from max.nn import _graph_ops as kernels
 from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.mimo_v2_modulev3.layers.moe import (
     MiMoV2ExpertParallelMoE,
 )
-from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import (
-    MiMoV2Decoder,
-    ParallelismMode,
-)
+from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
 )
@@ -86,7 +84,7 @@ from tiny_fixture import (
     tensors,
     write,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 N_DEVICES = 2
 
@@ -231,8 +229,8 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
-def _hf(checkpoint: Path) -> PretrainedConfig:
-    return PretrainedConfig(
+def _hf(checkpoint: Path) -> PreTrainedConfig:
+    return PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
 
@@ -282,6 +280,7 @@ def test_mimo_v2_ep2_stages_with_the_ep_tail(
         inputs = decoder_input_types(
             config.kv_params,
             config.devices[0],
+            logit_rows=True,
             ep=payload_types(ep_config),
             input_layout=MiMoV2Decoder.input_layout,
         )
@@ -344,6 +343,7 @@ def test_mimo_v2_dp2_stages_with_the_batch_split(
         inputs = decoder_input_types(
             config.kv_params,
             config.devices[0],
+            logit_rows=True,
             data_parallel_degree=N_DEVICES,
             ep=payload_types(ep_config),
             input_layout=MiMoV2Decoder.input_layout,

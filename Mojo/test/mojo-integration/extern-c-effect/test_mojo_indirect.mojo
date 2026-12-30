@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests indirect calls through both plain Mojo and abi("C") function pointers
+# Tests indirect calls through both plain Mojo and abi(.c) function pointers
 # using the same struct type, verifying that ConvertKGENCallIndirect applies
 # the right calling convention in each case.
 #
@@ -19,7 +19,7 @@
 # wrong ABI pointer silently corrupts field values, so this test catches
 # any mixing of the two paths.
 #
-# Four functions (two Mojo-ABI, two abi("C")) are called indirectly through
+# Four functions (two Mojo-ABI, two abi(.c)) are called indirectly through
 # matching pointer types to exercise both branches of ConvertKGENCallIndirect.
 #
 # RUN: %mojo %s | FileCheck %s
@@ -51,15 +51,15 @@ def pick_mojo(use_add_one: Bool) -> def(FloatPair) thin -> FloatPair:
 # --- C ABI ---
 
 
-def c_add_one(p: FloatPair) abi("C") -> FloatPair:
+def c_add_one(p: FloatPair) abi(.c) -> FloatPair:
     return FloatPair(p.x + 1.0, p.y + 1.0)
 
 
-def c_add_ten(p: FloatPair) abi("C") -> FloatPair:
+def c_add_ten(p: FloatPair) abi(.c) -> FloatPair:
     return FloatPair(p.x + 10.0, p.y + 10.0)
 
 
-def pick_c(use_add_one: Bool) -> def(FloatPair) thin abi("C") -> FloatPair:
+def pick_c(use_add_one: Bool) -> def(FloatPair) thin abi(.c) -> FloatPair:
     if use_add_one:
         return c_add_one
     return c_add_ten

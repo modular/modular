@@ -34,20 +34,20 @@ def test_matrix[
 
 def test_matrix_static():
     print("== test_matrix_static")
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
-    test_matrix(data.unsafe_ptr(), 4, 4)
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
+    test_matrix(data.ptr(), 4, 4)
 
 
 def test_matrix_dynamic():
     print("== test_matrix_dynamic")
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
-    test_matrix(data.unsafe_ptr(), 4, 4)
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
+    test_matrix(data.ptr(), 4, 4)
 
 
 def test_matrix_dynamic_shape():
     print("== test_matrix_dynamic_shape")
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
-    test_matrix(data.unsafe_ptr(), 4, 4)
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
+    test_matrix(data.ptr(), 4, 4)
 
 
 def main():

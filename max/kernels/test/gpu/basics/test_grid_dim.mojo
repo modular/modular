@@ -24,11 +24,11 @@ def kernel[
     if global_tid >= size:
         return
     if global_tid & 3 == 0:
-        output[global_tid] = Float32(grid_dim.x)
+        output.unsafe_offset(global_tid)[] = Float32(grid_dim.x)
     elif global_tid & 3 == 1:
-        output[global_tid] = Float32(grid_dim.y)
+        output.unsafe_offset(global_tid)[] = Float32(grid_dim.y)
     elif global_tid & 3 == 2:
-        output[global_tid] = Float32(grid_dim.z)
+        output.unsafe_offset(global_tid)[] = Float32(grid_dim.z)
 
 
 def test_grid_dim(ctx: DeviceContext) raises:

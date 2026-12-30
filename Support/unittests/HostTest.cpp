@@ -13,9 +13,16 @@
 
 #include "Support/MArchTarget/Host.h"
 #include "Support/Threading/HWInfo.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "gtest/gtest.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <thread>
 
 using namespace M;
 
@@ -240,6 +247,9 @@ TEST(Host, ParseV2CPUCgroupHybrid) {
   EXPECT_EQ(*errOrCgroup, "/user.slice/user-1000.slice/session-1.scope");
 }
 
+#endif
+
+#ifdef __linux__
 TEST(Host, NUMATopologyQueries) {
   // Get NUMATopology instance.
   const auto &errOrTopo = NUMATopology::get();
@@ -269,4 +279,158 @@ TEST(Host, NUMATopologyQueries) {
   }
 }
 
-#endif
+// get() caches its first answer, so the check runs in a fresh process. A
+// spawned thread, pinned to one CPU, makes the first call; the main thread
+// keeps its wide mask.
+TEST(HostDeathTest, NUMATopologyListsOnlyTheCallersCpus) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        cpu_set_t allowed;
+        if (sched_getaffinity(0, sizeof(allowed), &allowed))
+          std::exit(2);
+        size_t cpu = 0;
+        while (!CPU_ISSET(cpu, &allowed))
+          ++cpu;
+        int code = 1;
+        std::thread caller([&] {
+          cpu_set_t one;
+          CPU_ZERO(&one);
+          CPU_SET(cpu, &one);
+          if (sched_setaffinity(0, sizeof(one), &one)) {
+            code = 3;
+            return;
+          }
+          const auto &topoOr = NUMATopology::get();
+          if (topoOr.isError()) {
+            code = 4;
+            return;
+          }
+          const std::vector<int> &nodes = topoOr->getNumaNodes();
+          bool onlyThatCpu = topoOr->cpuIdToNumaNode.size() == 1 &&
+                             nodes.size() == 1 &&
+                             topoOr->getCpuIdsForNumaNode(nodes[0]) ==
+                                 std::vector<size_t>{cpu};
+          code = onlyThatCpu ? 0 : 1;
+        });
+        caller.join();
+        std::exit(code);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+namespace {
+/// Writes a fake sysfs tree under a temporary directory.
+class FakeSysfs {
+public:
+  FakeSysfs() {
+    SmallString<128> path;
+    if (std::error_code ec =
+            llvm::sys::fs::createUniqueDirectory("numa-sysfs", path))
+      ADD_FAILURE() << "createUniqueDirectory: " << ec.message();
+    dir = path.str().str();
+  }
+  FakeSysfs(FakeSysfs &&other) : dir(std::move(other.dir)) {
+    other.dir.clear();
+  }
+  ~FakeSysfs() {
+    std::error_code ec;
+    if (!dir.empty())
+      std::filesystem::remove_all(dir, ec);
+  }
+
+  void addNode(int node, StringRef cpuList) {
+    write("devices/system/node/node" + std::to_string(node) + "/cpulist",
+          cpuList.str() + "\n");
+  }
+
+  void addPciDevice(StringRef busId, int node) {
+    write("bus/pci/devices/" + busId.str() + "/numa_node",
+          std::to_string(node) + "\n");
+  }
+
+  std::string root() const { return dir.string(); }
+
+private:
+  void write(const std::string &relPath, const std::string &contents) {
+    std::filesystem::path path = dir / relPath;
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path) << contents;
+  }
+
+  std::filesystem::path dir;
+};
+
+cpu_set_t cpuSet(std::initializer_list<std::pair<size_t, size_t>> ranges) {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  for (auto [first, last] : ranges)
+    for (size_t cpu = first; cpu <= last; ++cpu)
+      CPU_SET(cpu, &set);
+  return set;
+}
+
+/// A Vera tray: two sockets with SMT, and nodes 2-33 that hold no CPUs.
+FakeSysfs makeVeraTray() {
+  FakeSysfs sysfs;
+  sysfs.addNode(0, "0-87,176-263");
+  sysfs.addNode(1, "88-175,264-351");
+  for (int node = 2; node <= 33; ++node)
+    sysfs.addNode(node, "");
+  sysfs.addPciDevice("0000:0f:00.0", 0);
+  sysfs.addPciDevice("0000:15:00.0", 0);
+  sysfs.addPciDevice("0000:48:00.0", 1);
+  sysfs.addPciDevice("0000:4e:00.0", 1);
+  return sysfs;
+}
+} // namespace
+
+TEST(Host, NUMATopologyLeavesOutNodesWithoutCpus) {
+  FakeSysfs sysfs = makeVeraTray();
+  auto topoOr = Detail::queryNumaTopology(sysfs.root(), cpuSet({{0, 351}}));
+  ASSERT_FALSE(topoOr.isError()) << topoOr.getError();
+
+  EXPECT_EQ(topoOr->getNumaNodes(), (std::vector<int>{0, 1}));
+  EXPECT_EQ(topoOr->getCpuIdsForNumaNode(0).size(), 176u);
+  EXPECT_EQ(topoOr->getCpuIdsForNumaNode(1).front(), 88u);
+  EXPECT_EQ(topoOr->getNumaNodeForCpuId(264), 1);
+  EXPECT_EQ(topoOr->getNumaNodeForPciBus("00000000:15:00.0"), 0);
+  EXPECT_EQ(topoOr->getNumaNodeForPciBus("00000000:4E:00.0"), 1);
+  EXPECT_EQ(topoOr->getPciBusesForNumaNode(0),
+            (std::vector<std::string>{"00000000:0F:00.0", "00000000:15:00.0"}));
+  EXPECT_EQ(topoOr->getPciBusesForNumaNode(1),
+            (std::vector<std::string>{"00000000:48:00.0", "00000000:4E:00.0"}));
+}
+
+TEST(Host, NUMATopologyKeepsOnlyAllowedCpus) {
+  FakeSysfs sysfs = makeVeraTray();
+  auto topoOr =
+      Detail::queryNumaTopology(sysfs.root(), cpuSet({{4, 7}, {90, 91}}));
+  ASSERT_FALSE(topoOr.isError()) << topoOr.getError();
+
+  EXPECT_EQ(topoOr->getNumaNodes(), (std::vector<int>{0, 1}));
+  EXPECT_EQ(topoOr->getCpuIdsForNumaNode(0), (std::vector<size_t>{4, 5, 6, 7}));
+  EXPECT_EQ(topoOr->getCpuIdsForNumaNode(1), (std::vector<size_t>{90, 91}));
+  EXPECT_EQ(topoOr->getNumaNodeForCpuId(0), kAnyNumaNode);
+}
+
+TEST(Host, NUMATopologyLeavesOutNodesOutsideTheCpuset) {
+  FakeSysfs sysfs = makeVeraTray();
+  auto topoOr = Detail::queryNumaTopology(sysfs.root(), cpuSet({{88, 91}}));
+  ASSERT_FALSE(topoOr.isError()) << topoOr.getError();
+
+  EXPECT_EQ(topoOr->getNumaNodes(), (std::vector<int>{1}));
+  // The device's node does not depend on where this process may run.
+  EXPECT_EQ(topoOr->getNumaNodeForPciBus("00000000:0F:00.0"), 0);
+}
+
+TEST(Host, NUMATopologyFailsWithoutUsableNodes) {
+  FakeSysfs sysfs;
+  sysfs.addNode(0, "");
+  EXPECT_TRUE(
+      Detail::queryNumaTopology(sysfs.root(), cpuSet({{0, 7}})).isError());
+  EXPECT_TRUE(
+      Detail::queryNumaTopology(sysfs.root() + "/missing", cpuSet({{0, 7}}))
+          .isError());
+}
+#endif // __linux__

@@ -22,8 +22,8 @@ def vec_func[
     & RegisterPassable
     & def(Float32, Float32) -> Float32
 ](
-    in0: Pointer[Float32, ImmutAnyOrigin],
-    in1: Pointer[Float32, ImmutAnyOrigin],
+    in0: Pointer[Float32, ImmAnyOrigin],
+    in1: Pointer[Float32, ImmAnyOrigin],
     output: Pointer[Float32, MutAnyOrigin],
     len_dev: Int32,
     op: OpType,
@@ -33,8 +33,8 @@ def vec_func[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = op(
-        in0[unsafe_offset=tid], in1[unsafe_offset=tid]
+    output.unsafe_offset(tid)[] = op(
+        in0.unsafe_offset(tid)[], in1.unsafe_offset(tid)[]
     )
 
 
@@ -55,8 +55,8 @@ def vec_func5[
     & RegisterPassable
     & def(Float32, Float32) -> Float32,
 ](
-    in0: Pointer[Float32, ImmutAnyOrigin],
-    in1: Pointer[Float32, ImmutAnyOrigin],
+    in0: Pointer[Float32, ImmAnyOrigin],
+    in1: Pointer[Float32, ImmAnyOrigin],
     output: Pointer[Float32, MutAnyOrigin],
     len_dev: Int32,
     op0: Op0,
@@ -69,9 +69,9 @@ def vec_func5[
     var tid = global_idx.x
     if tid >= len:
         return
-    var a = in0[unsafe_offset=tid]
-    var b = in1[unsafe_offset=tid]
-    output[unsafe_offset=tid] = (
+    var a = in0.unsafe_offset(tid)[]
+    var b = in1.unsafe_offset(tid)[]
+    output.unsafe_offset(tid)[] = (
         op0(a, b) + op1(a, b) + op2(a, b) + op3(a, b) + op4(a, b)
     )
 

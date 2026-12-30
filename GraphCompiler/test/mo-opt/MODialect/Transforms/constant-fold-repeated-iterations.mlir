@@ -23,8 +23,6 @@ mo.graph @repeated_application(%e0 : !mo.tensor<[], si32>) -> !mo.tensor<[], si3
 // CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<2, 3> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 // CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<2> : !M.array<1xsi64>> : !mo.tensor<[1], si64>
 // CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<3, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<0> : !M.array<1xsi64>> : !mo.tensor<[1], si64>
-// CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<1> : !M.array<1xsi64>> : !mo.tensor<[1], si64>
 // CHECK-DAG: %{{.*}} = mo.constant <#M.dense_array<1.000000e+00, 1.000000e+00, 1.000000e+00> : tensor<3xf32>> : !mo.tensor<[3], f32>
 mo.graph @large_op(%arg0: !mo.tensor<[2, 2, 3], f32>) -> !mo.tensor<[2, 2], f32> {
   %0 = mo.constant <#M.dense_array<3> : !M.array<1xsi64>> : !mo.tensor<[1], si64>

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -54,14 +53,10 @@ _FILECHECK_EXTRA_DEPS = {
 }
 
 _EXTRA_DEPS = {
-    "test_layer_norm.mojo": ["//max:builtin_kernels"],
+    "test_gpc_cluster_occupancy.mojo": ["//max:max_mojo"],
     "test_mha_mask_make.mojo": ["//max:extensibility"],
     "test_subvolume_start_indices_static.mojo": ["//max:max_mojo"],
     "test_top_token_logit_cpu.mojo": [
-        "//max:builtin_kernels",
-        "//max/kernels/test/common/top_token_test_utils",
-    ],
-    "test_top_token_pieces_cpu.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/test/common/top_token_test_utils",
     ],
@@ -72,7 +67,6 @@ _EXTRA_DEPS = {
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         target_compatible_with = _CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",
@@ -88,7 +82,6 @@ _EXTRA_DEPS = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         target_compatible_with = _CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",

@@ -27,19 +27,31 @@ from .dim import Dim
 from .func_attribute import FuncAttribute
 from .launch_attribute import LaunchAttribute
 
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
+
 from std.collections.optional import OptionalReg
 from std.ffi import c_size_t, external_call
 from std.logger import Logger
-from std.sys import bit_width_of, size_of
+from std.sys import size_of
 from std.memory.unsafe import bitcast
 from std.reflection import call_location, SourceLocation
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 from std.builtin.device_passable import DevicePassable
+from std.memory import OpaquePointer
 
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
     DeviceContext,
     HostBuffer,
+)
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
 )
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
@@ -61,7 +73,6 @@ from .device_context import (
 from max.gpu.host._driver_common import (
     _check_dim_in_range,
     _checked,
-    _DumpPath,
 )
 from max.gpu.host._driver_handles import (
     _CString,
@@ -78,7 +89,6 @@ from max.gpu.host._driver_handles import (
     _CString,
 )
 from max.gpu.host._driver_common import (
-    _DumpPath,
     _checked,
     _check_dim_in_range,
 )
@@ -93,8 +103,19 @@ struct _DeviceGraphMemoryPoolCpp:
 comptime _DeviceGraphMemoryPoolPtr[
     mut: Bool,
     //,
-    origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
 ] = Optional[Pointer[_DeviceGraphMemoryPoolCpp, origin]]
+
+
+struct _SMPartitionCpp:
+    pass
+
+
+comptime _SMPartitionPtr[
+    mut: Bool,
+    //,
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
+] = Optional[Pointer[_SMPartitionCpp, origin]]
 
 
 @fieldwise_init
@@ -237,6 +258,69 @@ struct LegacyDeviceGraphMemoryPool(Equatable, ImplicitlyCopyable, Writable):
         )
 
 
+struct LegacySMPartition(ImplicitlyCopyable):
+    """Owning handle to SMs that device graph nodes can be confined to.
+
+    One thread at a time may use it. Not re-exported from `max.gpu.host`, like
+    `LegacyDeviceGraphMemoryPool`.
+    """
+
+    var _handle: _SMPartitionPtr[mut=True]
+
+    @doc_hidden
+    def __init__(out self, *, owned_handle: _SMPartitionPtr[mut=True]):
+        self._handle = owned_handle
+
+    def __init__(out self, *, copy: Self):
+        """Copies the handle and retains the partition.
+
+        Args:
+            copy: The handle to copy.
+        """
+        # void AsyncRT_SMPartition_retain(SMPartition *partition)
+        external_call[
+            "AsyncRT_SMPartition_retain",
+            NoneType,
+            _SMPartitionPtr[mut=True],
+        ](copy._handle)
+        self._handle = copy._handle
+
+    def __deinit__(deinit self):
+        """Releases this reference to the partition."""
+        # void AsyncRT_SMPartition_release(SMPartition *partition)
+        external_call[
+            "AsyncRT_SMPartition_release",
+            NoneType,
+            _SMPartitionPtr[mut=True],
+        ](self._handle)
+
+    def sm_count(self) -> Int:
+        """Returns the partition's SM count, after the driver's rounding.
+
+        Returns:
+            The SM count.
+        """
+        # uint32_t AsyncRT_SMPartition_smCount(SMPartition *partition)
+        return Int(
+            external_call[
+                "AsyncRT_SMPartition_smCount",
+                UInt32,
+                _SMPartitionPtr[mut=True],
+            ](self._handle)
+        )
+
+
+@fieldwise_init
+struct LegacySMPartitionSplit(Copyable, Movable):
+    """The result of `DeviceGraphBuilder.split_sms()`."""
+
+    var partition: LegacySMPartition
+    """The requested SMs."""
+
+    var remainder: Optional[LegacySMPartition]
+    """The other SMs, if any. They have weaker co-scheduling guarantees."""
+
+
 @fieldwise_init
 struct LegacyStableAddr(TrivialRegisterPassable):
     """Identifies a stable address slot.
@@ -254,7 +338,9 @@ struct LegacyStableAddr(TrivialRegisterPassable):
     pointer. Neither layer may be dereferenced on the host.
     """
 
-    var ptr: Pointer[Pointer[NoneType, MutUntrackedOrigin], ImmUntrackedOrigin]
+    var ptr: Pointer[
+        Pointer[NoneType, MutUnsafeUntrackedOrigin], ImmUnsafeUntrackedOrigin
+    ]
     """Device address of the slot; the slot holds the device data pointer."""
 
 
@@ -366,12 +452,11 @@ struct LegacyDeviceGraphCache(Movable):
         inputs: VariadicPack[
             origin=origin, element_trait=LegacyDeviceGraphInput, False, *Ts
         ],
-        ctx: LegacyDeviceContext.Optional = LegacyDeviceContext.NoneValue,
     ) -> String:
         var key = Self._closure_key(build)
 
-        if case .Some(ctx) = ctx:
-            key.write(t"Device({ctx.device().id})", "|")
+        # if case .some(ctx) = ctx:
+        #     key.write(t"Device({ctx.device().id})", "|")
 
         # Every contribution is separated, so no set of inputs can spell the
         # same key as a different set by running together -- inputs writing
@@ -525,8 +610,10 @@ struct LegacyDeviceGraphCache(Movable):
             slots.append(
                 LegacyStableAddr(
                     buffer.unsafe_ptr()
-                    .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                    .unsafe_bitcast[
+                        Pointer[NoneType, MutUnsafeUntrackedOrigin]
+                    ]()
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 )
             )
         return slots^
@@ -945,9 +1032,7 @@ struct LegacyDeviceGraph(ImplicitlyCopyable, Writable):
             result[i] = cache[].cache(key^, graph^)
 
         return Array[LegacyDeviceGraph, N](
-            fill_with=lambda (i: Int) {mut result} -> LegacyDeviceGraph: result[
-                i
-            ].take()
+            fill_with=lambda i {mut result}: result[i].take()
         )
 
     @staticmethod
@@ -1378,6 +1463,85 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             _impl=rebind_var[DeviceContext[]._Impl](self._recording_ctx)
         )
 
+    def supports_sm_partitions(self) -> Bool:
+        """Returns whether the backend and driver provide SM partitions.
+
+        Returns:
+            True when SM partitions are supported.
+        """
+        # bool AsyncRT_DeviceGraphBuilder_supportsSMPartitions(
+        #     DeviceGraphBuilder *builder)
+        return external_call[
+            "AsyncRT_DeviceGraphBuilder_supportsSMPartitions",
+            Bool,
+            _DeviceGraphBuilderPtr[mut=True],
+        ](self._handle)
+
+    def split_sms(self, sm_count: Int) raises -> LegacySMPartitionSplit:
+        """Splits off at least `sm_count` SMs from the device.
+
+        Each call creates new partitions, so split once and share them.
+
+        Args:
+            sm_count: The minimum number of SMs in the partition.
+
+        Returns:
+            The partition and the remainder.
+
+        Raises:
+            If the device has no SM partitions or fewer than `sm_count` SMs.
+        """
+        var partition: _SMPartitionPtr[mut=True] = {}
+        var remainder: _SMPartitionPtr[mut=True] = {}
+        # const char *AsyncRT_DeviceGraphBuilder_splitSMs(
+        #     SMPartition **partition, SMPartition **remainder,
+        #     DeviceGraphBuilder *builder, uint32_t smCount)
+        _checked(
+            external_call[
+                "AsyncRT_DeviceGraphBuilder_splitSMs",
+                _CString[],
+                Pointer[_SMPartitionPtr[mut=True], origin_of(partition)],
+                Pointer[_SMPartitionPtr[mut=True], origin_of(remainder)],
+                _DeviceGraphBuilderPtr[mut=True],
+                UInt32,
+            ](
+                Pointer(to=partition),
+                Pointer(to=remainder),
+                self._handle,
+                UInt32(sm_count),
+            )
+        )
+        var rest: Optional[LegacySMPartition] = None
+        if remainder:
+            rest = LegacySMPartition(owned_handle=remainder)
+        return LegacySMPartitionSplit(
+            partition=LegacySMPartition(owned_handle=partition), remainder=rest
+        )
+
+    def set_partition(self, partition: Optional[LegacySMPartition]) raises:
+        """Sets the partition for the nodes added after this call.
+
+        Args:
+            partition: The partition, or `None` for the whole device.
+
+        Raises:
+            If the partition belongs to another device, or the current
+            partition's recording stream holds work not yet added to the graph.
+        """
+        var handle: _SMPartitionPtr[mut=True] = None
+        if case .some(p) = partition:
+            handle = p._handle
+        # const char *AsyncRT_DeviceGraphBuilder_setPartition(
+        #     DeviceGraphBuilder *builder, SMPartition *partition)
+        _checked(
+            external_call[
+                "AsyncRT_DeviceGraphBuilder_setPartition",
+                _CString[],
+                _DeviceGraphBuilderPtr[mut=True],
+                _SMPartitionPtr[mut=True],
+            ](self._handle, handle)
+        )
+
     @doc_hidden
     @inline(.always)
     def _merge_implicit(
@@ -1399,9 +1563,9 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         The edge is unioned in (order is irrelevant: the dependency list is an
         unordered predecessor set).
         """
-        if case .Some(floor) = self._region_floor:
+        if case .some(floor) = self._region_floor:
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     # If the lst dependency is named in the dependencies list,
                     # then we don't need to merge. Merging would produce
                     # duplicated dependencies which some graph APIs reject.
@@ -1449,12 +1613,12 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
         Used internally by the public `add_*` methods to retrieve the
         handle of a node they just added; those call sites always expect
-        a `Some` result and unwrap via `.value()`. The handle is branded
+        a `some` result and unwrap via `.value()`. The handle is branded
         with the builder's `arena_origin` (a stable struct parameter), so it
         ties to the enclosing `DeviceGraph.create` scope.
         """
         var id = self._last_node_id()
-        if case .Some(id) = id:
+        if case .some(id) = id:
             return Self.Node(id)
         return None
 
@@ -1468,7 +1632,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1501,28 +1665,31 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If adding the node fails.
         """
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "grid_dim"](
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
             grid_dim, location=call_location()
         )
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "block_dim"](
-            block_dim, location=call_location()
-        )
+        _ = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "block_dim"
+        ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps. It implements `_FunctionEnqueuer` so the
-        # trait machinery in `_call_with_pack_checked` routes the call into
+        # trait machinery in `_legacy_call_with_pack_checked` routes the call into
         # our C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        f.unwrap_legacy()._call_with_pack_checked(
-            enqueuer,
-            *args,
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        f.unwrap_legacy()._legacy_call_with_pack_checked(
+            enqueuer,
+            *args,
+            config=config,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -1537,7 +1704,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1574,28 +1741,35 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If adding the node fails.
         """
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "grid_dim"](
+        comptime assert use_legacy_backend(), (
+            "DeviceGraphBuilder.add_function with an external function is only"
+            " available on the legacy DeviceContext"
+        )
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
             grid_dim, location=call_location()
         )
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "block_dim"](
-            block_dim, location=call_location()
-        )
+        _ = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "block_dim"
+        ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps. It implements `_FunctionEnqueuer` so the
-        # trait machinery in `_call_with_pack` routes the call into our
+        # trait machinery in `_legacy_external_call_with_pack` routes the call into our
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        rebind[type_of(f)._Legacy](f._impl)._call_with_pack(
-            enqueuer,
-            *args,
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        f._impl._legacy_external_call_with_pack(
+            enqueuer,
+            *args,
+            config=config,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -1607,17 +1781,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         func: def(*args: *declared_arg_types) thin -> None,
         *actual_arg_types: DevicePassable,
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *args: *actual_arg_types,
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1640,16 +1810,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             actual_arg_types: The types of the arguments being passed to the
                 function.
             link_options: Additional linker flags and options as a string.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             args: Variadic arguments which are passed to the `func`.
@@ -1699,12 +1859,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         )
 
         var gpu_kernel = self.context().compile_function[
-            func,
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            link_options=link_options,
-            _dump_sass=_dump_sass,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            func, link_options=link_options
         ](func_attribute=func_attribute)
 
         return self.add_function(
@@ -1724,17 +1879,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
     def add_function[
         FuncType: DevicePassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1754,16 +1905,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Parameters:
             FuncType: The closure type (usually inferred). Must conform to
                 `DevicePassable` and be callable with no arguments.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func: The capturing closure to compile and add as a graph node.
@@ -1786,39 +1927,36 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If compiling the closure or adding the node fails.
         """
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "grid_dim"](
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
             grid_dim, location=call_location()
         )
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "block_dim"](
-            block_dim, location=call_location()
-        )
+        _ = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "block_dim"
+        ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
 
         comptime launch_target = LegacyDeviceContext[].target
 
         var gpu_kernel = LegacyDeviceFunction[
-            FuncType.__call__,
-            target=launch_target,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel.dump_rep[
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            _dump_sass=_dump_sass,
-        ]()
+        gpu_kernel._dump()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        gpu_kernel._call_with_pack_checked(
-            enqueuer,
-            func,
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        gpu_kernel._legacy_call_with_pack_checked(
+            enqueuer,
+            func,
+            config=config,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -1827,17 +1965,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
     def add_function[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1857,16 +1991,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             FuncType: The closure type (usually inferred). Must conform to
                 `ImplicitlyCopyable` and `RegisterPassable` and be callable
                 with no arguments, and must not conform to `DevicePassable`.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func: The register-passable capturing closure to compile and add
@@ -1890,39 +2014,36 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If compiling the closure or adding the node fails.
         """
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "grid_dim"](
+        _ = M_driver_dim.checked["DeviceGraphBuilder.add_function", "grid_dim"](
             grid_dim, location=call_location()
         )
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "block_dim"](
-            block_dim, location=call_location()
-        )
+        _ = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "block_dim"
+        ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
 
         comptime launch_target = LegacyDeviceContext[].target
 
         var gpu_kernel = LegacyDeviceFunction[
-            FuncType.__call__,
-            target=launch_target,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel.dump_rep[
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            _dump_sass=_dump_sass,
-        ]()
+        gpu_kernel._dump()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        gpu_kernel._call_with_pack_checked(
-            enqueuer,
-            host_args=(func,),
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory^,
+        )
+        gpu_kernel._legacy_call_with_pack_checked(
+            enqueuer,
+            host_args=(func,),
+            config=config,
             location=location.or_else(call_location()),
         )
         return self._last_node().value()
@@ -2114,7 +2235,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             an 8-byte memset whose high and low 32-bit halves differ as a
             single node, so such patterns will return an error.
         """
-        comptime bitwidth = bit_width_of[dtype]()
+        comptime bitwidth = 8 * size_of[dtype]()
         comptime assert (
             bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
         ), "bitwidth of memset dtype must be one of [8,16,32,64]"
@@ -2122,7 +2243,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
         comptime match bitwidth:
             case 8:
-                value = UInt64(Int(bitcast[.uint8, 1](val)))
+                comptime if dtype == .bool:
+                    value = UInt64(val.cast[.uint8]())
+                else:
+                    value = UInt64(Int(bitcast[.uint8, 1](val)))
             case 16:
                 value = UInt64(Int(bitcast[.uint16, 1](val)))
             case 32:
@@ -2143,7 +2267,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 _DeviceBufferPtr[mut=True],
                 UInt64,
                 c_size_t,
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](
                 self._handle,
@@ -2193,7 +2317,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 "AsyncRT_DeviceGraphBuilder_addEmpty",
                 _CString[],
                 _DeviceGraphBuilderPtr[mut=True],
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](self._handle, dep_args.ids.as_unsafe_any_origin(), dep_args.count)
         )
@@ -2291,7 +2415,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             # node carrying the incoming predecessors, so a downstream consumer
             # still waits for them.
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     result = Self.Node(last)
                 case _:
                     result = self.add_empty()
@@ -2303,11 +2427,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
     @inline(.never)
     def add_output(self, var output: AnyAsyncValueRef):
-        """Add a value as an output for the resulting device graph.
+        """Adds a value as an output for the resulting device graph.
 
-        The graph records the output so its backing memory outlives the graph
-        that references it. Ownership of the async value is transferred to the
-        builder.
+        The graph keeps the output's address but not its memory: the block
+        returns to the graph memory pool for other graphs to reuse, so a
+        replay's outputs are valid only until the next replay of any graph
+        that shares the pool. Ownership of the async value is transferred to
+        the builder.
 
         Args:
             output: The async value to register as a graph output.
@@ -2616,7 +2742,8 @@ struct _DeviceGraphBuilderEnqueuer[
     with the dependency list for a single node addition.
 
     Constructed locally inside `DeviceGraphBuilder.add_function` and passed
-    to `DeviceFunction._call_with_pack[_checked]` so the explicit
+    to `LegacyDeviceFunction._legacy_call_with_pack_checked` or
+    `LegacyDeviceExternalFunction._legacy_external_call_with_pack` so the explicit
     dependency list can flow through the trait machinery into the C ABI
     without becoming part of the trait surface or requiring mutable state
     on `DeviceGraphBuilder` itself.
@@ -2667,16 +2794,12 @@ struct _DeviceGraphBuilderEnqueuer[
         self._dependencies = dependencies^
 
     @inline(.always)
-    def enqueue[
-        args_origin: ImmOrigin, //
+    def _legacy_enqueue[
+        args_origin: ImmOrigin, attr_origin: ImmOrigin, //
     ](
         self,
         func_handle: _DeviceFunctionPtr[mut=True],
-        grid_dim: Dim,
-        block_dim: Dim,
-        shared_mem_bytes: Int,
-        attributes: Pointer[mut=True, LaunchAttribute, _],
-        num_attributes: Int,
+        config: M_driver_queue_execute_config_gpu[attr_origin],
         args: Pointer[mut=True, OpaquePointer[args_origin], _],
         arg_count: UInt32,
         arg_sizes: Optional[MutPointer[UInt64, _]],
@@ -2685,16 +2808,13 @@ struct _DeviceGraphBuilderEnqueuer[
 
         Forwards to `AsyncRT_DeviceGraphBuilder_addFunctionDirect`,
         attaching the dependency list captured at construction time so it
-        is applied to the node being added. See `_FunctionEnqueuer.enqueue`
-        for the full contract.
+        is applied to the node being added. See
+        `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
-            grid_dim: Grid dimensions (number of thread blocks).
-            block_dim: Block dimensions (number of threads per block).
-            shared_mem_bytes: Bytes of dynamic shared memory per block.
-            attributes: Pointer to the launch attributes array.
-            num_attributes: Number of entries in `attributes`.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             args: Pointer to the array of argument value pointers.
             arg_count: Number of entries in `args`.
             arg_sizes: Optional pointer to the per-argument sizes in bytes.
@@ -2709,15 +2829,15 @@ struct _DeviceGraphBuilderEnqueuer[
         ](
             self._builder[]._handle,
             func_handle,
-            grid_dim.x(),
-            grid_dim.y(),
-            grid_dim.z(),
-            block_dim.x(),
-            block_dim.y(),
-            block_dim.z(),
-            shared_mem_bytes,
-            attributes,
-            num_attributes,
+            config.grid.x,
+            config.grid.y,
+            config.grid.z,
+            config.block.x,
+            config.block.y,
+            config.block.z,
+            config.shared_mem_bytes,
+            config.attributes,
+            config.num_attributes,
             # TODO(MSTDL-1904): Do backends really need these to be mutable? I
             #   hope none are mutating kernel arguments. For each backend, none
             #   specifically say they mutate these, and the API docs frequently

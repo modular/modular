@@ -10,187 +10,374 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# test_function_declarations.mojo
-# Tests for function-declarations.mdx code examples.
-# Skip: inferred_type[Int](5) positional error, keyword type
-#        mismatch error, div keyword error, configure positional
-#        error, sum missing keyword error, bad default ordering
-#        error, mut default error, out + return type error,
-#        variadic default error, out variadic error, __init__
-#        without out error, where on runtime arg error,
-#        Resource/__deinit__ (undefined _release), parse/parse_strict
-#        (signature-only stubs), copy/move constructor snippets
-#        (no enclosing struct), configure keyword-only (pass-only
-#        body), overload-set import-shadowing snippet (fictional
-#        `from somewhere import add` - hand tested), ambiguous overload
-#        call `foo("Hello")` (negative example, exercised by the
-#        disambiguation test instead), return-type-only overload
-#        of `parse` (negative example: `redefinition of function
-#        'parse': cannot overload on return type only`),
-#        raises-only overload of `maybe_raise` (negative example:
-#        `redefinition of function 'maybe_raise' with identical
-#        signature` - hand tested), literal-conversion ambiguity
-#        of `take_param[1, 2]()` against `[Int, Int]` vs
-#        `[Int, Float64]` (negative example; the runnable
-#        `take_param` test uses `[Int, String]` instead),
-#        unguarded `var self` on a `TrivialRegisterPassable` type
-#        (sharp edge: `^` is a no-op for TRP, so `(c^).which()`
-#        returns the `ref self` value - hand verified; the runnable
-#        test instead uses `where not conforms_to(Self,
-#        TrivialRegisterPassable)` to filter the overload out).
+# tests.mojo
+# Tests for the function-overloads.mdx claims.
+#
+# Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-14 (1.3 refresh of the page)
+#
+# Page claims, and where each is verified
+#
+#   1. Overloads that differ in argument types each get their own calls.
+#      -> test_type_overloads
+#   2. Argument count and keyword names distinguish overloads.
+#      -> test_count_and_keyword_overloads
+#   3. Nested functions with the same name form an overload set.
+#      -> test_function_scope_overloads
+#   4. Trait methods with the same name form an overload set.
+#      -> test_trait_scope_overloads
+#   5. Importing under another name keeps both functions.
+#      -> test_import_alias
+#   6. An exact match beats an implicit conversion. -> test_exact_match_wins
+#   7. A non-variadic candidate beats a variadic one, including an empty
+#      `*args` match. -> test_non_variadic_wins
+#   8. A concrete candidate beats a parametric one, including one written
+#      with `Some[...]`. -> test_concrete_wins
+#   9. An instance method beats a `@staticmethod`; the type reaches the
+#      static one. -> test_instance_wins
+#  10. An explicit initializer beats an `@implicit` one.
+#      -> test_explicit_initializer_wins
+#  11. Overloads can differ in compile-time parameter types.
+#      -> test_parameter_overloads
+#  12. Complementary `where` clauses select by the parameter's value.
+#      -> test_where_overloads
+#  13. A plain call uses `ref self`; `^` reaches `var self`.
+#      -> test_self_convention_overloads
+#  14. A struct with only an `Int` field that doesn't declare
+#      `TrivialRegisterPassable` still reaches `var self` with `^`.
+#      -> test_int_field_struct_reaches_var_self
+#  15. An explicit conversion resolves an ambiguous call.
+#      -> test_explicit_conversion_resolves
+#  16. An integer literal argument picks `Int` over `Float64`.
+#      -> test_literal_argument_picks_int
+#
+# Not tested (each is a compile error, so there's no runtime behavior to
+# assert; each was confirmed against the compiler on the build above):
+#   - two overloads reached through one implicit conversion each
+#   - an integer literal parameter matching `Int` and `Float64` overloads
+#   - a `where`-constrained and an unconstrained overload that both match
+#   - overloads that differ only in a non-`self` argument convention
+#   - overloads that differ only in return type, `raises`, error type, or
+#     parameter names
+#   - a function with the same name as an import
+#
+# Not tested (compiles, but with a warning that CI's -Werror build rejects):
+#   - `^` on a `TrivialRegisterPassable` type calling the `ref self` overload;
+#     the compiler warns that the transfer has no effect
+#
+# Headings with no banner: Redefinition errors (every claim is a compile
+# error listed above) and Errors.
+from std.math import sqrt as math_sqrt
 from std.testing import assert_equal
-from std.reflection import reflect
 
-# --- Function overloads: basic ---
-
-
-def add_pair(x: Int, y: Int) -> Int:
-    return x + y
+# --- Function overloads ---
 
 
-def add_pair(x: String, y: String) -> String:
-    return x + y
+def combine(lhs: Int, rhs: Int) -> Int:
+    return lhs + rhs
 
 
-def test_add_pair() raises:
-    assert_equal(add_pair(1, 2), 3)
-    assert_equal(add_pair("Hi, ", "Mojo"), "Hi, Mojo")
+def combine(lhs: String, rhs: String) -> String:
+    return lhs + rhs
+
+
+def test_type_overloads() raises:
+    assert_equal(combine(40, 2), 42)
+    assert_equal(combine("should", "wonder"), "shouldwonder")
+    # Spelling corrected for CI
+
+
+# --- What distinguishes overloads ---
+
+
+def area(side: Int) -> Int:
+    return side * side
+
+
+def area(width: Int, height: Int) -> Int:
+    return width * height
+
+
+def make_box(*, side: Int) -> Int:
+    return side * side
+
+
+def make_box(*, width: Int, height: Int) -> Int:
+    return width * height
+
+
+def test_count_and_keyword_overloads() raises:
+    assert_equal(area(4), 16)
+    assert_equal(area(4, 5), 20)
+    assert_equal(make_box(side=4), 16)
+    assert_equal(make_box(width=4, height=5), 20)
+
+
+# --- Overload sets ---
+
+
+def test_function_scope_overloads() raises:
+    def label(value: Int) -> String:
+        return "Int"
+
+    def label(value: String) -> String:
+        return "String"
+
+    assert_equal(label(5500), "Int")
+    assert_equal(label("shoulder"), "String")
+
+
+trait Recorder:
+    def record(self, value: Int) -> String:
+        return "Int"
+
+    def record(self, value: String) -> String:
+        return "String"
+
+
+@fieldwise_init
+struct Log(Recorder):
+    var count: Int
+
+
+def test_trait_scope_overloads() raises:
+    var log = Log(0)
+    assert_equal(log.record(5500), "Int")
+    assert_equal(log.record("shoulder"), "String")
+
+
+def sqrt(value: Int) -> Int:
+    return value
+
+
+def test_import_alias() raises:
+    assert_equal(sqrt(4), 4)
+    assert_equal(math_sqrt(16.0), 4.0)
+
+
+# --- Resolution rules ---
+
+# --- Exact match beats conversion ---
+
+
+def describe(value: Int) -> String:
+    return "Int"
+
+
+def describe(value: Float64) -> String:
+    return "Float64"
+
+
+def test_exact_match_wins() raises:
+    var count: Int = 5500
+    assert_equal(describe(count), "Int")
+    assert_equal(describe(2.5), "Float64")
+
+
+# --- Non-variadic beats variadic ---
+
+
+def take(reading: Int) -> String:
+    return "single"
+
+
+def take(*readings: Int) -> String:
+    return "variadic"
+
+
+def start() -> String:
+    return "no args"
+
+
+def start(*delays: Int) -> String:
+    return "variadic"
+
+
+def test_non_variadic_wins() raises:
+    assert_equal(take(5500), "single")
+    assert_equal(take(5500, 5480), "variadic")  # the only match
+    assert_equal(start(), "no args")
+
+
+# --- Concrete beats parametric ---
+
+
+def show(value: Int) -> String:
+    return "concrete"
+
+
+def show[T: Writable](value: T) -> String:
+    return "parametric"
+
+
+def show_some(value: Int) -> String:
+    return "concrete"
+
+
+def show_some(value: Some[Writable]) -> String:
+    return "some"
+
+
+def test_concrete_wins() raises:
+    assert_equal(show(5500), "concrete")
+    assert_equal(show("shoulder"), "parametric")  # the only match
+    assert_equal(show_some(5500), "concrete")
+    assert_equal(show_some("shoulder"), "some")
+
+
+# --- Instance beats static ---
+
+
+struct Gauge:
+    def __init__(out self):
+        pass
+
+    def read(mut self) -> String:
+        return "instance"
+
+    @staticmethod
+    def read() -> String:
+        return "static"
+
+
+def test_instance_wins() raises:
+    var gauge = Gauge()
+    assert_equal(gauge.read(), "instance")
+    assert_equal(Gauge.read(), "static")
+
+
+# --- Explicit initializer beats `@implicit` ---
+
+
+struct Level:
+    var value: Int
+
+    @implicit
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def __init__(out self, value: Int, *, scaled: Bool = False):
+        self.value = value * 10
+
+
+def test_explicit_initializer_wins() raises:
+    var level = Level(3)
+    assert_equal(level.value, 30)
 
 
 # --- Overloading parameters ---
 
 
-def take_param[a: Int, b: Int]() -> String:
-    return "take_param[a: Int, b: Int]"
+def tag[width: Int, label: Int]() -> String:
+    return "Int label"
 
 
-def take_param[a: Int, b: String]() -> String:
-    return "take_param[a: Int, b: String]"
+def tag[width: Int, label: String]() -> String:
+    return "String label"
 
 
-def test_take_param() raises:
-    assert_equal(take_param[1, 2](), "take_param[a: Int, b: Int]")
-    assert_equal(take_param[1, "hi"](), "take_param[a: Int, b: String]")
+def chunk_kind[size: Int]() -> String where size > 64:
+    return "large"
+
+
+def chunk_kind[size: Int]() -> String where size <= 64:
+    return "small"
+
+
+def test_parameter_overloads() raises:
+    assert_equal(tag[1, 2](), "Int label")
+    assert_equal(tag[1, "shoulder"](), "String label")
+
+
+def test_where_overloads() raises:
+    assert_equal(chunk_kind[128](), "large")
+    assert_equal(chunk_kind[16](), "small")
+    assert_equal(chunk_kind[64](), "small")
 
 
 # --- Overloading the `self` convention ---
 
 
 @fieldwise_init
-struct Counter(Copyable):
-    var n: Int
+struct Buffer(Copyable):
+    var data: List[Int]
 
     def which(ref self) -> Int:
         return 1
 
-    # Constrain `var self` to types where `^` actually transfers.
-    # For `TrivialRegisterPassable` types, `^` is a no-op, so this
-    # overload would otherwise be silently unreachable.
-    def which(
-        var self,
-    ) -> Int where not conforms_to(Self, TrivialRegisterPassable):
+    def which(var self) -> Int:
         return 2
+
+
+def test_self_convention_overloads() raises:
+    var first = Buffer([5500])
+    assert_equal(first.which(), 1)
+    var second = Buffer([5500])
+    assert_equal((second^).which(), 2)
 
 
 @fieldwise_init
-struct CounterRegister(ImplicitlyCopyable, TrivialRegisterPassable):
-    var n: Int
+struct Counter(Copyable):
+    var count: Int
 
     def which(ref self) -> Int:
         return 1
 
-    # Same constraint here: the `where` clause filters out this
-    # overload entirely for `TrivialRegisterPassable` types.
-    def which(
-        var self,
-    ) -> Int where not conforms_to(Self, TrivialRegisterPassable):
+    def which(var self) -> Int:
         return 2
 
 
-def test_self_convention_overload() raises:
-    # Non-TRP: both overloads reachable
-    var c1 = Counter(0)
-    assert_equal(c1.which(), 1)  # default call borrows -> ref self
-
-    var c2 = Counter(0)
-    assert_equal((c2^).which(), 2)  # transfer at call site -> var self
-
-    # TRP: the `var self` overload is excluded by `where`, so only
-    # `ref self` matches any call.
-    var r1 = CounterRegister(0)
-    assert_equal(r1.which(), 1)
+def test_int_field_struct_reaches_var_self() raises:
+    var counter = Counter(0)
+    assert_equal((counter^).which(), 2)
 
 
-# --- Instance methods beat static methods ---
+# --- Ambiguous calls ---
 
 
-struct StaticOverload:
-    def __init__(out self):
-        pass
-
-    def foo(mut self) -> String:
-        return "instance method"
-
-    @staticmethod
-    def foo() -> String:
-        return "static method"
-
-
-def test_instance_beats_static() raises:
-    var a = StaticOverload()
-    assert_equal(a.foo(), "instance method")
-    assert_equal(StaticOverload.foo(), "static method")
-
-
-# --- Variadic candidates lose ties ---
-
-
-def take_one_or_many(x: Int) -> String:
-    return "take(x: Int)"
-
-
-def take_one_or_many(*xs: Int) -> String:
-    return "take(*xs: Int)"
-
-
-def test_variadic_ties() raises:
-    assert_equal(take_one_or_many(1), "take(x: Int)")
-    assert_equal(take_one_or_many(1, 2, 3), "take(*xs: Int)")
-
-
-# --- Ambiguity, resolved by cast ---
-
-
-struct MyString:
+struct Meters:
     @implicit
-    def __init__(out self, s: String):
+    def __init__(out self, reading: String):
         pass
 
 
-struct YourString:
+struct Feet:
     @implicit
-    def __init__(out self, s: String):
+    def __init__(out self, reading: String):
         pass
 
 
-def overloaded_str(name: MyString) -> String:
-    return "MyString"
+def record(distance: Meters) -> String:
+    return "meters"
 
 
-def overloaded_str(name: YourString) -> String:
-    return "YourString"
+def record(distance: Feet) -> String:
+    return "feet"
 
 
-def test_ambiguity_resolved_by_cast() raises:
-    # overloaded_str("Hello") would be ambiguous: skipped intentionally.
-    assert_equal(overloaded_str(MyString("Hello")), "MyString")
-    assert_equal(overloaded_str(YourString("Hello")), "YourString")
+def test_explicit_conversion_resolves() raises:
+    assert_equal(record(Meters("42")), "meters")
+    assert_equal(record(Feet("42")), "feet")
+
+
+def test_literal_argument_picks_int() raises:
+    assert_equal(describe(5500), "Int")
 
 
 def main() raises:
-    test_add_pair()
-    test_take_param()
-    test_self_convention_overload()
-    test_instance_beats_static()
-    test_variadic_ties()
-    test_ambiguity_resolved_by_cast()
+    test_type_overloads()
+    test_count_and_keyword_overloads()
+    test_function_scope_overloads()
+    test_trait_scope_overloads()
+    test_import_alias()
+    test_exact_match_wins()
+    test_non_variadic_wins()
+    test_concrete_wins()
+    test_instance_wins()
+    test_explicit_initializer_wins()
+    test_parameter_overloads()
+    test_where_overloads()
+    test_self_convention_overloads()
+    test_int_field_struct_reaches_var_self()
+    test_explicit_conversion_resolves()
+    test_literal_argument_picks_int()

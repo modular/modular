@@ -167,7 +167,6 @@ Enums
    :toctree: generated
    :template: autosummary/class.rst
 
-   PipelineRole
    PrometheusMetricsMode
    RepoType
    RopeType

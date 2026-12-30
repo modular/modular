@@ -443,7 +443,7 @@ mojo build mylib.mojo --emit shared-lib -o libmylib.so
 
 Mark each function you want to call from the host with the
 [`@export`](/docs/reference/decorators/export/) decorator, giving it a
-name that's a valid C identifier and the `abi("C")` effect so it
+name that's a valid C identifier and the `abi(.c)` effect so it
 follows the C calling convention.
 
 ### Initialize the Mojo runtime
@@ -475,7 +475,7 @@ patterns:
   from std.runtime import initialize_runtime
 
   @export("mylib_init")
-  def mylib_init() abi("C"):
+  def mylib_init() abi(.c):
       initialize_runtime()
   ```
 
@@ -490,7 +490,7 @@ from std.runtime import initialize_runtime
 
 
 @export("parallel_sum")
-def parallel_sum(n: Int64) abi("C") -> Int64:
+def parallel_sum(n: Int64) abi(.c) -> Int64:
     initialize_runtime()
 
     var count = Int(n)

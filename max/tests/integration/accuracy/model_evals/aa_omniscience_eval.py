@@ -49,6 +49,7 @@ from eval_common import (
     GenParams,
     append_github_env,
     chat_completion,
+    count_retried,
     dump_config,
     dump_jsonl,
     dump_score,
@@ -229,6 +230,7 @@ def score(results: list[dict[str, Any]]) -> dict[str, Any]:
         "partial": n_partial,
         "not_attempted": n_skipped,
         "errored": n_errored,
+        "retried": count_retried(results),
         "total": total,
         "mean_output_tokens": mean_output_tokens,
         "p50_output_tokens": p50_output_tokens,
@@ -381,7 +383,8 @@ def main(
         f"AA-Omniscience score: {summary['omniscience_score']:.4f}  "
         f"(+{summary['correct']} correct, -{summary['incorrect']} incorrect, "
         f"{summary['partial']} partial, {summary['not_attempted']} not_attempted, "
-        f"{summary['errored']} errored / {summary['total']} total) "
+        f"{summary['errored']} errored / {summary['total']} total, "
+        f"{summary['retried']} retried) "
         f"mean_output_tokens={summary['mean_output_tokens']} "
         f"p50_output_tokens={summary['p50_output_tokens']}"
     )

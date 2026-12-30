@@ -34,7 +34,7 @@ the MTP head run on ``Tensor`` values.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -61,11 +61,21 @@ from max.nn.kv_cache import (
     recurrent_leaf,
 )
 from max.nn.legacy.graph_groups import MRoPEPositions
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
+from max.pipelines.lib.output_tail import TapRecorder, unified_tail
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative._tensor_compat import as_tensors
+from max.pipelines.speculative.block_driver import (
+    BlockBatch,
+    batch_verify_width,
+    batch_verify_width_scalar,
+)
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -81,7 +91,6 @@ from max.pipelines.speculative.gated_delta_rollback import (
     replay_conv_pools,
     window_row_plan,
 )
-from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
@@ -140,7 +149,6 @@ class _ConvReplay:
     """One layer's conv replay inputs on one device, as the rollback reads."""
 
     qkv_window: TensorValue | None
-    conv_weight: TensorValue
 
 
 def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
@@ -150,7 +158,6 @@ def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
             if capture.qkv_window is None
             else TensorValue(capture.qkv_window)
         ),
-        conv_weight=TensorValue(capture.conv_weight),
     )
 
 
@@ -208,7 +215,12 @@ class Qwen3_5RecurrentState:
         return state
 
     @contextmanager
-    def capturing(self, n_devs: int, num_draft_tokens: Dim) -> Iterator[None]:
+    def capturing(
+        self,
+        n_devs: int,
+        num_draft_tokens: Dim,
+        prompt_chunk: TensorValue | None = None,
+    ) -> Generator[None]:
         """Binds the linear layers' verify for the forward inside.
 
         Unbound on the way out, so the draft's own forward can't append to
@@ -217,6 +229,10 @@ class Qwen3_5RecurrentState:
         self.verify = GatedDeltaVerify(
             verify_width=verify_width_operand(num_draft_tokens),
             captures=[[] for _ in range(n_devs)],
+            ragged_rows=prompt_chunk is not None,
+            prompt_chunk=None
+            if prompt_chunk is None
+            else Tensor.from_graph_value(prompt_chunk),
         )
         self._bind(self.verify)
         try:
@@ -241,12 +257,15 @@ class Qwen3_5RecurrentState:
         num_draft_tokens: TensorValue,
         signal_buffers: Sequence[BufferValue],
         device: DeviceRef,
+        merged_drafts: TensorValue | None = None,
     ) -> None:
         """Lands the live pools on the accepted prefix.
 
         Folds the ring's accepted records into the recurrent pool and writes
         the conv window, which the verify left unwritten. A verify width of
         zero launches nothing, because the verify already landed both.
+        With ``merged_drafts`` each row is charged the drafts it merged,
+        as a per-row verify step stages them.
         """
         verify = self.verify
         assert verify is not None, "roll_forward before capturing"
@@ -263,6 +282,7 @@ class Qwen3_5RecurrentState:
             num_draft_tokens,
             window.shape[0],
             device,
+            merged_drafts,
         )
         conv, recurrent, ring = (
             [device_state.leaves[i] for device_state in state] for i in range(3)
@@ -286,6 +306,7 @@ class Qwen3_5RecurrentState:
             num_draft_tokens,
             signal_buffers,
             verify_width,
+            merged_drafts,
         )
 
 
@@ -335,7 +356,7 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Qwen3.5 model.
@@ -349,26 +370,29 @@ def verify(
             reads.
     """
     del draft_config
-    if hidden_states not in (
-        ReturnHiddenStates.SELECTED_LAYERS,
-        ReturnHiddenStates.ALL_NORMALIZED,
+    selected = bool(tap.layers) and tap.layers != (-1,)
+    if (
+        tap.rows is not LogitRows.ALL
+        or not tap.per_device
+        or (selected and tap.final_norm)
+        or (not selected and not tap.final_norm)
     ):
         raise ValueError(
-            "A Qwen3.5 target verifies only for drafts that read its"
-            " selected layers or its last normalized one. Got"
-            f" {hidden_states.value}."
+            "A Qwen3.5 target verifies only for drafts that read all rows of"
+            " its selected layers or of its last normalized one. Got"
+            f" {tap}."
         )
     model = _language_model(target)
     return DistributedVerify(
         _verify,
         Qwen3_5RecurrentState(model, _regions(target_config)),
-        hidden_states,
+        tap,
     )
 
 
 def _verify(
     state: Qwen3_5RecurrentState,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     batch: SequentialBatch | BlockBatch,
 ) -> Verified[list[TensorValue]]:
     model = state.model
@@ -376,8 +400,10 @@ def _verify(
     replicated = DeviceMapping.replicated(mesh)
     verify_state = state.verify_state(batch.passthrough_kv)
     position_ids = batch.extra.get(POSITION_IDS)
-    # Images arrive only in a step that merges no drafts, so the scatter
-    # indices into the step's tokens need no remapping.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
     vision = (
         VisionInputs(
             embeddings=Tensor.from_shard_values(
@@ -390,14 +416,16 @@ def _verify(
         if batch.vision_embeddings
         else None
     )
-    offsets = replicate(Tensor.from_graph_value(batch.merged_offsets), mesh)
-    capture_layers = (
-        model.config.target_layer_ids or []
-        if hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-        else []
-    )
-    with state.capturing(batch.n_devs, batch.num_draft_tokens):
-        h, captures = model.hidden_states(
+    # Both drivers carry their own per-device offsets, so no broadcast of
+    # its own runs.
+    offsets = merged_offsets_on_mesh(batch.merged_offsets_per_dev, mesh)
+    recorder = TapRecorder((tap,))
+    with state.capturing(
+        batch.n_devs,
+        batch_verify_width(batch),
+        prompt_chunk=_prompt_chunk(batch),
+    ):
+        h = model.hidden_states(
             replicate(Tensor.from_graph_value(batch.merged_tokens), mesh),
             offsets,
             PagedCacheValues.from_upstream(batch.kv_collections, replicated),
@@ -408,25 +436,41 @@ def _verify(
                 if position_ids is None
                 else replicate(Tensor.from_graph_value(position_ids), mesh)
             ),
-            capture_layers=capture_layers,
+            recorder=recorder,
             subgraphs=False,
         )
-    rows = model.window_rows(
-        offsets, Tensor.from_graph_value(batch.return_n_logits)[0]
+
+    # A per-row window holds only the row's first k_r drafts, so the
+    # fixed-stride tail gather would read rows no draft of its own owns.
+    lengths = (
+        None
+        if batch.verify_lengths is None
+        else Tensor.from_graph_value(batch.verify_lengths)
     )
-    logits = model.logits(F.gather(h, rows, axis=0))
-    hidden = (
-        model.norm(h)
-        if hidden_states == ReturnHiddenStates.ALL_NORMALIZED
-        else captures[0]
-        if len(captures) == 1
-        else F.concat(captures, axis=-1)
+    rows = verify_rows(
+        offsets,
+        Tensor.from_graph_value(batch.return_n_logits),
+        lengths=lengths,
+        # The anchored merge pads rows with filler behind their live ends,
+        # so a per-row gather reads the live ends.
+        live_ends=(
+            None
+            if lengths is None or batch.merged_live_ends is None
+            else Tensor.from_graph_value(batch.merged_live_ends)
+        ),
+        broadcast_range=lengths is not None,
     )
+    tail = unified_tail(h, rows, recorder, model.logits_head())
+    (hidden,) = tail.hidden_states
     return Verified(
-        logits=TensorValue(logits),
+        logits=TensorValue(tail.logits),
         hidden=[TensorValue(shard) for shard in hidden.local_shards],
         roll_forward=partial(_roll_forward, state),
     )
+
+
+def _prompt_chunk(batch: SequentialBatch | BlockBatch) -> TensorValue | None:
+    return batch.prompt_chunk
 
 
 def _roll_forward(
@@ -437,9 +481,12 @@ def _roll_forward(
         state.verify_state(batch.passthrough_kv),
         merged_offsets=batch.merged_offsets,
         num_accepted=batch.num_accepted,
-        num_draft_tokens=shape_to_scalar(batch.num_draft_tokens, batch.device0),
+        num_draft_tokens=batch_verify_width_scalar(batch, batch.device0),
         signal_buffers=batch.signal_buffers,
         device=batch.device0,
+        # A per-row step binds all K drafts but merges each row's own
+        # k_r, so the rollback charges each row that count.
+        merged_drafts=batch.verify_lengths,
     )
 
 
@@ -463,9 +510,12 @@ class Qwen3_5MTPProposer(TensorAdapter):
     # One replica holds the whole batch, so the carry keeps the graph's own
     # ``batch_size``, which the concat inside the head needs.
     carry_dim_names: CarryDimNames = CarryDimNames()
-    step_hidden_mode: ReturnHiddenStates = ReturnHiddenStates.ALL
+    step_hidden_tap: TapSpec = TapSpec(
+        (-1,), rows=LogitRows.ALL, per_device=True
+    )
     uses_thinking_phase: bool = True
     supports_zero_draft_rows: bool = False
+    reads_verify_lengths: bool = True
     takes_distributed_inputs: bool = True
 
     def __init__(self, draft: Any, model: Qwen3_5TextModel) -> None:
@@ -509,12 +559,38 @@ class Qwen3_5MTPProposer(TensorAdapter):
         """Runs the first draft step over the target's hidden states."""
         assert batch.num_accepted is not None
         hidden = self._hidden(batch, tokens, target_hidden)
+        if batch.verify_lengths is not None:
+            # A per-row window holds only the row's first k_r drafts, so
+            # the gather reads each row's own prefix, not the tail.
+            rows = verify_rows(
+                Tensor.from_shard_values(
+                    list(batch.query_offsets_per_dev), self._replicated
+                ),
+                as_tensors(batch.return_n_logits),
+                lengths=as_tensors(batch.verify_lengths),
+                live_ends=(
+                    None
+                    if batch.merged_live_ends is None
+                    else as_tensors(batch.merged_live_ends)
+                ),
+                broadcast_range=True,
+            )
+            prefixes = F.gather(
+                Tensor.from_shard_values(hidden, self._replicated),
+                rows,
+                axis=0,
+            )
+            return Proposed(
+                logits=self._logits(list(prefixes.local_shards)),
+                hidden=hidden,
+            )
         carried: list[Tensor] = F.functional(gather_accepted_hidden_states)(
             hidden,
             merged_offsets=batch.merged_offsets,
             merged_offsets_per_dev=list(batch.merged_offsets_per_dev),
             num_accepted=batch.num_accepted,
             num_draft_tokens=batch.num_draft_tokens,
+            batch_size=batch.batch_size,
             data_parallel_degree=batch.data_parallel_degree,
             data_parallel_splits=batch.dist.data_parallel_splits,
             signal_buffers=list(batch.signal_buffers),
@@ -622,6 +698,13 @@ ADAPTER = TargetAdapter(
     verify_takes_prefill_rows=always_takes_prefill_rows,
     sequential_proposer=sequential_proposer,
     block_proposer=dflash2_block_proposer,
+    # The DSpine block draft and the MTP and DFlash2 drafters gather each
+    # row's own prefix.
+    per_row_verify_methods=frozenset({"dspine", "dflash2", "mtp"}),
+    # The verify reads its width off the merged extent, so this host marker
+    # pins that width. The DFlash2 block route needs it; the MTP route's
+    # sequential driver pins the extent itself, so it opts out.
+    merged_rows_marker_methods=frozenset({"dspine", "dflash2"}),
     # Right after return_n_logits, where the graph-API pairings take them.
     signal_buffer_index=3,
     # The verify reads 3-axis positions past the canonical tail. They are

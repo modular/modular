@@ -111,7 +111,7 @@ def test_if_case_or(a: Int, b: Int):
 # CHECK:           %miss = lit.var.decl "miss"
 def test_if_multiple_clauses(enabled: Bool, opt: Optional[Int]):
     if enabled;
-        case .Some(value) = opt;
+        case .some(value) = opt;
         value > 0:
         _ = value
     else:
@@ -129,7 +129,7 @@ def test_if_multiple_clauses_elif(
     enabled: Bool, value: Optional[Int], fallback: Bool, also_fallback: Bool
 ):
     if enabled;
-      case .Some(value) = value:
+      case .some(value) = value:
         _ = value
     elif fallback;
       also_fallback:
@@ -633,4 +633,3 @@ def weird_llvm_dialect_op():
 #  var result = 0
 #  for i in iterable:
 #    result += i
-

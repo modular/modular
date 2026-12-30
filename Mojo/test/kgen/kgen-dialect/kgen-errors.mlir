@@ -528,3 +528,24 @@ kgen.func @struct_concat_no_operands() {
   %0 = "kgen.struct.concat"() : () -> !kgen.struct<()>
   hlcf.return
 }
+
+// -----
+
+// expected-error @+2 {{expected a step of type [N, '!kgen.param_list<index>'] 'index', got: }}
+"some.op"() {
+  a = #kgen.type_tree.rec<#kgen.type<typevalue<#kgen.trait_ref<[@A]>>, type> : !kgen.type, #kgen.gen<*(0,0)> : !kgen.generator<<index> index>, #kgen.param.decl.ref<"T"> : !kgen.type> : index
+} : () -> ()
+
+// -----
+
+// expected-error @+2 {{expected step to have GeneratorType, got: 'index'}}
+"some.op"() {
+  a = #kgen.type_tree.rec<#kgen.type<typevalue<#kgen.trait_ref<[@A]>>, type> : !kgen.type, 0 : index, #kgen.param.decl.ref<"T"> : !kgen.type> : index
+} : () -> ()
+
+// -----
+
+// expected-error @+2 {{expected step to accept}}
+"some.op"() {
+  a = #kgen.type_tree.rec<#kgen.type<!lit.trait<@A, @C>> : !kgen.type, #kgen.gen<1> : !kgen.generator<<!lit.trait<@B>, !kgen.param_list<index>> index>, #kgen.param.decl.ref<"T"> : !kgen.type> : index
+} : () -> ()

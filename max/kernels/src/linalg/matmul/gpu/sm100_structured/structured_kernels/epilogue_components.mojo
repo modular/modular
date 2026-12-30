@@ -113,36 +113,6 @@ struct AccumTile[dtype: DType, size: Int](Copyable, Movable):
 
 
 # =============================================================================
-# AccumBarrier - Accumulator pipeline barrier helper
-# =============================================================================
-
-
-struct AccumBarrier[cta_group: Int](TrivialRegisterPassable):
-    """Pipeline barrier helper for single-CTA vs 2-CTA arrival patterns."""
-
-    @staticmethod
-    @inline(.always)
-    def arrive(pipeline: ProducerConsumerPipeline, stage: UInt32):
-        """Signal accumulator arrival on pipeline barrier."""
-
-        comptime if Self.cta_group == 1:
-            from max.gpu.sync import mbarrier_arrive
-
-            _ = mbarrier_arrive(rebind[MbarPtr](pipeline.consumer_mbar(stage)))
-        else:
-            from max.gpu.sync import umma_arrive_leader_cta
-
-            umma_arrive_leader_cta(
-                rebind[MbarPtr](pipeline.consumer_mbar(stage))
-            )
-
-
-# Import for AccumBarrier
-from structured_kernels.pipeline import ProducerConsumerPipeline
-from structured_kernels.pipeline_backend import MbarPtr
-
-
-# =============================================================================
 # store_fragment_to_smem - Static helper for st.matrix operations
 # =============================================================================
 
@@ -1881,7 +1851,7 @@ struct SMemEpilogueWriter[
         # aliasing (upper and lower share the same c_smem_tile origin).
         comptime warp_tile_layout = row_major[Self.data_paths, Self.stageN]()
         comptime SMemPtr = MutPointer[
-            Scalar[Self.c_type], MutUntrackedOrigin, address_space=.shared
+            Scalar[Self.c_type], MutUnsafeUntrackedOrigin, address_space=.shared
         ]
         var upper_tile = TileTensor(
             rebind[SMemPtr](c_smem_warp_tile_upper._storage),

@@ -15,13 +15,15 @@
 The compiled graphs, max serve, and Mach's BatchProcessor depend on the exact
 order, names, kinds and types of the inputs each model declares. The snapshot
 in ``testdata/vision_input_trees.json`` (vision encoders) records each tree as
-a role's ``in_layouts`` and ``in_tree`` in ``artifact.json``, and
-``testdata/graph_group_kinds.json`` every group kind; Mach's planner tests
-read them. A change to a vision encoder's inputs fails here until the snapshot
-is regenerated deliberately with::
+a role's ``in_layouts`` and ``in_tree`` in ``artifact.json``,
+``testdata/spec_decode_input_trees.json`` a spec-decode graph's input and
+output trees, and ``testdata/graph_group_kinds.json`` every group kind;
+Mach's planner tests read them. A change to a vision encoder's or a
+spec-decode driver's inputs fails here until the snapshot is regenerated
+deliberately with::
 
     UPDATE_GRAPH_INPUT_SNAPSHOT=1 ./bazelw test \
-        //max/tests/tests/pipelines:test_graph_input_types \
+        //max/tests/tests/pipelines:pipelines \
         --test_env=UPDATE_GRAPH_INPUT_SNAPSHOT --strategy=TestRunner=local
 
 Each model's input method reads only a few attributes of ``self``, so these
@@ -33,7 +35,7 @@ from __future__ import annotations
 import json
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -55,7 +57,6 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, max_pages_per_request
 from max.nn.kv_cache.cache_params import (
-    KVCacheParamInterface,
     MultiKVCacheParams,
     RecurrentStateParams,
     RecurrentStateRegion,
@@ -63,19 +64,23 @@ from max.nn.kv_cache.cache_params import (
 from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
-from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.deepseekV3.deepseekV3 import DeepseekV3
-from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
+from max.nn.outputs import LogitRows
+from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
+    DeepseekV4Config as DeepseekV4ModuleV3Config,
+)
+from max.pipelines.architectures.deepseekV4_modulev3.registration import (
+    RegisteredDeepseekV4Decoder,
+)
 from max.pipelines.architectures.flint.model_config import FlintConfig
-from max.pipelines.architectures.gemma4.batch_processor import (
-    Gemma4BatchProcessor,
-)
-from max.pipelines.architectures.gemma4.model import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.vision_model.vision_model import (
-    Gemma4VisionModel,
-)
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
-from max.pipelines.architectures.inkling_modulev3.modules import InklingVision
+from max.pipelines.architectures.glm5_next import hybrid_layout
+from max.pipelines.architectures.glm5_next.vision.config import (
+    Glm5NextVisionConfig,
+)
+from max.pipelines.architectures.glm5_next.vision.tower import (
+    Glm5NextVisionEncoder,
+)
+from max.pipelines.architectures.inkling.modules import InklingVision
 from max.pipelines.architectures.lfm2_vl.model_config import (
     ATTN_CACHE_KEY as LFM2_VL_ATTN_CACHE_KEY,
 )
@@ -88,37 +93,23 @@ from max.pipelines.architectures.lfm2_vl.model_config import (
 from max.pipelines.architectures.lfm2_vl.network import Lfm2VlDecoder
 from max.pipelines.architectures.lfm2_vl.vision.tower import Lfm2VlVision
 from max.pipelines.architectures.lfm3.model_config import Lfm3Config
-from max.pipelines.architectures.llama3.batch_processor import (
+from max.pipelines.architectures.llama3_common import (
     Llama3BatchProcessor,
 )
-from max.pipelines.architectures.llama3.distributed_llama import (
-    DistributedLlama3,
-)
-from max.pipelines.architectures.llama3.llama3 import Llama3
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
 )
 from max.pipelines.architectures.muse_glimmer.vision import vision_input_tree
 from max.pipelines.architectures.nemotron_h_modulev3.model_config import (
+    ATTN_CACHE_KEY,
     CONV_LEAF_ID,
     SSM_LEAF_ID,
+    STATE_CACHE_KEY,
 )
 from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import NemotronH
-from max.pipelines.architectures.qwen2_5vl.nn.visual_transformer import (
-    VisionTransformer as Qwen2_5VLVisionTransformer,
-)
-from max.pipelines.architectures.qwen3_5.batch_processor import (
-    Qwen3_5BatchProcessor,
-)
-from max.pipelines.architectures.qwen3_5.layers.visual_transformer import (
-    Qwen3_5VisionTransformer,
-)
-from max.pipelines.architectures.qwen3_5.qwen3_5 import Qwen3_5
-from max.pipelines.architectures.qwen3_5.state_cache import (
-    ATTN_CACHE_KEY,
-    STATE_CACHE_KEY,
-    linear_state_regions,
+from max.pipelines.architectures.qwen3_5_modulev3.vision import (
+    Qwen3_5VisionEncoder,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.graph_specs import (
@@ -137,6 +128,14 @@ from max.pipelines.lib.module_registration import (
     device_mesh,
 )
 from max.pipelines.lib.registration_runtime import batch_context_length_types
+from max.pipelines.speculative.spec_input_types import (
+    SpecDecodeInputTypeSpec,
+    declared_spec_decode_inputs,
+    spec_decode_input_tree,
+    spec_decode_outputs,
+)
+from max.tensor.sharding import DeviceMesh, TensorLayout
+from max.tensor.sharding.types import as_layout
 from max.tensor.tensor_spec_serialization import (
     layout_to_json,
     layouts_from_json,
@@ -144,6 +143,9 @@ from max.tensor.tensor_spec_serialization import (
 
 _VISION_SNAPSHOT = (
     Path(__file__).parent / "testdata" / "vision_input_trees.json"
+)
+_SPEC_SNAPSHOT = (
+    Path(__file__).parent / "testdata" / "spec_decode_input_trees.json"
 )
 _KINDS = Path(__file__).parent / "testdata" / "graph_group_kinds.json"
 _HIDDEN = 64
@@ -204,26 +206,6 @@ def _gemma4_kv_params(devices: list[DeviceRef]) -> MultiKVCacheParams:
     )
 
 
-def _qwen3_5_kv_params(devices: list[DeviceRef]) -> MultiKVCacheParams:
-    """Qwen3.5's attention cache beside its linear-attention state pool."""
-    state = RecurrentStateParams(
-        regions=linear_state_regions(
-            num_linear_layers=3,
-            key_head_dim=16,
-            num_key_heads=4,
-            value_head_dim=16,
-            num_value_heads=4,
-            conv_kernel_dim=4,
-            dtype=DType.float32,
-            num_devices=len(devices),
-        ),
-        devices=devices,
-    )
-    return MultiKVCacheParams.from_params(
-        {ATTN_CACHE_KEY: _kv_params(devices), STATE_CACHE_KEY: state}
-    )
-
-
 def _ep_config(*, eplb: bool = False, count: bool = False) -> EPConfig:
     return EPConfig(
         dispatch_dtype=DType.bfloat16,
@@ -241,16 +223,17 @@ def _ep_config(*, eplb: bool = False, count: bool = False) -> EPConfig:
     )
 
 
-def _llama3(
-    devices: list[DeviceRef], *, hidden: bool = False
-) -> tuple[_InputTree, _InputTypes]:
-    config = _fake(devices=devices, dtype=DType.bfloat16, hidden_size=_HIDDEN)
-    model = _model(Llama3, config=config)
-    kv_params = _kv_params(devices)
-    return (
-        Llama3.input_tree(model, kv_params, needs_hidden_state_input=hidden),
-        Llama3.input_types(model, kv_params, needs_hidden_state_input=hidden),
+def _llama3_modulev3() -> tuple[_InputTree, _InputTypes]:
+    """Llama 3's ModuleV3 decoder, registered by role.
+
+    Its graph takes the ModuleV3 batch order (tokens, return_n_logits, row
+    offsets) before the KV leaves.
+    """
+    devices = _gpus(1)
+    types = modulev3_ragged_kv_symbolic_input_tree(
+        kv_params=_kv_params(devices), device_refs=devices
     )
+    return types, tuple(tree.leaves(types))
 
 
 def _registered_decoder() -> tuple[_InputTree, _InputTypes]:
@@ -355,7 +338,7 @@ def _flint() -> tuple[_InputTree, _InputTypes]:
         assert child.head_dim == 128
         assert child.dtype == DType.bfloat16
         assert child.page_size == 128
-    types = decoder_input_types(kv_params, devices[0])
+    types = decoder_input_types(kv_params, devices[0], logit_rows=True)
     return types, tuple(tree.leaves(types))
 
 
@@ -403,7 +386,7 @@ def _lfm3() -> tuple[_InputTree, _InputTypes]:
     assert conv.regions[0].num_layers == 13
     assert conv.regions[0].row_shape == (2048, 6)
     assert conv.regions[0].dtype == DType.bfloat16
-    types = decoder_input_types(kv_params, devices[0])
+    types = decoder_input_types(kv_params, devices[0], logit_rows=True)
     return types, tuple(tree.leaves(types))
 
 
@@ -433,50 +416,50 @@ def _mimo_v2() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
-def _distributed_llama3() -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    model = _model(DistributedLlama3, config=_fake(devices=devices))
-    kv_params = _kv_params(devices)
-    return (
-        DistributedLlama3.input_tree(model, kv_params),
-        DistributedLlama3.input_types(model, kv_params),
-    )
+def _glm5_next(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
+    """GLM-5.3-Flash registered by role.
 
-
-def _qwen3_5(
-    *, vision: bool, mrope: bool, hybrid: bool = False
-) -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    model = _model(
-        Qwen3_5,
+    Its sparse MLA and indexer caches sit beside the KDA state, and it takes
+    images, its context length and the expert exchange.
+    """
+    kv_params = hybrid_layout.construct_kv_params(
+        huggingface_config=_fake(
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            kv_lora_rank=512,
+            qk_rope_head_dim=0,
+            index_head_dim=128,
+            index_kpool=4,
+            index_topk=64,
+            layer_types=["linear_attention", "deepseek_sparse_attention"],
+            linear_attn_config={
+                "num_heads": 2,
+                "head_dim": 128,
+                "short_conv_kernel_size": 4,
+            },
+        ),
+        pipeline_config=_fake(
+            speculative=None, model=_fake(data_parallel_degree=1)
+        ),
         devices=devices,
-        config=_fake(compute_dtype=DType.bfloat16, hidden_size=_HIDDEN),
-        vision_encoder=object() if vision else None,
-        mrope_enabled=mrope,
+        kv_cache_config=KVCacheConfig(state_pool_dtype="float32"),
+        cache_dtype=DType.float8_e4m3fn,
     )
-    kv_params: KVCacheParamInterface = (
-        _qwen3_5_kv_params(devices) if hybrid else _kv_params(devices)
+    mesh = DeviceMesh(
+        tuple(Accelerator(device.id) for device in devices),
+        (len(devices),),
+        ("tp",),
     )
-    return (
-        Qwen3_5.input_tree(model, kv_params),
-        Qwen3_5.input_types(model, kv_params),
+    types = decoder_input_types(
+        kv_params,
+        devices[0],
+        vision=decoder_vision_input_types(mesh, DType.bfloat16, _HIDDEN),
+        batch_context_lengths=BatchContext(
+            length=batch_context_length_types(1)
+        ),
+        ep=EPBatchManager(_ep_config()).input_tree(),
     )
-
-
-def _gemma4(*, two_caches: bool = False) -> tuple[_InputTree, _InputTypes]:
-    # Gemma4 reads driver-device attributes (label, id), not DeviceRefs.
-    model = _fake(
-        devices=[_fake(label="gpu", id=i) for i in range(2)],
-        kv_params=(_gemma4_kv_params if two_caches else _kv_params)(_gpus(2)),
-    )
-    config = _fake(
-        unquantized_dtype=DType.bfloat16,
-        text_config=_fake(hidden_size=_HIDDEN),
-    )
-    input_tree = Gemma3_MultiModalModel._language_model_input_tree(
-        model, config
-    )
-    return input_tree, tuple(tree.leaves(input_tree))
+    return types, tuple(tree.leaves(types))
 
 
 def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
@@ -489,6 +472,7 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     config = _fake(
         unquantized_dtype=DType.bfloat16,
         text_config=_fake(hidden_size=_HIDDEN),
+        vision_config=_fake(),
     )
     mesh = _fake(devices=devices)
     types = decoder_input_types(
@@ -498,29 +482,6 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
         input_layout=Gemma4Decoder.input_layout,
     )
     return types, tuple(tree.leaves(types))
-
-
-def _deepseek(
-    cls: Any,
-    *,
-    ep: bool,
-    eplb: bool = False,
-    profile: bool = False,
-    count: bool = False,
-) -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    config = _fake(
-        devices=devices,
-        data_parallel_degree=2,
-        ep_config=_ep_config(eplb=eplb, count=count) if ep else None,
-        # V3.2 builds no profiling counters, so only V3 reads these.
-        eplb_profile_enabled=profile,
-        num_hidden_layers=3,
-        n_routed_experts=16,
-    )
-    model = _model(cls, config=config)
-    kv_params = _kv_params(devices)
-    return cls.input_tree(model, kv_params), cls.input_types(model, kv_params)
 
 
 def _text_model(cls: Any, **attrs: object) -> tuple[_InputTree, _InputTypes]:
@@ -565,15 +526,41 @@ def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
+def _deepseek_v4_modulev3() -> tuple[_InputTree, _InputTypes]:
+    """DeepSeek-V4's registered decoder: seven mixed KV leaves at TP2."""
+    devices = _gpus(2)
+    kv_params = DeepseekV4ModuleV3Config.construct_kv_params(
+        _fake(
+            num_hidden_layers=2,
+            head_dim=512,
+            index_head_dim=128,
+            sliding_window=128,
+            compress_ratios=[4, 128],
+            dspark_target_layer_ids=[],
+            num_attention_heads=8,
+        ),
+        _fake(model=_fake(data_parallel_degree=1), speculative=None),
+        devices,
+        KVCacheConfig(),
+        DType.bfloat16,
+    )
+    types = decoder_input_types(
+        kv_params,
+        devices[0],
+        input_layout=RegisteredDeepseekV4Decoder.input_layout,
+    )
+    return types, tuple(tree.leaves(types))
+
+
 def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
     """The V4.1 producer's eager DP/EP inputs, including startup resources."""
-    from max.pipelines.architectures.deepseekV41_modulev3.interface import (
+    from max.pipelines.architectures.deepseekV41.interface import (
         V41Config,
         build_kv_params,
         extra_inputs,
         kv_cache_config,
     )
-    from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+    from max.pipelines.architectures.deepseekV41.registration import (
         DeepseekV41RequestState,
         RegisteredDeepseekV41Decoder,
     )
@@ -647,31 +634,17 @@ def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
 
 
 _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
+    "deepseekV4_modulev3": _deepseek_v4_modulev3,
     "deepseekV41_artifact_dp4": lambda: _deepseek_v41_artifact(4),
     "deepseekV41_artifact_dp8": lambda: _deepseek_v41_artifact(8),
-    "llama3_single_device": lambda: _llama3(_gpus(1)),
-    "llama3_eagle_draft": lambda: _llama3(_gpus(1), hidden=True),
-    "llama3_multi_device": _distributed_llama3,
-    "qwen3_5_vision": lambda: _qwen3_5(vision=True, mrope=False),
-    "qwen3_5_vision_mrope": lambda: _qwen3_5(vision=True, mrope=True),
-    "qwen3_5_hybrid": lambda: _qwen3_5(vision=False, mrope=False, hybrid=True),
-    "gemma4": _gemma4,
-    "gemma4_two_caches": lambda: _gemma4(two_caches=True),
+    "llama3_modulev3": _llama3_modulev3,
     "gemma4_modulev3": _gemma4_modulev3,
-    "deepseekV3": lambda: _deepseek(DeepseekV3, ep=False),
-    "deepseekV3_ep": lambda: _deepseek(DeepseekV3, ep=True),
-    "deepseekV3_ep_eplb": lambda: _deepseek(DeepseekV3, ep=True, eplb=True),
-    "deepseekV3_ep_expert_load": lambda: _deepseek(
-        DeepseekV3, ep=True, count=True
-    ),
-    "deepseekV3_eplb_profile": lambda: _deepseek(
-        DeepseekV3, ep=True, profile=True
-    ),
     "registered_decoder": _registered_decoder,
     "registered_decoder_scratch": _registered_decoder_scratch,
     "registered_decoder_total_context": _registered_decoder_total_context,
     "nemotron_h_single_device": lambda: _nemotron_h(_gpus(1)),
     "nemotron_h_multi_device": lambda: _nemotron_h(_gpus(2)),
+    "glm5_next_multi_device": lambda: _glm5_next(_gpus(2)),
     "lfm2_vl_single_device": _lfm2_vl,
     "mimo_v2": _mimo_v2,
     "flint": _flint,
@@ -679,23 +652,26 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
 }
 
 
-def _gemma4_vision() -> _InputTree:
-    config = _fake(
-        vision_config=_fake(patch_size=16),
-        devices=_gpus(2),
-        unquantized_dtype=DType.bfloat16,
+def _qwen3_5_vision() -> _InputTree:
+    model = _fake(
+        patch_embed=_fake(patch_dim=1536), device_ref=DeviceRef.GPU(0)
     )
-    return Gemma4VisionModel.input_tree(_fake(config=config))
+    return Qwen3_5VisionEncoder.input_types(model)
 
 
-def _qwen_vl_vision(cls: Any, patch_dim: int) -> _InputTree:
-    return cls.input_tree(
-        _fake(devices=_gpus(2), patch_embed=_fake(patch_dim=patch_dim))
+def _glm5_next_vision() -> _InputTree:
+    model = _fake(
+        vision_config=Glm5NextVisionConfig(), device_ref=DeviceRef.GPU(0)
     )
+    return Glm5NextVisionEncoder.input_types(model)
 
 
 def _lfm2_vl_vision() -> _InputTree:
-    config = _fake(devices=[DeviceRef.GPU(0)], vision_patch_dim=768)
+    config = _fake(
+        devices=[DeviceRef.GPU(0)],
+        vision_patch_dim=768,
+        vision_num_patches=256,
+    )
     return Lfm2VlVision.input_types(_bare(Lfm2VlVision, config=config))
 
 
@@ -729,12 +705,64 @@ def _muse_glimmer_vision() -> _InputTree:
 
 
 _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
+    "glm5_next": _glm5_next_vision,
     "inkling": _inkling_vision,
-    "gemma4": _gemma4_vision,
     "muse_glimmer": _muse_glimmer_vision,
-    "qwen3_5": lambda: _qwen_vl_vision(Qwen3_5VisionTransformer, 1536),
-    "qwen2_5vl": lambda: _qwen_vl_vision(Qwen2_5VLVisionTransformer, 1176),
+    "qwen3_5": _qwen3_5_vision,
     "lfm2_vl": _lfm2_vl_vision,
+}
+
+# Snapshot entries another test owns: the graph-API Gemma 4's two-device
+# encoder, which Mach's tests read as a fixture.
+_VISION_SNAPSHOT_KEPT = frozenset({"gemma4"})
+
+# The per-row verify's bound draft width K, as a driver's
+# ``num_draft_positions`` declares it.
+_SPEC_DRAFT_POSITIONS = 4
+
+
+def _spec_decode() -> tuple[_InputTree, _InputTypes]:
+    """A per-row-verify spec-decode driver's graph inputs, as its export
+    records them: the drafts and each row's sampling parameters, with the
+    score carrier the verify chooses each row's prefix from.
+    """
+    devices = _gpus(1)
+    spec = SpecDecodeInputTypeSpec(
+        devices=devices,
+        distributed=False,
+        include_per_row_verify=True,
+        num_draft_positions=_SPEC_DRAFT_POSITIONS,
+    )
+    declared = declared_spec_decode_inputs(spec, kv_params=_kv_params(devices))
+    input_tree = spec_decode_input_tree(spec, declared)
+    return input_tree, tuple(tree.leaves(input_tree))
+
+
+def _spec_decode_outputs() -> Mapping[str, object]:
+    """The same graph's outputs, as ``spec_decode_outputs`` names them: the
+    verdicts, then the per-row verify's confidence scores and each row's
+    verified draft count.
+    """
+    device = DeviceRef.GPU(0)
+    return spec_decode_outputs(
+        [
+            TensorType(DType.int32, ["batch_size"], device),
+            TensorType(DType.int64, ["batch_size"], device),
+            TensorType(DType.int64, ["batch_size", "num_steps"], device),
+            TensorType(DType.float32, ["batch_size", "num_steps"], device),
+            TensorType(DType.int32, ["batch_size"], device),
+        ],
+        scores=True,
+        verify_lengths=True,
+    )
+
+
+_SPEC_CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
+    "per_row_verify": _spec_decode,
+}
+
+_SPEC_OUTPUTS: dict[str, Callable[[], Mapping[str, object]]] = {
+    "per_row_verify": _spec_decode_outputs,
 }
 
 
@@ -746,6 +774,7 @@ def _decoder_tree(
 
 _ALL_TREES: dict[str, Callable[[], _InputTree]] = {
     **{name: _decoder_tree(build) for name, build in _CASES.items()},
+    **{name: _decoder_tree(build) for name, build in _SPEC_CASES.items()},
     **{f"vision_{name}": build for name, build in _VISION_CASES.items()},
 }
 
@@ -766,13 +795,25 @@ def _leaf_paths(input_tree: object) -> list[str]:
     return list(tree.flatten(input_tree)[1].leaf_paths)
 
 
-def _encode(input_tree: _InputTree) -> dict[str, Any]:
-    """Returns a role's inputs as ``artifact.json`` records them."""
+def _encode(
+    input_tree: _InputTree, output_tree: object | None = None
+) -> dict[str, object]:
+    """Returns a role's inputs (and outputs) as ``artifact.json`` records
+    them: the layouts and call structure of its inputs, and of its outputs
+    when the role names them, as a compiled callable serializes both sides.
+    """
     layouts, treedef = _input_signature(input_tree)
-    return {
+    encoded: dict[str, object] = {
         "in_layouts": [layout_to_json(layout) for layout in layouts],
         "in_tree": treedef_to_json(treedef),
     }
+    if output_tree is not None:
+        out_layouts, out_tree = tree.flatten(
+            tree.map(as_layout, output_tree), leaf=TensorLayout
+        )
+        encoded["out_layouts"] = [layout_to_json(l) for l in out_layouts]
+        encoded["out_tree"] = treedef_to_json(out_tree)
+    return encoded
 
 
 def _dumps(value: object, indent: int = 0) -> str:
@@ -808,11 +849,18 @@ def _vision_snapshot(name: str) -> dict[str, Any]:
 
 def test_vision_snapshot_covers_every_case() -> None:
     if os.environ.get("UPDATE_GRAPH_INPUT_SNAPSHOT"):
-        trees = {
+        kept = {
+            name: tree
+            for name, tree in json.loads(_VISION_SNAPSHOT.read_text()).items()
+            if name in _VISION_SNAPSHOT_KEPT
+        }
+        trees = kept | {
             name: _encode(build()) for name, build in _VISION_CASES.items()
         }
         _VISION_SNAPSHOT.resolve().write_text(_dumps(trees) + "\n")
-    assert set(json.loads(_VISION_SNAPSHOT.read_text())) == set(_VISION_CASES)
+    assert set(json.loads(_VISION_SNAPSHOT.read_text())) == (
+        set(_VISION_CASES) | _VISION_SNAPSHOT_KEPT
+    )
 
 
 def test_graph_group_kinds_match_snapshot() -> None:
@@ -836,7 +884,34 @@ def test_vision_input_tree_matches_snapshot(name: str) -> None:
     assert _encode(_VISION_CASES[name]()) == _vision_snapshot(name), (
         "A graph input was renamed, reordered or retyped. If that is "
         "intended, regenerate with UPDATE_GRAPH_INPUT_SNAPSHOT=1 ./bazelw test "
-        "//max/tests/tests/pipelines:test_graph_input_types "
+        "//max/tests/tests/pipelines:pipelines "
+        "--test_env=UPDATE_GRAPH_INPUT_SNAPSHOT --strategy=TestRunner=local"
+    )
+
+
+def _spec_snapshot(name: str) -> dict[str, object]:
+    return json.loads(_SPEC_SNAPSHOT.read_text())[name]
+
+
+def test_spec_decode_snapshot_covers_every_case() -> None:
+    if os.environ.get("UPDATE_GRAPH_INPUT_SNAPSHOT"):
+        trees = {
+            name: _encode(build()[0], _SPEC_OUTPUTS[name]())
+            for name, build in _SPEC_CASES.items()
+        }
+        _SPEC_SNAPSHOT.resolve().write_text(_dumps(trees) + "\n")
+    assert set(json.loads(_SPEC_SNAPSHOT.read_text())) == set(_SPEC_CASES)
+
+
+@pytest.mark.parametrize("name", list(_SPEC_CASES))
+def test_spec_decode_input_tree_matches_snapshot(name: str) -> None:
+    assert _encode(
+        _SPEC_CASES[name]()[0], _SPEC_OUTPUTS[name]()
+    ) == _spec_snapshot(name), (
+        "A spec-decode graph input or output was renamed, reordered or "
+        "retyped. If that is intended, regenerate with "
+        "UPDATE_GRAPH_INPUT_SNAPSHOT=1 ./bazelw test "
+        "//max/tests/tests/pipelines:pipelines "
         "--test_env=UPDATE_GRAPH_INPUT_SNAPSHOT --strategy=TestRunner=local"
     )
 
@@ -854,7 +929,7 @@ def test_every_input_is_in_a_kinded_group(name: str) -> None:
 
 
 def test_a_decoder_input_outside_a_kinded_group_fails_the_load() -> None:
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
     input_tree["position_ids"] = TensorType(
         DType.int64, shape=[3, "total_seq_len"], device=DeviceRef.CPU()
     )
@@ -864,27 +939,37 @@ def test_a_decoder_input_outside_a_kinded_group_fails_the_load() -> None:
 
 
 def test_a_positional_decoder_needs_no_kinds() -> None:
-    _, input_types = _CASES["llama3_single_device"]()
+    _, input_types = _CASES["llama3_modulev3"]()
     _check_inputs(GraphRole.DECODER, _input_signature(input_types)[1])
 
 
 @pytest.mark.parametrize("name", list(_ALL_TREES))
 def test_graph_input_tree_round_trips(name: str) -> None:
     layouts, treedef = _input_signature(_ALL_TREES[name]())
-    encoded = (
-        _vision_snapshot(name.removeprefix("vision_"))
-        if name.startswith("vision_")
-        else _encode(_ALL_TREES[name]())
-    )
+    if name.startswith("vision_"):
+        encoded = _vision_snapshot(name.removeprefix("vision_"))
+    elif name in _SPEC_CASES:
+        encoded = _spec_snapshot(name)
+    else:
+        encoded = _encode(_ALL_TREES[name]())
     assert treedef_from_json(encoded["in_tree"]) == treedef
     assert layouts_from_json(encoded["in_layouts"], "in_layouts") == layouts
+    if name in _SPEC_CASES:
+        out_layouts, out_tree = tree.flatten(
+            tree.map(as_layout, _SPEC_OUTPUTS[name]()), leaf=TensorLayout
+        )
+        assert treedef_from_json(encoded["out_tree"]) == out_tree
+        assert (
+            layouts_from_json(encoded["out_layouts"], "out_layouts")
+            == out_layouts
+        )
 
 
 def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=_fake(runtime=_fake(vision_cache_utilization=0.1)),
         devices=[],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=8,
         max_seq_len=1000,
         max_batch_input_tokens=512,
@@ -897,7 +982,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     dims = per_step_dims(_input_signature(_CASES[name]()[0])[0])
     owners: dict[str, int] = {}
     if name.startswith("deepseekV41_artifact_"):
-        from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+        from max.pipelines.architectures.deepseekV41.registration import (
             DeepseekV41RequestState,
         )
 
@@ -913,7 +998,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
                             _runtime(), data_parallel_degree=replicas
                         )
                     ),
-                    _verify_width=0,
+                    _verify_rows_per_request=0,
                     _window=128,
                 )
             )
@@ -922,12 +1007,17 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     bounds = _runtime().max_dims(ordinary, _kv_params(_gpus(1)))
     bounds.update((dim, owners[dim]) for dim in dims if dim in owners)
     assert set(bounds) == set(dims)
-    # KV pages and persistent state pool rows are sized by their owners.
-    assert not [d for d in ordinary if d.endswith(("total_num_pages", "_rows"))]
+    # KV pages and persistent state pool rows are sized by their owners;
+    # logit_rows is the batch's row index, which the runtime bounds.
+    assert not [
+        d
+        for d in ordinary
+        if d != "logit_rows" and d.endswith(("total_num_pages", "_rows"))
+    ]
 
 
 def test_max_dims_bound_the_step() -> None:
-    dims = per_step_dims(_input_signature(_CASES["gemma4_two_caches"]()[0])[0])
+    dims = per_step_dims(_input_signature(_CASES["gemma4_modulev3"]()[0])[0])
     assert _runtime().max_dims(dims, _kv_params(_gpus(1))) == {
         "total_seq_len": 1024,
         "return_n_logits": 1,
@@ -966,28 +1056,11 @@ def test_max_dims_refuses_an_unknown_dim() -> None:
         _runtime().max_dims(["mystery"], _kv_params(_gpus(1)))
 
 
-@pytest.mark.parametrize(
-    ("v3_case", "options"),
-    [
-        ("deepseekV3", {"ep": False}),
-        ("deepseekV3_ep", {"ep": True}),
-        ("deepseekV3_ep_eplb", {"ep": True, "eplb": True, "profile": True}),
-    ],
-)
-def test_deepseekv3_2_inputs_equal_deepseekv3_inputs(
-    v3_case: str, options: dict[str, bool]
-) -> None:
-    """V3.2 reuses V3's input tree, so its inputs must match V3's."""
-    input_tree, input_types = _deepseek(DeepseekV3_2, **options)
-    assert _encode(input_tree) == _encode(_CASES[v3_case]()[0])
-    assert tuple(tree.leaves(input_tree)) == input_types
-
-
 def test_batch_processor_input_tree_is_none_until_bound() -> None:
     processor = _bare(Llama3BatchProcessor)
     assert processor.input_tree is None
 
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
     processor.bind_input_tree(input_tree)
     assert processor.input_tree is input_tree
 
@@ -997,7 +1070,7 @@ def test_pipeline_model_binds_graph_input_tree() -> None:
         pass
 
     concrete.__abstractmethods__ = frozenset()
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
 
     processor = _bare(Llama3BatchProcessor)
     model = _bare(concrete, _batch_processor=processor)
@@ -1006,34 +1079,6 @@ def test_pipeline_model_binds_graph_input_tree() -> None:
 
     without_processor = _bare(concrete, _batch_processor=None)
     assert without_processor._bind_graph_inputs(input_tree) is input_tree
-
-
-@pytest.mark.parametrize(
-    ("build", "make_processor"),
-    [
-        (partial(_qwen3_5, vision=False, mrope=False), Qwen3_5BatchProcessor),
-        (_CASES["qwen3_5_vision"], Qwen3_5BatchProcessor),
-        (_CASES["qwen3_5_vision_mrope"], Qwen3_5BatchProcessor),
-        (_CASES["gemma4"], Gemma4BatchProcessor),
-    ],
-    ids=["qwen3_5_text", "qwen3_5_vision", "qwen3_5_vision_mrope", "gemma4"],
-)
-def test_bound_processor_symbolic_inputs_match_model_input_types(
-    build: Callable[[], tuple[_InputTree, _InputTypes]], make_processor: type
-) -> None:
-    devices = _gpus(2)
-    processor = _bare(make_processor)
-    with pytest.raises(AssertionError):
-        processor.get_symbolic_inputs(
-            kv_params=_kv_params(devices), device_refs=devices
-        )
-
-    input_tree, input_types = build()
-    processor.bind_input_tree(input_tree)
-    inputs = processor.get_symbolic_inputs(
-        kv_params=_kv_params(devices), device_refs=devices
-    )
-    assert tuple(inputs) == input_types
 
 
 def test_ep_fetch_buffers_reads_the_input_tree_in_order() -> None:

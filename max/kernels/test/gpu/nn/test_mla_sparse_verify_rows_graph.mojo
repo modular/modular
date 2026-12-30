@@ -267,7 +267,7 @@ def _launch[
     q_len: Int,
     tokens: List[Int],
     indices: HostBuffer[DType.int32],
-    out_host: HostBuffer[DType.bfloat16],
+    mut out_host: HostBuffer[DType.bfloat16],
     num_partitions: Optional[Int],
     row_invariant_verify: Bool,
 ) raises:
@@ -360,8 +360,8 @@ def _launch[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(

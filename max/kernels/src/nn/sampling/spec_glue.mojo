@@ -18,12 +18,61 @@ token for the accept test -- where a chain of whole-tensor graph ops pays a
 launch floor per member. Every value is an integer or an elementwise float
 with no reordering, so each folded form is bit-identical to the chain it
 replaces: only the number of dispatches changes.
+
+The module also exports `rejection_residual`, an inline device function, not
+a kernel. The fused Gumbel argmax in `nn/topk.mojo` calls it to draw the token
+that replaces a rejected draft. Any other sampler that draws after a rejection
+calls it too, so every draw uses the same residual.
 """
 
 from max.algorithm.functional import elementwise
-from layout import TileTensor
+from layout import (
+    DefaultEngine,
+    RowMajorLayout,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+    flatten_leading,
+)
 from max.gpu.host import DeviceContext
 from std.utils.coord import Coord
+
+
+@inline(.always)
+def rejection_residual[
+    width: Int
+](
+    target: SIMD[.float32, width],
+    proposal: SIMD[.float32, width],
+    first_token: Int,
+    fallback: Int,
+) -> SIMD[.float32, width]:
+    """Returns the nonnegative mass left after subtracting a draft proposal.
+
+    A nonnegative fallback replaces the proposal with a point mass at the
+    rejected token. The verifier and any subsequent draw must agree on it.
+
+    Parameters:
+        width: Vocabulary lanes per call.
+
+    Args:
+        target: The target probabilities of `width` consecutive tokens.
+        proposal: The proposal probabilities of the same tokens.
+        first_token: The vocabulary index of lane 0.
+        fallback: The rejected token whose point mass replaces `proposal`,
+            or a negative value to subtract `proposal` itself.
+
+    Returns:
+        Per lane, `max(target - q, 0)`, where `q` is the proposal or the
+        point mass.
+    """
+    var q = proposal
+    if fallback >= 0:
+        comptime for lane in range(width):
+            q[lane] = Float32(1) if fallback == first_token + lane else Float32(
+                0
+            )
+    return max(target - q, Float32(0))
 
 
 def first_rejected_index(
@@ -72,7 +121,12 @@ def first_rejected_index(
     )
 
 
-def accept_pair(
+def accept_pair[
+    # `dist_rows` is optional, so nothing of its type can be inferred.
+    DistRowsLayoutType: TensorLayout = RowMajorLayout[Int64, Int64],
+    DistRowsEngine: TensorEngine = DefaultEngine[element_width=1],
+    dist_rows_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
+](
     probs: TileTensor[mut=False, .float32, ...],
     dist: TileTensor[mut=False, .float32, ...],
     tokens: TileTensor[mut=False, .int64, ...],
@@ -80,6 +134,11 @@ def accept_pair(
     rejected: TileTensor[mut=True, .bool, ...],
     fallback: TileTensor[mut=True, .int64, ...],
     ctx: DeviceContext,
+    dist_rows: Optional[
+        TileTensor[
+            .int64, DistRowsLayoutType, dist_rows_origin, Engine=DistRowsEngine
+        ]
+    ] = {},
 ) raises:
     """Writes the sampled-draft verdict's per-position pair, in one launch.
 
@@ -97,14 +156,24 @@ def accept_pair(
     proposal. Both the substitution and that per-row choice happen here, so
     the caller reads only the two decisions.
 
+    Parameters:
+        DistRowsLayoutType: Memory layout of the optional `dist_rows` tensor.
+        DistRowsEngine: Engine of the optional `dist_rows` tensor.
+        dist_rows_origin: Origin of the optional `dist_rows` tensor.
+
     Args:
         probs: The masked target distribution, `[rows, steps, vocab]`.
-        dist: The proposal distribution, `[rows, steps, vocab]`.
+        dist: The proposal distribution, `[rows, steps, vocab]`, or with
+            `dist_rows` a pool of them, `[pool_rows, K, vocab]`.
         tokens: The drafted token per position, `[rows, steps]`.
         coins: The accept coin per position, `[rows, steps]`.
         rejected: Out, the rejection mask `[rows, steps]`.
         fallback: Out, `-1` where the row had a proposal, else its token.
         ctx: The device context.
+        dist_rows: Optional row of `dist`, as `[pool_rows * K, vocab]`, that
+            each position reads its proposal at, `[rows, steps]`. A negative
+            entry proposed nothing: the position rejects with fallback `-1`,
+            so its residual is the whole target.
 
     Raises:
         Error: If a rank or a vocabulary size disagrees with `probs`.
@@ -118,11 +187,18 @@ def accept_pair(
 
     var num_rows = Int(probs.dim(0))
     var num_steps = Int(probs.dim(1))
+    # An empty batch has no verdicts to write. Its `dist_rows` can have no
+    # storage and read as `None`, which the shape checks would refuse.
+    if num_rows == 0 or num_steps == 0:
+        return
     # Every per-position input and output is `[rows, steps]`, so a mismatch is
     # a caller bug rather than something to read around.
+    var proposed = (Int(dist.dim(0)), Int(dist.dim(1)))
+    if case .some(rows) = dist_rows:
+        proposed = (Int(rows.dim(0)), Int(rows.dim(1)))
     if (
-        Int(dist.dim(0)) != num_rows
-        or Int(dist.dim(1)) != num_steps
+        proposed[0] != num_rows
+        or proposed[1] != num_steps
         or Int(dist.dim(2)) != Int(probs.dim(2))
     ):
         raise Error("accept_pair needs both distributions to share a shape")
@@ -137,6 +213,7 @@ def accept_pair(
         or Int(fallback.dim(1)) != num_steps
     ):
         raise Error("accept_pair needs one entry per (request, position)")
+    var pool = flatten_leading(dist)
 
     @inline(.always)
     def pair[width: Int, alignment: Int = 1](idx: Coord) {var}:
@@ -145,7 +222,16 @@ def accept_pair(
         var step = Int(idx[1])
         var token = Int(tokens.load[width=1]((row, step)))
         var p_target = probs.load[width=1]((row, step, token))
-        var q_draft = dist.load[width=1]((row, step, token))
+        var q_draft: Float32
+        if case .some(rows) = dist_rows:
+            var at = Int(rows.load[width=1]((row, step)))
+            if at < 0:
+                rejected.store((row, step), Scalar[.bool](True))
+                fallback.store((row, step), Int64(-1))
+                return
+            q_draft = pool.load[width=1]((at, token))
+        else:
+            q_draft = dist.load[width=1]((row, step, token))
         var has_dist = Bool(q_draft > 0.0)
         # A row the scheduler had no distribution for takes q = 1, which
         # degrades the test to typical acceptance.

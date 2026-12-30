@@ -252,7 +252,7 @@ We want to allocate a 1.8MB block on the pictured DeviceContext:
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE`**: Maximum memory manager size
   in bytes (default: uses percentage). A value of 0 disables the memory manager.
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT`**: Percentage of GPU
-  memory to use, after the driver has taken its memory (default: 90%). Ignored
+  memory to use, after the driver has taken its memory (default: 95%). Ignored
   when absolute size (above) is specified. Otherwise, a value of 0 disables the
   memory manager.
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT`**: Chunk size as
@@ -261,7 +261,12 @@ We want to allocate a 1.8MB block on the pictured DeviceContext:
   found to lie outside. A device default of 100% effectively disables
   incremental chunking (the whole pool is one chunk); the smaller host default
   keeps the pinned-memory cache from allocating its full capacity on the first
-  allocation.
+  allocation. No chunk is larger than the backend's largest single
+  allocation, which on Metal is the device's `maxBufferLength`.
+- **`MODULAR_DEVICE_CONTEXT_METAL_MEMORY_MANAGER`**: Turns on the device memory
+  manager for the legacy Metal driver (default: off). It is off until its
+  effect on Metal serving is measured (DRIV-870). The host memory manager
+  stays off on Metal (GEX-2688).
 
 #### Defragmenting Allocator (CUDA VMM)
 
@@ -509,42 +514,28 @@ modular_py_test(
 
 ### Basic Allocation Pattern
 
-```cpp
-// Get the free list that serves the context's stream
-MemoryManagerFreeList &freeList = deviceContext->freeList();
-
-// Allocate buffer
-ErrorOr<void*> ptrResult =
-    freeList.allocate(1024, AllocatorContext::AllocMode::SYNC);
-if (ptrResult.isError()) {
-    // Handle allocation failure - may fallback to direct device allocation
-    handleError(ptrResult.takeError());
-}
-
-void* ptr = ptrResult.takeValue();
-// Use the buffer...
-useBuffer(ptr);
-
-// Free when done (critical for cache efficiency)
-ErrorOrSuccess freeResult = freeList.free(ptr);
-if (freeResult.isError()) {
-    handleError(freeResult.takeError());
-}
-```
-
-### Stream-Ordered Allocation (Recommended)
+Free lists are internal to a `DeviceContext`. Allocate through the context's
+buffer API: it serves the request from the context's stream-local free list,
+falling back to the device's `MemoryManager` and then to the driver.
 
 ```cpp
-// Allocate asynchronously on stream - more efficient
 ErrorOr<DeviceBufferRef> buffer = deviceContext->enqueueCreateBuffer(1024);
 if (buffer.isError()) {
     handleError(buffer.takeError());
 }
 
-// Buffer is ready after stream synchronization
-deviceContext->synchronize();
-// Buffer automatically freed when DeviceBufferRef goes out of scope
+DeviceBufferRef buf = buffer.takeValue();
+void *ptr = buf->ptr();
+// Use the buffer while `buf` keeps it alive...
+useBuffer(ptr);
+
+// Dropping `buf` returns the block to the free list; the buffer needs no
+// explicit free.
 ```
+
+Driver code that needs a context's cached memory back in the manager, such as
+the C interface before a budget carve-out, calls
+`DeviceContextInternal::releaseCachedFrees(ctx)` and then synchronizes.
 
 ### Host Buffer Allocation
 
@@ -552,8 +543,9 @@ deviceContext->synchronize();
 // Create host-accessible buffer for CPU/GPU transfers
 ErrorOr<DeviceBufferRef> hostBuffer = deviceContext->createHostBuffer(1024);
 if (!hostBuffer.isError()) {
-    void* hostPtr = hostBuffer.takeValue()->ptr();
-    // Can directly read/write from CPU
+    DeviceBufferRef buf = hostBuffer.takeValue();
+    void* hostPtr = buf->ptr();
+    // Can directly read/write from CPU while `buf` holds the buffer
     memcpy(hostPtr, sourceData, 1024);
     // Can also be used in GPU operations
 }
@@ -584,12 +576,17 @@ When the VMM allocator cannot satisfy a request, the error names a category
 in parentheses, explains it, and ends with a bracketed accounting snapshot:
 
 ```text
-Memory manager cannot satisfy allocation (avoidable): cuda[0] on [freeList]@0x...:
-requested 320MB, 128MB allocatable. Not an exhaustion: the shortfall is covered
-by up to 128MB that synchronizing would free (128MB pending in total) and up to
-96MB trapped in partially-used 64MB pages, which lowering
-memory_manager_vmm_page_mb may recover [vmm_oom requested=320MB ...]
+Memory manager cannot satisfy allocation (page fragmentation): cuda[0] on [freeList]@0x...:
+requested 320MB, 128MB allocatable. Not an exhaustion, but no runtime wait
+recovers it: the shortfall sits in up to 96MB trapped in partially-used 64MB
+pages, which no wait unpins (a synchronize frees only 128MB, short of the
+request); lowering memory_manager_vmm_page_mb may recover it
+[vmm_oom requested=320MB ...]
 ```
+
+When the memory already free plus what a synchronize frees covers the request,
+the category is `avoidable` instead, and the message names the sync-recoverable
+figure as the lever that closes the gap.
 
 The diagram below shows the allocator state behind that message: a 512MB
 budget with 64MB pages and a 4x VA reservation. It breaks the budget down into
@@ -603,15 +600,16 @@ driver's error is appended as `direct device allocation also failed: ...`. The
 manager's category comes first because it is the part that tells you what to
 change.
 
-| Category                       | Meaning                                                                                                                                                                                                                                        | What to try                                                                                                                                                             |
-|--------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `out of memory`                | The budget is exhausted. Synchronizing and a smaller page size together would not free enough.                                                                                                                                                 | Reduce memory use (batch size, KV cache, and so on) or raise the budget (`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT`).                                         |
-| `avoidable`                    | The memory exists but is unusable right now. It is either *pending* (freed on a stream, waiting for the stream to finish) or *trapped* (free bytes in pages that also hold live allocations). The message reports both amounts.                | For pending memory, synchronize before the allocation. For trapped memory, lower `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB`.                                   |
-| `retained by graph capture`    | The memory exists and is free, but it sits on a free list that never releases it (a graph-capture pool). A captured graph may still read those blocks, so they come back only when the graphs holding them are released. Waiting does nothing. | Hold fewer captured graphs, or capture shapes largest first so a later capture reuses a retained block instead of carving a new one. `pending_by_owner` names the pool. |
-| `unaccounted`                  | The manager expected to succeed, but the driver refused. Something outside the manager holds the memory, such as another process or context on the device, or a direct driver allocation.                                                      | Check `nvidia-smi` for other consumers, and lower the budget percentage to leave room for them.                                                                         |
-| `VA fragmentation`             | There is enough physical memory, but no contiguous virtual address range is large enough.                                                                                                                                                      | Raise `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_VA_FACTOR` (default 4: the reserved VA is 4x the budget).                                                              |
-| `arena unavailable`            | The VMM arena was never reserved, so nothing can be allocated. The reservation error, if any, is appended.                                                                                                                                     | Look at the appended reservation error. This is a setup failure, not memory pressure.                                                                                   |
-| `illegal during graph capture` | During a graph capture, a request landed in memory that was not backed before the capture began. Mapping is illegal mid-capture.                                                                                                               | The capture needs more memory than was free when it started. Reduce allocations inside the capture, or free memory before capturing.                                    |
+| Category                       | Meaning                                                                                                                                                                                                                                                   | What to try                                                                                                                                                             |
+|--------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `out of memory`                | The budget is exhausted. Synchronizing and a smaller page size together would not free enough.                                                                                                                                                            | Reduce memory use (batch size, KV cache, and so on) or raise the budget (`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT`).                                         |
+| `avoidable`                    | The memory exists but is unusable right now: the memory already free plus what a synchronize frees covers the request. The message also reports any *trapped* bytes (free bytes in pages that also hold live allocations).                                | Synchronize before the allocation.                                                                                                                                      |
+| `page fragmentation`           | The memory exists but no runtime wait recovers it: the shortfall sits in *trapped* bytes, free bytes in pages that also hold live allocations, which no wait unpins. The message reports what a synchronize frees and that it falls short of the request. | Lower `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB`.                                                                                                              |
+| `retained by graph capture`    | The memory exists and is free, but it sits on a free list that never releases it (a graph-capture pool). A captured graph may still read those blocks, so they come back only when the graphs holding them are released. Waiting does nothing.            | Hold fewer captured graphs, or capture shapes largest first so a later capture reuses a retained block instead of carving a new one. `pending_by_owner` names the pool. |
+| `unaccounted`                  | The manager expected to succeed, but the driver refused. Something outside the manager holds the memory, such as another process or context on the device, or a direct driver allocation.                                                                 | Check `nvidia-smi` for other consumers, and lower the budget percentage to leave room for them.                                                                         |
+| `VA fragmentation`             | There is enough physical memory, but no contiguous virtual address range is large enough.                                                                                                                                                                 | Raise `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_VA_FACTOR` (default 4: the reserved VA is 4x the budget).                                                              |
+| `arena unavailable`            | The VMM arena was never reserved, so nothing can be allocated. The reservation error, if any, is appended.                                                                                                                                                | Look at the appended reservation error. This is a setup failure, not memory pressure.                                                                                   |
+| `illegal during graph capture` | During a graph capture, a request landed in memory that was not backed before the capture began. Mapping is illegal mid-capture.                                                                                                                          | The capture needs more memory than was free when it started. Reduce allocations inside the capture, or free memory before capturing.                                    |
 
 The snapshot fields, in bytes unless noted:
 

@@ -20,23 +20,41 @@ sublayer's output back into all of them.
 A layer returns its feed-forward output unwritten, as a :data:`Pending` write
 back, and the next layer's attention site applies it. On SM100 each site that
 follows a sublayer is then one ``hyper_connection.mega_mhc`` step: the write
-back, the site's gates, the collapse and the input norm in one launch.
+back, the site's gates, the collapse and the input norm in one launch. On
+gfx950 a site that follows a sublayer is one ``hyper_connection.mhc.post_pre``
+op, which saves a launch per site at decode batch sizes.
 """
 
 from __future__ import annotations
 
+from typing import Generic, TypeVar, overload
+
 from max import functional as F
+from max.driver import accelerator_api
 from max.dtype import DType
 from max.nn import HyperConnection, Module, RMSNorm
-from max.nn._graph_ops import _is_sm10x_gpu, mhc_post_supports
+from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    mhc_post_supports,
+    mhc_pre_supports,
+)
+from max.nn.common_layers.moe_exchange import SupportsInputMapping, moe_forward
 from max.nn.common_layers.quant_moe import ExpertParallelMoE
 from max.nn.ep import EPBuffers
-from max.nn.kernels import mega_mhc, mhc_post
+from max.nn.hyper_connection import collapse_streams
+from max.nn.kernels import (
+    hyper_connection_gates,
+    mega_mhc,
+    mega_mhc_shifted,
+    mhc_post,
+    mhc_post_pre,
+)
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
 from ..model_config import Glm5NextConfig
-from .mlp import Glm5NextTensorParallelMoE
+from .kda import KimiDeltaAttention
+from .sparse_mla import Glm5NextSparseMLA
+from .verify_capture import Captures, VerifyOperands, rebound
 
 __all__ = ["Glm5NextDecoderLayer", "Pending", "feed_forward", "write_back"]
 
@@ -67,9 +85,9 @@ def write_back(
 
 
 def feed_forward(
-    mlp: Module[..., Tensor], h: Tensor, ep: EPBuffers | None
+    mlp: SupportsInputMapping, h: Tensor, ep: EPBuffers | None
 ) -> Tensor:
-    """Runs a feed-forward block on the normalized ``h``, replicated out.
+    """Runs a feed-forward block on the normalized ``h``.
 
     Args:
         mlp: The feed-forward block, dense or MoE.
@@ -80,39 +98,10 @@ def feed_forward(
         The block's output, placed as ``h`` is: replicated over a
         tensor-parallel mesh, each replica's own rows under data parallelism.
     """
-    if not all(isinstance(p, Replicated) for p in h.mapping.placements):
-        # Data-parallel replicas already hold only their own rows, which
-        # is what the per-token blocks and the P2P dispatch take.
-        # :class:`Glm5NextTextModel` refuses the tensor-parallel MoE and the
-        # all-reduce exchange there: they sum the same rows across devices.
-        if isinstance(mlp, ExpertParallelMoE):
-            return mlp(h, ep=ep)
-        return mlp(h)
-    replicated = DeviceMapping.replicated(h.mesh)
-    if isinstance(mlp, Glm5NextTensorParallelMoE):
-        # Its experts are split by columns, so every device needs every row.
-        # It all-reduces its float32 combine before rounding to bfloat16, so
-        # this transfer moves nothing.
-        return mlp(h).to(replicated)
-    if isinstance(mlp, ExpertParallelMoE) and mlp.ep_config.use_allreduce:
-        # Every device already holds every row, so each one routes all of
-        # them to its own experts and returns their partial sums. One
-        # all-reduce completes them, in place of the P2P exchange and the
-        # gather.
-        return F.allreduce_sum(mlp(h, ep=ep))
-    # The other feed-forward blocks are per token, so each device runs
-    # them over its own share of the rows rather than every device over
-    # all of them. That is also what keeps a device's EP dispatch under
-    # its cap.
-    rows = h.shape[0]
-    h = h.to(DeviceMapping(h.mesh, (Sharded(0),)))
+    # The dense blocks take no exchange buffers.
     if isinstance(mlp, ExpertParallelMoE):
-        y = mlp(h, ep=ep)
-    else:
-        y = mlp(h)
-    # Gathering the shards back gives a row count the compiler cannot
-    # prove equal to the input's; it is, by construction.
-    return F.rebind(y.to(replicated), [rows, y.shape[1]])
+        return moe_forward(mlp, h, ep=ep)
+    return moe_forward(mlp, h)
 
 
 Pending = tuple[Tensor, Tensor, Tensor]
@@ -132,6 +121,30 @@ def _mega_mhc_applies(streams: Tensor, hc: HyperConnection) -> bool:
         and hc.hc_mult == 4
         and streams.dtype == DType.bfloat16
         and hc.hidden_size % 1024 == 0
+    )
+
+
+def _mhc_post_pre_applies(
+    streams: Tensor, y: Tensor, hc: HyperConnection, norm: RMSNorm
+) -> bool:
+    """Returns whether ``hyper_connection.mhc.post_pre`` can run a site.
+
+    The op fuses the write back with ``mhc_pre``, so it needs what
+    ``HyperConnection`` needs of the fused ``mhc_pre`` path, plus a bf16
+    sublayer output, and folds a plain ``RMSNorm`` of the streams' dtype.
+    """
+    return (
+        accelerator_api() == "hip"
+        and y.dtype == streams.dtype
+        and type(norm) is RMSNorm
+        and norm.weight.dtype == streams.dtype
+        and mhc_pre_supports(
+            hc.hc_mult,
+            hc.hidden_size,
+            streams.dtype,
+            hc.hc_fn.dtype,
+            streams.mesh.devices[0],
+        )
     )
 
 
@@ -162,10 +175,99 @@ def _site(
             norm.eps,
         )
         return new_streams, post, comb, h
+    if pending is not None and _mhc_post_pre_applies(
+        streams, pending[0], hc, norm
+    ):
+        y, post, comb = pending
+        streams, post, comb, h, _ = mhc_post_pre(
+            streams,
+            y,
+            post,
+            comb,
+            hc.hc_fn,
+            hc.hc_base,
+            hc.hc_scale,
+            hc_sinkhorn_iters=hc.hc_sinkhorn_iters,
+            rms_eps=hc.rms_norm_eps,
+            hc_eps=hc.hc_eps,
+            gamma=norm.weight,
+            norm_eps=norm.eps,
+        )
+        return streams, post, comb, h
     if pending is not None:
         streams = write_back(streams, *pending)
     post, comb, h = hc(streams, norm)
     return streams, post, comb, h
+
+
+def _delayed_site(
+    streams: Tensor,
+    pending: Pending | None,
+    pre_mix: Tensor,
+    hc: HyperConnection,
+    norm: RMSNorm,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """As :func:`_site`, collapsing with the carried ``pre_mix``.
+
+    The drafter's delayed schedule: each site's gates come from the
+    post-updated streams, but the collapse weights are the previous
+    site's ``pre``. Returns the streams, this site's ``post`` and
+    ``comb``, its own ``pre`` for the next site, and the sublayer's
+    normalized input.
+    """
+    if pending is not None and _mega_mhc_applies(streams, hc):
+        y, post, comb = pending
+        new_streams, pre, post, comb, h = mega_mhc_shifted(
+            y.cast(DType.bfloat16),
+            streams,
+            post,
+            comb,
+            pre_mix,
+            hc.hc_fn.cast(DType.float32),
+            hc.hc_scale,
+            hc.hc_base,
+            norm.weight.cast(DType.bfloat16),
+            hc.rms_norm_eps,
+            hc.hc_eps,
+            2.0,
+            hc.hc_eps,
+            hc.hc_sinkhorn_iters,
+            norm.eps,
+        )
+        return new_streams, post, comb, pre, h
+    if pending is not None:
+        streams = write_back(streams, *pending)
+    rows = streams.shape[0]
+    flat = streams.cast(DType.float32).reshape(
+        [rows, hc.hc_mult * hc.hidden_size]
+    )
+    rms = F.rsqrt(F.mean(flat * flat, axis=-1) + hc.rms_norm_eps)
+    hc_fn = hc.hc_fn
+    if hc_fn.dtype != DType.float32:
+        hc_fn = hc_fn.cast(DType.float32)
+    mix = (flat @ hc_fn.T) * rms
+    pre, post, comb = hyper_connection_gates(
+        mix,
+        hc.hc_base,
+        hc.hc_scale,
+        hc_mult=hc.hc_mult,
+        hc_eps=hc.hc_eps,
+        hc_sinkhorn_iters=hc.hc_sinkhorn_iters,
+    )
+    # The gate op has no sharding rule, so claim its results on the
+    # projection's mapping, as HyperConnection's own path does.
+    pre, post, comb = (
+        gate.rebind_mapping(mix.mapping) if mix.is_distributed else gate
+        for gate in (pre, post, comb)
+    )
+    collapsed = collapse_streams(streams, pre_mix).cast(streams.dtype)
+    return (
+        streams,
+        post,
+        comb.reshape([rows, hc.hc_mult, hc.hc_mult]),
+        pre,
+        norm(collapsed),
+    )
 
 
 def _hyper_connection_site(config: Glm5NextConfig) -> HyperConnection:
@@ -179,7 +281,10 @@ def _hyper_connection_site(config: Glm5NextConfig) -> HyperConnection:
     )
 
 
-class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
+_MLP = TypeVar("_MLP", bound=SupportsInputMapping)
+
+
+class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]], Generic[_MLP]):
     """One decoder layer: attention site, then feed-forward site.
 
     Args:
@@ -193,7 +298,7 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
         self,
         config: Glm5NextConfig,
         self_attn: Module[..., Tensor],
-        mlp: Module[..., Tensor],
+        mlp: _MLP,
     ) -> None:
         self.self_attn = self_attn
         self.mlp = mlp
@@ -206,13 +311,34 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
         self.hc_attn = _hyper_connection_site(config)
         self.hc_ffn = _hyper_connection_site(config)
 
+    @overload
     def forward(
         self,
         streams: Tensor,
         attn_args: tuple[object, ...],
         ep: EPBuffers | None,
         pending: Pending | None = None,
-    ) -> tuple[Tensor, Pending]:
+        verify: None = None,
+    ) -> tuple[Tensor, Pending]: ...
+
+    @overload
+    def forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+        verify: VerifyOperands,
+    ) -> tuple[Tensor, Pending, Captures]: ...
+
+    def forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None = None,
+        verify: VerifyOperands | None = None,
+    ) -> tuple[Tensor, Pending] | tuple[Tensor, Pending, Captures]:
         """Runs the layer's attention, then its MLP.
 
         Args:
@@ -222,11 +348,30 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
                 ``None``.
             pending: The previous layer's feed-forward output, not yet
                 written back into ``streams``; ``None`` for the first layer.
+            verify: The caller's verify binding, passed in so a shared
+                layer subgraph can rebind it; ``None`` to use the binding
+                set on the attention, if any.
 
         Returns:
             The streams and this layer's feed-forward output, not yet
-            written back.
+            written back. With ``verify``, also the rollback captures the
+            layer appended on each device.
         """
+        if verify is None:
+            return self._forward(streams, attn_args, ep, pending)
+        attention = self.self_attn
+        assert isinstance(attention, KimiDeltaAttention | Glm5NextSparseMLA)
+        with rebound(attention, verify, streams.mesh.num_devices) as captures:
+            out, out_pending = self._forward(streams, attn_args, ep, pending)
+        return out, out_pending, captures
+
+    def _forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+    ) -> tuple[Tensor, Pending]:
         streams, post, comb, h = _site(
             streams, pending, self.hc_attn, self.input_layernorm
         )
@@ -238,3 +383,46 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
             streams, (y, post, comb), self.hc_ffn, self.post_attention_layernorm
         )
         return streams, (feed_forward(self.mlp, h, ep), post, comb)
+
+    def forward_delayed(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+        pre_mix: Tensor,
+    ) -> tuple[Tensor, Pending, Tensor]:
+        """As :meth:`forward`, on the drafter's delayed mHC schedule.
+
+        Each site collapses with the previous site's ``pre`` and returns
+        its own for the next; the caller seeds the first site with the
+        one-hot mix and collapses the final streams with the last
+        feed-forward site's ``pre``.
+
+        Args:
+            streams: The residual streams.
+            attn_args: The attention sublayer's inputs after ``h``.
+            ep: The exchange's buffers, for an expert-parallel MoE, or
+                ``None``.
+            pending: The previous layer's feed-forward output, not yet
+                written back into ``streams``; ``None`` for the first
+                layer.
+            pre_mix: The previous site's ``pre``, float32
+                ``[rows, hc_mult]``.
+
+        Returns:
+            The streams, this layer's feed-forward output as a pending
+            write back, and this layer's feed-forward site's ``pre``.
+        """
+        streams, post, comb, pre, h = _delayed_site(
+            streams, pending, pre_mix, self.hc_attn, self.input_layernorm
+        )
+        y = self.self_attn(h, *attn_args).to(h.mapping)
+        streams, post, comb, pre, h = _delayed_site(
+            streams,
+            (y, post, comb),
+            pre,
+            self.hc_ffn,
+            self.post_attention_layernorm,
+        )
+        return streams, (feed_forward(self.mlp, h, ep), post, comb), pre

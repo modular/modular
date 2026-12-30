@@ -49,8 +49,8 @@ comptime _TF32_MASK = UInt32(0xFFFFE000)
 
 
 def _split_weight_tf32_to_bf16_pairs(
-    b: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
-    b_pairs: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    b: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
+    b_pairs: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     num_elements: Int32,
     k: Int32,
 ):
@@ -90,8 +90,8 @@ def router_gate_tf32_gemm[
     cta_group: Int = 2,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[.float32, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[.float32, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     ctx: DeviceContext,
 ) raises:

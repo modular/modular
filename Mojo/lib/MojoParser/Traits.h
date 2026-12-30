@@ -26,6 +26,7 @@ class GetWitnessAttr;
 namespace M::KGEN::LIT {
 class ConformanceASTDecl;
 class DeclResolver;
+class StructASTDecl;
 class SharedState;
 class FnTypeGeneratorType;
 class ConformanceWitnessASTDecl;
@@ -41,6 +42,15 @@ LogicalResult verifyConformanceMember(ConformanceWitnessASTDecl &member);
 /// body resolved.
 LogicalResult resolveConformanceMember(ConformanceASTDecl &conformanceDecl,
                                        StringAttr witnessName);
+
+/// Synthesize in `structDecl` the wrapper `wrapperName` that forwards to the
+/// default body of the method `name` in `traitSymbol`, for a conformance table
+/// built without conformance member resolution. Returns the requirement's
+/// witness name and the wrapper, or a null wrapper on failure.
+std::pair<StringAttr, FnOp>
+synthesizeDefaultTraitMethod(StructASTDecl &structDecl,
+                             TraitSymbolAttr traitSymbol, StringAttr name,
+                             StringRef wrapperName);
 
 /// Canonicalize the list of symbols that form a trait composition.
 void canonicalizeTraitCompositionSymbols(

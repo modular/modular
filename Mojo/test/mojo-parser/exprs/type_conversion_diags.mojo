@@ -40,7 +40,7 @@ def test_type_instead_of_instance() -> Foo:
     take_instance_param[Foo]
     # expected-error @+1 {{invalid call to 'takes_instance_arg': value passed to 'a' cannot be converted from type value 'Foo' to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
     takes_instance_arg(Foo)
-    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
+    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo' in return value; did you mean to instantiate 'Foo'?}}
     return Foo
 
 
@@ -79,13 +79,10 @@ struct ConvertibleFromInt(ImplicitlyCopyable):
 
 
 @fieldwise_init
-# expected-note @below {{candidate declared here}}
-# expected-note @below {{def __init__(out self, var a: ConvertibleFromInt, b: Int)    # note - generated function}}
-struct AmbiguousCtor(Movable where False):
+struct OverloadedCtor(Movable where False):
     var a: ConvertibleFromInt
     var b: Int
 
-    # expected-note @below {{candidate declared here}}
     def __init__(out self, b: Int, a: ConvertibleFromInt):
         pass
 
@@ -108,10 +105,12 @@ struct AmbiguousConversion(Movable where False):
         pass
 
 
-def ambiguous_ctor_call(x: Int):
-    # expected-error @below {{ambiguous call}}
-    AmbiguousCtor(x, x)
+def overloaded_ctor_call(x: Int):
+    # The handwritten initializer wins because it borrows x for b.
+    _ = OverloadedCtor(x, x)
 
+
+def ambiguous_conversion_call(x: Int):
     # expected-error @below {{ambiguous call to '__init__', each candidate requires 1 implicit conversion}}
     AmbiguousConversion(x)
 
@@ -129,7 +128,7 @@ struct MyBool(Movable where False):
 
 
 def test_bad_conversion(a: MySIMD[0]):
-    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]'}}
+    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]': no implicit constructor found}}
     var b: MySIMD[1] = a
 
 
@@ -142,7 +141,7 @@ def test_rp_trivial_inference(a: RP_NotTrivial, b: Foo):
     _ = infer_rp_trivial(b)
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def infer_rp_trivial[T: TrivialRegisterPassable](val: T):
     pass
 
@@ -225,10 +224,9 @@ def test_pack_element_convention():
     # expected-error @+1 {{cannot implicitly convert 'def two_mut(mut a: Int, mut b: Int) thin -> None' value to 'def(*args: *IntPair) thin -> None'}}
     var fp1: def(*args: *IntPair) thin = two_mut
 
-    # TODO(MOCO-5418): The conversion thunk cannot pass the elements of a `mut`
-    # pack to `mut` arguments yet, because they have the same origin.
-    # expected-error @+1 {{cannot implicitly convert 'def two_mut(mut a: Int, mut b: Int) thin -> None' value to 'def(mut *args: *IntPair) thin -> None'}}
+    # A `mut` argument can get an element of a `mut` pack.
     var fp3: def(mut *args: *IntPair) thin = two_mut
+    _ = fp3
 
     # The element conventions of the two packs must be the same.
     # expected-error @+2 {{cannot implicitly convert 'def mut_pack(mut *args: *IntPair) thin -> None' value to 'def(*args: *IntPair) thin -> None'}}
@@ -249,3 +247,50 @@ def test_field_erase(ref p: SimplePair, cond: Bool) -> ref[origin_of(p).subtree]
 
 def test_field_erase_2(ref p: List[SimplePair]) -> ref[origin_of(p).subtree] Int:
   return p[0].left
+
+
+@fieldwise_init
+struct StringPair(Copyable):
+    var left: String
+    var right: String
+
+
+def borrow_pair_and_field(pair: StringPair, field: String):
+    pass
+
+
+# Related to MOCO-5521: both the whole pair and the selected field are borrowed
+# immutably, even when the caller owns a mutable pair.
+def test_borrow_conditional_field(cond: Bool):
+    var pair = StringPair("a", "b")
+    borrow_pair_and_field(pair, pair.left if cond else pair.right)
+
+
+trait HasOriginMember:
+    comptime o: __mlir_type.`!lit.origin<true>`
+
+    def get(self) -> Pointer[Int, Origin[_mlir_origin=Self.o]()]:
+        ...
+
+# Ensure we can print a trait's origin member without crashing
+def test_trait_origin_member_print(x: Some[HasOriginMember]):
+    # expected-error @+1 {{cannot implicitly convert 'Pointer[Int, T.o]' value to 'Int'}}
+    var y: Int = x.get()
+
+
+# A non-imm static origin has no stdlib name. The origin is inline here because
+# a diagnostic prints an alias by its name.
+def test_static_origin_print(
+    p: Pointer[
+        Int,
+        Origin[
+            _mlir_origin=__mlir_attr[
+                `#lit.origin.field<`,
+                `#lit.static.origin : !lit.origin<true>`,
+                `, "__globals__"> : !lit.origin<true>`,
+            ]
+        ](),
+    ]
+):
+    # expected-error @+1 {{cannot implicitly convert 'Pointer[Int, origin_of(#lit.static.origin.__globals__)]' value to 'Int'}}
+    var y: Int = p

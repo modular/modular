@@ -32,13 +32,13 @@ def kernel[
     var global_tid = global_idx.x
     if global_tid >= size:
         return
-    shared_data[global_tid] = input[global_tid]
+    shared_data.unsafe_offset(global_tid)[] = input.unsafe_offset(global_tid)[]
 
     barrier()
 
-    var result = shared_data[global_tid] + shared_data[0]
+    var result = shared_data.unsafe_offset(global_tid)[] + shared_data[]
 
-    output[global_tid] = result
+    output.unsafe_offset(global_tid)[] = result
 
 
 def test_barrier[dtype: DType](ctx: DeviceContext) raises:

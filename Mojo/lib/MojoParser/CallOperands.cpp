@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Mojo/MojoParser/CallOperands.h"
+#include "IREmitter.h"
 #include "Mojo/LITDialect/LITAttrs.h"
 #include "Mojo/LITDialect/LITUtils.h"
 #include "Mojo/MojoParser/ExprNode.h"
@@ -281,4 +282,67 @@ LogicalResult CallOperands::assignToPogs(
     return failure();
   }
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// OperandNeedingReEmission
+//===----------------------------------------------------------------------===//
+
+AnyValue OperandNeedingReEmission::reEmit(ASTExprAnd<AnyValue> operand,
+                                          ExprContext context,
+                                          IREmitter &emitter) const {
+  if (isLambdas()) {
+    auto ctx = getLambdas();
+    return operand.ir.getIfLambda().emitAsCValue(emitter, ctx.ctxSig,
+                                                 ctx.isThin);
+  }
+
+  ASTType expectedArgType = getNeedingOrigins().expectedArgType;
+  ArgConvention argConvention = getNeedingOrigins().argConvention;
+
+  // If the argument is a DLValue, then we might have a getter/setter pair,
+  // but we are only going to use the getter.  In the case when the getter
+  // returns a reference, we can directly use that. Reference arguments
+  // cannot support writeback anyway.
+  //
+  // TODO: Explicit handling of DLValues shouldn't be needed here -
+  // emitMBValue (et al) already do this. The problem is that the code below
+  // isn't handling all the arg conventions correctly, notably ref and mut
+  // can bind to a mutable ref returned by getitem. We should generalize
+  // "needsRValue" to a full ArgConvention.
+  if (auto lv = operand.ir.getIfDLValue()) {
+    ExprDest loadDest(EC_RefBinding);
+    operand.ir = lv->emitLoad(loadDest, emitter);
+    // If the getter returned a reference, then use that value, otherwise
+    // drop an RValue into a temporary and bind an immutable ref.
+    if (!operand.ir || operand.ir.isMValue())
+      return operand.ir;
+  }
+
+  // Ref convention isn't supported, so if we still have something in the
+  // wrong address space, we need to emit a copy.
+  if (operand.ir.isMValue() &&
+      !operand.ir.getMValueType().isDefaultAddrSpace()) {
+    operand.ir =
+        emitter.emitCopyFromNonDefaultAddressSpace(operand, EC_CallArgValue);
+    if (!operand.ir)
+      return {};
+  }
+
+  if (emitter.builder) {
+    // We emit this as an MBValue instead of an MRValue specifically so
+    // 'ref' arguments do not infer mutability from the temporary.
+    if (argConvention != ArgConvention::OwnedMem)
+      return emitter.emitMBValue(operand, context, expectedArgType);
+    // "var" variadic list arguments need ot turn into RValues though.
+    return emitter.emitMRValue(operand, context, expectedArgType);
+  }
+
+  // In a comptime context, convert to expected type then drop in memory.
+  auto convertedArg = emitter.emitPValue(operand, context, expectedArgType);
+  if (!convertedArg)
+    return {};
+  if (argConvention != ArgConvention::OwnedMem)
+    return PMBValue::getFromPValue(convertedArg);
+  return PMRValue::getFromPValue(convertedArg);
 }

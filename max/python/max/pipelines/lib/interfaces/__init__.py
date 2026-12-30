@@ -52,6 +52,7 @@ from .pipeline_model import (
     PipelineModelWithKVCache,
     UnifiedEagleOutputs,
     UnifiedSpecDecodeInputs,
+    next_token_logits_for,
 )
 
 __all__ = [
@@ -82,6 +83,7 @@ __all__ = [
     "arch_has_vision_tower",
     "build_single_replica_ragged_token_arrays",
     "modulev3_ragged_kv_symbolic_input_tree",
+    "next_token_logits_for",
     "process_ragged_kv_outputs",
     "ragged_batch_inputs",
     "ragged_kv_symbolic_input_tree",

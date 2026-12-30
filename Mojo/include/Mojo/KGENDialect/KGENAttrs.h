@@ -169,6 +169,10 @@ MODULAR_CXX_EXPORT Type getCanonicalType(Type type);
 bool isEqualCanon(Type t1, Type t2);
 bool isEqualCanon(TypedAttr ta1, TypedAttr ta2);
 
+/// Return true if `attr` is a rebind between canonically equal types, which
+/// only changes type sugar.
+bool isSugarOnlyRebind(TypedAttr attr);
+
 template <typename T>
 constexpr bool isValidSugarCastType =
     (std::is_convertible_v<T, Attribute> || std::is_convertible_v<T, Type>);

@@ -105,7 +105,7 @@ class ResolvedMetricName:
 # ``batch_type`` label values per engine family. MAX Serve tags its batch
 # histograms with the scheduler's phase names (``CE`` = context encoding,
 # ``TG`` = token generation); the Mach engine uses ``prefill`` / ``decode``
-# (``BatchKind`` in ``mach/crates/engine-telemetry/src/metrics.rs``).
+# (``BatchKind`` in ``max/mach/crates/engine-telemetry/src/metrics.rs``).
 #
 # TODO(MAX-942): mach also emits ``batch_type="mixed"`` batches, one
 # forward pass carrying both prefill and decode rows. They count toward

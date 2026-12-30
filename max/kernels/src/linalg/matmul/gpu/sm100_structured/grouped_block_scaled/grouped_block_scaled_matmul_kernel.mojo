@@ -112,7 +112,7 @@ from .grouped_tile_scheduler import (
 
 
 comptime _GroupPtrLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].Ts
 ]
 comptime _GroupPtrTile[
     max_groups: Int,
@@ -121,7 +121,7 @@ comptime _GroupPtrTile[
     .uint64, _GroupPtrLayout[max_groups], MutAnyOrigin, Engine=Engine
 ]
 comptime _ProblemSizesLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].Ts
 ]
 comptime _ProblemSizesTile[
     max_groups: Int,
@@ -1165,7 +1165,7 @@ struct GroupedBlockScaledMatmulKernel[
 
             # Custom throttle pattern for 2SM grouped kernel
             comptime for i in range(Self.num_clc_pipeline_stages_2sm * 2):
-                clc_throttle.ptr[i].init(
+                clc_throttle.ptr.unsafe_offset(i)[].init(
                     Int32(
                         Self.clc_throttle_producer_arv_count if i
                         < Self.num_clc_pipeline_stages_2sm else Self.clc_throttle_consumer_arv_count
@@ -1652,13 +1652,13 @@ struct GroupedBlockScaledMatmulKernel[
                 # TileTensor directly to TMA (uses TileTensor overload)
                 a_tma_op.async_multicast_load_3d[Self.cta_group](
                     a_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, a_gmem_m_coord, batch_coord),
                     a_multicast_mask,
                 )
                 b_tma_op.async_multicast_load_3d[Self.cta_group](
                     b_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, b_gmem_n_coord, batch_coord),
                     b_multicast_mask,
                 )
@@ -1666,7 +1666,7 @@ struct GroupedBlockScaledMatmulKernel[
                 # TMA 5D now has TileTensor overload - pass tiles directly
                 sfa_tma_op.async_copy_5d[Self.cta_group](
                     sfa_tile,
-                    barrier[0],
+                    barrier[],
                     (
                         0,
                         0,
@@ -1679,7 +1679,7 @@ struct GroupedBlockScaledMatmulKernel[
                 )
                 sfb_tma_op.async_copy_5d[Self.cta_group](
                     sfb_tile,
-                    barrier[0],
+                    barrier[],
                     (
                         0,
                         0,
@@ -2312,7 +2312,7 @@ struct GroupedBlockScaledMatmulKernel[
             bisect_right(
                 _num_groups,
                 linear_idx,
-                lambda (g: Int) {cumulative} -> UInt32: cumulative[g + 1],
+                lambda g {cumulative}: cumulative[g + 1],
             )
         )
 

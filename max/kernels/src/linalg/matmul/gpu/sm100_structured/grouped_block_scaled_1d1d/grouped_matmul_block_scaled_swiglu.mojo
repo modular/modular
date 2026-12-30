@@ -89,14 +89,21 @@ def grouped_matmul_block_scaled_swiglu_sm100_dispatch[
         expert_scales: Per-expert output scaling, shape
             `(num_experts,)`. Applied inside the matmul.
         c_input_scales: Per-expert input scales for the SwiGLU+quant
-            kernel, shape `(num_active_experts,)`. Used only on the
-            NVFP4 path; ignored for MXFP8.
+            kernel, indexed by expert id, shape `(num_experts,)`. Used only
+            on the NVFP4 path; ignored for MXFP8.
         num_active_experts: Number of active experts.
         estimated_total_m: Estimated total non-padded token count,
             used to size the BF16 scratch buffer.
         ctx: Device context.
         a_row_scales: Per-row input scales, one per `a` row (NVFP4 only).
+
+    Constraints:
+        The device must have Blackwell tcgen05.
     """
+
+    comptime assert (
+        ctx.target._has_blackwell_tcgen05()
+    ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
 
     # The W4A8 pair infers `kind::mxf8f6f4` and takes the MXFP8 path, whose
     # launcher builds the padded FP4 TMA copy for the packed weights.

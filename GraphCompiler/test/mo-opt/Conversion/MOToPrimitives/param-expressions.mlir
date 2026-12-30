@@ -114,6 +114,46 @@ mo.graph @eq_expressions<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {
 
 // -----
 
+// identical(X, Y, 2) is the conjunction of X == 2 and Y == 2.
+// CHECK-LABEL: mgp.model @identical_three_operands
+// CHECK: } execute
+mo.graph @identical_three_operands<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {
+  //     CHECK: %[[DIM0:.*]] = mgp.tensor_spec.get_dim[0] %{{.*}}
+  //     CHECK: %[[DIM1:.*]] = mgp.tensor_spec.get_dim[1] %{{.*}}
+  // CHECK-DAG: %[[I0:.*]] = index.casts %[[DIM0]]
+  // CHECK-DAG: %[[I1:.*]] = index.casts %[[DIM1]]
+  // CHECK-DAG: %[[D0:.*]] = pop.cast_from_builtin %[[I0]] : si64 to !kgen.scalar<si64>
+  // CHECK-DAG: %[[D1:.*]] = pop.cast_from_builtin %[[I1]] : si64 to !kgen.scalar<si64>
+  // CHECK-DAG: %[[C2:.*]] = kgen.param.constant: scalar<si64> = <2>
+  //     CHECK: %[[EQ0:.*]] = pop.cmp eq(%[[D0]], %[[D1]])
+  //     CHECK: %[[EQ1:.*]] = pop.cmp eq(%[[D0]], %[[C2]])
+  //     CHECK: pop.simd.and %[[EQ0]], %[[EQ1]]
+  //     CHECK: mef.output
+  kgen.param.declare E0: scalar<bool> = <identical(:scalar<si64> X, Y, 2)>
+  mo.output
+}
+
+// -----
+
+// A chain lowers to eager `and` / `or` in operand order.
+// CHECK-LABEL: mgp.model @prop_chain_expressions
+// CHECK: } execute
+mo.graph @prop_chain_expressions<X, Y, Z>(%arg0: !mo.tensor<[X, Y, Z], f32>) {
+  // CHECK-DAG: %[[LT:.*]] = pop.cmp lt(%[[X:[^,]+]], %[[Y:[^)]+]])
+  // CHECK-DAG: %[[LE:.*]] = pop.cmp le(%[[Y]], %[[Z:[^)]+]])
+  // CHECK-DAG: %[[EQ:.*]] = pop.cmp eq(%[[X]], %[[Z]])
+  // CHECK-DAG: %[[AND0:.*]] = pop.simd.and %[[LT]], %[[LE]]
+  // CHECK-DAG: pop.simd.and %[[AND0]], %[[EQ]]
+  kgen.param.declare A: scalar<bool> = <#kgen.prop_chain<and, [lt(:scalar<si64> X, Y), le(:scalar<si64> Y, Z), identical(:scalar<si64> X, Z)]>>
+
+  // CHECK-DAG: pop.simd.or %[[LE]], %[[LT]]
+  //     CHECK: mef.output
+  kgen.param.declare O: scalar<bool> = <#kgen.prop_chain<or, [le(:scalar<si64> Y, Z), lt(:scalar<si64> X, Y)]>>
+  mo.output
+}
+
+// -----
+
 // CHECK-LABEL: mgp.model @lt_expressions
 // CHECK: } execute
 mo.graph @lt_expressions<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {

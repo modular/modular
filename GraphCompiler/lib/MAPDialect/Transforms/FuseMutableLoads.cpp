@@ -37,7 +37,8 @@ namespace M::MAP {
 
 // Only these kernels take a fused mutable load.
 bool isFusibleKernel(Operation *op) {
-  return isa_and_present<MAP::IterElementwiseOp, MAP::IterOpaqueOp>(op);
+  return isa_and_present<MAP::IterElementwiseOp, MAP::IterRowwiseOp,
+                         MAP::IterOpaqueOp>(op);
 }
 
 /// The kernel to fuse `loadOp` into, or null. The kernel must be the sole
@@ -68,87 +69,17 @@ Operation *maybeGetCompatibleKernel(MO::MutableLoadOp loadOp) {
 
   // Reading the buffer in place of the load's snapshot is only sound if the
   // kernel writes only the element it reads, as map.iter.elementwise does. An
-  // in-place map.iter.opaque may write any element.
-  if (isa<MAP::IterOpaqueOp>(kernelOp) &&
+  // in-place map.iter.rowwise can write an element before a later phase reads
+  // it again, and an in-place map.iter.opaque may write any element.
+  if (!isa<MAP::IterElementwiseOp>(kernelOp) &&
       llvm::is_contained(kernelOp->getOperands(), loadOp.getInBuffer())) {
     LLVM_DEBUG(loadOp.emitRemark()
                << "Mutable load fusion is disabled for this load op as the "
-                  "opaque kernel consuming it also writes its buffer.");
+                  "kernel consuming it also writes its buffer.");
     return nullptr;
   }
 
   return kernelOp;
-}
-
-IterElementwiseOp fuseLoadBufferAndChains(PatternRewriter &rewriter,
-                                          MO::MutableLoadOp loadOp,
-                                          IterElementwiseOp kernelOp) {
-  MLIRContext *ctx = rewriter.getContext();
-
-  auto chainType = MO::ChainType::get(ctx);
-
-  auto &tensorUse = *loadOp.getOutTensor().getUses().begin();
-  auto argIdx = tensorUse.getOperandNumber();
-
-  SmallVector<Value> newInputs(kernelOp.getInputs());
-  newInputs[argIdx] = loadOp.getInBuffer();
-
-  SmallVector<Type> newResultTypes(TypeRange(kernelOp.getResults()));
-  newResultTypes.push_back(chainType);
-
-  rewriter.setInsertionPointAfter(kernelOp);
-
-  auto newKernelOp = IterElementwiseOp::create(
-      rewriter, kernelOp->getLoc(),
-      /*resultTypes=*/newResultTypes,
-      /*shape=*/kernelOp.getShape(),
-      /*inputs=*/newInputs,
-      /*chain=*/loadOp.getInChain(),
-      /*fusionInfo=*/
-      MOGG::createFusionInfo<MOGG::FusionMutableLoadAttr>(
-          kernelOp->getContext(), {loadOp, kernelOp}),
-      /*hasReadEffect=*/true,
-      /*hasWriteEffect=*/kernelOp.getHasWriteEffect());
-
-  // Inherent, so `setDiscardableAttrs` below does not carry it.
-  newKernelOp.setDispatch(kernelOp.getDispatch());
-
-  newKernelOp->setLoc(mlir::FusedLoc::get(
-      kernelOp->getContext(), {loadOp->getLoc(), kernelOp->getLoc()}));
-  newKernelOp->setDiscardableAttrs(kernelOp->getDiscardableAttrDictionary());
-
-  // Build the new block with the buffer type at argIdx, then splice the old
-  // body in.
-  Block &oldBody = kernelOp.getBody().front();
-  Block *newBody = &newKernelOp.getBody().emplaceBlock();
-  for (auto [i, arg] : llvm::enumerate(oldBody.getArguments())) {
-    Type argType = i == argIdx ? loadOp.getInBuffer().getType() : arg.getType();
-    newBody->addArgument(argType, arg.getLoc());
-  }
-
-  rewriter.cloneRegionBefore(kernelOp.getBody(), newKernelOp.getBody(),
-                             newKernelOp.getBody().begin());
-  Block &oldBodyClone = newKernelOp.getBody().front();
-
-  SmallVector<Value> fusedArgs(newBody->getArguments().begin(),
-                               newBody->getArguments().end());
-  rewriter.inlineBlockBefore(&oldBodyClone, newBody, newBody->begin(),
-                             fusedArgs);
-
-  auto outChainIdx = newKernelOp.getNumResults() - 1;
-  Value outChain = newKernelOp->getResult(outChainIdx);
-
-  loadOp.getOutChain().replaceAllUsesWith(outChain);
-
-  for (auto &&[oldRes, newRes] :
-       llvm::zip(kernelOp->getResults(), newKernelOp->getResults())) {
-    oldRes.replaceAllUsesWith(newRes);
-  }
-
-  kernelOp->erase();
-  loadOp->erase();
-
-  return newKernelOp;
 }
 
 // When the kernel depends on the load's out-chain, fusing would create a cycle.
@@ -306,60 +237,52 @@ void fuseLoadBuffer(PatternRewriter &rewriter, MO::MutableLoadOp loadOp,
   loadOp.erase();
 }
 
-// Fuses `loadOp` into a read-only opaque `kernelOp` with no chain, giving it a
-// chain in/out pair (GEX-3962). Otherwise the load stays a full-buffer copy,
-// e.g. a gather indexing a KV leaf materializes the whole leaf per read.
-// `map.iter.opaque` cannot grow results in place, so the op is replaced.
-IterOpaqueOp fuseLoadBufferAndChains(PatternRewriter &rewriter,
-                                     MO::MutableLoadOp loadOp,
-                                     IterOpaqueOp kernelOp) {
+// Fuses `loadOp` into a `kernel` with no chain, giving it a chain in/out pair
+// so later writes to the buffer wait for its read (GEX-3962). Otherwise the
+// load stays a full-buffer copy, e.g. a gather indexing a KV leaf materializes
+// the whole leaf per read. A kernel cannot grow results in place, so the op is
+// replaced.
+void fuseLoadBufferAndChains(PatternRewriter &rewriter,
+                             MO::MutableLoadOp loadOp, IterOpInterface kernel) {
+  Operation *kernelOp = kernel.getOperation();
   MLIRContext *ctx = rewriter.getContext();
-  auto chainType = MO::ChainType::get(ctx);
 
   OpOperand &tensorUse = *loadOp.getOutTensor().getUses().begin();
-  auto argIdx = tensorUse.getOperandNumber();
+  unsigned argIdx = tensorUse.getOperandNumber();
 
-  SmallVector<Value> newInputs(kernelOp.getInputs());
+  SmallVector<Value> newInputs(kernel.getInputs());
   newInputs[argIdx] = loadOp.getInBuffer();
 
-  SmallVector<Type> newResultTypes(TypeRange(kernelOp.getResults()));
-  newResultTypes.push_back(chainType);
+  SmallVector<Type> newResultTypes(kernelOp->getResultTypes());
+  newResultTypes.push_back(MO::ChainType::get(ctx));
 
   rewriter.setInsertionPointAfter(kernelOp);
-  auto newKernelOp = IterOpaqueOp::create(rewriter, kernelOp.getLoc(),
-                                          newResultTypes, newInputs,
-                                          /*inputChain=*/loadOp.getInChain(),
-                                          /*fusionInfo=*/Attribute());
-  newKernelOp.setDeviceRef(MO::getDeviceOrDefaultAny(kernelOp));
-  newKernelOp.setHasReadEffect(true);
-  newKernelOp.setHasWriteEffect(kernelOp.getHasWriteEffect());
-  // Inherent, so `setDiscardableAttrs` below does not carry it.
-  newKernelOp.setDispatch(kernelOp.getDispatch());
-
+  Operation *newKernelOp = kernel.cloneEmpty(rewriter, newResultTypes,
+                                             newInputs, loadOp.getInChain());
+  auto newKernel = cast<IterOpInterface>(newKernelOp);
+  newKernel.setHasReadEffect(true);
   newKernelOp->setLoc(
       mlir::FusedLoc::get(ctx, {loadOp->getLoc(), kernelOp->getLoc()}));
   newKernelOp->setDiscardableAttrs(kernelOp->getDiscardableAttrDictionary());
 
   // The chain has no block argument, so only the fused input is retyped.
-  newKernelOp.getBody().takeBody(kernelOp.getBody());
-  BlockArgument fusedArg = newKernelOp.getBody().front().getArgument(argIdx);
+  newKernelOp->getRegion(0).takeBody(kernelOp->getRegion(0));
+  BlockArgument fusedArg = newKernel.getInputBlockArgs()[argIdx];
   fusedArg.setType(loadOp.getInBuffer().getType());
   retypeFusedPrologueCaptures(fusedArg);
 
-  loadOp.getOutChain().replaceAllUsesWith(newKernelOp.getOutputChain());
+  loadOp.getOutChain().replaceAllUsesWith(newKernel.getOutputChain());
 
   for (auto &&[oldRes, newRes] :
        llvm::zip(kernelOp->getResults(), newKernelOp->getResults()))
     oldRes.replaceAllUsesWith(newRes);
 
-  newKernelOp.setFusionInfoAttr(
+  newKernel.setFusionInfoAttr(
       MOGG::createFusionInfo<MOGG::FusionMutableLoadAttr>(ctx,
                                                           {loadOp, kernelOp}));
 
   kernelOp->erase();
   loadOp->erase();
-
-  return newKernelOp;
 }
 
 /// Turns a mo.mutable.load op with n uses into n mo.mutable.load ops each with
@@ -519,11 +442,8 @@ struct FuseMutableLoads : public impl::FuseMutableLoadsBase<FuseMutableLoads> {
         //
         // TODO(GEX-1031): Split into adding the chain, then the
         // mo.tensor -> mo.buffer rewrite.
-        if (auto foreachOp = dyn_cast<MAP::IterElementwiseOp>(kernelOp))
-          fuseLoadBufferAndChains(rewriter, loadOp, foreachOp);
-        else
-          fuseLoadBufferAndChains(rewriter, loadOp,
-                                  cast<MAP::IterOpaqueOp>(kernelOp));
+        fuseLoadBufferAndChains(rewriter, loadOp,
+                                cast<IterOpInterface>(kernelOp));
       } else {
         fuseLoadBuffer(rewriter, loadOp, kernelOp,
                        /*kernelHasLoadsOutputChain=*/false);

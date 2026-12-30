@@ -26,8 +26,4 @@ def main():
     comptime for i in range(len(values)):
         comptime value = values[i]
 
-        # TODO(MSTDL-3241): Remove empty target sentinel value.
-        comptime if i == 0 and value == "":
-            continue
-
         print(value)

@@ -33,7 +33,7 @@ from std.testing import TestSuite, assert_equal
 
 
 def add_one(
-    inp: Pointer[Float32, ImmutAnyOrigin],
+    inp: Pointer[Float32, ImmAnyOrigin],
     output: Pointer[Float32, MutAnyOrigin],
     len_dev: Int32,
 ):
@@ -42,7 +42,7 @@ def add_one(
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = inp[unsafe_offset=tid] + 1.0
+    output.unsafe_offset(tid)[] = inp.unsafe_offset(tid)[] + 1.0
 
 
 def ensure_stream_count(ctx: DeviceContext, count: Int) raises:

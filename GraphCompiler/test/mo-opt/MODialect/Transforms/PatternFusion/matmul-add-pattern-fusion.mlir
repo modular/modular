@@ -1,7 +1,11 @@
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
-
+// The composite's kernel is declared for CUDA sm_100a, as the built-in one
+// registers.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_100a", "">}} {
+mogg.kernel.decl @matmul_add registration = "mo.composite.matmul_add" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
 
 // A full 2D residual is fused as the composite op's addend.
 // CHECK-LABEL: mo.graph @matmul_add_2d

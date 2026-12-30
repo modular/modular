@@ -1,6 +1,6 @@
 # Mojo Pattern Matching
 
-**Status**: Implementation underway.
+**Status**: Implemented in Mojo 1.2
 
 Date: Aug 29, 2026; Updated Oct 10, 2026.
 

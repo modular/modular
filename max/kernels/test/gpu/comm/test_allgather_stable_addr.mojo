@@ -67,8 +67,8 @@ comptime test_gpu_counts = (2, 4)
 def _slot_over(mut slot: DeviceBuffer[.uint64]) -> StableAddr:
     return StableAddr(
         slot.unsafe_ptr()
-        .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_bitcast[Pointer[NoneType, MutUnsafeUntrackedOrigin]]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -155,20 +155,18 @@ def stable_allgather_test[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Built over the slots before either slot holds a pointer; no data
     # address is involved until a kernel dereferences the tile.
     comptime InType = StableTileTensor[dtype, type_of(row_major(length))]
-    var in_tensors = Array[InType, ngpus](uninitialized=True)
-    for i in range(ngpus):
-        in_tensors[i] = stable_tile_tensor[dtype](
+    var in_tensors = Array[InType, ngpus](
+        fill_with=lambda i {ref slots, imm}: stable_tile_tensor[dtype](
             _slot_over(slots[i]), row_major(length)
         )
+    )
 
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin

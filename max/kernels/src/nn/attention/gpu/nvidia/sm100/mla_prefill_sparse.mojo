@@ -133,7 +133,18 @@ struct MLAPrefillSparse[
     comptime q_tmem_depth = Self.config.q_tmem_depth
     comptime qkv_dtype_size = size_of[Self.qkv_dtype]()
 
-    comptime NUM_Q_HEADS_PER_CTA = Self.config.num_q_heads // Self.config.cta_group
+    # Tokens packed into the MMA tile (see `MLASparseConfig.pack`) and the
+    # real Q rows they fill. A CTA pair splits a packed tile by tokens, so a
+    # packed CTA owns every head of its tokens.
+    comptime PACK = Self.config.pack
+    comptime NUM_Q_HEADS_PER_CTA = (
+        Self.config.num_q_heads if Self.PACK
+        > 1 else Self.config.num_q_heads // Self.config.cta_group
+    )
+    comptime TOKENS_PER_CTA = Self.PACK // Self.config.cta_group
+    comptime NUM_Q_ROWS_PER_CTA = (
+        Self.config.num_q_heads * Self.PACK // Self.config.cta_group
+    )
     # Padded per-CTA head rows = the MMA M-tile per CTA (always 64: 64/1 at
     # head<=64, 128/2 at head128). Use this for geometry that must span the
     # full padded MMA tile (O TMEM read stride, S-scratch p1 offset, cp_q Q-row
@@ -158,7 +169,7 @@ struct MLAPrefillSparse[
     # lands at the PADDED (64-row) depth-tile stride the BMN=64 QK-MMA reads
     # (see the Q-load in `kernel`). NFC at 64/128 (real == padded).
     comptime q_tile_shape = coord[
-        1, Self.NUM_Q_HEADS_PER_CTA, Self.config.input_qk_depth
+        1, Self.NUM_Q_ROWS_PER_CTA, Self.config.input_qk_depth
     ]
     comptime q_desc_shape = _default_desc_shape[
         Self.qkv_dtype, Self.q_tile_shape, Self.config.q_swizzle_mode
@@ -317,8 +328,10 @@ struct MLAPrefillSparse[
         ],
         kv_lut: Self.KVLUTType,
         scale: Float32,
-        attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         indices_stride: Int32,
+        row_offsets: Optional[ImmPointer[UInt32, ImmAnyOrigin]],
+        num_seqs: Int32,
     ) where (topk_lengths.flat_rank == 1 and indices.flat_rank == 1):
         var cta_id = UInt32(block_idx.x % Self.config.cta_group)
         var seq_idx = UInt32(block_idx.x // Self.config.cta_group)
@@ -327,14 +340,67 @@ struct MLAPrefillSparse[
         var warpgroup_idx = warp.broadcast(thread_idx.x // WARPGROUP_SIZE)
 
         with PDL():
-            var top_k_length = topk_lengths.load[width=1]((seq_idx,))
+            # A packed CTA pair is one `PACK`-token slice of one sequence:
+            # `seq_idx` becomes its first token row and `pack_n` the tokens it
+            # holds (0 for a grid slot past the last slice, which runs one
+            # empty block and stores nothing). Its keys are the window row of
+            # its anchor token followed by the later tokens' own keys. Rows pack
+            # their valid entries first (`SparseRowLayout`), so a row whose
+            # window starts before position 0 holds positions `0 .. p`. The
+            # anchor is the first token with a full window, or the last token
+            # when the slice has none; `win_lead` is how many window slots the
+            # first token has before position 0.
+            var pack_n = UInt32(0)
+            var win_lead = UInt32(0)
+            var anchor = UInt32(0)
+            comptime if Self.PACK > 1:
+                var offs = row_offsets.unsafe_value()
+                var slice_id = UInt32(block_idx.x // Self.config.cta_group)
+                var slices_before = UInt32(0)
+                var found = False
+                var first_pos = UInt32(0)
+                seq_idx = UInt32(0)
+                # Keep scanning past the slice: an early `break` measured 1% to
+                # 2% slower at 8192 tokens.
+                for b in range(Int(num_seqs)):
+                    var lo = offs.unsafe_offset(b)[]
+                    var hi = offs.unsafe_offset(b + 1)[]
+                    var slices = (hi - lo + UInt32(Self.PACK - 1)) // UInt32(
+                        Self.PACK
+                    )
+                    if not found and slice_id < slices_before + slices:
+                        seq_idx = lo + (slice_id - slices_before) * UInt32(
+                            Self.PACK
+                        )
+                        pack_n = min(UInt32(Self.PACK), hi - seq_idx)
+                        first_pos = UInt32(kv_lut.cache_length(b)) + (
+                            seq_idx - lo
+                        )
+                        found = True
+                    slices_before += slices
+                comptime window_last = UInt32(Self.config.indices_stride - 1)
+                if pack_n > 0 and first_pos < window_last:
+                    win_lead = window_last - first_pos
+                    anchor = min(win_lead, pack_n - 1)
+            var top_k_length = UInt32(1)
+            comptime if Self.PACK > 1:
+                if pack_n > 0:
+                    top_k_length = (
+                        UInt32(Self.config.indices_stride - 1)
+                        - win_lead
+                        + pack_n
+                    )
+            else:
+                top_k_length = topk_lengths.load[width=1]((seq_idx,))
             var num_k_blocks = max(
                 ceildiv(top_k_length, UInt32(Self.config.B_TOPK)), 1
             )
             var num_kv_rows = kv_lut.num_kv_rows()
             # Per-query base offset into the indices buffer; each query row owns
             # `indices_stride` indices.
-            var indices_base = seq_idx * UInt32(indices_stride)
+            var indices_base = (seq_idx + anchor) * UInt32(indices_stride)
+            # Tokens from the anchor on, whose rows the key slots read.
+            var index_tokens = pack_n - anchor
 
             if thread_idx.x == 0:
                 q_tma_op.prefetch_descriptor()
@@ -368,8 +434,8 @@ struct MLAPrefillSparse[
             ] = o_union.unsafe_ptr()
             var scores_ptr = smem.scores.unsafe_ptr()
             var p_ptr = smem.p.unsafe_ptr()
-            var prologue_q_ptr = smem.prologue_q.unsafe_ptr()
-            var prologue_q_cp_ptr = smem.prologue_q_cp.unsafe_ptr()
+            var prologue_q_ptr = smem.prologue_q.ptr()
+            var prologue_q_cp_ptr = smem.prologue_q_cp.ptr()
             var qk_ss_done_ptr: MutPointer[
                 SharedMemBarrier,
                 origin_of(smem.qk_ss_done),
@@ -433,7 +499,7 @@ struct MLAPrefillSparse[
             var is_k_valid_ptr: MutPointer[
                 UInt8, origin_of(smem.is_k_valid), address_space=.shared
             ] = smem.is_k_valid.unsafe_ptr()
-            var tmem_addr_ptr = smem.tmem_addr.unsafe_ptr()
+            var tmem_addr_ptr = smem.tmem_addr.ptr()
             var rowwise_max_ptr: MutPointer[
                 Float32, origin_of(smem.rowwise_max), address_space=.shared
             ] = smem.rowwise_max.unsafe_ptr()
@@ -446,24 +512,26 @@ struct MLAPrefillSparse[
                     prologue_q_ptr[].init(1)
                     prologue_q_cp_ptr[].init(1)
                     comptime for i in range(Self.SMemType.num_mbars):
-                        qk_ss_done_ptr[i].init(1)
-                        qk_ts_done_ptr[i].init(1)
-                        sv_p0_done_ptr[i].init(1)
-                        sv_p1_done_ptr[i].init(1)
-                        k_p0_ready_ptr[i].init(1)
-                        k_p1_ready_ptr[i].init(1)
-                        v_p0_ready_ptr[i].init(1)
-                        v_p1_ready_ptr[i].init(1)
-                        p_free_ptr[i].init(
+                        qk_ss_done_ptr.unsafe_offset(i)[].init(1)
+                        qk_ts_done_ptr.unsafe_offset(i)[].init(1)
+                        sv_p0_done_ptr.unsafe_offset(i)[].init(1)
+                        sv_p1_done_ptr.unsafe_offset(i)[].init(1)
+                        k_p0_ready_ptr.unsafe_offset(i)[].init(1)
+                        k_p1_ready_ptr.unsafe_offset(i)[].init(1)
+                        v_p0_ready_ptr.unsafe_offset(i)[].init(1)
+                        v_p1_ready_ptr.unsafe_offset(i)[].init(1)
+                        p_free_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
-                        so_ready_ptr[i].init(
+                        so_ready_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
-                        k_valid_ready_ptr[i].init(
+                        k_valid_ready_ptr.unsafe_offset(i)[].init(
                             Int32(Self.SMemType.NUM_KV_VALID_LANES)
                         )
-                        k_valid_free_ptr[i].init(Int32(WARPGROUP_SIZE))
+                        k_valid_free_ptr.unsafe_offset(i)[].init(
+                            Int32(WARPGROUP_SIZE)
+                        )
 
                     fence_mbarrier_init()
 
@@ -490,8 +558,8 @@ struct MLAPrefillSparse[
                 comptime output_regs = 152 if (
                     Self.qkv_dtype == DType.bfloat16
                     and (
-                        Self.config.num_q_heads == 64
-                        or Self.config.num_q_heads == 128
+                        Self.config.num_q_heads * Self.PACK == 64
+                        or Self.config.num_q_heads * Self.PACK == 128
                     )
                 ) else 144
                 warpgroup_reg_alloc[output_regs]()
@@ -551,7 +619,7 @@ struct MLAPrefillSparse[
                     var cur_phase = (k / UInt32(Self.SMemType.num_mbars)) & 1
 
                     # Wait for P = QK^T (TS MMA done).
-                    qk_ts_done_ptr[cur_buf].wait(cur_phase)
+                    qk_ts_done_ptr.unsafe_offset(cur_buf)[].wait(cur_phase)
                     tcgen05_fence_after()
 
                     # Load P from TMEM (64 fp32 per thread).
@@ -575,9 +643,11 @@ struct MLAPrefillSparse[
                     # `bar_p_free[k%NUM_BUFS].arrive(0u)` (CUTLASS's
                     # ClusterTransactionBarrier targeting cta 0).
                     comptime if Self.config.cta_group == 2:
-                        p_free_ptr[cur_buf].arrive_cluster(UInt32(0), UInt32(1))
+                        p_free_ptr.unsafe_offset(cur_buf)[].arrive_cluster(
+                            UInt32(0), UInt32(1)
+                        )
                     else:
-                        _ = p_free_ptr[cur_buf].arrive()
+                        _ = p_free_ptr.unsafe_offset(cur_buf)[].arrive()
 
                     # Mask step (phase1.cuh:182-210): wait on warp-13's
                     # validity bitmask for this k-block, then poison invalid
@@ -587,7 +657,7 @@ struct MLAPrefillSparse[
                     # the high half.
                     comptime MASK_BYTES_PER_BUF = Self.SMemType.MASK_BYTES_PER_BUF
                     comptime MASK_BYTES_PER_THREAD = MASK_BYTES_PER_BUF // 2
-                    k_valid_ready_ptr[cur_buf].wait(cur_phase)
+                    k_valid_ready_ptr.unsafe_offset(cur_buf)[].wait(cur_phase)
                     var mask_byte_base = (
                         Int(cur_buf) * MASK_BYTES_PER_BUF
                         + Int(idx_in_wg // UInt32(64)) * MASK_BYTES_PER_THREAD
@@ -595,14 +665,54 @@ struct MLAPrefillSparse[
                     comptime for i in range(P_PER_THREAD):
                         comptime byte_offset = i // 8
                         comptime bit_idx = i % 8
-                        var mask_byte = is_k_valid_ptr[
+                        var mask_byte = is_k_valid_ptr.unsafe_offset(
                             mask_byte_base + byte_offset
-                        ]
+                        )[]
                         if ((mask_byte >> UInt8(bit_idx)) & UInt8(1)) == UInt8(
                             0
                         ):
                             p[i] = Float32(min_or_neg_inf[.float32]())
-                    _ = k_valid_free_ptr[cur_buf].arrive()
+                    _ = k_valid_free_ptr.unsafe_offset(cur_buf)[].arrive()
+
+                    # Packed tokens share one key list, so each row also keeps
+                    # only its own token's window: key slot `u` is position
+                    # `max(first, window - 1) - (window - 1) + u`, which row
+                    # token `t` reads for `t - win_lead <= u <= t - win_lead +
+                    # window - 1`. Rows past the slice's last token read
+                    # nothing.
+                    comptime if Self.PACK > 1:
+                        var row_token = (
+                            cta_id * UInt32(Self.NUM_Q_ROWS_PER_CTA)
+                            + idx_in_wg % UInt32(64)
+                        ) // UInt32(Self.config.num_q_heads)
+                        var first_slot = Int32(row_token) - Int32(win_lead)
+                        var last_slot = first_slot + Int32(
+                            Self.config.indices_stride - 1
+                        )
+                        var slot0 = Int32(k) * Int32(
+                            Self.config.B_TOPK
+                        ) + Int32(idx_in_wg // UInt32(64)) * Int32(P_PER_THREAD)
+                        var row_live = row_token < pack_n
+                        # With full windows only the first block and the blocks
+                        # past the window hold slots some row of the tile does
+                        # not read; a slice whose windows start before position
+                        # 0 has later tokens' keys in any block.
+                        if (
+                            win_lead > 0
+                            or k == 0
+                            or k
+                            >= UInt32(
+                                Self.config.indices_stride // Self.config.B_TOPK
+                            )
+                        ):
+                            comptime for i in range(P_PER_THREAD):
+                                var slot = slot0 + Int32(i)
+                                if (
+                                    not row_live
+                                    or slot < first_slot
+                                    or slot > last_slot
+                                ):
+                                    p[i] = Float32(min_or_neg_inf[.float32]())
 
                     # Per-thread row max over local P (scaled to log2 domain).
                     var cur_pi_max: Float32 = Float32(
@@ -617,11 +727,11 @@ struct MLAPrefillSparse[
                     # smem buffer, syncs, then reads its peer's value. Two
                     # sync points avoid a WAR race.
                     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-                    rowwise_max_ptr[idx_in_wg] = cur_pi_max
+                    rowwise_max_ptr.unsafe_offset(idx_in_wg)[] = cur_pi_max
                     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
                     cur_pi_max = max(
                         cur_pi_max,
-                        rowwise_max_ptr[idx_in_wg ^ UInt32(64)],
+                        rowwise_max_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[],
                     )
                     real_mi = max(real_mi, cur_pi_max)
 
@@ -684,7 +794,9 @@ struct MLAPrefillSparse[
                         var prev_phase = (
                             (k - 1) / UInt32(Self.SMemType.num_mbars)
                         ) & 1
-                        sv_p1_done_ptr[prev_buf].wait(prev_phase)
+                        sv_p1_done_ptr.unsafe_offset(prev_buf)[].wait(
+                            prev_phase
+                        )
 
                     var o_chunk_prefetch = Array[Float32, O_RESCALE_CHUNK](
                         uninitialized=True
@@ -728,8 +840,8 @@ struct MLAPrefillSparse[
                     # was prefetched above, chunks 1..N-1 load sequentially.
                     if k > 0 and any_rescale:
                         tcgen05_load_wait()
-                        var o_scaled_0 = Array[_, O_RESCALE_CHUNK](
-                            fill_with_unrolled=lambda [j: Int]() -> Float32: (
+                        var o_scaled_0 = Array[Float32, O_RESCALE_CHUNK](
+                            fill_with_unrolled=lambda [j](): (
                                 mul_ftz(o_chunk_prefetch[j], scale_for_old)
                             )
                         )
@@ -754,10 +866,8 @@ struct MLAPrefillSparse[
                                 + UInt32(chunk_idx * O_RESCALE_CHUNK)
                             )
                             tcgen05_load_wait()
-                            var o_scaled = Array[_, O_RESCALE_CHUNK](
-                                fill_with_unrolled=lambda [
-                                    j: Int
-                                ]() -> Float32: (
+                            var o_scaled = Array[Float32, O_RESCALE_CHUNK](
+                                fill_with_unrolled=lambda [j](): (
                                     mul_ftz(o_chunk[j], scale_for_old)
                                 )
                             )
@@ -779,11 +889,11 @@ struct MLAPrefillSparse[
                     # Same cluster-arrive reasoning as p_free above.
                     fence_async_view_proxy()
                     comptime if Self.config.cta_group == 2:
-                        so_ready_ptr[cur_buf].arrive_cluster(
+                        so_ready_ptr.unsafe_offset(cur_buf)[].arrive_cluster(
                             UInt32(0), UInt32(1)
                         )
                     else:
-                        _ = so_ready_ptr[cur_buf].arrive()
+                        _ = so_ready_ptr.unsafe_offset(cur_buf)[].arrive()
 
                 # ---------------- Epilogue (phase1.cuh:288-386) ----------------
 
@@ -796,9 +906,11 @@ struct MLAPrefillSparse[
                     mi = Float32(min_or_neg_inf[.float32]())
 
                 # Cross-thread li sum (paired threads share the row).
-                rowwise_sum_ptr[idx_in_wg] = li
+                rowwise_sum_ptr.unsafe_offset(idx_in_wg)[] = li
                 named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-                li = add_ftz(li, rowwise_sum_ptr[idx_in_wg ^ UInt32(64)])
+                li = add_ftz(
+                    li, rowwise_sum_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[]
+                )
 
                 # Wait for the final SV MMA to retire before reading O.
                 var last_buf = (num_k_blocks - 1) % UInt32(
@@ -807,7 +919,7 @@ struct MLAPrefillSparse[
                 var last_phase = (
                     (num_k_blocks - 1) / UInt32(Self.SMemType.num_mbars)
                 ) & 1
-                sv_p1_done_ptr[last_buf].wait(last_phase)
+                sv_p1_done_ptr.unsafe_offset(last_buf)[].wait(last_phase)
                 tcgen05_fence_after()
 
                 # Per-head attention sink. A missing `attn_sink_ptr` (Optional
@@ -822,15 +934,22 @@ struct MLAPrefillSparse[
                 # bound is 64, so every row reads the sink exactly as before (NFC).
                 # Mirrors the per-head sink guard in mla_decode_sparse_qkv_fp8.mojo.
                 var sink_row = idx_in_wg % UInt32(64)
+                comptime if Self.PACK > 1:
+                    sink_row = sink_row % UInt32(Self.config.num_q_heads)
                 if attn_sink_ptr and sink_row < UInt32(
                     Self.NUM_Q_HEADS_PER_CTA
                 ):
-                    var sink_head_idx = (
-                        cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
+                    var sink_head_idx = sink_row
+                    comptime if Self.PACK == 1:
+                        sink_head_idx = (
+                            cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
+                        )
+                    var attn_sink_val = (
+                        attn_sink_ptr.unsafe_value().unsafe_offset(
+                            Int(sink_head_idx)
+                        )[]
+                        * Float32(log2e)
                     )
-                    var attn_sink_val = attn_sink_ptr.unsafe_value()[
-                        Int(sink_head_idx)
-                    ] * Float32(log2e)
                     output_scale = 1.0 / (li + exp2(attn_sink_val - mi))
                 else:
                     output_scale = 1.0 / li
@@ -908,6 +1027,20 @@ struct MLAPrefillSparse[
                             var smem_offset = col_group * GROUP_STRIDE + o_sw(
                                 Int(head_local) * 64 + i * 2
                             )
+                            comptime if Self.PACK > 1:
+                                var out_token = (
+                                    Int(head_local) // Self.config.num_q_heads
+                                )
+                                var out_head = (
+                                    Int(head_local) % Self.config.num_q_heads
+                                )
+                                smem_offset = (
+                                    out_token
+                                    * Self.config.num_q_heads
+                                    * Self.config.v_depth
+                                    + col_group * GROUP_STRIDE
+                                    + o_sw(out_head * 64 + i * 2)
+                                )
                             # Store only the real head rows; padded rows
                             # [num_q_heads, 64) carry dropped MMA output and would
                             # clobber the next col-group at the real GROUP_STRIDE.
@@ -919,7 +1052,7 @@ struct MLAPrefillSparse[
                             # reads only [0, NUM_Q_HEADS_PER_CTA * v_depth). NFC at
                             # 64/128 (head_local < 64 always -> mask 0 -> real off).
                             var pad_row = Int(
-                                head_local >= UInt32(Self.NUM_Q_HEADS_PER_CTA)
+                                head_local >= UInt32(Self.NUM_Q_ROWS_PER_CTA)
                             )
                             # Each pad thread gets its own dump slot: the two
                             # depth-column warps of a head row share head_local.
@@ -946,20 +1079,56 @@ struct MLAPrefillSparse[
                 if warp_idx == 0:
                     if elect_one_sync():
                         fence_async_view_proxy()
-                        var o_smem_tile = TileTensor(
-                            o_ptr.unsafe_bitcast[Scalar[Self.output_dtype]](),
-                            row_major[
-                                Self.NUM_Q_HEADS_PER_CTA, Self.config.v_depth
-                            ](),
-                        )
-                        o_tma_op.async_store(
-                            o_smem_tile,
-                            (
-                                0,  # col (depth, innermost in TMA coords)
-                                Int(seq_idx) * Self.config.num_q_heads
-                                + Int(cta_id) * Self.NUM_Q_HEADS_PER_CTA,
-                            ),
-                        )
+                        comptime if Self.PACK > 1:
+                            # One store per live token: a full-tile store
+                            # would overwrite the next sequence's rows.
+                            comptime for local_tok in range(
+                                Self.TOKENS_PER_CTA
+                            ):
+                                var tok = (
+                                    Int(cta_id) * Self.TOKENS_PER_CTA
+                                    + local_tok
+                                )
+                                if UInt32(tok) < pack_n:
+                                    var o_tok_tile = TileTensor(
+                                        o_ptr.unsafe_offset(
+                                            local_tok
+                                            * Self.config.num_q_heads
+                                            * Self.config.v_depth
+                                        ).unsafe_bitcast[
+                                            Scalar[Self.output_dtype]
+                                        ](),
+                                        row_major[
+                                            Self.NUM_Q_HEADS_PER_CTA,
+                                            Self.config.v_depth,
+                                        ](),
+                                    )
+                                    o_tma_op.async_store(
+                                        o_tok_tile,
+                                        (
+                                            0,
+                                            (Int(seq_idx) + tok)
+                                            * Self.config.num_q_heads,
+                                        ),
+                                    )
+                        else:
+                            var o_smem_tile = TileTensor(
+                                o_ptr.unsafe_bitcast[
+                                    Scalar[Self.output_dtype]
+                                ](),
+                                row_major[
+                                    Self.NUM_Q_HEADS_PER_CTA,
+                                    Self.config.v_depth,
+                                ](),
+                            )
+                            o_tma_op.async_store(
+                                o_smem_tile,
+                                (
+                                    0,  # col (depth, innermost in TMA coords)
+                                    Int(seq_idx) * Self.config.num_q_heads
+                                    + Int(cta_id) * Self.NUM_Q_HEADS_PER_CTA,
+                                ),
+                            )
                         cp_async_bulk_commit_group()
                 cp_async_bulk_wait_group[0]()
 
@@ -989,6 +1158,7 @@ struct MLAPrefillSparse[
                             local_warp_idx,
                             Int32(num_kv_rows),
                             indices_base,
+                            index_tokens,
                         )
 
             elif warpgroup_idx == 2:
@@ -1013,6 +1183,7 @@ struct MLAPrefillSparse[
                             local_warp_idx,
                             cta_id,
                             indices_base,
+                            index_tokens,
                         )
 
             else:
@@ -1034,7 +1205,7 @@ struct MLAPrefillSparse[
                     # NUM_Q_HEADS_PER_CTA == padded per-CTA == 64.
                     prologue_q_ptr[].expect_bytes(
                         Int32(
-                            Self.NUM_Q_HEADS_PER_CTA
+                            Self.NUM_Q_ROWS_PER_CTA
                             * Self.config.qk_depth
                             * Self.config.cta_group
                             * Self.qkv_dtype_size
@@ -1094,6 +1265,7 @@ struct MLAPrefillSparse[
                         Int32(num_kv_rows),
                         Int32(top_k_length),
                         Int(num_k_blocks),
+                        index_tokens,
                     )
 
     @inline(.always)
@@ -1159,6 +1331,7 @@ struct MLAPrefillSparse[
         k: UInt32,
         cta_id: UInt32,
         indices_base: UInt32,
+        index_tokens: UInt32,
     ):
         # `local_row_range` is in (local_row) units (each local_row =
         # 4 token-rows × 4 warps = 16 rows of progress). With SWIZZLE_128B
@@ -1177,20 +1350,21 @@ struct MLAPrefillSparse[
         comptime num_cgs_per_atom = (Self.V_BMN_PER_ATOM // Self.v_gather_box)
         # Each warp owns 4 contiguous rows within every 16-row stripe.
         # Within a col-group: 4-row stride = 4 * gather_box = 256.
-        var v_smem_base = smem_tensor.ptr.unsafe_offset(
+        var v_smem_base = smem_tensor.unsafe_ptr().unsafe_offset(
             warp_idx * UInt32(4 * Self.v_gather_box)
         )
 
         comptime for local_row in range(row_start, row_end):
             var token_idx_v4 = Self.Common._raw_indices_to_tma_rows(
                 kv_lut,
-                indices.load[width=4](
-                    (
-                        indices_base
-                        + k * UInt32(Self.config.B_TOPK)
-                        + (UInt32(local_row) * UInt32(num_warps) + warp_idx)
-                        * UInt32(4),
-                    )
+                Self.Common.load_indices[4](
+                    indices,
+                    indices_base,
+                    indices_base
+                    + k * UInt32(Self.config.B_TOPK)
+                    + (UInt32(local_row) * UInt32(num_warps) + warp_idx)
+                    * UInt32(4),
+                    index_tokens,
                 ).cast[.int32](),
             )
             comptime for cg in range(num_col_groups):
@@ -1254,6 +1428,7 @@ struct MLAPrefillSparse[
         warp_idx: UInt32,
         num_kv_rows: Int32,
         indices_base: UInt32,
+        index_tokens: UInt32,
     ):
         # we break down B_TOPK // cta_group into groups of 16,
         # each group is loaded by 4 warps, each warp loads 4 rows
@@ -1284,8 +1459,8 @@ struct MLAPrefillSparse[
                 + cta_id * UInt32(Self.config.B_TOPK // Self.config.cta_group)
                 + (UInt32(local_row) * num_warps + warp_idx) * UInt32(4)
             )
-            local_indices[local_row] = indices.load[width=4](
-                Coord(indices_offset)
+            local_indices[local_row] = Self.Common.load_indices[4](
+                indices, indices_base, indices_offset, index_tokens
             ).cast[.int32]()
             max_idx = max(max_idx, local_indices[local_row].reduce_max())
             min_idx = min(min_idx, local_indices[local_row].reduce_min())
@@ -1302,7 +1477,7 @@ struct MLAPrefillSparse[
         var prev_phase = (k - 1) / UInt32(Self.SMemType.num_mbars) & 1
 
         if k > 0:
-            qk_ss_done[prev_buf].wait(prev_phase)
+            qk_ss_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # Convert the raw encoded indices to physical gather4 TMA rows
         # (folds in the num_layers block stride). The all-invalid / skip
@@ -1329,7 +1504,7 @@ struct MLAPrefillSparse[
             # branch credited `qk_ss_done` here, but that barrier is the MMA's
             # producer barrier and is signalled by `mma_arrive_multicast` —
             # crediting it from the loader corrupts the MMA handshake.)
-            k_p0_ready[curr_buf].complete_transaction(
+            k_p0_ready.unsafe_offset(curr_buf)[].complete_transaction(
                 0,
                 Int32(
                     num_rows_per_warp
@@ -1341,7 +1516,7 @@ struct MLAPrefillSparse[
             )
 
         if k > 0:
-            qk_ts_done[prev_buf].wait(prev_phase)
+            qk_ts_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         if not skip_tma:
             Self.k_tma_gather4_load[
@@ -1357,7 +1532,7 @@ struct MLAPrefillSparse[
                 warp_idx,
             )
         else:
-            k_p1_ready[curr_buf].complete_transaction(
+            k_p1_ready.unsafe_offset(curr_buf)[].complete_transaction(
                 0,
                 Int32(
                     num_rows_per_warp
@@ -1389,6 +1564,7 @@ struct MLAPrefillSparse[
         warp_idx: UInt32,
         cta_id: UInt32,
         indices_base: UInt32,
+        index_tokens: UInt32,
     ):
         var curr_buf = k % UInt32(Self.SMemType.num_mbars)
         var prev_buf = (k - 1) % UInt32(Self.SMemType.num_mbars)
@@ -1418,7 +1594,7 @@ struct MLAPrefillSparse[
 
         # Split B_TOPK so the second load pipelines with the first S@V.
         if k > 0:
-            sv_p0_done[prev_buf].wait(prev_phase)
+            sv_p0_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # K-half 0 (rows 0..63 in V) → writes to batch-0 smem region.
         Self.v_tma_gather4_load[(0, HALF_LOCAL_ROWS)](
@@ -1431,10 +1607,11 @@ struct MLAPrefillSparse[
             k,
             cta_id,
             indices_base,
+            index_tokens,
         )
 
         if k > 0:
-            sv_p1_done[prev_buf].wait(prev_phase)
+            sv_p1_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # K-half 1 (rows 64..127 in V) → writes to batch-1 smem region.
         # local_row offset relative to the batch so smem_offset computes
@@ -1452,6 +1629,7 @@ struct MLAPrefillSparse[
             k,
             cta_id,
             indices_base,
+            index_tokens,
         )
 
 
@@ -1470,13 +1648,18 @@ def mla_prefill_sparse[
     indices: TileTensor[.uint32, address_space=.generic, ...],
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
     # Optional per-head attention sink. Pass `None` to skip the sink term
-    # entirely; pass `Some(ptr)` with a buffer of `num_q_heads` fp32
+    # entirely; pass `some(ptr)` with a buffer of `num_q_heads` fp32
     # values to add `exp2(sink_h - mi)` to the softmax normalizer per
     # head.
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     indices_stride: Int32,
     ctx: DeviceContext,
+    # A packed config (`config.pack > 1`) needs the batch's query row offsets
+    # (`num_seqs + 1` entries) to cut each sequence into slices of `pack`
+    # tokens; every other config ignores them.
+    input_row_offsets: Optional[ImmPointer[UInt32, ImmAnyOrigin]] = None,
+    num_seqs: Int = 0,
 ) raises:
     # 1 runs the sparse decode kernel instead (see the module docstring).
     comptime decode = get_defined_int["MLA_SPARSE_PREFILL_DECODE", 0]()
@@ -1504,7 +1687,8 @@ def mla_prefill_sparse[
             output,
             q,
             kv_cache,
-            indices.ptr.unsafe_mut_cast[True]()
+            indices.unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_bitcast[Int32]()
             .as_unsafe_any_origin(),
             Int(indices_stride),
@@ -1554,10 +1738,33 @@ def mla_prefill_sparse[
         # completes -> deadlock). For num_q_heads < 64 the kernel issues the
         # depth-tile sub-copies manually at the padded 64-row stride. NFC at
         # 64/128 (real == padded).
+        comptime q_rows_per_cta = (
+            config.num_q_heads * config.pack // config.cta_group
+        )
+        comptime if config.pack > 1:
+            comptime assert (
+                config.cta_group == 2
+            ), "only the 128-row CTA-pair packed tile is built and tested"
+            comptime assert config.pack % config.cta_group == 0
+            comptime assert (
+                config.num_q_heads * config.pack == config.padded_num_q_heads
+            ), "a packed CTA's rows must fill the MMA tile"
+            comptime assert config.B_TOPK % 8 == 0
+            comptime assert (
+                config.indices_stride % config.B_TOPK == 0
+            ), "the packed key slots start a block at the window end"
+            if not input_row_offsets:
+                raise Error("a packed sparse MLA prefill needs row offsets")
+        # A packed CTA reads its tokens' heads as consecutive rows of Q.
+        var q_dim0 = 1 if config.pack > 1 else num_q_rows
+        var q_dim1 = config.num_q_heads
+        comptime if config.pack > 1:
+            q_dim1 = num_q_rows * config.num_q_heads
+        var q_view = q.reshape(row_major(q_dim0, q_dim1, q_depth))
         var q_tma_op = create_tensor_tile[
-            coord[1, config.num_q_heads // config.cta_group, q_depth],
+            coord[1, q_rows_per_cta, q_depth],
             swizzle_mode=config.q_swizzle_mode,
-        ](ctx, q)
+        ](ctx, q_view)
 
         # for 2CTA MMA B_TOPK == 128
         # we load 64 tokens gathered from different kv blocks for each CTA
@@ -1594,10 +1801,14 @@ def mla_prefill_sparse[
             row_major(num_q_rows * config.num_q_heads, config.v_depth)
         )
 
+        comptime o_heads = (
+            config.num_q_heads if config.pack
+            > 1 else config.num_q_heads // config.cta_group
+        )
         var o_tma_op = create_tensor_tile[
-            coord[config.num_q_heads // config.cta_group, config.v_depth],
+            coord[o_heads, config.v_depth],
             swizzle_mode=TensorMapSwizzle.SWIZZLE_128B,
-            __desc_shape=coord[config.num_q_heads // config.cta_group, 64],
+            __desc_shape=coord[o_heads, 64],
         ](ctx, output_2d)
 
         comptime assert type_of(topk_lengths).flat_rank == 1
@@ -1617,6 +1828,14 @@ def mla_prefill_sparse[
 
         comptime smem_size = size_of[MLASparseSharedMemory[config]]()
 
+        # One CTA per token, or per `pack`-token slice of a sequence, which
+        # leaves at most `pack - 1` tokens of slack per sequence.
+        var num_ctas = config.cta_group * num_q_rows
+        comptime if config.pack > 1:
+            num_ctas = config.cta_group * (
+                ceildiv(num_q_rows, config.pack) + num_seqs
+            )
+
         ctx.enqueue_function[kernel](
             q_tma_op,
             k_tma_op,
@@ -1628,8 +1847,10 @@ def mla_prefill_sparse[
             scale,
             attn_sink_ptr,
             indices_stride,
+            input_row_offsets,
+            Int32(num_seqs),
             execution_config=GridBlockAttributeLaunchConfig(
-                grid_dim=(config.cta_group * num_q_rows, 1, 1),
+                grid_dim=(num_ctas, 1, 1),
                 block_dim=(config.num_threads, 1, 1),
                 shared_mem_bytes=smem_size,
                 attributes=pdl_launch_attributes(PDLLevel.ON),

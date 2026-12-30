@@ -155,6 +155,17 @@ modular_cc_test(
 )
 
 modular_cc_test(
+    name = "SemaphoreTest",
+    size = "small",
+    srcs = ["SemaphoreTest.cpp"],
+    dynamic_deps = ["//Support:Globals"],
+    deps = [
+        "//AsyncRT:Support",
+        "//Support:Globals.static",
+    ],
+)
+
+modular_cc_test(
     name = "TypeIDTest",
     size = "small",
     srcs = ["TypeIDTest.cpp"],

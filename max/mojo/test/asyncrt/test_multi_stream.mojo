@@ -18,8 +18,8 @@ from std.testing import TestSuite, assert_equal
 
 
 def vec_func(
-    in0: Pointer[Float32, ImmutAnyOrigin],
-    in1: Pointer[Float32, ImmutAnyOrigin],
+    in0: Pointer[Float32, ImmAnyOrigin],
+    in1: Pointer[Float32, ImmAnyOrigin],
     output: Pointer[Float32, MutAnyOrigin],
     len_dev: Int32,
 ):
@@ -28,7 +28,9 @@ def vec_func(
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = in0[unsafe_offset=tid] + in1[unsafe_offset=tid]
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
+    )
 
 
 def test_concurrent_copy() raises:

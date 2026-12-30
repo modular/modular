@@ -24,7 +24,7 @@
 #     mixed-width arithmetic): compile errors can't be asserted at runtime
 #   - Python conversions (need the Python runtime); Float8 (needs a GPU)
 from std.ffi import external_call
-from std.memory import bitcast, dealloc
+from std.memory import OpaquePointer, bitcast, dealloc
 from std.reflection import reflect
 from std.sys.info import size_of
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
@@ -129,7 +129,9 @@ def test_numeric_creation() raises:
     assert_true(int_default == 42 and float_default > 3.0)
     assert_true(Float16(3.14) > 3.1)  # a literal takes the type you name
     assert_equal(size_of[Float64](), 8)  # Float64 is always 64 bits
-    assert_equal(size_of[Int](), size_of[OpaquePointer[MutUntrackedOrigin]]())
+    assert_equal(
+        size_of[Int](), size_of[OpaquePointer[MutUnsafeUntrackedOrigin]]()
+    )
     var i32 = Int32(42)  # a literal becomes the type you name
     var f32 = Float32(3.14)
     assert_equal(i32, 42)
@@ -228,9 +230,10 @@ def test_pointers() raises:
     var r = List(range(4))
     var vec = r.unsafe_ptr().unsafe_load[width=4]()  # 4 elements -> one SIMD
     assert_equal(vec.reduce_add(), 6)  # 0+1+2+3
-    assert_equal(r.unsafe_ptr()[unsafe_offset=0], 0)  # deref one element
     assert_equal(r.unsafe_ptr().unsafe_offset(2)[], 2)  # arithmetic, then deref
-    var none = Optional[Pointer[Int, MutUntrackedOrigin]]()  # nullable pointer
+    var none = Optional[
+        Pointer[Int, MutUnsafeUntrackedOrigin]
+    ]()  # nullable pointer
     assert_false(Bool(none))
 
 
@@ -281,13 +284,13 @@ def test_array() raises:
     assert_equal(a[0], 10)
     # access: inline, contiguous storage like a C array
     assert_equal(size_of[Array[Int32, 4]](), 4 * size_of[Int32]())
-    var p = a.unsafe_ptr()
+    var p = a.ptr()
     assert_equal(p.unsafe_offset(3)[], a[3])
     assert_equal(Int(p.unsafe_offset(1)) - Int(p), size_of[Int32]())
     # a type-erased pointer reaches C as void *: memset(void*, int, size_t)
     var buf = Array[UInt8, 8](fill=7)
     _ = external_call["memset", OpaquePointer[MutAnyOrigin]](
-        buf.unsafe_ptr().unsafe_bitcast[NoneType](), Int32(0), 8
+        buf.ptr().unsafe_bitcast[NoneType](), Int32(0), 8
     )
     assert_equal(buf[7], 0)
 
@@ -316,9 +319,9 @@ def test_simd_array_list() raises:
     assert_equal(src.unsafe_ptr().unsafe_load[width=N]()[2], 3)
     var v = SIMD[DType.float32, 4](1, 2, 3, 4)
     var a = Array[Float32, 4](uninitialized=True)
-    a.unsafe_ptr().unsafe_store(v)  # SIMD -> Array: one vector store
+    a.ptr().unsafe_store(v)  # SIMD -> Array: one vector store
     assert_equal(a[3], 4.0)
-    var back = a.unsafe_ptr().unsafe_load[width=4]()  # Array -> SIMD
+    var back = a.ptr().unsafe_load[width=4]()  # Array -> SIMD
     assert_true(back == v)
     var l = List(a)
     var lv = l.unsafe_ptr().unsafe_load[width=4]()  # List -> SIMD

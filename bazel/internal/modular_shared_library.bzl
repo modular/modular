@@ -115,7 +115,7 @@ def modular_shared_library(
         includes = includes,
         local_defines = local_defines + ["MODULAR_BUILDING_LIBRARY"],
         tags = tags,
-        **(common | kwargs)
+        **(common | kwargs),
     )
 
     cc_shared_library(
@@ -130,7 +130,7 @@ def modular_shared_library(
         user_link_flags = linkopts,
         additional_linker_inputs = additional_linker_inputs,
         tags = tags,
-        **common
+        **common,
     )
 
     modular_strip_binary(
@@ -138,7 +138,7 @@ def modular_shared_library(
         binary = ":" + name,
         dsym_deps = [":" + name + ".static"] + exports,
         tags = tags + ["manual"],
-        **common
+        **common,
     )
 
     if with_import:
@@ -147,5 +147,5 @@ def modular_shared_library(
             shared = ":" + name,
             static = ":" + name + ".static",
             tags = tags,
-            **common
+            **common,
         )

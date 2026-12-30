@@ -217,7 +217,7 @@ def test_mla_index_fp8_paged_variable_lengths[
     check_remap: Bool = False,
     check_physical_only: Bool = False,
     check_scale_remap: Bool = False,
-    Topk: IndexerTopk = BlockSplitTopk[],
+    Topk: IndexerTopk = BlockSplitTopk[False],
 ](
     seq_lens: List[Int],
     cache_lens: List[Int],
@@ -291,7 +291,8 @@ def test_mla_index_fp8_paged_variable_lengths[
             count, and a block stride of three layers of pages), and compare
             both halves slot by slot against a host remap of its own logical
             output.
-        Topk: The top-k the op runs (`BlockSplitTopk` by default).
+        Topk: The top-k the op runs (`BlockSplitTopk[False]` by default, the
+            route that may take the cluster-cooperative kernel).
 
     Args:
         seq_lens: Length of each sequence (new tokens) per batch item.
@@ -470,8 +471,8 @@ def test_mla_index_fp8_paged_variable_lengths[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -1580,8 +1581,8 @@ def test_mla_index_frozen_metadata_equivalence[
             kv_params,
             page_size,
             MutAnyOrigin,
-            ImmutAnyOrigin,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
+            ImmAnyOrigin,
             MutAnyOrigin,
             scale_dtype_=DType.float32,
             quantization_granularity_=128,
@@ -1861,8 +1862,8 @@ def test_mla_index_chunked_equivalence[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,

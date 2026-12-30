@@ -31,6 +31,8 @@ _MOJO_TO_C: dict[str, tuple[str, ...]] = {
     "Int32": ("int32_t",),
     "Int": ("intptr_t",),
     "Int64": ("int64_t",),
+    "UInt8": ("uint8_t",),
+    "UInt32": ("uint32_t",),
     "UInt64": ("uint64_t",),
     "_DeviceContextBoxPtr": ("MojoHALContextBox *",),
     "_DeviceBufferBoxPtr": ("MojoHALBufferBox *",),
@@ -39,10 +41,10 @@ _MOJO_TO_C: dict[str, tuple[str, ...]] = {
     "_DeviceContextScopeBoxPtr": ("MojoHALScopeBox *",),
     "_CompletionFlagBoxPtr": ("MojoHALCompletionFlagBox *",),
     "_RawMemoryPtr": ("void *", "const void *"),
-    "OpaquePointer[MutUntrackedOrigin]": ("void *",),
-    "Pointer[c_char, MutUntrackedOrigin]": ("char *",),
-    "Pointer[mut=False, c_char, ImmUntrackedOrigin]": ("const char *",),
-    "def(OpaquePointer[MutUntrackedOrigin]) thin -> None": (
+    "OpaquePointer[MutUnsafeUntrackedOrigin]": ("void *",),
+    "Pointer[c_char, MutUnsafeUntrackedOrigin]": ("char *",),
+    "Pointer[mut=False, c_char, ImmUnsafeUntrackedOrigin]": ("const char *",),
+    "def(OpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None": (
         "void (*)(void *)",
     ),
 }
@@ -98,7 +100,7 @@ def _c_param_type(param: str) -> str:
 def _mojo_exports(source: str) -> dict[str, tuple[str, list[str]]]:
     exports: dict[str, tuple[str, list[str]]] = {}
     pattern = re.compile(
-        r"@export\s+def\s+(MojoHAL_\w+)\((.*?)\)\s+abi\(\"C\"\)"
+        r"@export\s+def\s+(MojoHAL_\w+)\((.*?)\)\s+abi\((?:\.c|\"C\")\)"
         r"(?:\s*->\s*(.*?))?:\n",
         re.DOTALL,
     )
@@ -164,7 +166,7 @@ def test_every_export_matches_its_declaration() -> None:
 
 def test_drifted_parameter_is_reported() -> None:
     exports = _mojo_exports(
-        '@export\ndef MojoHAL_f(out: _OutPtr[_RawMemoryPtr]) abi("C"):\n'
+        "@export\ndef MojoHAL_f(out: _OutPtr[_RawMemoryPtr]) abi(.c):\n"
     )
     declarations = _c_declarations("void MojoHAL_f(MojoHALStreamBox **out);")
     (_, (mojo_param,)) = exports["MojoHAL_f"]

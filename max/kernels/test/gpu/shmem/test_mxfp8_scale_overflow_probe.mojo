@@ -677,7 +677,7 @@ def test_fused_silu_adversarial[
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp8_scale_overflow_probe currently requires MI355X"
 
     print("===> probe 1: on-device FP8 cast behavior")

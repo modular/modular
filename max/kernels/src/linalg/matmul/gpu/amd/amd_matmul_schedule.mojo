@@ -38,6 +38,7 @@ Key differences from ping-pong matmul:
   - schedule_group_barrier hints instead of schedule_barrier fences
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -93,7 +94,7 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
     # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_DRAM".value,
         "STORE_SMEM".value,
         "LOAD_FRAG".value,
@@ -103,7 +104,7 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
         "SCHED_GROUP_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

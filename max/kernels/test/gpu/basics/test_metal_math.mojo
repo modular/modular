@@ -76,7 +76,7 @@ def _kernel[
 ](
     output: MutPointer[Scalar[dtype], output_origin]
 ) where dtype.is_floating_point():
-    output[thread_idx.x] = func(input[dtype](thread_idx.x))
+    output.unsafe_offset(thread_idx.x)[] = func(input[dtype](thread_idx.x))
 
 
 def _check[
@@ -113,7 +113,7 @@ def _comptime_kernel[
     # The compile-time interpreter evaluates `func`, and it cannot run the
     # `air.*` intrinsics that the Metal hooks lower to.
     comptime result = func(Scalar[dtype](2))
-    output[0] = result
+    output[] = result
 
 
 def _check_comptime[

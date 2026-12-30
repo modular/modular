@@ -45,7 +45,7 @@ trait Floatable:
     """
 
     def __float__(self) -> Float64:
-        """Get the float point representation of the value.
+        """Gets the float point representation of the value.
 
         Returns:
             The float point representation of the value.
@@ -97,7 +97,7 @@ trait FloatableRaising:
     """
 
     def __float__(self) raises -> Float64:
-        """Get the float point representation of the value.
+        """Gets the float point representation of the value.
 
         Returns:
             The float point representation of the value.

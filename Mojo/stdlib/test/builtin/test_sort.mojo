@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.string.string_span import _to_string_list
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 from std.random import (
     random_float64,
     random_si64,
@@ -74,7 +74,7 @@ def test_sort_small_3() raises:
 
     _small_sort[length](
         list,
-        lambda (lhs: Int, rhs: Int) -> Bool: lhs < rhs,
+        lambda lhs, rhs: lhs < rhs,
     )
 
     var expected = [1, 2, 9]
@@ -172,7 +172,7 @@ def test_sort3_dupe_elements() raises:
         for i in range(length):
             assert_equal(expected[i], list[i])
 
-    test(lambda (lhs: Int, rhs: Int) -> Bool: lhs < rhs)
+    test(lambda lhs, rhs: lhs < rhs)
 
 
 def test_sort4() raises:
@@ -510,7 +510,7 @@ def test_sort_strings() raises:
     var text = (
         _dir_of_current_file() / "test_file_dummy_input.txt"
     ).read_text()
-    var strings = _to_string_list(text.split(" "))
+    var strings = _to_string_list(List(text.split(" ")))
     sort(strings)
     assert_sorted_string(strings)
 

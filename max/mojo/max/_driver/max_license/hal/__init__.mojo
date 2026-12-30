@@ -17,7 +17,7 @@ Provides a Mojo-native library layer around the HAL C plugin API.
 
 from .status import HALError, STATUS_SUCCESS
 from .plugin import FunctionHandle, RawDriver
-from .driver import Driver, get_device_spec
+from .driver import Driver
 from .device import Device
 from .buffer import Buffer, BufferView
 from .context import Context, MEMORY_UNKNOWN, RuntimeBundle

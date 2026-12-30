@@ -18,7 +18,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import (
     Coord,
@@ -87,8 +87,8 @@ def _vectorized_copy_row[
     )
 
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
-    var src_aligned = Int(input_ptr) % alignment == 0
-    var dst_aligned = Int(output_ptr) % alignment == 0
+    var src_aligned = input_ptr.is_aligned_to[.of_bytes[alignment]()]()
+    var dst_aligned = output_ptr.is_aligned_to[.of_bytes[alignment]()]()
 
     if src_aligned and dst_aligned:
 
@@ -116,7 +116,7 @@ def _vectorized_copy_row[
 
     # Scalar remainder for tail elements.
     for i in range(scaled + tid, row_length, threads_per_row):
-        output_ptr[i] = input_ptr[i]
+        output_ptr.unsafe_offset(i)[] = input_ptr.unsafe_offset(i)[]
 
 
 @__name(t"padded_copy_{dtype}_w{simd_width}")
@@ -157,8 +157,12 @@ def padded_copy_kernel[
             var output_offset = Int(output_tensor.layout(coord))
             var input_offset = row * _row_length
 
-            var output_ptr = output_tensor.ptr.unsafe_offset(output_offset)
-            var input_ptr = input_tensor.ptr.unsafe_offset(input_offset)
+            var output_ptr = output_tensor.unsafe_ptr().unsafe_offset(
+                output_offset
+            )
+            var input_ptr = input_tensor.unsafe_ptr().unsafe_offset(
+                input_offset
+            )
 
             _vectorized_copy_row[dtype, simd_width](
                 input_ptr,
@@ -226,9 +230,11 @@ def _pad_constant_impl[
         Int32(rows_per_block),
         Int32(total_rows),
         Int32(row_length),
-        grid_dim=(linear_block_count),
-        block_dim=(threads_per_row, block_rows),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(linear_block_count),
+            block_dim=(threads_per_row, block_rows),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -326,7 +332,9 @@ def pad_constant[
     var pre_pad_offset = 0
 
     for i in range(rank):
-        pre_pad_offset += Int(paddings[2 * i]) * output_strides[i]
+        pre_pad_offset += (
+            Int(paddings.unsafe_offset(2 * i)[]) * output_strides[i]
+        )
 
     var adjusted_output_ptr = output.unsafe_offset(pre_pad_offset)
 
@@ -484,7 +492,7 @@ def _pad_index_mode_impl[
 
     var pre_pads = StaticTuple[Int32, rank](fill=0)
     for axis in range(rank):
-        pre_pads[axis] = Int32(paddings[2 * axis])
+        pre_pads[axis] = Int32(paddings.unsafe_offset(2 * axis)[])
 
     var input_tensor = TileTensor(
         input,
@@ -538,9 +546,11 @@ def _pad_index_mode_impl[
         Int32(rows_per_block),
         Int32(total_rows),
         Int32(row_length),
-        grid_dim=(linear_block_count),
-        block_dim=(threads_per_row, block_rows),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(linear_block_count),
+            block_dim=(threads_per_row, block_rows),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

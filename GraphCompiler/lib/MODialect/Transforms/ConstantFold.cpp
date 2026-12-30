@@ -74,7 +74,7 @@ using RuntimeTensor = std::pair<ElementsAttr, TensorShape>;
 
 struct ModelResult {
   /// Subgraph output op to its replacement constants, with runtime shapes so
-  /// unknown dims can be resolved.
+  /// parametric dims can be resolved.
   llvm::DenseMap<Operation *, SmallVector<RuntimeTensor>> constants;
   /// Subgraph parameter name to its folded value.
   llvm::DenseMap<StringAttr, int64_t> parameters;
@@ -181,6 +181,12 @@ static bool isMaybeConstantFoldable(Operation *op) {
   if (isa<MO::ConstantExternalOp>(op))
     return false;
 
+  // Folding runs kernels on the host, and collective kernels need every
+  // participating GPU. Only the pure collectives get here: the others take a
+  // chain, so they never fold.
+  if (op->hasTrait<MOMultiDevice>())
+    return false;
+
   // Skip ops with parameterized shapes.
   auto findParamDeclRefAttr = [](KGEN::ParamDeclRefAttr paramRef) {
     return WalkResult::interrupt();
@@ -220,11 +226,8 @@ static bool isMaybeConstantFoldable(Operation *op) {
       isa_and_nonnull<MO::MODialect, MOGG::MOGGDialect>(op->getDialect());
 
   bool isSupportedMOOrMOGG =
-      isMOOrMOGG &&
-      // TODO (#29484): Graphs with mo.list outputs can't be lowered to
-      // MGP.
-      llvm::all_of(op->getResultTypes(), [](Type ty) {
-        return isa<MO::TensorType, MOSH::ShapeType, MO::ListType>(ty);
+      isMOOrMOGG && llvm::all_of(op->getResultTypes(), [](Type ty) {
+        return isa<MO::TensorType, MOSH::ShapeType>(ty);
       });
 
   bool isNonMOOrMOGGParamOp =
@@ -537,6 +540,27 @@ M::MO::constantSubgraphs(MO::GraphOp graph,
   return subgraphs;
 }
 
+/// Returns `shape` as a rank-1 `si64` tensor, since a graph can't output a
+/// shape. A foldable shape comes from a shape-like tensor or a literal shape,
+/// so its rank is known without running the subgraph.
+static Value shapeOutputAsTensor(OpBuilder &builder, Location loc,
+                                 Value shape) {
+  MLIRContext *ctx = builder.getContext();
+  TypedAttr rank;
+  if (auto fromTensor = shape.getDefiningOp<Shape::FromTensorOp>()) {
+    rank = cast<TensorType>(fromTensor.getInput().getType()).getDim(0);
+  } else if (auto toValue = shape.getDefiningOp<MOSH::ParamToValueOp>()) {
+    if (auto literal = dyn_cast<MOSH::ShapeAttr>(toValue.getValue()))
+      rank = MOSH::ShapeAttr::getDim(ctx, literal.getRank());
+  }
+  ASSERT_STREAM(rank, << "a foldable shape has a known rank");
+  return Shape::ToTensorOp::create(
+      builder, loc,
+      TensorType::get(MOSH::ShapeAttr::get({rank}, MOSH::ShapeType::get(ctx)),
+                      DType::si64),
+      shape);
+}
+
 /// Clones `subgraphs` into a new GraphOp in `module` that outputs their
 /// results. Large constants become inputs of the new graph.
 static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
@@ -578,10 +602,11 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     }
   }
 
-  SmallVector<Operation *, 8> opsSorted;
+  // Subgraphs can share a constant.
+  llvm::SetVector<Operation *> uniqueOps;
   for (const Subgraph &subgraph : subgraphs)
-    for (auto op : subgraph.ops)
-      opsSorted.push_back(op);
+    uniqueOps.insert(subgraph.ops.begin(), subgraph.ops.end());
+  SmallVector<Operation *, 8> opsSorted(uniqueOps.begin(), uniqueOps.end());
   // Param sorting alone doesn't keep definitions before uses.
   MLIRContext *ctx = module.getContext();
   Location loc = module.getLoc();
@@ -600,26 +625,12 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     builder.clone(*oldOp, oldToNew);
   }
   llvm::SmallVector<Value> newOutputs;
-  llvm::SetVector<KGEN::ParamDeclAttr> outputParams;
   for (const Subgraph &subgraph : subgraphs) {
     for (auto op : subgraph.outputs) {
       for (auto result : op->getResults()) {
         Value newOutput = oldToNew.lookup<Value>(result);
-        if (llvm::isa<MOSH::ShapeType>(newOutput.getType())) {
-          // Shapes can't be outputs; emit a rank-1 tensor of unknown size.
-          newOutput = Shape::ToTensorOp::create(
-              builder, loc,
-              TensorType::get(
-                  MOSH::ShapeAttr::get(
-                      SmallVector<TypedAttr>(
-                          {KGEN::UnknownAttr::get(builder.getIndexType())}),
-                      MOSH::ShapeType::get(ctx)),
-                  DType::si64),
-              newOutput);
-        }
-        newOutput.getType().walk([&](KGEN::ParamDeclRefAttr ref) {
-          outputParams.insert(KGEN::ParamDeclAttr::get(ref));
-        });
+        if (llvm::isa<MOSH::ShapeType>(newOutput.getType()))
+          newOutput = shapeOutputAsTensor(builder, loc, newOutput);
         newOutputs.push_back(newOutput);
       }
     }
@@ -753,11 +764,11 @@ private:
 
 ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   // Seed the sub-module with the parent's kernel decls so the sub-pipeline
-  // skips re-importing the `kernels` / `primitives` packages. A standalone
-  // `mo-opt` run has no decls, so the sub-pipeline imports them itself.
-  bool parentHasDecls =
-      (*getOperation()).hasAttr(MOGG::kOpaqueTypeMappingAttrName);
-  if (parentHasDecls)
+  // skips re-importing the kernel packages. A parent that no import seeded
+  // has none to give, so the sub-pipeline imports them itself.
+  bool seedFromParent =
+      getOperation()->hasAttr(MOGG::kKernelDeclsSeededAttrName);
+  if (seedFromParent)
     MOGG::copyKernelDecls(getOperation(), module);
 
   mlir::PassManager pm = mlir::PassManager::on<ModuleOp>(
@@ -767,15 +778,12 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
     moOpts.cacheDir = cacheDir.value();
   if (kernelLibraryPaths)
     moOpts.kernelLibraryPaths = kernelLibraryPaths.value();
-  // `copyKernelDecls` already provided the decls and opaque-type mapping.
-  moOpts.kernelDeclsPrePopulated = parentHasDecls;
+  // `copyKernelDecls` already provided the decls.
+  moOpts.kernelDeclsPrePopulated = seedFromParent;
   // Avoid infinite recursion.
   moOpts.constantFold = false;
   // Reduce Memory overhead by not fusing compiled-regions primitives.
   moOpts.enableCompiledRegionsFusion = false;
-  // This will fold sequence of trivial kernels not on host, leading to huge
-  // kernels (in terms of code size).
-  moOpts.performTrivialKernelOpt = false;
   // Assign ops to CPU so we can constant fold there.
   moOpts.defaultDeviceLabel = kCPULabel;
   // The folded model runs in this process, so compile for the host even when
@@ -784,9 +792,6 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   moOpts.compileForHostExecution = true;
   // Force all kernels to be synchronous. This prevents higher memory usage.
   moOpts.forceSync = true;
-  // Constant subgraphs are mostly isolated, so post-ABI fusion only costs
-  // compile time.
-  moOpts.enablePostABIRegionFusion = false;
   MO::buildGCPipeline(pm, moOpts);
   if (failed(runPipeline(pm, module)))
     return Error("Failed to run MOToMGP pipeline");

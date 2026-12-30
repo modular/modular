@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 # RUN: not %mojo-no-debug --target-accelerator=nvidia:sm80 %s 2>&1 | FileCheck %s
 
+from std.sys.info import CompilationTarget
 from max._driver import Driver
-from max._driver.max_license.hal.device import DeviceSpec
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max.gpu.host import GridBlockLaunchConfig
@@ -23,7 +23,9 @@ def sum_pair(x: Float32, y: Float32):
     _ = x + y
 
 
-def launch[spec: DeviceSpec](queue: Queue[spec], func: FunctionHandle) raises:
+def launch[
+    target: CompilationTarget
+](queue: Queue[target], func: FunctionHandle) raises:
     # CHECK: argument #0 of type {{.*}}String{{.*}} is neither a `DeviceMemoryHandle` nor `DevicePassable`
     queue.execute[sum_pair](
         String("1"),
@@ -38,4 +40,4 @@ def main() raises:
     var device = driver[].get_device[0]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    launch(queue[], ctx[].compile_function_inline[sum_pair]())
+    launch(queue, ctx[].compile_function_inline[sum_pair]())

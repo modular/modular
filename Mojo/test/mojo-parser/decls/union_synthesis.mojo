@@ -48,7 +48,7 @@
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"__get_enum_storage[{{.*}}<:!Union_AnyType_EnumLike !Token, {{.*}}>(%self)
 # CHECK: lit.fn @"_get_enum_discriminant(union_synthesis::Token)__Union"{{.*}}(%self: !lit.ref<!Token, {{.*}}> imm_mem) -> !alias_Int1 always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_get_enum_discriminant($0)", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"_get_enum_discriminant($0)"{{.*}}<:!Union_AnyType_EnumLike !Token>(%self)
-# CHECK: lit.fn @"_unsafe_get_enum_payload[{{.*}}](union_synthesis::Token%)__Union"<id: !Int, ?, {{.*}}>(%self: !lit.ref<!Token, {{.*}}> ref) refresult {{.*}} always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
+# CHECK: lit.fn @"_unsafe_get_enum_payload[{{.*}}](union_synthesis::Token%)__Union"defines_interior_origins<id: !Int, ?, {{.*}}>(%self: !lit.ref<!Token, {{.*}}> ref) refresult {{.*}} always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}<:!Union_AnyType_EnumLike !Token, :!Int id, {{.*}}>(%self)
 
 # CHECK: kgen.conformance @std::@builtin::@_enum::@__Union {
@@ -64,22 +64,42 @@
 # CHECK-NEXT: kgen.witness "_is_empty_payload"
 # CHECK-NEXT: kgen.witness "_enum_has_no_payloads"
 # CHECK-NEXT: kgen.witness "_get_enum_discriminant($0)" {{.*}} = @union_synthesis::@Token::@"_get_enum_discriminant(union_synthesis::Token)__Union"
-# CHECK-NEXT: kgen.witness "_unsafe_get_enum_payload[{{.*}} = @union_synthesis::@Token::@"_unsafe_get_enum_payload[{{.*}}__Union"
-__union Token(Copyable):
+# CHECK-NEXT: kgen.witness "_unsafe_get_enum_payload[{{.*}} = rebind({{.*}}@"def{{.*}}Token%)"
+union Token(Copyable):
     case eof()
     case ident(String)
     case span(Int, Int)
 
 
-# An enum without cases gets empty case lists and a scalar tag.
+# An enum without cases gets empty case lists and, having no values, storage of
+# an empty untagged union rather than a tag. Lowering replaces a
+# register-passable enum with its storage.
 # CHECK-LABEL: lit.struct.decl @Uninhabited(!Enum_AnyType_Copyable_Deinitable_EnumLike_Equatable_Hashable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable) register_passable_trivial
 # CHECK: lit.alias.decl _enum_case_names: param_list<string> = <[]> <hasDocHiddenDecorator>
 # CHECK: lit.alias.decl _enum_case_types: param_list<!AnyType> = <[]> <hasDocHiddenDecorator>
-# CHECK: lit.struct.field __enum_storage : !Scalar_ui8 <isDocHidden>
+# CHECK: lit.struct.field __enum_storage : !kgen.untagged_union<> <isDocHidden>
 # CHECK: kgen.conformance @std::@builtin::@stubs::@EnumLike {
 # CHECK-NEXT: kgen.witness "_enum_case_names" : param_list<string> = []
 # CHECK-NEXT: kgen.witness "_enum_case_types" : param_list<!AnyType> = []
-__enum Uninhabited:
+# CHECK: } <{{.*}}transparentWrapper, isEnum>
+enum Uninhabited:
+    pass
+
+
+# A union without cases has no values either, so it stores the same empty
+# untagged union and no tag. Lowering replaces it with its storage only when it
+# is register-passable.
+# CHECK-LABEL: lit.struct.decl @UninhabitedUnion(!Union_AnyType_Copyable_Deinitable_EnumLike_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable) register_passable_trivial
+# CHECK: lit.struct.field __union_storage : !kgen.untagged_union<> <isDocHidden>
+# CHECK: } <{{.*}}transparentWrapper, isUnion>
+union UninhabitedUnion(TrivialRegisterPassable):
+    pass
+
+
+# CHECK-LABEL: lit.struct.decl @MemoryOnlyUninhabitedUnion(!Union_AnyType_Deinitable_EnumLike_Movable){{$}}
+# CHECK: lit.struct.field __union_storage : !kgen.untagged_union<> <isDocHidden>
+# CHECK: } <sourceName = #MemoryOnlyUninhabitedUnion_name, isUnion>
+union MemoryOnlyUninhabitedUnion:
     pass
 
 
@@ -90,7 +110,7 @@ __enum Uninhabited:
 # CHECK: lit.struct.field __union_storage : !lit.struct<#UnionStorage <:param_list<!AnyType> [[[EMPTY]], [[JUST]]]>> <isDocHidden>
 # CHECK: lit.fn @"nothing()"{{.*}}(?, %__result__: !lit.ref<!lit.struct<#Maybe <:[[BOUND]] T>>, {{.*}}> byref_result)
 # CHECK: lit.fn @"just($0$)"{{.*}}(%payload0: !lit.ref<:[[BOUND]] T, {{.*}}> owned_in_mem, |, ?, %__result__: !lit.ref<!lit.struct<#Maybe <:[[BOUND]] T>>, {{.*}}> byref_result)
-__union Maybe[T: Copyable & Deinitable](Copyable):
+union Maybe[T: Copyable & Deinitable](Copyable):
     case nothing()
     case just(Self.T)
 
@@ -107,7 +127,9 @@ struct NoCopy(Movable):
 # CHECK-LABEL: lit.struct.decl @Handwritten(!Union_AnyType_Copyable_Deinitable_EnumLike_Movable)
 # CHECK: lit.fn @"__init__(copy:union_synthesis::Handwritten)"{{.*}}specialFnKind = 3 : i8}
 # CHECK: lit.fn @"__init__(move:union_synthesis::Handwritten$)"{{.*}}specialFnKind = 4 : i8, synthetic}
-__union Handwritten(Copyable):
+# CHECK-NOT: transparentWrapper
+# CHECK: } <{{.*}}isUnion>
+union Handwritten(Copyable):
     case keep(NoCopy)
 
     def __init__(out self, *, copy: Self):
@@ -118,6 +140,6 @@ __union Handwritten(Copyable):
 # CHECK: lit.alias.decl empty: !EnumValue = <apply_result_slot(
 # CHECK-NOT: lit.fn @"empty()"
 # CHECK-NOT: kgen.conformance @std::@builtin::@_enum::@__Union
-# CHECK: } <{{.*}}isEnum>
-__enum EnumValue(ImplicitlyCopyable):
+# CHECK: } <{{.*}}transparentWrapper, isEnum>
+enum EnumValue(ImplicitlyCopyable):
     case empty

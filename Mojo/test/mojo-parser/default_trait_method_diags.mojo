@@ -18,7 +18,7 @@
 
 
 trait Foo1:
-    # expected-note @+1 {{original default implementation from trait 'Foo1' here}}
+    # expected-note @+1 @times(2) {{original default implementation from trait 'Foo1' here}}
     def foo(self) -> Int:
         return 1
 
@@ -62,12 +62,6 @@ trait AA2:
 # expected-error @+1 {{trait method requirement 'zork' has conflicting default implementations in 'AA1' and 'AA2'; you must implement it manually}}
 struct Bar(AA1, AA2, Movable where False):
     comptime X: ImplicitlyCopyable = Int
-
-
-trait WithAsyncMethod:
-    # expected-error @+1 {{async defaulted trait methods are not supported; remove the method or remove '__async'}}
-    __async def async_default_method(self) -> Int:
-        return 42
 
 
 # TODO: Should the 'original' implementation not be FooC here? It's ordering

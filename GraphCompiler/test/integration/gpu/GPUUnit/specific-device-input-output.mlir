@@ -1,5 +1,8 @@
 // RUN: mo-opt --gc-pipeline %s | FileCheck %s
 
+// `mo.matmul` has a GPU kernel only for a GPU whose API is known.
+module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+
 // CHECK-LABEL: mef.callable @all_cpu$exec
 // CHECK: mo.matmul
 // CHECK-LABEL: mef.model @all_cpu
@@ -79,4 +82,6 @@ mo.graph @mixture_device(%arg0: !mo.tensor<[2, 3], f32>, %arg1: !mo.tensor<[3, 2
   %0, %ch1 = mo.transfer[%ch0] %arg0 : !mo.tensor<[2, 3], f32> to <"gpu", 0>
   %1 = mo.matmul(%0, %arg1) : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[3, 2], f32, gpu:0>) -> !mo.tensor<[2, 2], f32, gpu:0>
   mo.output %1 : !mo.tensor<[2, 2], f32, gpu:0>
+}
+
 }

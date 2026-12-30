@@ -1,0 +1,32 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+
+package(default_visibility = ["//tokenizer:__subpackages__"])
+
+rust_library(
+    name = "bpe",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        # Always enable optional features under Bazel; the gating is for
+        # crates.io publication, not for our in-tree build. `artifact` brings
+        # in the JSON reader, which only the tokenizer crate's build script
+        # calls; the linker drops it from a binary that does not.
+        "artifact",
+        "rand",
+        "tiktoken",
+    ],
+    edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "bpe_test",
+    crate = ":bpe",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)

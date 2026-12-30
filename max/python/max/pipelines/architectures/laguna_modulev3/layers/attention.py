@@ -14,9 +14,7 @@
 
 GQA attention, causal or sliding-window per the layer's type, with per-head
 Q/K RMSNorm, a partial-rotary lane permutation ahead of the fused RoPE store,
-and a softplus output gate. See the graph architecture's
-:mod:`max.pipelines.architectures.laguna.layers.attention` for the derivation
-of each.
+and a softplus output gate.
 """
 
 from __future__ import annotations
@@ -47,7 +45,7 @@ def softplus(x: Tensor) -> Tensor:
     Folding out ``max(x, 0)`` leaves a non-positive exponent argument, so the
     identity is finite where the direct form saturates to ``inf``.
     """
-    return F.max(x, 0.0) + F.log1p(F.exp(-F.abs(x)))
+    return x.clip(min=0.0) + F.log1p(F.exp(-abs(x)))
 
 
 class LagunaAttention(Module[..., Tensor]):
@@ -258,7 +256,7 @@ class LagunaAttention(Module[..., Tensor]):
         if self.gating_mode == "per-head":
             gated = attn_out.reshape(
                 (total_seq_len, self.n_heads, head_dim)
-            ) * F.unsqueeze(gate, -1)
+            ) * gate.unsqueeze(-1)
             attn_out = gated.reshape((total_seq_len, -1))
         else:
             attn_out = attn_out.reshape((total_seq_len, -1)) * gate

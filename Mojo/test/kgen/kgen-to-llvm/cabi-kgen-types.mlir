@@ -2,11 +2,6 @@
 //
 // Tests for the C ABI classification of KGEN types.
 //
-// TRANSFORM UNDER TEST:
-//   Mojo/lib/KGENToLLVM/CABILowering.cpp - forEachMember for KGEN types
-//   Mojo/lib/KGENToLLVM/CABISystemV.cpp  - classifyStructType
-//   Mojo/lib/KGENToLLVM/CABIAAPCS.cpp    - classifyHomogeneousAggregate
-//
 // The classification walks the KGEN type, not its LLVM type. The LLVM type of
 // a union holds only one member, and the LLVM type of a struct holds padding
 // that looks like a byte array.

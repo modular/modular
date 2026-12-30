@@ -119,7 +119,7 @@ def test_reduced_layout_reserves_production_counters() -> None:
     assert lookup._buckets == PRODUCTION_BUCKETS
     work = lookup._work_type(Dim(1024), lookup.n_hash_cols, DeviceRef.GPU(0))
     # The trailing +1 is the gather's claim-counter word
-    # (``_work_type``'s own formula, shared with the V2 pipeline model).
+    # (``_work_type``'s own formula).
     assert [int(d) for d in work.shape] == [
         4 * lookup.n_hash_cols * 1024 + 4 * PRODUCTION_BUCKETS + 1
     ]

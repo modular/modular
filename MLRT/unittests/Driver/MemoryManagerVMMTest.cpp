@@ -25,6 +25,7 @@
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "MLRT/lib/Driver/DeviceContext/DeviceAllocator.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -295,7 +296,7 @@ TEST_F(MemoryManagerVMMTest, PendingFreeDoesNotKeepContextAlive) {
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, DeviceContext::create(Device::gpuAPI));
-  MemoryManagerFreeList &fl = ctx->freeList();
+  MemoryManagerFreeList &fl = DeviceContextInternal::freeList(*ctx);
 
   // Freeing rotates the ring and queues a record gated on a fresh event.
   ASSIGN_NO_ERR(void *, ptr, fl.allocate(4 * kMiB, mode));

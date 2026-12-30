@@ -14,6 +14,7 @@
 # RUN: not %mojo-no-debug %s 2>&1 | FileCheck %s
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget
 
 from max.gpu.host._launch_args import (
@@ -55,6 +56,6 @@ def main():
     # CHECK: argument #0 of type '_HostBuffer' encodes to 8 bytes but the declared function argument type '{{.*}}_WideView' is 16 bytes
     _ = _validate_encodable_arguments[
         CompilationTarget(),
-        DeclaredArgTypes=TypeList.of[Trait=AnyType, _WideView](),
-        ActualArgTypes=TypeList.of[Trait=DevicePassable, _HostBuffer](),
+        DeclaredArgTypes=TypeList.Of[Trait=AnyType, _WideView](),
+        ActualArgTypes=TypeList.Of[Trait=DevicePassable, _HostBuffer](),
     ]()

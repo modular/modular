@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     PagedKVCache,
     PagedKVCacheCollection,
@@ -27,13 +26,11 @@ from layout import (
 )
 from layout.layout import Layout as InternalLayout
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.sys import size_of
 from std.testing import assert_true
 
 from std.utils.coord import dyn_coord
 from std.utils.index import IndexList
-from std.collections import OptionalReg
 
 comptime kv_params = KVCacheStaticParams(num_heads=16, head_size=16)
 comptime _rows_view_kv_params = KVCacheStaticParams(num_heads=1, head_size=4)
@@ -41,27 +38,40 @@ comptime _rows_view_page_size = 1
 comptime _rows_view_granularity = 4
 
 # The one scaled collection type the scales test and the rows-view tests
-# build; a second spelling would drift from it. Its pools and tables are
-# `unsafe_alloc`-backed and freed by hand, so untracked origins are the
-# true ones.
-comptime _ScaledCollection = PagedKVCacheCollection[
+# build; a second spelling would drift from it.
+comptime _ScaledCollection[
+    blocks_origin: MutOrigin,
+    cache_lengths_origin: ImmOrigin,
+    lookup_table_origin: ImmOrigin,
+    scales_origin: MutOrigin,
+] = PagedKVCacheCollection[
     .float32,
     _rows_view_kv_params,
     _rows_view_page_size,
-    MutUntrackedOrigin,
-    ImmUntrackedOrigin,
-    ImmUntrackedOrigin,
-    MutUntrackedOrigin,
+    blocks_origin,
+    cache_lengths_origin,
+    lookup_table_origin,
+    scales_origin,
     scale_dtype_=DType.float32,
     quantization_granularity_=_rows_view_granularity,
 ]
 
+# A pool's view type depends only on that pool's origin, so the pool's origin
+# fills every slot.
+comptime _ScaledBlocks[origin: MutOrigin] = _ScaledCollection[
+    origin, ImmOrigin(origin), ImmOrigin(origin), origin
+].blocks_tt_type
+comptime _ScaledScales[origin: MutOrigin] = _ScaledCollection[
+    origin, ImmOrigin(origin), ImmOrigin(origin), origin
+].scales_tt_type
 
-def _zeroed_blocks_pool[num_blocks: Int]() -> _ScaledCollection.blocks_tt_type:
-    """Allocates a zeroed value pool that outlives the caller.
 
-    The collection keeps a view of the pool, so it must be heap-backed;
-    a local `List` would free at return.
+def _zeroed_blocks_pool[
+    num_blocks: Int
+](mut pool: List[Float32]) -> _ScaledBlocks[type_of(Span(pool)).origin]:
+    """Fills `pool` with a zeroed value pool and returns a view of it.
+
+    The collection keeps a view of the pool, so the caller owns it.
     """
     comptime shape = IndexList[6](
         num_blocks,
@@ -71,9 +81,9 @@ def _zeroed_blocks_pool[num_blocks: Int]() -> _ScaledCollection.blocks_tt_type:
         _rows_view_kv_params.num_heads,
         _rows_view_kv_params.head_size,
     )
-    var ptr = unsafe_alloc[Float32](shape.flattened_length())
-    return rebind[_ScaledCollection.blocks_tt_type](
-        TileTensor(ptr, row_major(shape.flattened_length())).reshape(
+    pool = List(length=shape.flattened_length(), fill=Float32(0))
+    return rebind[_ScaledBlocks[type_of(Span(pool)).origin]](
+        TileTensor(Span(pool), row_major(shape.flattened_length())).reshape(
             Coord(
                 Int64(shape[0]),
                 Idx[2],
@@ -83,16 +93,16 @@ def _zeroed_blocks_pool[num_blocks: Int]() -> _ScaledCollection.blocks_tt_type:
                 Idx[_rows_view_kv_params.head_size],
             )
         )
-    ).fill(Float32(0))
+    )
 
 
-def _uninit_scales_pool[
+def _scales_pool[
     num_scale_blocks: Int
-]() -> _ScaledCollection.scales_tt_type:
-    """Allocates an uninitialized scale pool that outlives the caller.
+](mut pool: List[Float32]) -> _ScaledScales[type_of(Span(pool)).origin]:
+    """Fills `pool` with a scale pool and returns a view of it.
 
-    The collection keeps a view of the pool, so it must be heap-backed;
-    each caller fills the values it asserts on.
+    The collection keeps a view of the pool, so the caller owns it; each
+    caller fills the values it asserts on.
     """
     comptime shape = IndexList[6](
         num_scale_blocks,
@@ -102,9 +112,9 @@ def _uninit_scales_pool[
         _rows_view_kv_params.num_heads,
         1,
     )
-    var ptr = unsafe_alloc[Float32](shape.flattened_length())
-    return rebind[_ScaledCollection.scales_tt_type](
-        TileTensor(ptr, row_major(shape.flattened_length())).reshape(
+    pool = List(length=shape.flattened_length(), fill=Float32(0))
+    return rebind[_ScaledScales[type_of(Span(pool)).origin]](
+        TileTensor(Span(pool), row_major(shape.flattened_length())).reshape(
             Coord(
                 Int64(shape[0]),
                 Idx[2],
@@ -164,29 +174,32 @@ def do_test[
     var max_seq_length = UInt32(2048)
     var max_cache_length = UInt32(2048)
 
-    # The scales pool is unsafe_alloc'd; the other origins are the local
-    # Lists above.
+    comptime scales_dtype = scale_dtype.or_else(.float32)
+    # Only the float8 run fills the scales pool; the others leave it empty.
+    var scales_ptr = List[Scalar[scales_dtype]]()
+
     comptime Collection = PagedKVCacheCollection[
         .float32,
         kv_params,
         page_size,
-        origin_of(blocks_ptr),
-        ImmOrigin(origin_of(cache_lengths_ptr)),
-        ImmOrigin(origin_of(lookup_table_ptr)),
-        MutUntrackedOrigin,
+        type_of(Span(blocks_ptr)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
+        type_of(Span(scales_ptr)).origin,
         scale_dtype_=scale_dtype,
     ]
 
-    comptime scales_dtype = scale_dtype.or_else(.float32)
-    var scales: OptionalReg[Collection.scales_tt_type] = None
+    var scales: Optional[Collection.scales_tt_type] = None
 
     comptime if scale_dtype == DType.float8_e4m3fn:
         # Use the same shape as the blocks.
-        var scales_ptr = unsafe_alloc[Scalar[scales_dtype]](
-            shape.flattened_length()
+        scales_ptr = List(
+            length=shape.flattened_length(), fill=Scalar[scales_dtype](0)
         )
         scales = rebind[Collection.scales_tt_type](
-            TileTensor(scales_ptr, row_major(shape.flattened_length())).reshape(
+            TileTensor(
+                Span(scales_ptr), row_major(shape.flattened_length())
+            ).reshape(
                 Coord(
                     Int64(shape[0]),
                     Idx[2],
@@ -196,7 +209,7 @@ def do_test[
                     Idx[kv_params.head_size],
                 )
             )
-        ).fill(0)
+        )
 
     var collection = Collection(
         blocks,
@@ -226,13 +239,13 @@ def test_paged_kv_cache_stride_is_runtime() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
     ]
 
@@ -342,7 +355,10 @@ def test_paged_kv_cache_offset_correctness() raises:
 
     # Create collection
     var collection = PagedKVCacheCollection[
-        .float32, kv_params_small, page_size, scales_origin=MutUntrackedOrigin
+        .float32,
+        kv_params_small,
+        page_size,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         blocks,
         cache_lengths.as_imm(),
@@ -402,13 +418,13 @@ def test_paged_kv_cache_quantization() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=256,
@@ -428,49 +444,57 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
     comptime num_value_blocks = 1
     comptime num_scale_blocks = 3
 
-    var blocks = _zeroed_blocks_pool[num_value_blocks]()
+    var blocks_pool = List[Float32]()
+    var blocks = _zeroed_blocks_pool[num_value_blocks](blocks_pool)
 
-    var cache_lengths_ptr = unsafe_alloc[UInt32](batch_size)
-    cache_lengths_ptr[0] = UInt32(1)
+    var cache_lengths_ptr = List(length=batch_size, fill=UInt32(1))
     var cache_lengths = (
-        TileTensor(cache_lengths_ptr, row_major(batch_size))
+        TileTensor(Span(cache_lengths_ptr), row_major(batch_size))
         .reshape(Coord(Int64(batch_size)))
         .as_imm()
     )
 
+    # The collection gives both lookup tables one origin, so they share one
+    # list: the values table, then the scales table.
+    var tables: List[UInt32] = [0, 2]
+
     # Values resolve through block 0.
-    var lookup_table_ptr = unsafe_alloc[UInt32](batch_size)
-    lookup_table_ptr[0] = UInt32(0)
     var lookup_table = (
-        TileTensor(lookup_table_ptr, row_major(batch_size))
+        TileTensor(Span(tables)[:batch_size], row_major(batch_size))
         .reshape(Coord(Int64(batch_size), Int64(1)))
         .as_imm()
     )
+
+    var scales_pool = List[Float32]()
+    comptime Collection = _ScaledCollection[
+        type_of(Span(blocks_pool)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(tables)).origin),
+        type_of(Span(scales_pool)).origin,
+    ]
 
     # Scales resolve through block 2 -- distinct from what lookup_table
     # points at, and only reachable through scales_lookup_table.
-    var scales_lookup_table_ptr = unsafe_alloc[UInt32](batch_size)
-    scales_lookup_table_ptr[0] = UInt32(2)
-    var scales_lookup_table_opt: OptionalReg[
-        _ScaledCollection.CacheType.lookup_table_tt_type
+    var scales_lookup_table_opt: Optional[
+        Collection.CacheType.lookup_table_tt_type
     ] = (
-        TileTensor(scales_lookup_table_ptr, row_major(batch_size))
+        TileTensor(Span(tables)[batch_size:], row_major(batch_size))
         .reshape(Coord(Int64(batch_size), Int64(1)))
         .as_imm()
     )
 
-    var scales = _uninit_scales_pool[num_scale_blocks]().fill(
-        Scalar[_ScaledCollection.scale_dtype](-1.0)
+    var scales = _scales_pool[num_scale_blocks](scales_pool).fill(
+        Scalar[Collection.scale_dtype](-1.0)
     )
     # Block 0 -- where lookup_table points -- holds a decoy value that a
     # buggy fallback to lookup_table would read instead.
-    scales[0, 0, 0, 0, 0, 0] = Scalar[_ScaledCollection.scale_dtype](111.0)
+    scales[0, 0, 0, 0, 0, 0] = Scalar[Collection.scale_dtype](111.0)
     # Block 2 -- where scales_lookup_table points -- holds the real value.
-    scales[2, 0, 0, 0, 0, 0] = Scalar[_ScaledCollection.scale_dtype](222.0)
+    scales[2, 0, 0, 0, 0, 0] = Scalar[Collection.scale_dtype](222.0)
 
-    var scales_opt: OptionalReg[_ScaledCollection.scales_tt_type] = scales
+    var scales_opt: Optional[Collection.scales_tt_type] = scales
 
-    var collection = _ScaledCollection(
+    var collection = Collection(
         blocks,
         cache_lengths,
         lookup_table,
@@ -492,12 +516,6 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
         + ", expected 222.0 (via scales_lookup_table, not lookup_table)",
     )
 
-    blocks.ptr.unsafe_free()
-    cache_lengths_ptr.unsafe_free()
-    lookup_table_ptr.unsafe_free()
-    scales_lookup_table_ptr.unsafe_free()
-    scales.ptr.unsafe_free()
-
 
 def _build_rows_view_collection[
     num_rows: Int,
@@ -505,11 +523,22 @@ def _build_rows_view_collection[
     scale_lut_cols: Int,
     distinct_scale_lut: Bool,
     lut_row_stride: Int = value_lut_cols,
-]() raises -> _ScaledCollection:
+](
+    mut blocks_pool: List[Float32],
+    mut cache_lengths_ptr: List[UInt32],
+    mut tables: List[UInt32],
+    mut scales_pool: List[Float32],
+) raises -> _ScaledCollection[
+    type_of(Span(blocks_pool)).origin,
+    ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+    ImmOrigin(type_of(Span(tables)).origin),
+    type_of(Span(scales_pool)).origin,
+]:
     """Builds a scaled collection whose rows resolve distinct value and
     scale pages, so a row view can be checked against the whole collection.
 
-    With `distinct_scale_lut` the scales get their own table and block ids;
+    The collection views the caller's lists, which this fills. With
+    `distinct_scale_lut` the scales get their own table and block ids;
     otherwise the constructor aliases the values table. `lut_row_stride`
     pads the values table's rows; the scales table keeps its own width.
     """
@@ -529,8 +558,14 @@ def _build_rows_view_collection[
     # Distinct scale ids start past the value pool, so no scale id equals a
     # value id.
     comptime scale_id_base = num_value_blocks if distinct_scale_lut else 0
+    comptime Collection = _ScaledCollection[
+        type_of(Span(blocks_pool)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(tables)).origin),
+        type_of(Span(scales_pool)).origin,
+    ]
 
-    var blocks = _zeroed_blocks_pool[num_value_blocks]()
+    var blocks = _zeroed_blocks_pool[num_value_blocks](blocks_pool)
     # Each row resolves its own value page per column, so no two rows share
     # a block id in the same column.
     for row in range(num_rows):
@@ -539,65 +574,69 @@ def _build_rows_view_collection[
                 1000 + row * 10 + col
             )
 
-    var cache_lengths_ptr = unsafe_alloc[UInt32](num_rows)
-    for row in range(num_rows):
-        cache_lengths_ptr[row] = UInt32(_rows_view_page_size * (row + 1))
+    cache_lengths_ptr = List[UInt32](
+        length=num_rows,
+        fill_with=lambda row: UInt32(_rows_view_page_size * (row + 1)),
+    )
     var cache_lengths = (
-        TileTensor(cache_lengths_ptr, row_major(num_rows))
+        TileTensor(Span(cache_lengths_ptr), row_major(num_rows))
         .reshape(Coord(Int64(num_rows)))
         .as_imm()
     )
 
-    var lookup_table_ptr = unsafe_alloc[UInt32](num_rows * lut_row_stride)
+    # The collection gives both lookup tables one origin, so they share one
+    # list: the values table, then the scales table when it is distinct.
+    comptime lut_length = num_rows * lut_row_stride
+    comptime scales_lut_length = (
+        num_rows * scale_lut_cols if distinct_scale_lut else 0
+    )
+    tables = List(length=lut_length + scales_lut_length, fill=UInt32(0))
     for row in range(num_rows):
         for col in range(lut_row_stride):
-            lookup_table_ptr[row * lut_row_stride + col] = UInt32(
+            tables[row * lut_row_stride + col] = UInt32(
                 row * value_lut_cols + col if col < value_lut_cols else 0
             )
+    comptime if distinct_scale_lut:
+        # The scales table has its own width and its own ids, distinct per
+        # row and per column from the values table's.
+        for row in range(num_rows):
+            for col in range(scale_lut_cols):
+                tables[lut_length + row * scale_lut_cols + col] = UInt32(
+                    scale_id_base + row * scale_lut_cols + col
+                )
+
     # A padded row keeps its own stride, which a flat `reshape` cannot
     # express.
     var lookup_table = TileTensor(
-        lookup_table_ptr,
+        Span(tables)[:lut_length],
         InternalLayout(
             Coord(Int64(num_rows), Int64(value_lut_cols)),
             Coord(Int64(lut_row_stride), Idx[1]),
         ),
     ).as_imm()
 
-    var scales_lookup_table_opt: OptionalReg[
-        _ScaledCollection.CacheType.lookup_table_tt_type
+    var scales_lookup_table_opt: Optional[
+        Collection.CacheType.lookup_table_tt_type
     ] = None
     comptime if distinct_scale_lut:
-        # The scales table has its own width and its own ids, distinct per
-        # row and per column from the values table's.
-        var scales_lookup_table_ptr = unsafe_alloc[UInt32](
-            num_rows * scale_lut_cols
-        )
-        for row in range(num_rows):
-            for col in range(scale_lut_cols):
-                scales_lookup_table_ptr[row * scale_lut_cols + col] = UInt32(
-                    scale_id_base + row * scale_lut_cols + col
-                )
         scales_lookup_table_opt = (
             TileTensor(
-                scales_lookup_table_ptr, row_major(num_rows * scale_lut_cols)
+                Span(tables)[lut_length:], row_major(num_rows * scale_lut_cols)
             )
             .reshape(Coord(Int64(num_rows), Int64(scale_lut_cols)))
             .as_imm()
         )
 
-    var scales = _uninit_scales_pool[num_scale_blocks]().fill(
-        Scalar[_ScaledCollection.scale_dtype](0)
-    )
+    var scales = _scales_pool[num_scale_blocks](scales_pool)
     for row in range(num_rows):
         for col in range(scale_lut_cols):
             scales[
                 scale_id_base + row * scale_lut_cols + col, 0, 0, 0, 0, 0
-            ] = Scalar[_ScaledCollection.scale_dtype](2000 + row * 10 + col)
+            ] = Scalar[Collection.scale_dtype](2000 + row * 10 + col)
 
-    var scales_opt: OptionalReg[_ScaledCollection.scales_tt_type] = scales
+    var scales_opt: Optional[Collection.scales_tt_type] = scales
 
-    return _ScaledCollection(
+    return Collection(
         blocks,
         cache_lengths,
         lookup_table,
@@ -608,24 +647,17 @@ def _build_rows_view_collection[
     )
 
 
-def _free_rows_view_collection[
-    distinct_scale_lut: Bool
-](collection: _ScaledCollection):
-    """Frees the pools and tables `_build_rows_view_collection` allocated."""
-    collection.blocks.ptr.unsafe_free()
-    collection.cache_lengths.ptr.unsafe_mut_cast[True]().unsafe_free()
-    collection.lookup_table.ptr.unsafe_mut_cast[True]().unsafe_free()
-    collection.scales.value().ptr.unsafe_free()
-    # An aliased scales table is the values table, freed above.
-    comptime if distinct_scale_lut:
-        collection.scales_lookup_table.ptr.unsafe_mut_cast[True]().unsafe_free()
-
-
 def test_paged_rows_view_resolves_the_rows_of_the_whole_collection() raises:
     """A row view resolves the same lengths, values and max lengths as the
     whole collection at the offset rows.
     """
-    var whole = _build_rows_view_collection[3, 2, 2, True]()
+    var blocks_pool = List[Float32]()
+    var cache_lengths = List[UInt32]()
+    var tables = List[UInt32]()
+    var scales_pool = List[Float32]()
+    var whole = _build_rows_view_collection[3, 2, 2, True](
+        blocks_pool, cache_lengths, tables, scales_pool
+    )
     var S = UInt32(7)
     var C = UInt32(9)
     var view = whole.rows_view(1, 2, S, C)
@@ -641,21 +673,25 @@ def test_paged_rows_view_resolves_the_rows_of_the_whole_collection() raises:
         )
         # One token per page, so the two positions cover different pages.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view key cache must resolve the same element as the whole",
             )
-
-    _free_rows_view_collection[True](whole)
 
 
 def test_paged_rows_view_values_and_scales_follow_their_own_tables() raises:
     """A row view resolves values and scales through their own tables'
     widths, not each other's column counts.
     """
-    var whole = _build_rows_view_collection[3, 2, 3, True]()
+    var blocks_pool = List[Float32]()
+    var cache_lengths = List[UInt32]()
+    var tables = List[UInt32]()
+    var scales_pool = List[Float32]()
+    var whole = _build_rows_view_collection[3, 2, 3, True](
+        blocks_pool, cache_lengths, tables, scales_pool
+    )
     var view = whole.rows_view(1, 2, UInt32(7), UInt32(9))
 
     var view_key = view.get_key_cache(0)
@@ -664,8 +700,8 @@ def test_paged_rows_view_values_and_scales_follow_their_own_tables() raises:
         # One token per page, so the two positions cover different columns
         # of both tables.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view values must resolve through the values table's width",
@@ -677,14 +713,18 @@ def test_paged_rows_view_values_and_scales_follow_their_own_tables() raises:
                 "view scales must resolve through the scales table's width",
             )
 
-    _free_rows_view_collection[True](whole)
-
 
 def test_paged_rows_view_scales_follow_the_aliased_values_table() raises:
     """A row view resolves scales through the values table when the scales
     table is its alias, at the values table's width.
     """
-    var whole = _build_rows_view_collection[3, 2, 2, False]()
+    var blocks_pool = List[Float32]()
+    var cache_lengths = List[UInt32]()
+    var tables = List[UInt32]()
+    var scales_pool = List[Float32]()
+    var whole = _build_rows_view_collection[3, 2, 2, False](
+        blocks_pool, cache_lengths, tables, scales_pool
+    )
     var view = whole.rows_view(1, 2, UInt32(7), UInt32(9))
 
     var view_key = view.get_key_cache(0)
@@ -699,8 +739,6 @@ def test_paged_rows_view_scales_follow_the_aliased_values_table() raises:
                 view_scale == whole_scale,
                 "view scales must resolve through the aliased values table",
             )
-
-    _free_rows_view_collection[False](whole)
 
 
 def _build_collection_and_page_stride[
@@ -757,7 +795,7 @@ def _build_collection_and_page_stride[
         lookup_table[0, j] = UInt32(j)
 
     var collection = PagedKVCacheCollection[
-        .float32, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        .float32, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         blocks,
         cache_lengths.as_imm(),
@@ -821,9 +859,13 @@ def test_paged_rows_view_offsets_a_padded_lookup_table_by_its_row_stride() raise
     blocks as the whole collection.
     """
     comptime lut_row_stride = 3
+    var blocks_pool = List[Float32]()
+    var cache_lengths = List[UInt32]()
+    var tables = List[UInt32]()
+    var scales_pool = List[Float32]()
     var whole = _build_rows_view_collection[
         3, 2, 2, True, lut_row_stride=lut_row_stride
-    ]()
+    ](blocks_pool, cache_lengths, tables, scales_pool)
     var view = whole.rows_view(1, 2, UInt32(8), UInt32(16))
 
     var whole_cache = whole.get_key_cache(0)
@@ -841,135 +883,6 @@ def test_paged_rows_view_offsets_a_padded_lookup_table_by_its_row_stride() raise
             ),
         )
 
-    _free_rows_view_collection[True](whole)
-
-
-# The continuous-batching rows-view collection type: its pools are
-# `unsafe_alloc`-backed and freed by hand, so untracked origins are true.
-comptime _ContinuousBatchingCollection[
-    kv_params_small: KVCacheStaticParams
-] = ContinuousBatchingKVCacheCollection[
-    .float32,
-    kv_params_small,
-    MutUntrackedOrigin,
-    ImmUntrackedOrigin,
-    ImmUntrackedOrigin,
-]
-
-
-def _build_continuous_batching_rows_view_collection[
-    kv_params_small: KVCacheStaticParams
-]() raises -> Tuple[
-    _ContinuousBatchingCollection[kv_params_small],
-    _ContinuousBatchingCollection[kv_params_small],
-]:
-    """Returns a whole continuous-batching collection and its view of
-    batch rows `[1, 3)`.
-
-    Rows carry distinct cache lengths and distinct lookup rows, so a view
-    that offsets by the wrong row reads a different row's data.
-    """
-    comptime batch_size = 4
-    comptime num_blocks = 4
-
-    comptime num_layers = 1
-    comptime max_seq_len = 8
-    comptime blocks_shape = IndexList[6](
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_len,
-        kv_params_small.num_heads,
-        kv_params_small.head_size,
-    )
-    # Heap-backed: the returned collections view these tables, which a
-    # local `List` would free at return.
-    var blocks_ptr = unsafe_alloc[Float32](blocks_shape.flattened_length())
-    for i in range(blocks_shape.flattened_length()):
-        blocks_ptr[i] = 0
-    var blocks = TileTensor(
-        blocks_ptr, row_major(blocks_shape.flattened_length())
-    ).reshape(
-        Coord(
-            Int64(blocks_shape[0]),
-            Int64(blocks_shape[1]),
-            Int64(blocks_shape[2]),
-            Int64(blocks_shape[3]),
-            Idx[kv_params_small.num_heads],
-            Idx[kv_params_small.head_size],
-        )
-    )
-
-    var cache_lengths_ptr = unsafe_alloc[UInt32](batch_size)
-    for i in range(batch_size):
-        cache_lengths_ptr[i] = UInt32(i + 1)
-    var cache_lengths = TileTensor(
-        cache_lengths_ptr, row_major(batch_size)
-    ).reshape(Coord(Int64(batch_size)))
-
-    # Row `i` resolves through physical block `i`.
-    var lookup_table_ptr = unsafe_alloc[UInt32](batch_size)
-    for i in range(batch_size):
-        lookup_table_ptr[i] = UInt32(i)
-    var lookup_table = TileTensor(
-        lookup_table_ptr, row_major(batch_size)
-    ).reshape(Coord(Int64(batch_size)))
-
-    var collection = _ContinuousBatchingCollection[kv_params_small](
-        rebind[_ContinuousBatchingCollection[kv_params_small].blocks_tt_type](
-            blocks
-        ),
-        cache_lengths.as_imm(),
-        lookup_table.as_imm(),
-        UInt32(2048),
-        UInt32(2048),
-    )
-
-    var view = collection.rows_view(1, 2, UInt32(8), UInt32(16))
-    return (collection, view)
-
-
-def test_continuous_batching_rows_view_matches_whole_collection() raises:
-    """A continuous-batching view's `cache_length`, key-cache lookup row and
-    max lengths must match the whole collection at `first_row + i`.
-    """
-    comptime kv_params_small = KVCacheStaticParams(num_heads=1, head_size=4)
-    var collection, view = _build_continuous_batching_rows_view_collection[
-        kv_params_small
-    ]()
-
-    for i in range(2):
-        assert_true(
-            view.cache_length(i) == collection.cache_length(1 + i),
-            "view cache_length does not match the whole collection",
-        )
-
-    var whole_cache = collection.get_key_cache(0)
-    var view_cache = view.get_key_cache(0)
-    for i in range(2):
-        var whole_ptr = whole_cache.block_paged_ptr[1](1 + i, 0, 0)
-        var view_ptr = view_cache.block_paged_ptr[1](i, 0, 0)
-        assert_true(
-            Int(whole_ptr) == Int(view_ptr),
-            (
-                "view key cache addresses a different block than the whole"
-                " collection"
-            ),
-        )
-
-    assert_true(
-        view.max_seq_length == UInt32(8),
-        "view max_seq_length is not the given one",
-    )
-    assert_true(
-        view.max_cache_length == UInt32(16),
-        "view max_cache_length is not the given one",
-    )
-
-    collection.blocks.ptr.unsafe_free()
-    collection.cache_lengths.ptr.unsafe_mut_cast[True]().unsafe_free()
-    collection.lookup_table.ptr.unsafe_mut_cast[True]().unsafe_free()
-
 
 def main() raises:
     test_page_stride_of_minus_one_keeps_pages_packed()
@@ -982,7 +895,6 @@ def main() raises:
     test_paged_rows_view_values_and_scales_follow_their_own_tables()
     test_paged_rows_view_scales_follow_the_aliased_values_table()
     test_paged_rows_view_offsets_a_padded_lookup_table_by_its_row_stride()
-    test_continuous_batching_rows_view_matches_whole_collection()
     do_test[16, 16]()
     do_test[64, 16]()
     do_test[128, 64]()

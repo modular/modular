@@ -31,7 +31,7 @@ from max.graph import DeviceRef, TensorType, TensorValue
 from max.graph.weights import WeightsFormat
 from max.nn import Module as ModuleV3
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.lib.graph_specs import GraphSpec, compile_and_init_graphs
@@ -52,7 +52,7 @@ from max.pipelines.lib.registration_encoder import (
 )
 from max.pipelines.modeling.types import PipelineTask
 from max.tensor import Tensor
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 CPU_REF = DeviceRef.CPU()
@@ -75,13 +75,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
@@ -171,7 +171,7 @@ def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=NonCallableMock(),
         devices=[CPU()],
-        return_logits=ReturnLogits.ALL,
+        logit_row_kind=LogitRows.ALL,
         max_batch_size=4,
         max_seq_len=16,
         max_batch_input_tokens=16,

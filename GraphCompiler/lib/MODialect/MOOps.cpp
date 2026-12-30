@@ -96,8 +96,7 @@ SmallVector<ConstantOp> M::MO::tryGetConstantOpsOfRank(TensorValue val,
     return {};
 
   MO::TensorType type = constantOp.getType();
-  if (rank != std::numeric_limits<size_t>::max() &&
-      (!type.hasRank() || type.getRank() != rank))
+  if (rank != std::numeric_limits<size_t>::max() && type.getRank() != rank)
     return {};
 
   constantOps.push_back(constantOp);
@@ -234,12 +233,6 @@ void M::MO::synchronizeMetadataUpdates(GraphOp op) {
       newResTy = BufferType::get(
           funcOutBufferTy.getShape(), funcOutBufferTy.getDtype(),
           newOutBufferTy.getDeviceRef(), newOutBufferTy.getMetadata());
-    }
-
-    if (auto funcOutListTy = dyn_cast<ListType>(funcOutTy)) {
-      auto newOutListTy = cast<ListType>(newOutTy);
-      newResTy = ListType::get(funcOutListTy.getContext(),
-                               newOutListTy.getElementType());
     }
 
     newResTypes.push_back(newResTy);

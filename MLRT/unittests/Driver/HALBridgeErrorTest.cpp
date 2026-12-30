@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 using M::ErrorOr;
@@ -129,12 +130,21 @@ TEST(HALBridgeErrorTest, RefusedReleaseKeepsOwnership) {
   EXPECT_EQ((*buffer)->ptr(), ptr);
 }
 
-TEST(HALBridgeErrorTest, RefusedContextIsAnError) {
-  ErrorOr<DeviceRef> device = Device::create(Device::gpuAPI, 0);
-  ASSERT_FALSE(device.isError()) << device.getError();
+TEST(HALBridgeErrorTest, PluginWithoutHostRegisterRefusesToWrap) {
+  DeviceContextRef ctx = createContext();
+  std::vector<char> memory(64);
+  ErrorOr<DeviceBufferRef> wrapped =
+      ctx->wrapHostMemory(memory.data(), memory.size());
+  ASSERT_TRUE(wrapped.isError());
+  EXPECT_NE(std::string(wrapped.getError()).find("not supported"),
+            std::string::npos)
+      << wrapped.getError();
+}
 
+// Later contexts are shared, not created, so only the first can be refused.
+TEST(HALBridgeErrorTest, RefusedContextIsAnError) {
   MockRefusal refusal("M_driver_context_create");
-  EXPECT_TRUE((*device)->createContext().isError());
+  EXPECT_TRUE(Device::create(Device::gpuAPI, 0).isError());
 }
 
 // Device 1, so that contexts the other tests hold on device 0 don't count

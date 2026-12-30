@@ -7,20 +7,17 @@ description: >
   types, Byte, numeric literals, and explicit conversions.
 ---
 
-<!--
-VERIFIED: simd.mojo (SIMD, Scalar, UInt, Byte, sized type
-aliases, max/min/max_finite/min_finite),
-builtin/int.mojo (Int, Indexer, BITWIDTH),
-builtin/dtype.mojo (DType enum), builtin/int_literal.mojo
-(IntLiteral, arbitrary precision, materializes to Int),
-builtin/float_literal.mojo (FloatLiteral, materializes to
-Float64, nan/infinity/negative_infinity/negative_zero),
-builtin/type_aliases.mojo, ExprNode.h (kIntLiteral,
-kFloatLiteral), ASTType.h (register passability),
-prelude __init__.mojo,
-DType support matrix (compiler team, Notion),
-BFloat16 Apple Silicon status (DevRel)
--->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3), on
+arm64 macOS; Float8 CPU results also on Linux aarch64 and, through the test
+suite, Linux x86-64.
+Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+VERIFIED: Mojo/stdlib/std/simd.mojo (SIMD, Scalar, sized aliases, casts,
+max/min/max_finite/min_finite), Mojo/stdlib/std/builtin/int.mojo,
+Mojo/stdlib/std/builtin/dtype.mojo (DType members), Mojo/stdlib/std/builtin/
+int_literal.mojo and float_literal.mojo (materialization, special values),
+Mojo/stdlib/std/utils/numerics.mojo, and compiler probes of each claim with
+runtime operands; Mojo/docs/site/code/reference/numeric-types/tests.mojo.
+GPU columns in the Float8 table are not re-verified. */}
 
 Mojo's numeric primitives are built on `SIMD` vectors. Every fixed-width
 numeric type is a one-element `SIMD` called a `Scalar`. The `DType`
@@ -158,10 +155,9 @@ var y: SIMD[.int8, 16] = # ...    # sixteen 8-bit ints
 Use `DType` to write functions that work across numeric kinds:
 
 ```mojo
-# Double a value. The cast is required because the parameterized type
-# parameter can't be used directly with the literal `2`.
+# Double a value of any numeric DType.
 def double[T: DType](x: Scalar[T]) -> Scalar[T]:
-    return x * UInt8(2).cast[T]()
+    return x * 2
 ```
 
 ### Integer DType specifications
@@ -192,13 +188,16 @@ example `.int32` instead of `DType.int32`). The tables list every member:
 | `.float8_e5m2`     | 8-bit (5-exp, 2-mantissa)  |
 | `.float8_e5m2fnuz` | 8-bit, unsigned zero       |
 | `.float8_e8m0fnu`  | 8-bit (8-exp, no mantissa) |
+| `.float8_e3m4`     | 8-bit (3-exp, 4-mantissa)  |
+| `.float6_e2m3fn`   | 6-bit (2-exp, 3-mantissa)  |
+| `.float6_e3m2fn`   | 6-bit (3-exp, 2-mantissa)  |
 | `.float4_e2m1fn`   | 4-bit (2-exp, 1-mantissa)  |
 
 ### Other DType specifications
 
-| Value   | Selects         |
-|---------|-----------------|
-| `.bool` | Boolean (1-bit) |
+| Value   | Selects |
+|---------|---------|
+| `.bool` | Boolean |
 
 ## Integers
 
@@ -215,8 +214,8 @@ def main():
     print("a:", a_type) # a: SIMD[DType.int, 1]
 ```
 
-`Int` matches the hardware's native word size. Under the hood it wraps the
-machine's index register directly, which is why it's the natural choice for
+`Int` matches the hardware's native word size. Its dtype, `.int`, has the
+target's native integer width, which is why it's the natural choice for
 counting and addressing.
 
 `Int` is 64-bit on most platforms today, but that isn't guaranteed. Code
@@ -337,7 +336,7 @@ one-element `SIMD`:
 | `Float8_e4m3fnuz` | 8         | --                | `Scalar[.float8_e4m3fnuz]`                    |
 | `Float8_e5m2`     | 8         | OFP8              | `Scalar[.float8_e5m2]`                        |
 | `Float8_e5m2fnuz` | 8         | --                | `Scalar[.float8_e5m2fnuz]`                    |
-| `Float8_e8m0fnu`  | 8         | OFP8 §5.4         | `Scalar[.float8_e8m0fnu]`                     |
+| `Float8_e8m0fnu`  | 8         | OCP MX            | `Scalar[.float8_e8m0fnu]`                     |
 | `FloatLiteral`    | arbitrary | --                | Compile-time only. Materializes to `Float64`. |
 
 <!-- markdownlint-enable MD013 -->
@@ -397,7 +396,7 @@ narrow for neural networks. Gradients overflow and underflow.
 stay in range throughout forward and backward passes.
 
 The matching exponent range also makes `Float32`/`BFloat16`
-conversion cheap: just truncate or extend the mantissa, no remapping.
+conversion cheap: round or extend the mantissa, with no remapping.
 This makes mixed-precision training feasible: compute in `BFloat16`
 for speed and memory savings, keep optimizer state in `Float32` for
 precision. That combination drove its wide adoption as a training
@@ -406,8 +405,7 @@ format.
 Use it for ML training and inference on supported hardware. The
 7-bit mantissa is too imprecise for scientific or financial work.
 
-`BFloat16` is not supported on all platforms. It's currently unavailable on
-Apple Silicon. Natively accelerated on NVIDIA Ampere (A100) and later,
+`BFloat16` is natively accelerated on NVIDIA Ampere (A100) and later,
 AMD MI300X and later, and Intel CPUs with AMX or AVX-512 BF16
 (Sapphire Rapids and later).
 
@@ -431,10 +429,11 @@ directly.
 bandwidth matters more than precision. These types require GPU hardware for
 efficient execution.
 
-`Float8` types can't convert to or from any integer type on any
-platform, including `Bool`. They only convert between floating-point
-types: `Float16`, `Float32`, `Float64`, `BFloat16`, and other
-supported `Float8` variants.
+`Float8_e4m3fn`, `Float8_e4m3fnuz`, `Float8_e5m2`, and `Float8_e5m2fnuz`
+values can't convert to an integer type or `Bool`. They convert only to
+floating-point types: `Float16`, `Float32`, `Float64`, `BFloat16`, and
+other supported `Float8` variants. Integer and `Bool` values can convert
+to them.
 
 ### Floating point naming conventions
 
@@ -442,7 +441,7 @@ The suffixes encode special properties of each format:
 
 - **`fn`**: finite -- no infinity or negative infinity encodings
 - **`uz`**: unsigned zero -- no negative zero encoding
-- **`fnu`**: finite, no sign, unsigned zero
+- **`fnu`**: finite and unsigned -- no sign bit and no zero encoding
 
 The name encodes the layout: `e4m3` means 4 exponent bits and
 3 mantissa bits. `fn` means no infinities, and `uz` means
@@ -460,18 +459,20 @@ OCP, NVIDIA CUDA, and AMD ROCm call it `e4m3`.
 
 ### Hardware requirements
 
-Support varies significantly by type and operation. None of these
-types support arithmetic at runtime on CPU.
+Support varies significantly by type and operation.
 
 **Arithmetic support** (tested on ARM CPU, NVPTX sm_90a, AMDGCN gfx942):
 
 | Type              | Comptime | CPU | NVPTX | AMDGCN |
 |-------------------|----------|-----|-------|--------|
-| `Float8_e4m3fn`   | ✅       | ❌  | ✅    | ❌     |
-| `Float8_e4m3fnuz` | ✅       | ❌  | ❌    | ❌     |
-| `Float8_e5m2`     | ✅       | ❌  | ✅    | ❌     |
-| `Float8_e5m2fnuz` | ✅       | ❌  | ❌    | ❌     |
+| `Float8_e4m3fn`   | ✅       | ✅  | ✅    | ❌     |
+| `Float8_e4m3fnuz` | ✅       | ✅  | ❌    | ❌     |
+| `Float8_e5m2`     | ✅       | ✅  | ✅    | ❌     |
+| `Float8_e5m2fnuz` | ✅       | ✅  | ❌    | ❌     |
 | `.float8_e3m4`    | ❌       | ❌  | ❌    | ❌     |
+
+On CPU, these types support `+`, `-`, `*`, and `/`, but comparisons such
+as `==` and `<` fail to compile.
 
 NVPTX support for `Float8_e4m3fn` and `Float8_e5m2` is emulated by
 the compiler: operands are upconverted to a wider type, the operation
@@ -481,7 +482,8 @@ are no native fp8 arithmetic instructions.
 - `Float8_e3m4` has no arithmetic support at any stage,
   including comptime. Most of its conversions work only at comptime.
 
-- `Float4_e2m1fn` requires NVIDIA Blackwell (B200) or later.
+- `Float4_e2m1fn` is a storage-only format. No target supports
+  arithmetic on it.
 
 - `Float32` and `Float64` are the portable alternatives for CPU and
   cross-platform code.
@@ -508,7 +510,8 @@ var w = Float32.min_finite    # smallest (most negative) finite value
 
 `max` and `min` may be infinite for floating-point types.
 `max_finite` and `min_finite` give the largest and smallest
-representable finite values.
+representable finite values. For the `Float8` formats, use
+`max_finite` and `min_finite`. `Float8_e8m0fnu` provides neither.
 
 Low-precision formats marked `fn` (finite) don't have infinity
 encodings. Formats marked `uz` (unsigned zero) don't have negative
@@ -528,8 +531,7 @@ comptime exact = 3.0 * (4.0 / 3.0 - 1.0)
 var three = 3.0
 var finite = three * (4.0 / three - 1.0)
 
-print(exact, finite)
-# 1.0 0.99999999999999978
+print(exact, finite)  # 1.0, then a value slightly less than 1.0
 print(exact == finite) # False
 ```
 
@@ -609,7 +611,9 @@ This isn't implicit conversion. The literal doesn't have a
 runtime type yet. It becomes whatever type the context
 requires.
 
-Variables have a fixed type and never convert implicitly.
+Variables have a fixed type and never convert implicitly to a different
+dtype. A `Scalar` does broadcast implicitly to a `SIMD` vector of the same
+dtype.
 
 ## Explicit conversions
 
@@ -649,7 +653,9 @@ Mojo requires an explicit conversion so the intent is clear.
 
 Literals are the exception. A literal like `42` can become
 `Float32(42.0)` because the compiler performs the conversion
-at compile time and can guarantee it is exact.
+at compile time. The compiler doesn't check that the value fits:
+`var b: Int8 = 300` compiles and wraps, and a large integer literal
+assigned to `Float32` rounds.
 
 Variables are different. A value like `x: Int = 300` becoming
 an `Int8` would silently lose data, so Mojo requires you to
@@ -687,10 +693,12 @@ var x = Int(Float32(3.9))    # 3, not 4
 var y = Int(Float32(-3.9))   # -3, not -4
 ```
 
+Converting a value outside the target type's range is undefined behavior.
+
 ### NaN comparisons always return `False`
 
-This includes `NaN == NaN`. It affects SIMD masks and
-conditional selection:
+This includes `NaN == NaN`. The exception is `!=`, which returns
+`True`. It affects SIMD masks and conditional selection:
 
 ```mojo
 var x = Float32.max * 2.0    # inf

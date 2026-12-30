@@ -830,6 +830,7 @@ def combine_finish(
     weights: Tensor,
     *,
     total_tokens: Tensor | None = None,
+    has_rank_flag: bool = False,
 ) -> Tensor:
     """Waits for each device's combine that :func:`combine_start` launched.
 
@@ -839,6 +840,9 @@ def combine_finish(
         tokens: The tokens that were dispatched, as for :func:`combine`.
         weights: Each device's router weights, as for :func:`combine`.
         total_tokens: The scalar that :func:`combine_start` got.
+        has_rank_flag: Whether the send published the rank-level arrival
+            (:func:`~max.nn.ep.mega_ffn_w4a8_combine_send_one_device`'s
+            ``ep_signal_rank_level``).
 
     Returns:
         As :func:`combine`.
@@ -865,10 +869,150 @@ def combine_finish(
             tokens.shape[0],
             weights,
             total_tokens=total_tokens,
+            has_rank_flag=has_rank_flag,
         )
 
     return F.call_on_mesh(on_device, tokens.mesh, out_specs=tokens.mapping)(
         tokens, weights, buffers.counters, total_tokens
+    )
+
+
+def dispatch_one_device(
+    config: EPConfig,
+    buffers: EPBuffers,
+    tokens: Tensor,
+    ids: Tensor,
+    counters: Tensor,
+    *,
+    input_scales: Tensor | None = None,
+) -> tuple[Grouped, Route]:
+    """Runs one device's dispatch over its own rows and counter buffer.
+
+    The per-device half of :func:`dispatch`, for a caller already inside
+    :func:`~max.functional.call_on_mesh`. ``tokens`` and ``counters`` are that
+    device's own tensors; the pointer tables of ``buffers`` are the
+    replicated host tables every device reads, so they are used as they are.
+
+    The exchange must already be started for ``config``'s buffers, which is
+    what lets this skip the mesh check :func:`dispatch` runs: a per-device
+    body has no mesh to check.
+
+    Args:
+        config: The expert-parallel configuration. On a shared exchange its
+            ``n_experts``, ``n_gpus_per_node`` and ``max_tokens_per_rank``
+            must be the ones the buffers were allocated for; ``top_k`` may be
+            smaller, and the dispatch then sends fewer slots a token.
+        buffers: The exchange's buffers.
+        tokens: The device's own ``(tokens, hidden)`` rows.
+        ids: The device's top-k expert ids, ``(tokens, top_k)``, any integer
+            dtype, in ``config``'s expert numbering.
+        counters: The device's own atomic counter buffer.
+        input_scales: The device's global input scale, as for
+            :func:`dispatch`.
+
+    Returns:
+        The rows the device received, and the route that
+        :func:`combine_send_one_device` sends them back by.
+    """
+    group = buffers.dispatch
+    results = _call_device_dispatch(
+        tokens,
+        F.cast(ids, DType.int32),
+        counters,
+        group.send,
+        group.recv,
+        group.count,
+        config,
+        None,
+        None,
+        input_scales=input_scales,
+    )
+    layout = dispatch_layout(config)
+    grouped = _grouped(layout, results[:-1], grouped_matmul_bounds(config))
+    return grouped, Route(src_info=results[-1])
+
+
+def combine_send_one_device(
+    config: EPConfig,
+    buffers: EPBuffers,
+    outputs: Tensor,
+    route: Route,
+    counters: Tensor,
+    *,
+    total_tokens: Tensor | None = None,
+) -> None:
+    """Sends one device's expert outputs back; the wait follows.
+
+    The per-device half of :func:`combine_start`, for a caller already inside
+    :func:`~max.functional.call_on_mesh`. A caller whose FFN already sent its
+    rows (:func:`~max.nn.ep.mega_ffn_w4a8_combine_send_one_device`) skips
+    this and goes straight to :func:`combine_wait_one_device`.
+
+    Args:
+        config: The expert-parallel configuration.
+        buffers: The exchange's buffers.
+        outputs: The device's expert outputs, one row per received row.
+        route: The route :func:`dispatch_one_device` returned.
+        counters: The device's own atomic counter buffer.
+        total_tokens: As for :func:`combine_start`.
+    """
+    tables = buffers.combine
+    _call_combine_async(
+        outputs,
+        route.src_info,
+        counters,
+        tables.send,
+        tables.recv,
+        tables.count,
+        config,
+        total_tokens=total_tokens,
+    )
+
+
+def combine_wait_one_device(
+    config: EPConfig,
+    buffers: EPBuffers,
+    tokens: Dim | int,
+    weights: Tensor,
+    counters: Tensor,
+    *,
+    total_tokens: Tensor | None = None,
+    has_rank_flag: bool = False,
+) -> Tensor:
+    """Waits for one device's combine and reduces its own rows.
+
+    The per-device half of :func:`combine`, for a caller already inside
+    :func:`~max.functional.call_on_mesh`, with the same exchange
+    requirement as :func:`dispatch_one_device`. The send it waits on is
+    either :func:`combine_send_one_device` or the fused MegaFFN combine send
+    (:func:`~max.nn.ep.mega_ffn_w4a8_combine_send_one_device`), which is
+    what makes this take no expert-output tensor.
+
+    Args:
+        config: The expert-parallel configuration.
+        buffers: The exchange's buffers.
+        tokens: The device's own token count.
+        weights: The device's router weights, ``(tokens, top_k)``.
+        counters: The device's own atomic counter buffer.
+        total_tokens: As for :func:`combine_start`.
+        has_rank_flag: Whether the send published the rank-level arrival
+            (:func:`~max.nn.ep.mega_ffn_w4a8_combine_send_one_device`'s
+            ``ep_signal_rank_level``).
+
+    Returns:
+        Each token's weighted sum of its experts' outputs, in
+        ``config.combine_dtype``.
+    """
+    tables = buffers.combine
+    return _call_combine_wait(
+        counters,
+        tables.recv,
+        tables.count,
+        config,
+        tokens,
+        weights,
+        total_tokens=total_tokens,
+        has_rank_flag=has_rank_flag,
     )
 
 

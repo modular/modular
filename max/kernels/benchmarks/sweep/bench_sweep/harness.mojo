@@ -63,6 +63,7 @@ from std.benchmark import Bench, Bencher, BenchId
 from std.benchmark import ThroughputMeasure
 from std.math import ceildiv
 from std.os import getenv
+from std.sys import CompilationTarget
 from std.time import perf_counter_ns
 
 from internal_utils import arg_parse
@@ -72,9 +73,10 @@ from max.gpu.host import (
     DeviceContext,
     DeviceGraph,
     DeviceGraphBuilder,
+    default_accelerator,
 )
 
-from .backend import SweepBackend
+from .backend import SweepBackend, TargetSweepBackend
 from .driver import Config, Footprint
 from .timing import PhaseTimer, bench_charged, charge_calibrated_bench
 
@@ -218,8 +220,10 @@ struct MeasurePolicy(Copyable, Movable):
             )
         return policy^
 
-    def evict_bytes(
-        self, ctx: DeviceContext[], backend: SweepBackend
+    def evict_bytes[
+        target: CompilationTarget
+    ](
+        self, ctx: DeviceContext[target], backend: TargetSweepBackend[target]
     ) raises -> Int:
         """Returns the bytes a cold iteration must evict: `--l2_bytes` when
         set, otherwise the backend's answer for the target."""
@@ -266,9 +270,11 @@ struct Rotation(ImplicitlyCopyable, Movable):
 
 
 def _time_flushed[
-    LaunchFn: def(DeviceContext[]) raises -> None
+    target: CompilationTarget,
+    //,
+    LaunchFn: def(DeviceContext[target]) raises -> None,
 ](
-    ctx: DeviceContext[],
+    ctx: DeviceContext[target],
     launch: LaunchFn,
     flush: DeviceBuffer[DType.uint8],
     num_iters: Int,
@@ -283,7 +289,7 @@ def _time_flushed[
     return total
 
 
-struct SweepHarness(Movable):
+struct TargetSweepHarness[target: CompilationTarget](Movable):
     """The `Bench`, `PhaseTimer` and measurement policy of a sweep process.
 
     Create it first thing in `main`, so its timer covers the whole process,
@@ -297,7 +303,7 @@ struct SweepHarness(Movable):
     var m: Bench
     var timer: PhaseTimer
     var policy: MeasurePolicy
-    var backend: SweepBackend
+    var backend: TargetSweepBackend[Self.target]
     var tag: String
     var json_path: String
     var evict_bytes: Int
@@ -308,7 +314,9 @@ struct SweepHarness(Movable):
     def __init__(
         out self,
         default_tag: String,
-        backend: SweepBackend = SweepBackend.auto(),
+        backend: TargetSweepBackend[Self.target] = TargetSweepBackend[
+            Self.target
+        ].auto(),
         default_l2: String = "cold",
     ) raises:
         self.timer = PhaseTimer()
@@ -329,7 +337,7 @@ struct SweepHarness(Movable):
         self.info = []
         self.records = []
 
-    def start(mut self, ctx: DeviceContext[]) raises:
+    def start(mut self, ctx: DeviceContext[Self.target]) raises:
         """Sizes the cache to evict, allocates a flush buffer under
         `--l2=flush`, and checks throttling.
 
@@ -361,7 +369,7 @@ struct SweepHarness(Movable):
         ctx.synchronize()
         self.timer.lap("harness_setup")
 
-    def stop(mut self, ctx: DeviceContext[]) raises:
+    def stop(mut self, ctx: DeviceContext[Self.target]) raises:
         """Frees the flush buffer and, under `--throttle_check=both`, checks
         throttling again, so a sweep that heated the device says so.
 
@@ -376,7 +384,10 @@ struct SweepHarness(Movable):
         self.timer.lap("harness_teardown")
 
     def _check_throttle(
-        mut self, ctx: DeviceContext[], key: String, mut fields: Fields
+        mut self,
+        ctx: DeviceContext[Self.target],
+        key: String,
+        mut fields: Fields,
     ) raises:
         if self.policy.throttle_check == "off":
             return
@@ -404,8 +415,8 @@ struct SweepHarness(Movable):
         )
 
     def first_launch[
-        LaunchFn: def(DeviceContext[]) raises -> None
-    ](mut self, ctx: DeviceContext[], launch: LaunchFn) raises:
+        LaunchFn: def(DeviceContext[Self.target]) raises -> None
+    ](mut self, ctx: DeviceContext[Self.target], launch: LaunchFn) raises:
         """Runs `launch` once and charges it, module load included, to
         `first_launch`."""
         self.timer.reset()
@@ -414,8 +425,8 @@ struct SweepHarness(Movable):
         self.timer.lap("first_launch")
 
     def first_launch[
-        LaunchFn: def(DeviceContext[], Int) raises -> None
-    ](mut self, ctx: DeviceContext[], launch: LaunchFn) raises:
+        LaunchFn: def(DeviceContext[Self.target], Int) raises -> None
+    ](mut self, ctx: DeviceContext[Self.target], launch: LaunchFn) raises:
         """Runs copy 0 of a rotating `launch` once; see the other overload."""
         self.timer.reset()
         launch(ctx, 0)
@@ -423,10 +434,10 @@ struct SweepHarness(Movable):
         self.timer.lap("first_launch")
 
     def bench[
-        LaunchFn: def(DeviceContext[], Int) raises -> None
+        LaunchFn: def(DeviceContext[Self.target], Int) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         bench_id: BenchId,
         var fields: Fields,
@@ -442,11 +453,13 @@ struct SweepHarness(Movable):
         fields.add("copies", copies)
 
         @inline(.always)
-        def launch_copy(launch_ctx: DeviceContext[], i: Int) raises {imm}:
+        def launch_copy(
+            launch_ctx: DeviceContext[Self.target], i: Int
+        ) raises {imm}:
             launch(launch_ctx, i % copies)
 
         @inline(.always)
-        def launch_first(launch_ctx: DeviceContext[]) raises {imm}:
+        def launch_first(launch_ctx: DeviceContext[Self.target]) raises {imm}:
             launch(launch_ctx, 0)
 
         if self.policy.l2 == "flush" or copies == 0:
@@ -468,10 +481,10 @@ struct SweepHarness(Movable):
         self._record(fields, measures)
 
     def bench[
-        LaunchFn: def(DeviceContext[]) raises -> None
+        LaunchFn: def(DeviceContext[Self.target]) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         bench_id: BenchId,
         var fields: Fields,
@@ -489,7 +502,7 @@ struct SweepHarness(Movable):
 
                 @inline(.always)
                 def launch_warm(
-                    launch_ctx: DeviceContext[], i: Int
+                    launch_ctx: DeviceContext[Self.target], i: Int
                 ) raises {imm}:
                     _ = i
                     launch(launch_ctx)
@@ -510,10 +523,10 @@ struct SweepHarness(Movable):
         self._bench_flushed(ctx, launch, bench_id, fields^, measures)
 
     def bench_graph[
-        LaunchFn: def(DeviceContext[]) raises -> None
+        LaunchFn: def(DeviceContext[Self.target]) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         bench_id: BenchId,
         var fields: Fields,
@@ -534,19 +547,25 @@ struct SweepHarness(Movable):
             return
         fields.add("graph_repeats", repeats)
 
+        comptime assert Self.target._eq_triple_and_arch[
+            default_accelerator()
+        ](), "graph capture is only supported on the default accelerator"
+
         def build(
             mut builder: DeviceGraphBuilder,
         ) raises {imm launch, imm repeats}:
             with builder.recording_context() as rec:
                 for _ in range(repeats):
-                    launch(rec)
+                    launch(rebind[DeviceContext[Self.target]](rec))
 
-        var graph = DeviceGraph.create(ctx, build)
+        var graph = DeviceGraph.create(rebind[DeviceContext[]](ctx), build)
         graph.replay()
         ctx.synchronize()
 
         @inline(.always)
-        def replay(launch_ctx: DeviceContext[], i: Int) raises {imm graph}:
+        def replay(
+            launch_ctx: DeviceContext[Self.target], i: Int
+        ) raises {imm graph}:
             _ = launch_ctx
             _ = i
             graph.replay()
@@ -571,10 +590,10 @@ struct SweepHarness(Movable):
         self._record(fields, measures)
 
     def _bench_target_time[
-        LaunchFn: def(DeviceContext[], Int) raises -> None
+        LaunchFn: def(DeviceContext[Self.target], Int) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         bench_id: BenchId,
         var fields: Fields,
@@ -642,7 +661,7 @@ struct SweepHarness(Movable):
         self.timer.reset()
         self._record(fields, measures, calibrate_ns=cal_ns)
 
-    def _ensure_flush(mut self, ctx: DeviceContext[]) raises:
+    def _ensure_flush(mut self, ctx: DeviceContext[Self.target]) raises:
         """Allocates the flush buffer on first use."""
         if not self.flush:
             self.flush = ctx.enqueue_create_buffer[DType.uint8](
@@ -650,10 +669,10 @@ struct SweepHarness(Movable):
             )
 
     def _bench_flushed[
-        LaunchFn: def(DeviceContext[]) raises -> None
+        LaunchFn: def(DeviceContext[Self.target]) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         bench_id: BenchId,
         var fields: Fields,
@@ -715,10 +734,10 @@ struct SweepHarness(Movable):
         self.records.append(record^)
 
     def _flushed_iters[
-        LaunchFn: def(DeviceContext[]) raises -> None
+        LaunchFn: def(DeviceContext[Self.target]) raises -> None
     ](
         mut self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext[Self.target],
         launch: LaunchFn,
         flush: DeviceBuffer[DType.uint8],
     ) raises -> Int:
@@ -768,3 +787,8 @@ struct SweepHarness(Movable):
         out.write("]}\n")
         with open(self.json_path, "w") as f:
             f.write(out)
+
+
+comptime SweepHarness = TargetSweepHarness[default_accelerator()]
+"""The harness of the default accelerator, which every sweep but a plugin
+target's uses."""

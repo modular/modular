@@ -78,13 +78,9 @@ def test_niche_round_trip() raises:
         assert_true(L.classify_niche(Pointer(to=storage)) == NicheIndex(last))
 
         storage.write(L(0))
-        assert_true(
-            L.classify_niche(Pointer(to=storage)) == NicheIndex.NotANiche
-        )
+        assert_true(L.classify_niche(Pointer(to=storage)) == .not_a_niche)
         storage.write(L(Scalar[dtype].max))
-        assert_true(
-            L.classify_niche(Pointer(to=storage)) == NicheIndex.NotANiche
-        )
+        assert_true(L.classify_niche(Pointer(to=storage)) == .not_a_niche)
 
 
 def test_tuple_niches() raises:
@@ -98,7 +94,7 @@ def test_tuple_niches() raises:
     One.write_niche[2](Pointer(to=one))
     assert_true(One.classify_niche(Pointer(to=one)) == NicheIndex(2))
     one.write(One(L16(7)))
-    assert_true(One.classify_niche(Pointer(to=one)) == NicheIndex.NotANiche)
+    assert_true(One.classify_niche(Pointer(to=one)) == .not_a_niche)
 
     # A tuple has the niches of its element with the most niches, and leaves
     # the other elements as they are.
@@ -106,7 +102,7 @@ def test_tuple_niches() raises:
     assert_equal(Most.niche_count(), L16.niche_count())
     var most = MaybeUninit[Most]()
     most.write(Most(L8(3), L16(4)))
-    assert_true(Most.classify_niche(Pointer(to=most)) == NicheIndex.NotANiche)
+    assert_true(Most.classify_niche(Pointer(to=most)) == .not_a_niche)
     Most.write_niche[5](Pointer(to=most))
     assert_true(Most.classify_niche(Pointer(to=most)) == NicheIndex(5))
     assert_equal(most.unsafe_ptr()[][0].value, 3)

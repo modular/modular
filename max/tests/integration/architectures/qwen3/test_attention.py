@@ -27,7 +27,7 @@ from max.graph import DeviceRef, Graph, TensorType, ops
 from max.nn._graph_ops import masked_flash_attention_gpu
 from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
-from max.pipelines.architectures.qwen3.layers.attention import (
+from max.pipelines.architectures.qwen3_common.layers.attention import (
     Qwen3Attention as MaxQwen3Attention,
 )
 from max.pipelines.kv_cache import PagedKVCacheManager

@@ -155,6 +155,32 @@ def test_isnan_float8_e4m3fn() raises:
     assert_false(isnan(Float8_e4m3fn(from_bits=UInt8(0x80))))
 
 
+def test_isnan_float8_e4m3fnuz() raises:
+    # E4M3FNUZ: no negative zero; 0x80 is the sole NaN encoding.
+    assert_true(isnan(nan[.float8_e4m3fnuz]()))
+    assert_true(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x80))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x00))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x7F))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0xFF))))
+    var v = SIMD[.float8_e4m3fnuz, 4](
+        from_bits=SIMD[.uint8, 4](0x00, 0x7F, 0x80, 0xFF)
+    )
+    assert_equal(isnan(v), SIMD[.bool, 4](False, False, True, False))
+
+
+def test_isnan_float8_e5m2fnuz() raises:
+    # E5M2FNUZ: no negative zero; 0x80 is the sole NaN encoding.
+    assert_true(isnan(nan[.float8_e5m2fnuz]()))
+    assert_true(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x80))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x00))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x7F))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0xFF))))
+    var v = SIMD[.float8_e5m2fnuz, 4](
+        from_bits=SIMD[.uint8, 4](0x00, 0x7F, 0x80, 0xFF)
+    )
+    assert_equal(isnan(v), SIMD[.bool, 4](False, False, True, False))
+
+
 def test_isnan_float8_e5m2() raises:
     # E5M2: NaN at exp=11111 + mantissa nonzero, i.e. 0x7D / 0x7E / 0x7F
     # and their negative counterparts; 0x7C / 0xFC are +/-Inf.
@@ -290,6 +316,60 @@ def test_isfinite_float4_e2m1fn() raises:
     assert_true(isfinite(Float4_e2m1fn(Float32(6.0))))
     assert_true(isfinite(Float4_e2m1fn(Float32(-1.0))))
     assert_true(isfinite(Float4_e2m1fn(Float32(-6.0))))
+
+
+def test_isfinite_float8_e4m3fn() raises:
+    # E4M3FN: no Inf; only 0x7F and 0xFF are NaN.
+    assert_true(isfinite(Float8_e4m3fn(from_bits=UInt8(0x00))))
+    assert_true(isfinite(Float8_e4m3fn(from_bits=UInt8(0x7E))))
+    assert_true(isfinite(Float8_e4m3fn(from_bits=UInt8(0x80))))
+    assert_true(isfinite(Float8_e4m3fn(from_bits=UInt8(0xFE))))
+    assert_false(isfinite(Float8_e4m3fn(from_bits=UInt8(0x7F))))
+    assert_false(isfinite(Float8_e4m3fn(from_bits=UInt8(0xFF))))
+    assert_false(isfinite(nan[.float8_e4m3fn]()))
+
+
+def test_isfinite_float8_e5m2() raises:
+    # E5M2: 0x7C/0xFC are +/-Inf, 0x7D..0x7F and 0xFD..0xFF are NaN.
+    assert_true(isfinite(Float8_e5m2(from_bits=UInt8(0x00))))
+    assert_true(isfinite(Float8_e5m2(from_bits=UInt8(0x7B))))
+    assert_true(isfinite(Float8_e5m2(from_bits=UInt8(0x80))))
+    assert_true(isfinite(Float8_e5m2(from_bits=UInt8(0xFB))))
+    assert_false(isfinite(Float8_e5m2(from_bits=UInt8(0x7C))))
+    assert_false(isfinite(Float8_e5m2(from_bits=UInt8(0xFC))))
+    assert_false(isfinite(Float8_e5m2(from_bits=UInt8(0x7D))))
+    assert_false(isfinite(Float8_e5m2(from_bits=UInt8(0xFF))))
+    assert_false(isfinite(inf[.float8_e5m2]()))
+    assert_false(isfinite(neg_inf[.float8_e5m2]()))
+    assert_false(isfinite(nan[.float8_e5m2]()))
+    var v = SIMD[.float8_e5m2, 4](
+        from_bits=SIMD[.uint8, 4](0x7B, 0x7C, 0x7D, 0xFB)
+    )
+    assert_equal(isfinite(v), SIMD[.bool, 4](True, False, False, True))
+
+
+def test_isfinite_float8_fnuz() raises:
+    # E4M3FNUZ / E5M2FNUZ: no Inf; only 0x80 is NaN.
+    assert_true(isfinite(Scalar[.float8_e4m3fnuz](from_bits=UInt8(0x00))))
+    assert_true(isfinite(Scalar[.float8_e4m3fnuz](from_bits=UInt8(0x7F))))
+    assert_true(isfinite(Scalar[.float8_e4m3fnuz](from_bits=UInt8(0xFF))))
+    assert_false(isfinite(Scalar[.float8_e4m3fnuz](from_bits=UInt8(0x80))))
+    assert_false(isfinite(nan[.float8_e4m3fnuz]()))
+
+    assert_true(isfinite(Scalar[.float8_e5m2fnuz](from_bits=UInt8(0x00))))
+    assert_true(isfinite(Scalar[.float8_e5m2fnuz](from_bits=UInt8(0x7F))))
+    assert_true(isfinite(Scalar[.float8_e5m2fnuz](from_bits=UInt8(0xFF))))
+    assert_false(isfinite(Scalar[.float8_e5m2fnuz](from_bits=UInt8(0x80))))
+    assert_false(isfinite(nan[.float8_e5m2fnuz]()))
+
+
+def test_isfinite_float8_e8m0fnu() raises:
+    # E8M0FNU: no Inf; only 0xFF is NaN.
+    assert_true(isfinite(Float8_e8m0fnu(from_bits=UInt8(0x00))))
+    assert_true(isfinite(Float8_e8m0fnu(from_bits=UInt8(0x7F))))
+    assert_true(isfinite(Float8_e8m0fnu(from_bits=UInt8(0xFE))))
+    assert_false(isfinite(Float8_e8m0fnu(from_bits=UInt8(0xFF))))
+    assert_false(isfinite(nan[.float8_e8m0fnu]()))
 
 
 def overflow_int[dtype: DType]() -> Bool:

@@ -569,7 +569,7 @@ Status MojoExpressionParser::prepareForExecution(
       impl->typeSystem->GetPersistentExpressionState());
 
   // Register the current persistent variables with the materializer.
-  DenseSet<ConstString> persistentVariableNames;
+  DenseSet<StringRef> persistentVariableNames;
   for (int i : llvm::reverse(llvm::seq<int>(0, persistentState->GetSize()))) {
     lldb::ExpressionVariableSP var = persistentState->GetVariableAtIndex(i);
     assert(var && "expected valid variable in persistent state");
@@ -593,8 +593,8 @@ Status MojoExpressionParser::prepareForExecution(
     CompilerType lldbType(impl->typeSystem->weak_from_this(),
                           const_cast<void *>(ptr.getAsOpaquePointer()));
     lldb::ExpressionVariableSP var = persistentState->CreatePersistentVariable(
-        exeCtx.GetBestExecutionContextScope(), ConstString(name), lldbType,
-        byteOrder, addressByteSize);
+        exeCtx.GetBestExecutionContextScope(), name.str(), lldbType, byteOrder,
+        addressByteSize);
     if (!var) {
       error = Status::FromErrorString("failed to create persistent variable");
       return error;
@@ -621,9 +621,9 @@ Status MojoExpressionParser::prepareForExecution(
   //
   // In REPL mode, always persist the execution unit to keep JIT-section memory
   // alive. String literals constructed from `StringLiteral` store a raw pointer
-  // into the JIT data section (via `pop.string.address`) without heap-copying,
-  // so freeing the execution unit's JIT sections would leave persisted String
-  // variables with dangling data pointers.
+  // into the JIT data section without heap-copying, so freeing the execution
+  // unit's JIT sections would leave persisted String variables with dangling
+  // data pointers.
   std::shared_ptr<JITExecutionUnit> persistedExecutionUnit;
   if (executionUnit &&
       (impl->options.GetExecutionPolicy() == eExecutionPolicyTopLevel ||

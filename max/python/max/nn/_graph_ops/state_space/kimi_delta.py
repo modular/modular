@@ -31,15 +31,26 @@ from max.dtype import DType
 from max.graph import (
     BufferValue,
     Dim,
+    DimLike,
     Graph,
+    KernelLibrary,
     StaticDim,
     TensorType,
     TensorValue,
+    default_custom_extensions,
     ops,
 )
-from max.nn._graph_ops import _check_dtype, _check_rank, _check_same_dtype
+from max.nn._graph_ops import (
+    _check_dtype,
+    _check_rank,
+    _check_same_dtype,
+    _mixed_step_split_value,
+)
+
+from .checkpoints import checkpoint_operands
 
 __all__ = [
+    "KDA_BT16_CHECKPOINT_GRANULARITY",
     "KDA_GATE_LOWER_BOUND",
     "STATE_LAYOUT",
     "TCGEN05_ARCHITECTURES",
@@ -51,6 +62,7 @@ __all__ = [
     "amd_kda_chunk_workspace_bytes",
     "amd_kda_long_row_scratch_bytes",
     "has_blackwell_tcgen05",
+    "kda_bt16_checkpoints_servable",
     "kda_chunk",
     "kda_chunk_conv",
     "kda_chunk_max_segments",
@@ -62,13 +74,21 @@ __all__ = [
     "kda_chunk_workspace_bytes",
     "kda_decode",
     "kda_gate_mode",
+    "kda_gate_up",
+    "kda_gate_up_servable",
+    "kda_mixed_conv",
     "kda_ring_record_elements",
+    "kda_sm100_checkpoints_servable",
+    "kda_sm100_long_rows_servable",
     "kda_state_fold",
+    "kda_verify_commits_prompt_rows",
     "kda_verify_ring",
+    "kda_verify_ring_chunks_long_rows",
     "kda_verify_ring_conv",
     "kda_verify_ring_conv_packed",
     "kda_verify_ring_kgroup_conv",
     "kda_verify_ring_kgroup_conv_servable",
+    "kda_verify_ring_mixed",
 ]
 
 KdaGateMode = Literal["original", "safe"]
@@ -118,6 +138,23 @@ def kda_chunk_is_registered() -> bool:
         ``True`` when ``kda_chunk`` can be added to the current graph.
     """
     return "kda_chunk" in Graph.current._kernel_library
+
+
+def kda_chunk_is_built() -> bool:
+    """Reports whether the build's kernel library registers ``kda_chunk``.
+
+    :func:`kda_chunk_is_registered` asks the current graph, so a caller
+    that decides before any graph exists, such as a cache declaration,
+    asks this instead. It reads the library every graph starts from (with
+    the process's default extensions), so where it holds, any graph built
+    after registers the op too.
+
+    Returns:
+        ``True`` when a new graph can add ``kda_chunk``.
+    """
+    library = KernelLibrary()
+    library.load_paths(default_custom_extensions())
+    return "kda_chunk" in library
 
 
 def kda_chunk_supports_head_dims(
@@ -228,8 +265,19 @@ def _check_amd_chunk_contract(
 KDA_GATE_LOWER_BOUND = -5.0
 """Hard-coded lower bound for ``gate_mode="safe"``."""
 
+# TODO(HWABS-543): Read this from the stdlib's `_has_blackwell_tcgen05`
+# instead of copying its architecture list by hand.
 TCGEN05_ARCHITECTURES = frozenset(
-    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
+    (
+        "sm_100",
+        "sm_100a",
+        "sm_101",
+        "sm_101a",
+        "sm_103",
+        "sm_103a",
+        "sm_107",
+        "sm_107a",
+    )
 )
 """Accelerators with Blackwell tcgen05, as the stdlib's
 ``Accelerator._has_blackwell_tcgen05`` names them."""
@@ -502,7 +550,6 @@ def amd_kda_chunk_workspace_bytes(
     head_dim: int,
     lower_bound: float | None,
     state_dtype: DType,
-    decode_only: bool,
     max_batch_input_tokens: int,
     enable_chunked_prefill: bool,
     max_batch_size: int | None,
@@ -523,7 +570,6 @@ def amd_kda_chunk_workspace_bytes(
         lower_bound: The forget gate's lower bound, ``None`` for the
             unbounded gate.
         state_dtype: Dtype of the recurrent state pool.
-        decode_only: Whether the pipeline never prefills.
         max_batch_input_tokens: Most tokens one execute prefills.
         enable_chunked_prefill: Whether the scheduler splits long prompts.
         max_batch_size: Most sequences in one batch, or ``None`` when not
@@ -534,7 +580,7 @@ def amd_kda_chunk_workspace_bytes(
     Returns:
         Workspace bytes for ``num_heads``.
     """
-    if decode_only or not amd_kda_chunk_eligible(
+    if not amd_kda_chunk_eligible(
         head_dim, kda_gate_mode(lower_bound), state_dtype
     ):
         return 0
@@ -770,8 +816,130 @@ def _check_shapes(
             )
 
 
+def _check_chunk_checkpoint(
+    q: TensorValue,
+    v: TensorValue,
+    raw_gate: TensorValue,
+    state_pool: BufferValue,
+    *,
+    output_dtype: DType,
+    use_computebound: bool,
+    gate_mode: KdaGateMode,
+    beta_mode: KdaBetaMode,
+    state_layout: KdaStateLayout,
+) -> None:
+    """Rejects checkpoint requests off the arms that write them.
+
+    On AMD every launch the op runs is the gfx950 chunk pipeline, which
+    writes checkpoints, so :func:`_check_amd_chunk_contract` covers it. On
+    NVIDIA, raises when the launch's static contract keeps ``kda_chunk``
+    off both arms there that write them: the SM100 pool prefill
+    (:func:`kda_sm100_checkpoints_servable`) and the SM100 bt16 chain
+    (:func:`kda_bt16_checkpoints_servable`). What only the run knows (dense
+    operands, a dynamic head count) the op checks itself, and it traps on
+    the device if a row asks for a checkpoint on another arm.
+    """
+    if accelerator_api() == "hip":
+        return
+    reasons = []
+    if accelerator_api() != "cuda" or not has_blackwell_tcgen05():
+        reasons.append("an accelerator with tcgen05 (SM100) or gfx950")
+    if _bt16_contract(
+        q,
+        v,
+        raw_gate,
+        state_pool,
+        output_dtype=output_dtype,
+        use_computebound=use_computebound,
+        gate_mode=gate_mode,
+        beta_mode=beta_mode,
+        state_layout=state_layout,
+    ):
+        if reasons:
+            raise ValueError(
+                "kda_chunk writes checkpoints on NVIDIA only on SM100, which"
+                " needs " + "; ".join(reasons)
+            )
+        return
+    heads = v.shape[1]
+    if not (
+        gate_mode == "safe"
+        and beta_mode == "logits"
+        and state_layout == "K_FIRST"
+        and use_computebound
+    ):
+        reasons.append(
+            "gate_mode='safe', beta_mode='logits', state_layout='K_FIRST'"
+            " and use_computebound=True"
+        )
+    if not (
+        q.dtype == DType.bfloat16
+        and raw_gate.dtype == DType.float32
+        and state_pool.dtype == DType.float32
+        and output_dtype == DType.float32
+    ):
+        reasons.append(
+            "bf16 q/k/v, float32 gates, a float32 pool and a float32 output"
+        )
+    if (
+        q.shape[2] != _FUSED_HEAD_DIM
+        or v.shape[2] != _FUSED_HEAD_DIM
+        or q.shape[1] != heads
+        or (
+            isinstance(heads, StaticDim)
+            and int(heads) not in _SM100_PREFILL_HEADS
+        )
+    ):
+        reasons.append(
+            "head_dim 128, one value head a key head and a head count in"
+            f" {list(_SM100_PREFILL_HEADS)}"
+        )
+    if reasons:
+        raise ValueError(
+            "kda_chunk writes checkpoints on NVIDIA only on its SM100 pool"
+            " prefill, which needs " + "; ".join(reasons) + ", or on its"
+            " SM100 bt16 chain, which needs gate_mode='original',"
+            " beta_mode='probability', state_layout='K_FIRST',"
+            " use_computebound=True, bf16 q/k/v, float32 gates, a bf16 pool,"
+            " a float32 output and 128-wide heads"
+        )
+
+
+def _bt16_contract(
+    q: TensorValue,
+    v: TensorValue,
+    raw_gate: TensorValue,
+    state_pool: BufferValue,
+    *,
+    output_dtype: DType,
+    use_computebound: bool,
+    gate_mode: KdaGateMode,
+    beta_mode: KdaBetaMode,
+    state_layout: KdaStateLayout,
+) -> bool:
+    """Returns whether a launch takes the SM100 bt16 chain's contract.
+
+    That is Qwen3.5's, and the chain writes checkpoints at its 16-token
+    chunk ends.
+    """
+    # TODO(MXSERV-1534): only the SM100 bt16 chain writes Qwen3.5's
+    # checkpoints; no shared-code arm takes this contract elsewhere.
+    return (
+        gate_mode == "original"
+        and beta_mode == "probability"
+        and state_layout == "K_FIRST"
+        and use_computebound
+        and q.dtype == DType.bfloat16
+        and raw_gate.dtype == DType.float32
+        and state_pool.dtype == DType.bfloat16
+        and output_dtype == DType.float32
+        and q.shape[2] == _FUSED_HEAD_DIM
+        and v.shape[2] == _FUSED_HEAD_DIM
+    )
+
+
 def _kda_recurrence(
-    op_name: Literal["kda_decode", "kda_chunk"],
+    op_name: Literal["kda_decode", "kda_chunk", "kda_chunk_checkpoint"],
     q: TensorValue,
     k: TensorValue,
     v: TensorValue,
@@ -791,8 +959,13 @@ def _kda_recurrence(
     pin_fma: bool = False,
     input_mode: KdaInputMode = "activated",
     activation_dtype: DType | None = None,
+    extra_inputs: Sequence[TensorValue] = (),
 ) -> TensorValue:
-    """Shared implementation for ``kda_decode`` and ``kda_chunk``."""
+    """Shared implementation for ``kda_decode`` and ``kda_chunk``.
+
+    ``extra_inputs`` follow ``state_indices``, as ``kda_chunk_checkpoint``'s
+    checkpoint operands do.
+    """
     if op_name != "kda_decode" and input_mode != "activated":
         raise ValueError(
             f"{op_name}: input_mode is a kda_decode axis, got {input_mode!r}"
@@ -829,7 +1002,7 @@ def _kda_recurrence(
         "beta_mode": beta_mode,
         "state_layout": state_layout,
     }
-    if op_name == "kda_chunk":
+    if op_name != "kda_decode":
         parameters["use_computebound"] = use_computebound
     else:
         parameters["pin_fma"] = pin_fma
@@ -854,6 +1027,7 @@ def _kda_recurrence(
             cu_seqlens,
             state_pool,
             state_indices,
+            *extra_inputs,
         ],
         [
             TensorType(
@@ -899,47 +1073,74 @@ def kda_decode(
     output (the kernel applies SiLU, rounds to ``activation_dtype``, and
     folds the safe gate's fp32 per-channel pre-activation
     ``(raw_gate + dt_bias) * exp(a_log)``), and ``a_log`` is the
-    per-channel ``[num_value_heads, key_head_dim]`` parameter, packed flat
-    here for the op's rank-1 slot. The op routes on the shapes it holds: a
-    decode-shaped batch (one token per sequence) runs that fused prologue,
-    while any other batch first runs one in-op activation launch and then
-    continues on the chunk pipeline or the token-serial kernel, exactly as
+    per-channel ``[num_value_heads, key_head_dim]`` parameter, which the op
+    packs flat for the kernel's rank-1 slot. The op routes on the shapes it
+    holds: a decode-shaped batch (one token per sequence) runs that fused
+    prologue, while any other batch first runs one in-op activation launch
+    and then continues on the chunk pipeline or the token-serial kernel, as
     an ``"activated"`` call would.
 
+    This wrapper takes no checkpoint operands. A checkpoint lies strictly
+    inside a row of more than 32 tokens, and graphs that route on
+    :func:`kda_chunk_predicate` send every batch with such a row to
+    :func:`kda_chunk`, which writes them. A graph that routes every batch
+    through the op instead, as Kimi K3's does, runs the custom op
+    ``kda_decode_checkpoint``, which writes them on every arm; Kimi K3's
+    ``_kda_decode`` (``kimi_k3_modulev3/layers/kda_attention.py``) builds
+    it with the checkpoint operands.
+
     Args:
-        q: ``[total_tokens, num_key_heads, key_head_dim]``.
-        k: ``[total_tokens, num_key_heads, key_head_dim]``.
-        v: ``[total_tokens, num_value_heads, value_head_dim]``.
-        raw_gate: ``[total_tokens, num_value_heads, key_head_dim]``
-            forget-gate pre-activation, before ``dt_bias`` is added.
-        beta_logits: ``[1, total_tokens, num_value_heads]`` (rank 3).
-        a_log: ``[num_value_heads]``.
-        dt_bias: ``[num_value_heads, key_head_dim]``.
-        cu_seqlens: ``[batch_size + 1]`` int32 exclusive prefix offsets.
-        state_pool: ``[max_slots, num_value_heads, key_head_dim,
-            value_head_dim]`` mutable pool, laid out per ``state_layout``.
-        state_indices: ``[batch_size]`` int32 pool slot per sequence.
-        output_dtype: Dtype of the returned tensor.
-        gate_mode: Forget-gate form; see :data:`KDA_GATE_LOWER_BOUND` before
-            selecting ``"safe"``.
-        beta_mode: Whether the kernel applies the sigmoid to ``beta_logits``.
-        state_layout: Pool axis order; must match how the pool was allocated.
+        q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.
+        k: The keys, ``[total_tokens, num_key_heads, key_head_dim]``, in the
+            dtype of ``q``.
+        v: The values, ``[total_tokens, num_value_heads, value_head_dim]``,
+            in the dtype of ``q``.
+        raw_gate: The forget-gate pre-activation, before ``dt_bias`` is
+            added, ``[total_tokens, num_value_heads, key_head_dim]``.
+        beta_logits: The per-token delta-rule beta,
+            ``[total_tokens, num_value_heads]``, in the dtype of
+            ``raw_gate``.
+        a_log: The per-head gate scale, ``[num_value_heads]``, or
+            ``[num_value_heads, key_head_dim]`` under ``"conv_raw"``, in the
+            dtype of ``raw_gate``.
+        dt_bias: The per-key gate bias, ``[num_value_heads, key_head_dim]``,
+            in the dtype of ``raw_gate``.
+        cu_seqlens: The int32 exclusive prefix offsets, ``[batch_size + 1]``.
+        state_pool: The mutable state pool, ``[max_slots, num_value_heads,
+            key_head_dim, value_head_dim]`` for ``"K_FIRST"`` or
+            ``[max_slots, num_value_heads, value_head_dim, key_head_dim]``
+            for ``"V_FIRST"``.
+        state_indices: The int32 pool slot of each sequence,
+            ``[batch_size]``.
+        output_dtype: The dtype of the returned tensor.
+        gate_mode: The forget-gate form: ``"original"`` is the
+            stable-softplus gate and ``"safe"`` the bounded gate, whose lower
+            bound the kernel fixes at ``-5.0``. Defaults to ``"original"``.
+        beta_mode: Whether the kernel applies the sigmoid to
+            ``beta_logits`` (``"logits"``) or reads them as probabilities
+            (``"probability"``). Defaults to ``"logits"``.
+        state_layout: The pool axis order; must match how the pool was
+            allocated. Defaults to ``"K_FIRST"``.
         pin_fma: Whether to spell every multiply-add as an explicit ``fma``,
             so the speculative verify and fold kernels reproduce this one bit
-            for bit. Always on for NVIDIA; slower on AMD.
-        input_mode: "conv_raw" folds SiLU, the model-dtype rounding and the
-            safe gate's pre-activation into the kernel; needs
-            ``gate_mode="safe"`` and fp32 q/k/v. Default keeps the activated
-            operand convention.
+            for bit. Always on for NVIDIA; slower on AMD. Defaults to
+            ``False``.
+        input_mode: ``"conv_raw"`` folds SiLU, the model-dtype rounding and
+            the safe gate's pre-activation into the kernel, and needs
+            ``gate_mode="safe"`` and fp32 q/k/v. The default,
+            ``"activated"``, keeps the activated operand convention.
         activation_dtype: The model dtype the fused SiLU result rounds to;
             required by ``input_mode="conv_raw"``.
 
     Returns:
-        ``[total_tokens, num_value_heads, value_head_dim]``.
+        The readout, ``[total_tokens, num_value_heads, value_head_dim]``, in
+        ``output_dtype``.
 
     Raises:
         ValueError: If the dtype groupings bind no kernel, or the ranks and
-            extents disagree. The kernel's own shape guards are
+            extents disagree. This includes when ``"conv_raw"`` comes without
+            ``gate_mode="safe"``, ``activation_dtype``, fp32 ``q``, or a
+            static rank-2 ``a_log``. The kernel's own shape guards are
             ``debug_assert``, so they are absent from a production build.
     """
     if input_mode == "conv_raw":
@@ -1006,16 +1207,18 @@ def kda_chunk(
     gate_mode: KdaGateMode = "original",
     beta_mode: KdaBetaMode = "logits",
     state_layout: KdaStateLayout = "K_FIRST",
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Runs the KDA chunk-parallel prefill recurrence, mutating ``state_pool``.
 
-    This is the chunk-parallel prefill path: same recurrence as
-    ``kda_decode`` but evaluated in parallel across 16-token chunks.  It is
-    intended for multi-token sequences; single-token decode should stay on
-    ``kda_decode``.
+    This is the chunk-parallel prefill path: the recurrence of
+    :func:`kda_decode`, evaluated in parallel across 16-token chunks. It is
+    intended for multi-token sequences; single-token decode stays on
+    :func:`kda_decode`.
 
-    ``use_computebound=True`` selects the fused compute-bound kernel instead
-    of the L1/L2/L3 pipeline on supported shapes.
+    ``use_computebound=True`` selects the fused compute-bound kernel in
+    place of the L1/L2/L3 pipeline on supported shapes.
 
     On an AMD accelerator (gfx950 only) the op runs a separate pipeline over
     32-token chunks with a narrower contract: ``key_head_dim ==
@@ -1023,35 +1226,89 @@ def kda_chunk(
     ``gate_mode="safe"``, bf16 ``q``/``k``/``v``, a bf16 or fp32 output, fp32
     gates and state, and ``use_computebound=False``.
 
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
+    for each row ``b`` and slot ``c`` with ``t = checkpoint_tokens[b, c]``
+    not ``-1``, the row's state after its first ``t`` tokens into pool row
+    ``checkpoint_rows[b, c]``, in the pool's dtype and layout and rounded as
+    the final state is. Outputs and final states are unchanged. The SM100
+    pool prefill and the gfx950 chunk pipeline write checkpoints, and on
+    both each ``t`` must be a multiple of 32 with ``0 < t < len_b``. The
+    SM100 bt16 chain, under Qwen3.5's contract (the ``"original"`` gate,
+    probability beta, a bf16 pool), writes them too; there each ``t`` must
+    be a multiple of its 16-token chunk with ``0 < t < len_b``. The op
+    raises at graph build when the static contract rules out every one of
+    those arms. When a row asks for a checkpoint that the run cannot write
+    (a ``t`` off its arm's rule, or on NVIDIA an arm other than the SM100
+    prefill or the bt16 chain chosen at run time, for strided operands or
+    a head count outside ``(16, 8)``), the op traps on the device: it never
+    runs on without a requested checkpoint.
+
     Args:
-        q: ``[total_tokens, num_key_heads, key_head_dim]``.
-        k: ``[total_tokens, num_key_heads, key_head_dim]``.
-        v: ``[total_tokens, num_value_heads, value_head_dim]``.
-        raw_gate: ``[total_tokens, num_value_heads, key_head_dim]``
-            forget-gate pre-activation, before ``dt_bias`` is added.
-        beta_logits: ``[total_tokens, num_value_heads]``.
-        a_log: ``[num_value_heads]``.
-        dt_bias: ``[num_value_heads, key_head_dim]``.
-        cu_seqlens: ``[batch_size + 1]`` int32 exclusive prefix offsets.
-        state_pool: ``[max_slots, num_value_heads, key_head_dim,
-            value_head_dim]`` mutable pool, laid out per ``state_layout``.
-        state_indices: ``[batch_size]`` int32 pool slot per sequence.
-        output_dtype: Dtype of the returned tensor.
-        use_computebound: Whether to dispatch the fused compute-bound kernel.
-        gate_mode: Forget-gate form; see :data:`KDA_GATE_LOWER_BOUND` before
-            selecting ``"safe"``.
-        beta_mode: Whether the kernel applies the sigmoid to ``beta_logits``.
-        state_layout: Pool axis order; must match how the pool was allocated.
+        q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.
+        k: The keys, ``[total_tokens, num_key_heads, key_head_dim]``, in the
+            dtype of ``q``.
+        v: The values, ``[total_tokens, num_value_heads, value_head_dim]``,
+            in the dtype of ``q``.
+        raw_gate: The forget-gate pre-activation, before ``dt_bias`` is
+            added, ``[total_tokens, num_value_heads, key_head_dim]``.
+        beta_logits: The per-token delta-rule beta,
+            ``[total_tokens, num_value_heads]``, in the dtype of
+            ``raw_gate``.
+        a_log: The per-head gate scale, ``[num_value_heads]``, in the dtype
+            of ``raw_gate``.
+        dt_bias: The per-key gate bias, ``[num_value_heads, key_head_dim]``,
+            in the dtype of ``raw_gate``.
+        cu_seqlens: The int32 exclusive prefix offsets, ``[batch_size + 1]``.
+        state_pool: The mutable state pool, laid out per ``state_layout`` as
+            for :func:`kda_decode`.
+        state_indices: The int32 pool slot of each sequence,
+            ``[batch_size]``.
+        output_dtype: The dtype of the returned tensor.
+        use_computebound: Whether to dispatch the fused compute-bound
+            kernel. Defaults to ``False``.
+        gate_mode: The forget-gate form, as for :func:`kda_decode`. Defaults
+            to ``"original"``.
+        beta_mode: Whether the kernel applies the sigmoid to
+            ``beta_logits``, as for :func:`kda_decode`. Defaults to
+            ``"logits"``.
+        state_layout: The pool axis order; must match how the pool was
+            allocated. Defaults to ``"K_FIRST"``.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, relative to the row's first token in
+            this call, ``-1`` for none. Needs ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool rows, in
+            ``state_indices``' space, that take the checkpoints. Needs
+            ``checkpoint_tokens``.
 
     Returns:
-        ``[total_tokens, num_value_heads, value_head_dim]``.
+        The readout, ``[total_tokens, num_value_heads, value_head_dim]``, in
+        ``output_dtype``.
 
     Raises:
         ValueError: If the dtype groupings bind no kernel, the ranks and
-            extents disagree, or, on AMD, the arguments fall outside the AMD
-            contract. The kernel's own shape guards are ``debug_assert`` on
-            NVIDIA, so they are absent from a production build.
+            extents disagree, on AMD, the arguments fall outside the AMD
+            contract, checkpoints are asked for on NVIDIA off the static
+            contracts of both the SM100 pool prefill and the bt16 chain, or
+            with only one of their operands.
+            The kernel's own shape guards are ``debug_assert`` on NVIDIA, so
+            they are absent from a production build.
     """
+    extra_inputs = checkpoint_operands(
+        "kda_chunk", checkpoint_tokens, checkpoint_rows, state_indices.shape[0]
+    )
+    if extra_inputs:
+        _check_chunk_checkpoint(
+            q,
+            v,
+            raw_gate,
+            state_pool,
+            output_dtype=output_dtype,
+            use_computebound=use_computebound,
+            gate_mode=gate_mode,
+            beta_mode=beta_mode,
+            state_layout=state_layout,
+        )
     if accelerator_api() == "hip":
         _check_amd_chunk_contract(
             q,
@@ -1063,7 +1320,7 @@ def kda_chunk(
             use_computebound=use_computebound,
         )
     return _kda_recurrence(
-        "kda_chunk",
+        "kda_chunk_checkpoint" if extra_inputs else "kda_chunk",
         q,
         k,
         v,
@@ -1079,6 +1336,7 @@ def kda_chunk(
         beta_mode=beta_mode,
         state_layout=state_layout,
         use_computebound=use_computebound,
+        extra_inputs=extra_inputs,
     )
 
 
@@ -1100,6 +1358,8 @@ def kda_chunk_rows(
     gate_mode: KdaGateMode = "original",
     beta_mode: KdaBetaMode = "logits",
     state_layout: KdaStateLayout = "K_FIRST",
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Runs the KDA chunk recurrence over the rows a ring leaves to the caller.
 
@@ -1108,36 +1368,68 @@ def kda_chunk_rows(
     other row keeps the values ``passthrough`` holds, including its pool
     row, whose updates the ring records for the fold.
 
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes a
+    long row's state after its first ``t`` tokens into pool row
+    ``checkpoint_rows[b, c]``, as :func:`kda_chunk` does. Only the SM100
+    bt16 chain writes them, under :func:`kda_bt16_checkpoints_servable`'s
+    contract: each ``t`` must be a multiple of 16 with
+    ``0 < t < len_b - K``, and a row of at most ``K + 1`` tokens takes none.
+    The op traps on the device on any other request.
+
     Args:
-        q: ``[total_tokens, num_key_heads, key_head_dim]``; as for
-            :func:`kda_chunk`.
-        k: ``[total_tokens, num_key_heads, key_head_dim]``; as for
-            :func:`kda_chunk`.
-        v: ``[total_tokens, num_value_heads, value_head_dim]``; as for
-            :func:`kda_chunk`.
-        raw_gate: Forget-gate pre-activation; as for :func:`kda_chunk`.
-        beta_logits: Per-token delta-rule beta; as for :func:`kda_chunk`.
-        a_log: Per-head gate scale; as for :func:`kda_chunk`.
-        dt_bias: Per-key gate bias; as for :func:`kda_chunk`.
-        cu_seqlens: ``[batch_size + 1]`` int32 exclusive prefix offsets; as
+        q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``, as
             for :func:`kda_chunk`.
-        state_pool: Mutable pool, laid out per ``state_layout``; as for
+        k: The keys, ``[total_tokens, num_key_heads, key_head_dim]``, as for
             :func:`kda_chunk`.
-        state_indices: ``[batch_size]`` int32 pool slot per sequence; as for
-            :func:`kda_chunk`.
-        passthrough: ``[total_tokens, num_value_heads, value_head_dim]``
-            float32 readout to start from.
-        verify_width: The operand
-            :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
-        output_dtype: Dtype of the returned tensor; must be float32.
-        gate_mode: Forget-gate form; as for :func:`kda_chunk`.
-        beta_mode: Whether the kernel applies the sigmoid to ``beta_logits``;
+        v: The values, ``[total_tokens, num_value_heads, value_head_dim]``,
             as for :func:`kda_chunk`.
-        state_layout: Pool axis order; as for :func:`kda_chunk`.
+        raw_gate: The forget-gate pre-activation, as for :func:`kda_chunk`.
+        beta_logits: The per-token delta-rule beta, as for
+            :func:`kda_chunk`.
+        a_log: The per-head gate scale, as for :func:`kda_chunk`.
+        dt_bias: The per-key gate bias, as for :func:`kda_chunk`.
+        cu_seqlens: The int32 exclusive prefix offsets, ``[batch_size + 1]``,
+            as for :func:`kda_chunk`.
+        state_pool: The mutable state pool, laid out per ``state_layout``, as
+            for :func:`kda_chunk`.
+        state_indices: The int32 pool slot of each sequence,
+            ``[batch_size]``, as for :func:`kda_chunk`.
+        passthrough: The float32 readout to start from,
+            ``[total_tokens, num_value_heads, value_head_dim]``.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        output_dtype: The dtype of the returned tensor; must be float32.
+        gate_mode: The forget-gate form, as for :func:`kda_chunk`. Defaults
+            to ``"original"``.
+        beta_mode: Whether the kernel applies the sigmoid to
+            ``beta_logits``, as for :func:`kda_chunk`. Defaults to
+            ``"logits"``.
+        state_layout: The pool axis order, as for :func:`kda_chunk`.
+            Defaults to ``"K_FIRST"``.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, ``-1`` for none. Needs
+            ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool rows that take
+            the checkpoints. Needs ``checkpoint_tokens``.
 
     Returns:
-        ``[total_tokens, num_value_heads, value_head_dim]``.
+        The float32 readout, ``[total_tokens, num_value_heads,
+        value_head_dim]``.
+
+    Raises:
+        ValueError: If ``output_dtype`` or ``passthrough`` is not float32,
+            ``verify_width`` is not a rank-1 int64 tensor, ``passthrough``'s
+            shape differs from ``v``'s, or the KDA operands' dtypes, ranks,
+            or extents disagree, or checkpoints are asked for off the bt16
+            chain's static contract.
     """
+    extra_inputs = checkpoint_operands(
+        "kda_chunk_rows",
+        checkpoint_tokens,
+        checkpoint_rows,
+        state_indices.shape[0],
+    )
     if output_dtype != DType.float32:
         raise ValueError(
             f"kda_chunk_rows starts from an fp32 passthrough, got {output_dtype}"
@@ -1182,9 +1474,26 @@ def kda_chunk_rows(
         state_indices,
         state_layout,
     )
+    # After the shape checks, which give a clear error for a wrong rank.
+    if extra_inputs and not _bt16_contract(
+        q,
+        v,
+        raw_gate,
+        state_pool,
+        output_dtype=output_dtype,
+        use_computebound=True,
+        gate_mode=gate_mode,
+        beta_mode=beta_mode,
+        state_layout=state_layout,
+    ):
+        raise ValueError(
+            "kda_chunk_rows writes checkpoints only on the SM100 bt16 chain"
+            " (gate_mode='original', beta_mode='probability', K_FIRST, bf16"
+            " q/k/v and pool, float32 gates and output, 128-wide heads)"
+        )
     total_tokens, num_value_heads, value_head_dim = v.shape
     results = ops.inplace_custom(
-        "kda_chunk_rows",
+        "kda_chunk_rows_checkpoint" if extra_inputs else "kda_chunk_rows",
         v.device,
         [
             ops.unsqueeze(q, 0),
@@ -1199,6 +1508,7 @@ def kda_chunk_rows(
             state_indices,
             ops.unsqueeze(passthrough, 0),
             verify_width,
+            *extra_inputs,
         ],
         [
             TensorType(
@@ -1260,58 +1570,79 @@ def kda_verify_ring(
     """Runs the KDA recurrence over a speculative verify window into a ring.
 
     Produces the same readout as :func:`kda_decode` without writing
-    ``state_pool``. Token ``t`` of a request writes its record (see
-    :func:`kda_ring_record_elements`) to slot ``t`` of its ``ring`` row,
-    which :func:`kda_state_fold` applies once acceptance is known.
+    ``state_pool``. Token ``t`` of a request writes its record to slot ``t``
+    of its ``ring`` row, which :func:`kda_state_fold` applies once
+    acceptance is known. A record is one token's update to one head's state:
+    the per-channel decay, the raw key, and the update factor, in
+    ``2 * key_head_dim + value_head_dim`` float32 elements.
 
     At a verify width of zero this is :func:`kda_decode` on ``state_pool``,
     and no ring is written. A request longer than the ring's ``RING_LEN``
     records nothing and commits ``state_pool`` itself, the same contract as
-    :func:`~max.nn._graph_ops.state_space.gated_delta_recurrence_verify_ring_fwd`.
+    :func:`gated_delta_recurrence_verify_ring_fwd`.
 
     With ``chunk_long_rows``, a mixed verify's prompt rows -- longer than one
-    token and its drafts -- run instead on the gfx950 chunk pipeline over
-    their tokens before the drafts, committing ``state_pool`` there and
-    recording nothing; their drafts' outputs are zeros. A decode-only verify
-    launches exactly what it does without it, and a mixed verify off gfx950
-    raises.
+    token and its drafts -- run on the gfx950 chunk pipeline over their
+    tokens before the drafts, committing ``state_pool`` there and recording
+    nothing; their drafts' outputs are zeros. Such a row's ``q``, ``k`` and
+    ``v`` may be bf16 or float32: float32 rounds to bf16 as it gathers and
+    the readout rounds back through bf16, as the prefill writes it. A
+    decode-only verify launches the same kernels as without the flag, and a
+    mixed verify off gfx950 raises.
 
     Args:
-        q: ``[total_tokens, num_key_heads, key_head_dim]``.
-        k: ``[total_tokens, num_key_heads, key_head_dim]``.
-        v: ``[total_tokens, num_value_heads, value_head_dim]``.
-        raw_gate: ``[total_tokens, num_value_heads, key_head_dim]``
-            forget-gate pre-activation, before ``dt_bias`` is added.
-        beta_logits: ``[total_tokens, num_value_heads]``.
-        a_log: ``[num_value_heads]``.
-        dt_bias: ``[num_value_heads, key_head_dim]``.
-        cu_seqlens: ``[batch_size + 1]`` int32 exclusive prefix offsets.
-        state_pool: ``[max_slots, num_value_heads, key_head_dim,
-            value_head_dim]`` live pool, written only at a verify width of
-            zero or for a request longer than the ring.
-        state_indices: ``[batch_size]`` int32 pool slot per sequence.
-        ring: ``[ring_rows, num_value_heads, RING_LEN, record_stride]``
-            float32 ring pool. ``record_stride`` is at least
-            :func:`kda_ring_record_elements`.
-        ring_indices: ``[batch_size]`` int32 ring row per sequence.
-        verify_width: The operand
-            :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
-        output_dtype: Dtype of the returned tensor.
-        gate_mode: Forget-gate form, as for :func:`kda_decode`.
-        beta_mode: Whether the kernel applies the sigmoid to ``beta_logits``.
-        state_layout: Pool axis order; must match how the pool was allocated.
+        q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.
+        k: The keys, ``[total_tokens, num_key_heads, key_head_dim]``, in the
+            dtype of ``q``.
+        v: The values, ``[total_tokens, num_value_heads, value_head_dim]``,
+            in the dtype of ``q``.
+        raw_gate: The forget-gate pre-activation, before ``dt_bias`` is
+            added, ``[total_tokens, num_value_heads, key_head_dim]``.
+        beta_logits: The per-token delta-rule beta,
+            ``[total_tokens, num_value_heads]``, in the dtype of
+            ``raw_gate``.
+        a_log: The per-head gate scale, ``[num_value_heads]``, in the dtype
+            of ``raw_gate``.
+        dt_bias: The per-key gate bias, ``[num_value_heads, key_head_dim]``,
+            in the dtype of ``raw_gate``.
+        cu_seqlens: The int32 exclusive prefix offsets, ``[batch_size + 1]``.
+        state_pool: The live state pool, laid out per ``state_layout`` as for
+            :func:`kda_decode`, written only at a verify width of zero or for
+            a request longer than the ring.
+        state_indices: The int32 pool slot of each sequence,
+            ``[batch_size]``.
+        ring: The float32 ring pool, ``[ring_rows, num_value_heads,
+            RING_LEN, record_stride]``, where ``RING_LEN`` is the records a
+            ring row holds per head and ``record_stride`` is at least
+            ``2 * key_head_dim + value_head_dim``.
+        ring_indices: The ring row of each sequence, ``[batch_size]``, cast
+            to int32.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        output_dtype: The dtype of the returned tensor.
+        gate_mode: The forget-gate form, as for :func:`kda_decode`. Defaults
+            to ``"original"``.
+        beta_mode: Whether the kernel applies the sigmoid to
+            ``beta_logits``, as for :func:`kda_decode`. Defaults to
+            ``"logits"``.
+        state_layout: The pool axis order; must match how the pool was
+            allocated. Defaults to ``"K_FIRST"``.
         chunk_long_rows: Whether a mixed verify's prompt rows run on the
-            chunk pipeline, as above.
-        kgroup: Whether a verify at GLM-5.3-Flash's contract runs the
-            K-group kernel, which writes the same bits faster. The Mojo op
-            ``KdaVerifyRing`` (``Kernels/lib/graph_compiler/kda.mojo``)
-            states that contract; any other verify ignores this flag.
+            chunk pipeline, as above. Defaults to ``False``.
+        kgroup: Whether a verify on NVIDIA at GLM-5.3-Flash's contract
+            (float32 operands, ``key_head_dim == value_head_dim == 128``,
+            the ``"safe"`` gate, logit beta, a ``"K_FIRST"`` pool, and no
+            prompt rows) runs the K-group kernel, which writes the same bits
+            faster. Any other verify ignores this flag. Defaults to
+            ``False``.
 
     Returns:
-        ``[total_tokens, num_value_heads, value_head_dim]`` -- the op's
-        ``[1, ...]`` result with its leading axis squeezed, unlike
-        :func:`kda_verify_ring_conv`, whose readout keeps the rank its
-        ``out_type`` declares.
+        The readout, ``[total_tokens, num_value_heads, value_head_dim]``, in
+        ``output_dtype``.
+
+    Raises:
+        ValueError: If the dtype groupings bind no kernel, the ranks and
+            extents disagree, or ``ring`` is not a rank-4 float32 buffer.
     """
     _check_dtypes(
         q,
@@ -1377,8 +1708,190 @@ def kda_verify_ring(
     return ops.squeeze(results[0].tensor, 0)
 
 
+def kda_verify_ring_mixed(
+    q: TensorValue,
+    k: TensorValue,
+    v: TensorValue,
+    prompt_q: TensorValue,
+    prompt_k: TensorValue,
+    prompt_v: TensorValue,
+    raw_gate: TensorValue,
+    beta_logits: TensorValue,
+    a_log: TensorValue,
+    dt_bias: TensorValue,
+    cu_seqlens: TensorValue,
+    state_pool: BufferValue,
+    state_indices: TensorValue,
+    ring: BufferValue,
+    ring_indices: TensorValue,
+    verify_width: TensorValue,
+    *,
+    output_dtype: DType,
+    gate_mode: KdaGateMode = "safe",
+    mixed_step_split: TensorValue | None = None,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+) -> TensorValue:
+    """Runs a mixed verify over :func:`kda_mixed_conv`'s output, on NVIDIA.
+
+    A mixed verify carries prompt rows, longer than one token and its
+    drafts, beside its verifying rows. The verifying rows run
+    :func:`kda_verify_ring` on the float32 ``q``, ``k`` and ``v``, and the
+    prompt rows run a bf16 prefill on ``prompt_q``, ``prompt_k`` and
+    ``prompt_v``, its own operands, which it reads where they lie, over their
+    tokens before the drafts: the SM100 split prefill at the head counts it is
+    built for, the fused compute-bound prefill at any other, over the whole
+    batch. A prompt row commits ``state_pool`` there and records nothing; its
+    drafts' outputs are zeros. Each kind reads only its own rows of its
+    triple. The contract is :func:`kda_verify_ring`'s with ``chunk_long_rows``
+    at GLM-5.3-Flash's geometry (:func:`kda_sm100_long_rows_servable`): logit
+    beta and a ``"K_FIRST"`` pool.
+
+    With ``checkpoint_tokens`` and ``checkpoint_rows``, a prompt row also
+    writes its state after each requested ``t`` tokens as :func:`kda_chunk`
+    does, ``t`` counted from the row's first token, a multiple of 32 and
+    below its real length, ``len - K``. A verifying row must ask for none.
+    The op traps on the device when a request breaks either rule.
+
+    Args:
+        q: The verifying rows' queries,
+            ``[total_tokens, num_key_heads, key_head_dim]``.
+        k: The verifying rows' keys, in the shape and dtype of ``q``.
+        v: The verifying rows' values,
+            ``[total_tokens, num_value_heads, value_head_dim]``, in the dtype
+            of ``q``.
+        prompt_q: The prompt rows' bf16 queries, in the shape of ``q``.
+        prompt_k: The prompt rows' bf16 keys, in the shape of ``k``.
+        prompt_v: The prompt rows' bf16 values, in the shape of ``v``.
+        raw_gate: As for :func:`kda_verify_ring`.
+        beta_logits: As for :func:`kda_verify_ring`.
+        a_log: As for :func:`kda_verify_ring`.
+        dt_bias: As for :func:`kda_verify_ring`.
+        cu_seqlens: As for :func:`kda_verify_ring`.
+        state_pool: As for :func:`kda_verify_ring`; also committed for the
+            prompt rows.
+        state_indices: As for :func:`kda_verify_ring`.
+        ring: As for :func:`kda_verify_ring`.
+        ring_indices: As for :func:`kda_verify_ring`.
+        verify_width: As for :func:`kda_verify_ring`.
+        output_dtype: The dtype of the returned tensor.
+        gate_mode: The forget-gate form. Defaults to ``"safe"``.
+        mixed_step_split: The KV cache's host ``uint32[7]`` split record of
+            the step, whose prefill view holds the prompt rows: only those
+            rows reach the split prefill, which reads it, and the fused
+            prefill ignores it. ``None`` sends zeros, and every row reaches
+            it.
+        checkpoint_tokens: As for :func:`kda_chunk`.
+        checkpoint_rows: As for :func:`kda_chunk`.
+
+    Returns:
+        The readout, ``[total_tokens, num_value_heads, value_head_dim]``, in
+        ``output_dtype``.
+
+    Raises:
+        ValueError: If the operands fall outside :func:`kda_verify_ring`'s
+            contract, the prompt triple is not bf16 in the shapes of
+            ``q``, ``k`` and ``v``, or checkpoints are asked for off
+            :func:`kda_sm100_checkpoints_servable`'s geometry or the
+            ``"safe"`` gate.
+    """
+    checkpoint_inputs = checkpoint_operands(
+        "kda_verify_ring_mixed",
+        checkpoint_tokens,
+        checkpoint_rows,
+        state_indices.shape[0],
+    )
+    if checkpoint_inputs and not (
+        gate_mode == "safe"
+        and isinstance(v.shape[1], StaticDim)
+        and isinstance(v.shape[2], StaticDim)
+        and kda_sm100_checkpoints_servable(int(v.shape[1]), int(v.shape[2]))
+    ):
+        raise ValueError(
+            "kda_verify_ring_mixed writes checkpoints only on the SM100"
+            " prefill: an accelerator with tcgen05, the 'safe' gate, 128-wide"
+            f" heads and a static head count in {list(_SM100_PREFILL_HEADS)}"
+        )
+    _check_dtypes(
+        q,
+        k,
+        v,
+        raw_gate,
+        beta_logits,
+        a_log,
+        dt_bias,
+        cu_seqlens,
+        state_indices,
+    )
+    _check_shapes(
+        "kda_verify_ring_mixed",
+        q,
+        k,
+        v,
+        raw_gate,
+        beta_logits,
+        a_log,
+        dt_bias,
+        cu_seqlens,
+        state_pool,
+        state_indices,
+        STATE_LAYOUT,
+    )
+    _check_dtype(DType.float32, ring=ring)
+    _check_rank(4, ring=ring)
+    _check_dtype(
+        DType.bfloat16, prompt_q=prompt_q, prompt_k=prompt_k, prompt_v=prompt_v
+    )
+    for name, ours, theirs in (
+        ("prompt_q", prompt_q, q),
+        ("prompt_k", prompt_k, k),
+        ("prompt_v", prompt_v, v),
+    ):
+        if ours.shape != theirs.shape:
+            raise ValueError(
+                f"kda_verify_ring_mixed's {name} must be"
+                f" {list(theirs.shape)}, got {list(ours.shape)}"
+            )
+    total_tokens, num_value_heads, value_head_dim = v.shape
+    results = ops.inplace_custom(
+        "kda_verify_ring_mixed" + ("_checkpoint" if checkpoint_inputs else ""),
+        v.device,
+        [
+            *(ops.unsqueeze(t, 0) for t in (q, k, v)),
+            *(ops.unsqueeze(t, 0) for t in (prompt_q, prompt_k, prompt_v)),
+            ops.unsqueeze(raw_gate, 0),
+            ops.unsqueeze(beta_logits, 0),
+            a_log,
+            dt_bias,
+            cu_seqlens,
+            state_pool,
+            state_indices,
+            ring,
+            ring_indices.cast(DType.int32),
+            verify_width,
+            _mixed_step_split_value(mixed_step_split),
+            *checkpoint_inputs,
+        ],
+        [
+            TensorType(
+                output_dtype,
+                [1, total_tokens, num_value_heads, value_head_dim],
+                v.device,
+            )
+        ],
+        parameters={
+            "gate_mode": gate_mode,
+            "beta_mode": "logits",
+            "state_layout": STATE_LAYOUT,
+        },
+    )
+    return ops.squeeze(results[0].tensor, 0)
+
+
 _KGROUP_CONV_OP = "kda_verify_ring_kgroup_conv"
 _CHUNK_CONV_OP = "kda_chunk_conv"
+_MIXED_CONV_OP = "kda_mixed_conv"
+_GATE_UP_OP = "kda_gate_up"
 _FUSED_HEAD_DIM = 128
 """Key and value head width the fused verify ops are compiled for."""
 _FUSED_CONV_TAPS = 4
@@ -1386,6 +1899,10 @@ _FUSED_CONV_TAPS = 4
 _CHUNK_CONV_VEC = 2
 """Adjacent channels a lane of the ``kda_chunk_conv`` kernel owns. q, k and
 v each span a multiple of it, so no lane's channels straddle two of them."""
+
+_GATE_UP_BLOCK_COLUMNS = 128
+"""Gate columns one ``kda_gate_up`` CTA writes; a gate's width is a
+multiple of it."""
 
 
 def _check_conv_shapes(
@@ -1457,6 +1974,42 @@ def _check_conv_operands(
     _check_rank(1, conv_rows=conv_rows)
 
 
+def _check_split_conv_operands(
+    op_name: str,
+    qkv: TensorValue,
+    conv_weight: TensorValue,
+    conv_pool: BufferValue,
+    conv_rows: TensorValue,
+    input_row_offsets: TensorValue,
+    verify_width: TensorValue,
+    qk_channels: int,
+    v_channels: int,
+) -> None:
+    """Raises ``ValueError`` unless the operands fit a split conv op.
+
+    The op splits its output into q and k of ``qk_channels`` channels each,
+    then v of ``v_channels``.
+    """
+    _check_conv_operands(op_name, qkv, conv_weight, conv_pool, conv_rows)
+    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
+    _check_dtype(DType.int64, verify_width=verify_width)
+    _check_rank(
+        1, input_row_offsets=input_row_offsets, verify_width=verify_width
+    )
+    if qk_channels % _CHUNK_CONV_VEC or v_channels % _CHUNK_CONV_VEC:
+        raise ValueError(
+            f"{op_name} splits q, k and v at multiples of"
+            f" {_CHUNK_CONV_VEC} channels, got {qk_channels} and {v_channels}"
+        )
+    conv_dim = qkv.shape[1]
+    _check_same_dim(
+        "the channel axis",
+        qkv=conv_dim,
+        heads=Dim(2 * qk_channels + v_channels),
+    )
+    _check_conv_shapes(conv_dim, conv_weight, conv_pool)
+
+
 def _window_rows(rows: Dim, verify_width: TensorValue) -> Dim:
     """Returns the rows of a verify's conv input copy, ``K + 1`` a sequence."""
     return Dim(rows) * (Dim(verify_width.shape[0]) + 1)
@@ -1473,14 +2026,15 @@ def kda_chunk_conv(
     num_key_heads: int,
     num_value_heads: int,
     head_dim: int,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
     """Runs a draft-free verify's short conv into :func:`kda_chunk`'s q, k, v.
 
-    Computes
-    :func:`~max.nn._graph_ops.state_space.gated_delta_conv1d_verify_fwd`
-    with ``silu`` at a verify width of zero, which commits every conv
-    window, then the bf16 cast of its output and the split of that cast into
-    q, k and v, and returns what those return, bit for bit, from one launch.
+    Computes :func:`gated_delta_conv1d_verify_fwd` with ``silu`` at a verify
+    width of zero, which commits every conv window, then the bf16 cast of its
+    output and the split of that cast into q, k and v, and returns what those
+    return, bit for bit, from one launch.
     The conv takes ``qkv`` widened to float32, which is exact, so a bf16
     ``qkv`` is read as it is. A verify with drafts must leave the conv windows
     to the rollback, and this op commits them, so it raises at run time for
@@ -1490,54 +2044,67 @@ def kda_chunk_conv(
     beside :func:`kda_verify_ring_kgroup_conv`: a 4-tap conv, with ``qkv``
     holding q and k of the key heads and then v of the value heads.
 
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
+    for each requested ``t``, the window the row would commit had it ended
+    at token ``t`` into the checkpoint's pool row: the three inputs before
+    ``t``, oldest first, carrying the stored window forward when ``t < 3``.
+    Any ``t`` with ``0 < t < len_b`` works; the op traps on the device on
+    any other. Outputs and the rows' own windows are unchanged. A
+    checkpoint row must be no row's ``conv_rows`` row nor another
+    checkpoint's row.
+
     Args:
-        qkv: ``[total_tokens, conv_dim]`` bf16 or float32 raw conv input.
-        conv_weight: ``[conv_dim, 4]`` float32 depthwise conv taps.
-        conv_pool: ``[conv_rows, conv_dim, 3]`` conv window pool, committed
-            in place.
-        conv_rows: ``[batch_size]`` uint32 conv pool row per sequence.
-        input_row_offsets: ``[batch_size + 1]`` uint32 ragged offsets.
-        verify_width: The operand
-            :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
-        num_key_heads: Heads of q and of k.
-        num_value_heads: Heads of v.
-        head_dim: Channels a head.
+        qkv: The bf16 or float32 raw conv input, ``[total_tokens,
+            conv_dim]``.
+        conv_weight: The float32 depthwise conv taps, ``[conv_dim, 4]``.
+        conv_pool: The conv window pool, ``[conv_rows, conv_dim, 3]``,
+            committed in place.
+        conv_rows: The uint32 conv pool row of each sequence,
+            ``[batch_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        num_key_heads: The number of heads of q and of k.
+        num_value_heads: The number of heads of v.
+        head_dim: The number of channels in a head.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, ``-1`` for none. Needs
+            ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` conv pool rows that
+            take the checkpoint windows. Needs ``checkpoint_tokens``.
 
     Returns:
-        q and k, ``[total_tokens, num_key_heads, head_dim]``, and v,
-        ``[total_tokens, num_value_heads, head_dim]``, all bf16, then the
+        A tuple of q and k, ``[total_tokens, num_key_heads, head_dim]``, and
+        v, ``[total_tokens, num_value_heads, head_dim]``, all bf16, then the
         conv input copy, ``[batch_size * (K + 1), conv_dim]`` float32, which
         a verify of no drafts leaves unwritten.
 
     Raises:
-        ValueError: If the dtypes, ranks or extents fall outside the contract.
+        ValueError: If the dtypes, ranks or extents fall outside the
+            contract, or only one checkpoint operand is given.
     """
-    _check_conv_operands(_CHUNK_CONV_OP, qkv, conv_weight, conv_pool, conv_rows)
-    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
-    _check_dtype(DType.int64, verify_width=verify_width)
-    _check_rank(
-        1, input_row_offsets=input_row_offsets, verify_width=verify_width
+    checkpoint_inputs = checkpoint_operands(
+        _CHUNK_CONV_OP, checkpoint_tokens, checkpoint_rows, conv_rows.shape[0]
+    )
+    _check_split_conv_operands(
+        _CHUNK_CONV_OP,
+        qkv,
+        conv_weight,
+        conv_pool,
+        conv_rows,
+        input_row_offsets,
+        verify_width,
+        num_key_heads * head_dim,
+        num_value_heads * head_dim,
     )
     total_tokens, conv_dim = qkv.shape
-    qk_channels = num_key_heads * head_dim
-    v_channels = num_value_heads * head_dim
-    if qk_channels % _CHUNK_CONV_VEC or v_channels % _CHUNK_CONV_VEC:
-        raise ValueError(
-            f"{_CHUNK_CONV_OP} splits q, k and v at multiples of"
-            f" {_CHUNK_CONV_VEC} channels, got {qk_channels} and {v_channels}"
-        )
-    _check_same_dim(
-        "the channel axis",
-        qkv=conv_dim,
-        heads=Dim(2 * qk_channels + v_channels),
-    )
-    _check_conv_shapes(conv_dim, conv_weight, conv_pool)
     device = qkv.device
     qk_type = TensorType(
         DType.bfloat16, [total_tokens, num_key_heads, head_dim], device
     )
     results = ops.inplace_custom(
-        _CHUNK_CONV_OP,
+        _CHUNK_CONV_OP + ("_checkpoint" if checkpoint_inputs else ""),
         device,
         [
             qkv,
@@ -1546,6 +2113,7 @@ def kda_chunk_conv(
             conv_rows,
             input_row_offsets,
             verify_width,
+            *checkpoint_inputs,
         ],
         [
             qk_type,
@@ -1564,6 +2132,249 @@ def kda_chunk_conv(
     )
     q, k, v, window = (result.tensor for result in results)
     return q, k, v, window
+
+
+def kda_mixed_conv(
+    qkv: TensorValue,
+    conv_weight: TensorValue,
+    conv_pool: BufferValue,
+    conv_rows: TensorValue,
+    input_row_offsets: TensorValue,
+    verify_width: TensorValue,
+    *,
+    num_key_heads: int,
+    num_value_heads: int,
+    head_dim: int,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+) -> tuple[
+    tuple[TensorValue, TensorValue, TensorValue],
+    tuple[TensorValue, TensorValue, TensorValue],
+    TensorValue,
+]:
+    """Runs a mixed verify's short conv, split by row kind, in one launch.
+
+    A verify with drafts that carries prompt rows reads its rows two ways. A
+    row of at most one token and its ``K`` drafts verifies: it gets the
+    float32 q, k and v and the input copy that
+    :func:`~max.nn._graph_ops.state_space.gated_delta.gated_delta_conv1d_verify_fwd`
+    gives it with ``silu``, bit for bit, and its conv window stays for the
+    rollback. A longer row is a prompt chunk: it gets the bf16 q, k and v
+    :func:`kda_chunk_conv` writes, bit for bit, the SM100 prefill's own
+    operands, and commits its conv window at its last real token. A row
+    writes only its own kind's outputs.
+
+    The contract is :func:`kda_chunk_conv`'s, with at least one draft.
+
+    With ``checkpoint_tokens`` and ``checkpoint_rows``, a prompt row also
+    writes its checkpoint windows as :func:`kda_chunk_conv` does, each
+    ``t`` counted from the row's first token and below its real length,
+    ``len - K``. A verifying row must ask for none. The op traps on the
+    device when a request breaks either rule.
+
+    Args:
+        qkv: The bf16 or float32 raw conv input, ``[total_tokens,
+            conv_dim]``.
+        conv_weight: The float32 depthwise conv taps, ``[conv_dim, 4]``.
+        conv_pool: The conv window pool, ``[conv_rows, conv_dim, 3]``,
+            committed in place for the prompt rows.
+        conv_rows: The uint32 conv pool row of each sequence,
+            ``[batch_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        num_key_heads: The number of heads of q and of k.
+        num_value_heads: The number of heads of v.
+        head_dim: The number of channels in a head.
+        checkpoint_tokens: As for :func:`kda_chunk_conv`.
+        checkpoint_rows: As for :func:`kda_chunk_conv`.
+
+    Returns:
+        The prompt rows' bf16 q, k and v, the verifying rows' float32 q, k
+        and v, each ``[total_tokens, heads, head_dim]``, and the verifying
+        rows' float32 input copy, ``[batch_size * (K + 1), conv_dim]``.
+
+    Raises:
+        ValueError: If the dtypes, ranks or extents fall outside the
+            contract, or only one checkpoint operand is given.
+    """
+    checkpoint_inputs = checkpoint_operands(
+        _MIXED_CONV_OP, checkpoint_tokens, checkpoint_rows, conv_rows.shape[0]
+    )
+    _check_split_conv_operands(
+        _MIXED_CONV_OP,
+        qkv,
+        conv_weight,
+        conv_pool,
+        conv_rows,
+        input_row_offsets,
+        verify_width,
+        num_key_heads * head_dim,
+        num_value_heads * head_dim,
+    )
+    total_tokens, conv_dim = qkv.shape
+    device = qkv.device
+    shapes: list[list[DimLike]] = [
+        [total_tokens, num_key_heads, head_dim],
+        [total_tokens, num_key_heads, head_dim],
+        [total_tokens, num_value_heads, head_dim],
+    ]
+    results = ops.inplace_custom(
+        _MIXED_CONV_OP + ("_checkpoint" if checkpoint_inputs else ""),
+        device,
+        [
+            qkv,
+            conv_weight,
+            conv_pool,
+            conv_rows,
+            input_row_offsets,
+            verify_width,
+            *checkpoint_inputs,
+        ],
+        [
+            *(TensorType(DType.bfloat16, shape, device) for shape in shapes),
+            *(TensorType(DType.float32, shape, device) for shape in shapes),
+            TensorType(
+                DType.float32,
+                [_window_rows(conv_rows.shape[0], verify_width), conv_dim],
+                device,
+            ),
+        ],
+    )
+    q, k, v, q_verify, k_verify, v_verify, window = (
+        result.tensor for result in results
+    )
+    return (q, k, v), (q_verify, k_verify, v_verify), window
+
+
+_SM100_PREFILL_HEADS = (16, 8)
+"""Value heads a device that the SM100 bf16 prefill is built for, as
+``SM100_PREFILL_HEADS`` in ``Kernels/lib/kda/chunk_launch.mojo``."""
+
+
+def kda_sm100_checkpoints_servable(num_value_heads: int, head_dim: int) -> bool:
+    """Returns whether the state ops write in-forward checkpoints here.
+
+    Only the SM100 bf16 prefill writes them, so the geometry matches
+    :func:`kda_sm100_long_rows_servable` and the head count is one the split
+    prefill is built for. Any other head count keeps the engine's
+    page-boundary cut.
+
+    Args:
+        num_value_heads: Value heads one device runs.
+        head_dim: Key and value head width.
+
+    Returns:
+        ``True`` when a prompt row can write its checkpoint inside the
+        forward on this accelerator at this geometry.
+    """
+    return (
+        kda_sm100_long_rows_servable(head_dim)
+        and num_value_heads in _SM100_PREFILL_HEADS
+    )
+
+
+KDA_BT16_CHECKPOINT_GRANULARITY = 16
+"""Token multiple the SM100 bt16 chain writes checkpoints at: its chunk."""
+
+
+def kda_bt16_checkpoints_servable(
+    key_head_dim: int, value_head_dim: int, pool_dtype: DType
+) -> bool:
+    """Returns whether :func:`kda_chunk` writes checkpoints on the bt16 chain.
+
+    The chain serves Qwen3.5's contract (the ``"original"`` gate,
+    probability beta, a bf16 K_FIRST pool, 128-wide heads) at any head
+    count and grouping, and writes checkpoints at multiples of
+    :data:`KDA_BT16_CHECKPOINT_GRANULARITY`. It needs no graph, so it does
+    not ask whether the build registers the op.
+
+    Args:
+        key_head_dim: Key head width.
+        value_head_dim: Value head width.
+        pool_dtype: Storage dtype of the state pool.
+    """
+    # TODO(MXSERV-1534): SM100 and a bf16 pool only, as the bt16 chain is
+    # the one SM100 arm that writes this contract's checkpoints.
+    return (
+        accelerator_api() == "cuda"
+        and has_blackwell_tcgen05()
+        and key_head_dim == _FUSED_HEAD_DIM
+        and value_head_dim == _FUSED_HEAD_DIM
+        and pool_dtype == DType.bfloat16
+    )
+
+
+def kda_sm100_long_rows_servable(head_dim: int) -> bool:
+    """Returns whether :func:`kda_verify_ring_mixed` runs on this device.
+
+    It runs a mixed verify's prompt rows on the SM100 bf16 kernels, which
+    issue tcgen05: the split prefill at the head counts it is built for, the
+    fused prefill at any other.
+
+    Args:
+        head_dim: Key and value head width.
+
+    Returns:
+        ``True`` when a mixed verify's prompt rows can run on this
+        accelerator at this geometry.
+    """
+    return (
+        accelerator_api() == "cuda"
+        and has_blackwell_tcgen05()
+        and head_dim == _FUSED_HEAD_DIM
+    )
+
+
+def kda_verify_commits_prompt_rows(
+    head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
+) -> bool:
+    """Returns whether a KDA verify with drafts commits a prompt row riding it.
+
+    Only the ``"safe"`` gate over a float32 pool has such a route: on
+    tcgen05, :func:`kda_verify_ring_mixed`'s prefill commits the row at any
+    head count; on gfx950, :func:`kda_verify_ring`'s chunk pipeline does
+    (:func:`kda_verify_ring_chunks_long_rows`). A model's spec adapter
+    declares prompt rows from this too, so the export and the layer agree.
+    It needs no graph.
+
+    Args:
+        head_dim: Key and value head width.
+        gate_mode: The layer's forget-gate form.
+        pool_dtype: Dtype of the recurrent state pool.
+
+    Returns:
+        ``True`` when a mixed verify on this accelerator commits its prompt
+        rows.
+    """
+    return (
+        gate_mode == "safe"
+        and pool_dtype == DType.float32
+        and (
+            kda_sm100_long_rows_servable(head_dim)
+            or kda_verify_ring_chunks_long_rows(head_dim, gate_mode, pool_dtype)
+        )
+    )
+
+
+def kda_verify_ring_chunks_long_rows(
+    head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
+) -> bool:
+    """Returns the ``chunk_long_rows`` value :func:`kda_verify_ring` takes here.
+
+    Only gfx950's chunk pipeline runs a prompt row riding the verify; on any
+    other accelerator the flag routes nothing.
+
+    Args:
+        head_dim: Key and value head width.
+        gate_mode: The layer's forget-gate form.
+        pool_dtype: Dtype of the recurrent state pool.
+
+    Returns:
+        ``True`` when this accelerator's verify runs prompt rows on its
+        chunk pipeline at this contract.
+    """
+    return amd_kda_chunk_eligible(head_dim, gate_mode, pool_dtype)
 
 
 def kda_verify_ring_kgroup_conv_servable(
@@ -1618,22 +2429,20 @@ def kda_verify_ring_kgroup_conv(
 ) -> tuple[TensorValue, TensorValue]:
     """Runs a verify's short conv, ring recurrence and gated o_norm as one op.
 
-    Computes
-    :func:`~max.nn._graph_ops.state_space.gated_delta_conv1d_verify_fwd`
-    with ``silu`` over the raw conv input, then :func:`kda_verify_ring`
-    with ``kgroup`` over that conv's q, k and v, then
-    ``(rms_norm(readout, norm_weight.cast(float32), norm_eps) *
-    norm_gate).cast(qkv.dtype)``, and returns what those return, bit for bit:
-    the normalized readout, the ring records, the pools and the conv input
-    copy. With drafts the conv and the recurrence are one launch that keeps
-    the conv output out of memory, and where a CTA holds a whole head the
-    norm is that launch's epilogue. Unlike :func:`kda_verify_ring_conv`,
-    which fuses the conv into the ring kernel that ``kgroup`` replaces, it
-    keeps the K-group kernel. At a verify width of zero, and for a batch
-    holding a prompt row, it runs the two ops' own kernels; those and
-    narrower batches run the norm as a launch of its own.
+    Computes :func:`gated_delta_conv1d_verify_fwd` with ``silu`` over the
+    raw conv input, then :func:`kda_verify_ring` with ``kgroup`` over that
+    conv's q, k and v, then ``(rms_norm(readout, norm_weight.cast(float32),
+    norm_eps) * norm_gate).cast(qkv.dtype)``, and returns what those return,
+    bit for bit: the normalized readout, the ring records, the pools and the
+    conv input copy. With drafts the conv and the K-group recurrence are one
+    launch that keeps the conv output out of memory, and where a CTA holds a
+    whole head the norm is that launch's epilogue. At a verify width of
+    zero, and for a batch holding a prompt row, it runs the conv's and the
+    recurrence's own kernels; those and narrower batches run the norm as a
+    launch of its own.
 
-    The contract is :func:`kda_verify_ring_kgroup_conv_servable`'s: float32
+    The contract is
+    :func:`~max.nn.kernels.kda_verify_ring_kgroup_conv_servable`'s: float32
     operands and pools but for ``qkv``, ``K = V = 128``, the ``"safe"`` gate
     with logit beta, a ``K_FIRST`` pool and a 4-tap conv, with ``qkv``
     holding q and k of the key heads and then v of the value heads. The conv
@@ -1641,31 +2450,36 @@ def kda_verify_ring_kgroup_conv(
     bf16 ``qkv`` itself.
 
     Args:
-        qkv: ``[total_tokens, conv_dim]`` bf16 or float32 raw conv input.
-        conv_weight: ``[conv_dim, 4]`` float32 depthwise conv taps.
-        conv_pool: ``[conv_rows, conv_dim, 3]`` conv window pool, committed
-            in place only at a verify width of zero.
-        conv_rows: ``[batch_size]`` uint32 conv pool row per sequence.
-        raw_gate: ``[total_tokens, num_value_heads, key_head_dim]`` float32
-            forget-gate pre-activation, before ``dt_bias`` is added.
-        beta_logits: ``[total_tokens, num_value_heads]`` float32.
-        a_log: ``[num_value_heads]`` float32.
-        dt_bias: ``[num_value_heads, key_head_dim]`` float32.
-        cu_seqlens: ``[batch_size + 1]`` int32 exclusive prefix offsets.
-        state_pool: ``[max_slots, num_value_heads, key_head_dim,
-            value_head_dim]`` float32 live pool.
-        state_indices: ``[batch_size]`` int32 pool slot per sequence.
-        ring: As for :func:`kda_verify_ring`.
-        ring_indices: ``[batch_size]`` ring row per sequence.
-        verify_width: The operand
-            :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
-        norm_weight: ``[value_head_dim]`` bf16 or float32 o_norm weight.
-        norm_gate: ``[total_tokens, num_value_heads, value_head_dim]``
-            float32 output gate, after its sigmoid.
+        qkv: The bf16 or float32 raw conv input, ``[total_tokens,
+            conv_dim]``.
+        conv_weight: The float32 depthwise conv taps, ``[conv_dim, 4]``.
+        conv_pool: The conv window pool, ``[conv_rows, conv_dim, 3]``,
+            committed in place only at a verify width of zero.
+        conv_rows: The uint32 conv pool row of each sequence,
+            ``[batch_size]``.
+        raw_gate: The float32 forget-gate pre-activation, before ``dt_bias``
+            is added, ``[total_tokens, num_value_heads, key_head_dim]``.
+        beta_logits: The float32 per-token delta-rule beta,
+            ``[total_tokens, num_value_heads]``.
+        a_log: The float32 per-head gate scale, ``[num_value_heads]``.
+        dt_bias: The float32 per-key gate bias, ``[num_value_heads,
+            key_head_dim]``.
+        cu_seqlens: The int32 exclusive prefix offsets, ``[batch_size + 1]``.
+        state_pool: The float32 live state pool, ``[max_slots,
+            num_value_heads, key_head_dim, value_head_dim]``.
+        state_indices: The int32 pool slot of each sequence,
+            ``[batch_size]``.
+        ring: The ring pool, as for :func:`kda_verify_ring`.
+        ring_indices: The ring row of each sequence, ``[batch_size]``.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        norm_weight: The bf16 or float32 o_norm weight, ``[value_head_dim]``.
+        norm_gate: The float32 output gate, after its sigmoid,
+            ``[total_tokens, num_value_heads, value_head_dim]``.
         norm_eps: The o_norm epsilon.
 
     Returns:
-        The normalized readout, ``[total_tokens, num_value_heads,
+        A tuple of the normalized readout, ``[total_tokens, num_value_heads,
         value_head_dim]`` in ``qkv``'s dtype, and the conv input copy the
         rollback places the conv windows from, ``[batch_size * (K + 1),
         conv_dim]`` float32.
@@ -1778,6 +2592,99 @@ def kda_verify_ring_kgroup_conv(
         ops.squeeze(results[0].tensor, 0),
         cast(TensorValue, results[1]),
     )
+
+
+def kda_gate_up_servable(head_dim: int, dtype: DType) -> bool:
+    """Returns whether a layer's gate up-projections can take :func:`kda_gate_up`.
+
+    The op runs tensor-core tiles on NVIDIA for bf16 projections of rank
+    128, in a build that ships the closed-source kernels. Call this while a
+    graph is being built: it reads that graph's kernel library.
+
+    Args:
+        head_dim: The projections' low rank, the KDA head width.
+        dtype: Dtype of the down projections and the up-projection weights.
+
+    Returns:
+        ``True`` when the op accepts this layer's gates.
+    """
+    return (
+        accelerator_api() == "cuda"
+        and head_dim == _FUSED_HEAD_DIM
+        and dtype == DType.bfloat16
+        and _GATE_UP_OP in Graph.current._kernel_library
+    )
+
+
+def kda_gate_up(
+    f_down: TensorValue,
+    g_down: TensorValue,
+    f_up: TensorValue,
+    g_up: TensorValue,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs a KDA layer's forget-gate and output-gate up-projections as one op.
+
+    Computes ``(f_down @ f_up.T).cast(float32)`` and
+    ``sigmoid((g_down @ g_up.T).cast(float32))`` from bf16 matmul outputs,
+    as two linear layers and their fused epilogues compute them. A verify's
+    few tokens take one tensor-core launch, whose sums may differ from the
+    matmuls' in bf16's last bit; more tokens take the matmuls.
+
+    The contract is :func:`kda_gate_up_servable`'s: bf16 operands of rank
+    128, and gates whose width is a static multiple of 128.
+
+    Args:
+        f_down: ``[total_tokens, rank]`` forget-gate down projection.
+        g_down: ``[total_tokens, rank]`` output-gate down projection.
+        f_up: ``[columns, rank]`` forget-gate up-projection weight.
+        g_up: ``[columns, rank]`` output-gate up-projection weight.
+
+    Returns:
+        The raw forget gate and the output gate after its sigmoid, each
+        ``[total_tokens, columns]`` float32.
+
+    Raises:
+        ValueError: If the dtypes, ranks or extents fall outside the contract.
+    """
+    _check_dtype(
+        DType.bfloat16, f_down=f_down, g_down=g_down, f_up=f_up, g_up=g_up
+    )
+    _check_rank(2, f_down=f_down, g_down=g_down, f_up=f_up, g_up=g_up)
+    total_tokens, rank = f_down.shape
+    columns = f_up.shape[0]
+    _check_same_dim(
+        "the token axis", f_down=total_tokens, g_down=g_down.shape[0]
+    )
+    _check_same_dim(
+        "the low rank",
+        f_down=rank,
+        g_down=g_down.shape[1],
+        f_up=f_up.shape[1],
+        g_up=g_up.shape[1],
+    )
+    _check_same_dim("the gate width", f_up=columns, g_up=g_up.shape[0])
+    if rank != StaticDim(_FUSED_HEAD_DIM):
+        raise ValueError(
+            f"{_GATE_UP_OP} is compiled for a rank of {_FUSED_HEAD_DIM}, got"
+            f" {rank}"
+        )
+    if (
+        not isinstance(columns, StaticDim)
+        or int(columns) % _GATE_UP_BLOCK_COLUMNS != 0
+    ):
+        raise ValueError(
+            f"{_GATE_UP_OP} takes gates of a static width that is a multiple"
+            f" of {_GATE_UP_BLOCK_COLUMNS}, got {columns}"
+        )
+    device = f_down.device
+    gate_type = TensorType(DType.float32, [total_tokens, columns], device)
+    raw_gate, norm_gate = ops.custom(
+        _GATE_UP_OP,
+        device,
+        [f_down, g_down, f_up, g_up],
+        [gate_type, gate_type],
+    )
+    return raw_gate.tensor, norm_gate.tensor
 
 
 def _check_verify_ring_conv(
@@ -2474,47 +3381,52 @@ def kda_state_fold(
 
     Given ``conv_pool``, ``conv_row_ids`` and ``qkv_windows``, the same launch
     also places every request's conv window at its accepted length from
-    ``qkv_windows``, the conv inputs the verify captured. The windows are
-    stacked into one tensor here, one graph op for every layer; at a verify
-    width of zero that stack still runs, copying windows the verify left
-    unwritten, and nothing reads the result. Given none of the three, the
-    launch folds the ring only and leaves the conv pool to the caller, which
-    is what a rollback that replays the conv itself does; that launch is a
-    different op, ``kda_state_fold_no_conv``.
+    ``qkv_windows``, the conv inputs the verify captured. On NVIDIA the launch
+    reads each layer's capture where the verify wrote it. Elsewhere the
+    windows are stacked into one tensor here, one graph op for every layer;
+    at a verify width of zero that stack still runs, copying windows the
+    verify left unwritten, and nothing reads the result. Given none of the
+    three, the launch folds the ring only and leaves the conv pool to the
+    caller, which is what a rollback that replays the conv itself does.
 
     ``num_accepted[b]`` must not exceed the row's length in ``row_offsets``:
     past it the ring holds no record of this verify. The kernel clamps a
     larger count to the length, so a zero-length padding row never folds.
 
     Args:
-        state_pool: ``[max_slots, num_value_heads, key_head_dim,
-            value_head_dim]`` live pool, folded in place.
-        ring: ``[ring_rows, num_value_heads, RING_LEN, record_stride]`` ring
-            pool.
-        state_row_ids: ``[num_layers, batch_size]`` live pool rows.
-        ring_row_ids: ``[num_layers, batch_size]`` ring rows.
-        num_accepted: ``[batch_size]`` records to fold.
-        row_offsets: ``[batch_size + 1]`` offsets of the verify's rows, the
-            ``cu_seqlens`` :func:`kda_verify_ring` ran over.
-        verify_width: The operand
-            :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
-        conv_pool: ``[conv_rows, conv_dim, kernel_size - 1]`` conv window
-            pool, placed in place. Optional, with the two below: without all
-            three the conv pool is left alone.
-        conv_row_ids: ``[num_layers, batch_size]`` conv pool rows. Optional;
-            give it together with ``conv_pool`` and ``qkv_windows``, or none of
-            the three.
-        qkv_windows: One ``[window_rows, conv_dim]`` float32 conv input per
-            layer, the copies the verify's conv kernel kept; ``window_rows``
-            must span ``row_offsets``' rows. Optional, with the two above.
-        window_row_len: ``[1]`` int32 scalar: the capture's rows per request.
-            0 reads each request's window at its own offset in
-            ``row_offsets``; a verify's capture passes its width (``K + 1``),
-            the stride the conv kernel wrote each row's tokens at. An operand
-            rather than an argument because a served graph declares its draft
-            width symbolically, so the width is only known at run time;
-            omitted, the placement reads the caller's own layout.
-        state_layout: Pool axis order; must match how the pool was allocated.
+        state_pool: The live state pool, ``[max_slots, num_value_heads,
+            key_head_dim, value_head_dim]``, folded in place.
+        ring: The ring pool, ``[ring_rows, num_value_heads, RING_LEN,
+            record_stride]``, as for :func:`kda_verify_ring`.
+        state_row_ids: The live pool rows, ``[num_layers, batch_size]``.
+        ring_row_ids: The ring rows, ``[num_layers, batch_size]``.
+        num_accepted: The number of records to fold for each row,
+            ``[batch_size]``.
+        row_offsets: The offsets of the verify's rows, ``[batch_size + 1]``:
+            the ``cu_seqlens`` :func:`kda_verify_ring` ran over.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        conv_pool: The optional conv window pool, ``[conv_rows, conv_dim,
+            kernel_size - 1]``, written in place. Give it together with
+            ``conv_row_ids`` and ``qkv_windows``, or omit all of them to
+            leave the conv pool alone.
+        conv_row_ids: The optional conv pool rows, ``[num_layers,
+            batch_size]``. Give it together with ``conv_pool`` and
+            ``qkv_windows``, or omit all of them.
+        qkv_windows: The optional float32 conv inputs, one
+            ``[window_rows, conv_dim]`` tensor per layer, the copies the
+            verify's conv kernel kept; ``window_rows`` must span
+            ``row_offsets``' rows. Give it together with ``conv_pool`` and
+            ``conv_row_ids``.
+        window_row_len: The optional ``[1]`` int32 scalar holding the
+            capture's rows per request. ``0`` reads each request's window at
+            its own offset in ``row_offsets``; a verify's capture passes its
+            width (``K + 1``), the stride the conv kernel wrote each row's
+            tokens at. It is a tensor so a graph with a symbolic draft width
+            can pass it at run time. When omitted, the placement reads the
+            caller's own layout.
+        state_layout: The pool axis order; must match how the pool was
+            allocated. Defaults to ``"K_FIRST"``.
 
     Raises:
         ValueError: If only some of ``conv_pool``, ``conv_row_ids`` and
@@ -2571,8 +3483,9 @@ def kda_state_fold(
         raise ValueError(
             "kda_state_fold's conv windows must share one shape and device"
         )
+    in_place = accelerator_api() == "cuda"
     ops.inplace_custom(
-        "kda_state_fold",
+        "kda_state_fold_layers" if in_place else "kda_state_fold",
         state_pool.device,
         [
             state_pool,
@@ -2583,7 +3496,7 @@ def kda_state_fold(
             row_offsets.cast(DType.uint32),
             conv_pool,
             conv_row_ids.cast(DType.uint32),
-            ops.stack(windows, axis=0),
+            *(windows if in_place else [ops.stack(windows, axis=0)]),
             (
                 stride
                 if stride is not None

@@ -6,6 +6,13 @@ load("@with_cfg.bzl//with_cfg/private:select.bzl", "decompose_select_elements") 
 load("//bazel:config.bzl", "DEFAULT_GPU_MEMORY")
 load("//bazel/internal:test_resources.bzl", "TEST_RESOURCES")  # buildifier: disable=bzl-visibility
 
+# Passes on the driver plugins that the target's `mojo_test_environment`
+# names. The HAL DeviceContext finds its devices only through them.
+HAL_DRIVER_PLUGINS_ENV = select({
+    Label("//:hal_device_context_enabled"): {"MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)"},
+    "//conditions:default": {},
+})
+
 GPU_TEST_ENV = {
     "GPU_ENV_DO_NOT_USE": "$(GPU_CACHE_ENV)",
 }
@@ -89,6 +96,26 @@ def validate_gpu_tags(tags, target_compatible_with):
     ])
     if has_gpu_constraints:
         fail("tests that have 'gpu_constraints' must specify 'tags = [\"gpu\"],' to be run on CI")
+
+def device_graph_constraints(tags):
+    """Return the constraints that keep a device-graph test off the HAL DeviceContext.
+
+    The HAL DeviceContext cannot capture device graphs yet (DRIV-309), so a
+    test tagged `requires-device-graphs` is incompatible under it rather than
+    failing. Remove the tag from every target once the HAL captures graphs.
+
+    Args:
+        tags: The target's 'tags'
+
+    Returns:
+        A value to add to the target's 'target_compatible_with'
+    """
+    if "requires-device-graphs" not in tags:
+        return []
+    return select({
+        "@@//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    })
 
 def get_default_exec_properties(tags, target_compatible_with):
     """Return exec_properties that should be shared between different test target types.
@@ -203,17 +230,8 @@ def _gpu_count(exec_properties):
             return count
     return 1
 
-def get_default_test_env(exec_properties):
-    """Get environment variables that should be shared between different test target types.
-
-    Args:
-        exec_properties: The target's 'exec_properties', merged over the ones
-            'get_default_exec_properties' returns so the GPU count covers
-            'gpu_constraints' too
-
-    Returns:
-        A dictionary that should be added to the test target's 'env'
-    """
+def _default_test_env_impl(ctx):
+    exec_properties = ctx.attr.properties
 
     # TODO(MOTO-1512): 0.6 accounts for unknown overhead
     gpu_memory_limit = float(exec_properties.get("test.resources:gpu-memory", DEFAULT_GPU_MEMORY))
@@ -221,13 +239,58 @@ def get_default_test_env(exec_properties):
     if adjusted_gpu_memory_limit < 0.0:
         fail("GPU memory limit must be at least 1 GiB, got: {}".format(gpu_memory_limit))
 
-    return select({
+    return [platform_common.TemplateVariableInfo({
+        "TEST_GPU_COUNT": str(_gpu_count(exec_properties)),
+        "TEST_GPU_MEMORY_MANAGER_SIZE": str(int(adjusted_gpu_memory_limit * 1073741824.0)),
+    })]
+
+# Reads a test's `exec_properties` after its selects resolve, which a macro
+# cannot do.
+_default_test_env = rule(
+    implementation = _default_test_env_impl,
+    attrs = {
+        # `exec_properties` is a built-in attribute of every rule.
+        "properties": attr.string_dict(),
+    },
+)
+
+def get_default_test_env(name, exec_properties, target_compatible_with):
+    """Get environment variables that should be shared between different test target types.
+
+    Declares `<name>.default_test_env`, which reads `exec_properties` after its
+    selects resolve, so `exec_properties` can be a select.
+
+    Args:
+        name: The test target's name
+        exec_properties: The target's 'exec_properties', merged over the ones
+            'get_default_exec_properties' returns so the GPU count covers
+            'gpu_constraints' too
+        target_compatible_with: The test target's 'target_compatible_with'.
+            A select in 'exec_properties' can match no branch where the test
+            is incompatible, so the helper skips those configurations too.
+
+    Returns:
+        A struct of 'env', to add to the test target's 'env', and
+        'toolchains', to add to its 'toolchains' so that 'env' expands
+    """
+    toolchain = name + ".default_test_env"
+    _default_test_env(
+        name = toolchain,
+        properties = exec_properties,
+        # Not testonly, because a test can set testonly = False. Only its test
+        # uses it, so the unused-targets lint must skip it by this tag.
+        tags = ["manual", "maybe-unused"],
+        target_compatible_with = target_compatible_with,
+        visibility = ["//visibility:private"],
+    )
+
+    env = select({
         "@@//:has_gpu": {
             "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "true",
-            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE": "{}".format(int(adjusted_gpu_memory_limit * 1073741824.0)),
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE": "$(TEST_GPU_MEMORY_MANAGER_SIZE)",
             "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT": "100",
             # Read by nvidia_device_wrapper, which pins only single-GPU tests.
-            "MODULAR_TEST_GPU_COUNT": str(_gpu_count(exec_properties)),
+            "MODULAR_TEST_GPU_COUNT": "$(TEST_GPU_COUNT)",
         },
         "//conditions:default": {},
     }) | select({
@@ -251,6 +314,7 @@ def get_default_test_env(exec_properties):
         },
         "//conditions:default": {},
     })
+    return struct(env = env, toolchains = [":" + toolchain])
 
 _TOOLS = {
     Label("@llvm-project//llvm:llvm-symbolizer"): "LLVM_SYMBOLIZER_PATH",
@@ -267,7 +331,7 @@ def env_for_available_tools(
     added to data.
 
     Args:
-        location_specifier: The variant of $(location) that we try to emulate with the produced path
+        location_specifier: The location make variable (execpath or rootpath) that we try to emulate with the produced path
         os: Either 'unknown' for macros, or 'linux', or 'macos'
 
     Returns:

@@ -24,7 +24,6 @@ from layout import (
 )
 from layout.tensor_engine import TensorEngine
 from std.memory import alloc, bitcast
-from std.memory.alloc import unsafe_alloc
 from std.random import rand
 from nn.activations import silu
 from state_space.row_rule import commit_len, is_prefill_row
@@ -457,15 +456,17 @@ def run_varlen_causal_conv1d_fwd_gpu[
     var flattened_size = dim * total_seqlen
     for i in range(flattened_size):
         assert_almost_equal(
-            output_gpu_h._storage[i],
-            output_cpu_h._storage[i],
+            output_gpu_h._storage.unsafe_offset(i)[],
+            output_cpu_h._storage.unsafe_offset(i)[],
             rtol=rtol,
         )
 
     var state_flattened_size = batch * dim * state_len
     for i in range(state_flattened_size):
         assert_almost_equal(
-            conv_states_gpu_heap[i], conv_states_h._storage[i], rtol=rtol
+            conv_states_gpu_heap[i],
+            conv_states_h._storage.unsafe_offset(i)[],
+            rtol=rtol,
         )
 
     # Host buffers are List-owned: RAII frees them on scope exit, including on an
@@ -933,9 +934,15 @@ def _nvidia_f32_silu_bits_kernel[
     out_LT: TensorLayout,
     Engine: TensorEngine,
 ](
-    vals: TileTensor[.float32, vals_LT, MutUntrackedOrigin, Engine=Engine],
-    got_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
-    ref_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
+    vals: TileTensor[
+        .float32, vals_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    got_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    ref_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
 ):
     """Compares the NVIDIA f32 SiLU approximation to `silu`, four lanes at a time.
     """
@@ -957,23 +964,24 @@ def test_nvidia_f32_silu_bit_exact() raises:
     f32 `exp` overflows near 88.72, so -89 is past that threshold.
     """
     comptime n = 16
-    var vals_h = unsafe_alloc[Scalar[.float32]](n)
-    vals_h.unsafe_store(0, Scalar[.float32](-80))
-    vals_h.unsafe_store(1, Scalar[.float32](-40))
-    vals_h.unsafe_store(2, Scalar[.float32](0))
-    vals_h.unsafe_store(3, Scalar[.float32](80))
-    vals_h.unsafe_store(4, Scalar[.float32](79.5))
-    vals_h.unsafe_store(5, Scalar[.float32](-79.5))
-    vals_h.unsafe_store(6, Scalar[.float32](1))
-    vals_h.unsafe_store(7, Scalar[.float32](-1))
-    vals_h.unsafe_store(8, Scalar[.float32](-88))
-    vals_h.unsafe_store(9, Scalar[.float32](-89))
-    vals_h.unsafe_store(10, Scalar[.float32](-100))
-    vals_h.unsafe_store(11, Scalar[.float32](50))
-    vals_h.unsafe_store(12, bitcast[.float32](UInt32(0x7FC00000)))
-    vals_h.unsafe_store(13, bitcast[.float32](UInt32(0x7F800000)))
-    vals_h.unsafe_store(14, bitcast[.float32](UInt32(0xFF800000)))
-    vals_h.unsafe_store(15, Scalar[.float32](-1e20))
+    var vals_h: List[Float32] = [
+        -80.0,
+        -40.0,
+        0.0,
+        80.0,
+        79.5,
+        -79.5,
+        1.0,
+        -1.0,
+        -88.0,
+        -89.0,
+        -100.0,
+        50.0,
+        bitcast[.float32](UInt32(0x7FC00000)),
+        bitcast[.float32](UInt32(0x7F800000)),
+        bitcast[.float32](UInt32(0xFF800000)),
+        -1e20,
+    ]
 
     with DeviceContext() as ctx:
         var vals_d = ctx.enqueue_create_buffer[.float32](n)
@@ -991,16 +999,16 @@ def test_nvidia_f32_silu_bit_exact() raises:
                 vals_tt.Engine,
             ]
         ](vals_tt, got_tt, ref_tt, grid_dim=4, block_dim=1)
-        var got_h = unsafe_alloc[Scalar[.float32]](n)
-        var ref_h = unsafe_alloc[Scalar[.float32]](n)
+        var got_h = List(length=n, fill=Scalar[.float32](0))
+        var ref_h = List(length=n, fill=Scalar[.float32](0))
         ctx.enqueue_copy(got_h, got_d)
         ctx.enqueue_copy(ref_h, ref_d)
         ctx.synchronize()
 
         for i in range(n):
-            var v = vals_h.unsafe_load(i)
-            var got = got_h.unsafe_load(i)
-            var exact = ref_h.unsafe_load(i)
+            var v = vals_h[i]
+            var got = got_h[i]
+            var exact = ref_h[i]
             if isnan(v):
                 assert_true(isnan(got) and isnan(exact))
             elif isinf(v) and v > 0:
@@ -1017,9 +1025,6 @@ def test_nvidia_f32_silu_bit_exact() raises:
             else:
                 assert_true(not isnan(got) and not isinf(got))
                 assert_true(not isnan(exact) and not isinf(exact))
-        got_h.unsafe_free()
-        ref_h.unsafe_free()
-    vals_h.unsafe_free()
 
 
 def run_varlen_causal_conv1d_fwd_gpu_row_rule[
@@ -1093,7 +1098,7 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         length=batch * dim * state_len, fill=Scalar[dtype](0)
     )
     for i in range(batch * dim * state_len):
-        conv_states_seed_heap[i] = conv_states_h._storage[i]
+        conv_states_seed_heap[i] = conv_states_h._storage.unsafe_offset(i)[]
 
     var x_device = ctx.enqueue_create_buffer[dtype](dim * total_seqlen)
     ctx.enqueue_copy(x_device, x_h._storage)
@@ -1189,7 +1194,9 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         conv_states_main_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_main_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_main_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[
+            i
+        ]
     _conv_cpu[False,](
         x_h,
         weight_h,
@@ -1204,7 +1211,9 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
     )
     for i in range(dim * total_seqlen):
         assert_almost_equal(
-            output_h._storage[i], output_main_h._storage[i], rtol=0.01
+            output_h._storage.unsafe_offset(i)[],
+            output_main_h._storage.unsafe_offset(i)[],
+            rtol=0.01,
         )
 
     var real_lengths = List[Int](fill=0, length=batch)
@@ -1237,7 +1246,7 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         conv_states_ref_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_ref_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_ref_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[i]
     var output_ref_heap = List(length=dim * real_total, fill=Scalar[dtype](0))
     var output_ref_h = TileTensor(output_ref_heap, row_major(dim, real_total))
     _conv_cpu[False,](

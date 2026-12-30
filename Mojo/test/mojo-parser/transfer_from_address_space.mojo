@@ -41,7 +41,7 @@ def take_ref[addr_space: AddressSpace](ref[_, addr_space] x: MemTC):
 # CHECK-NEXT: lit.ownership.mark_destroyed [[SRC]]
 # CHECK-NEXT: lit.call {{.*}}@"take_owned{{.*}}([[TMP]])
 def transfer_to_owned_argument():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = MemTC()
     take_owned(s^)
 
@@ -53,13 +53,46 @@ def transfer_to_owned_argument():
 # CHECK-NEXT: lit.ownership.mark_destroyed [[SRC]]
 # CHECK: lit.call {{.*}}MemTC::@"__init__(move:{{.*}}([[TMP]],
 def transfer_to_result() -> MemTC:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = MemTC()
     return s^
 
 
 def use_after_transfer():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = MemTC()  # expected-note {{'s' declared here}}
     take_owned(s^)
     take_ref(s)  # expected-error {{use of uninitialized value 's'}}
+
+
+# MOCO-5730: An owned read needs a trivial move, not a copy constructor.
+struct MoveOnly(Movable):
+    var value: Int
+
+
+# CHECK-LABEL: lit.fn @"move_from_pointer
+# CHECK: [[SRC:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
+# CHECK: [[TMP:%.*]] = lit.var.decl "anonymous
+# CHECK-NEXT: lit.memcpy [[SRC]], [[TMP]]
+# CHECK-NEXT: lit.ownership.mark_destroyed [[SRC]]
+def move_from_pointer[o: MutOrigin](
+    p: Pointer[MoveOnly, o, address_space=.shared],
+) -> MoveOnly:
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
+
+
+struct RegisterMoveOnly(RegisterPassable):
+    var value: Int
+
+
+# CHECK-LABEL: lit.fn @"move_register_from_pointer
+# CHECK: [[SRC:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
+# CHECK: lit.load.consume [[SRC]]
+def move_register_from_pointer[o: MutOrigin](
+    p: Pointer[RegisterMoveOnly, o, address_space=.shared],
+) -> RegisterMoveOnly:
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)

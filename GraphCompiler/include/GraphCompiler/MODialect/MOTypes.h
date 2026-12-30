@@ -40,7 +40,7 @@ class MOHasDeviceTypeInterface;
 
 /// Kernel-operand category of a type, from `MOKernelOperandTypeInterface`.
 /// `Buffer` is a mutable tensor.
-enum class KernelOperandKind { Tensor, Buffer, Scalar, Opaque };
+enum class KernelOperandKind { Tensor, Buffer, Scalar };
 } // namespace M::MO
 
 namespace mlir {
@@ -64,7 +64,6 @@ using ScalarValue = M::TypedValue<M::MO::ScalarType>;
 using ShapeAttr = MOSH::ShapeAttr;
 using ShapeType = MOSH::ShapeType;
 using TensorValue = M::TypedValue<M::MO::TensorType>;
-using ListValue = M::TypedValue<M::MO::ListType>;
 using BufferValue = M::TypedValue<M::MO::BufferType>;
 using ChainValue = M::TypedValue<M::MO::ChainType>;
 

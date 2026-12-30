@@ -33,7 +33,10 @@ from .semaphore import NamedBarrierSemaphore, Semaphore
 # Synchronization operations
 from .sync import (
     AMDScheduleBarrierMask,
+    BLOCK_SCOPE,
+    DEVICE_SCOPE,
     async_copy_arrive,
+    async_mark,
     barrier,
     cp_async_bulk_commit_group,
     cp_async_bulk_wait_group,
@@ -49,7 +52,6 @@ from .sync import (
     schedule_group_barrier,
     syncwarp,
     umma_arrive_leader_cta,
-    umma_arrive_peer_cta,
     s_barrier_signal,
     s_barrier_wait,
     s_setprio,
@@ -62,4 +64,5 @@ from .sync import (
     s_wait_tensorcnt,
     s_waitcnt,
     s_waitcnt_barrier,
+    wait_async_mark,
 )

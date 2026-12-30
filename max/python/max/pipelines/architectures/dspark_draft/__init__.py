@@ -10,20 +10,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Model-agnostic DSpark draft: block nn.Module + registry entry.
+"""Model-agnostic DSpark draft on ModuleV3: block Module + registry entry.
 
 Speculators-format DSpark drafters declare the generic HuggingFace
 architectures ``["DSparkDraftModel"]`` shared across target model lines,
-and the draft nn.Module is likewise target-agnostic: each unified target
-architecture imports it and drives it inside its compiled graph. The
-format helpers (config parsing, d2t vocabulary map, checkpoint weight
-handling) live in the ``speculators_common`` package.
+and the draft Module is likewise target-agnostic: each unified target
+architecture drives it inside its compiled graph. :class:`DSparkDrafter`
+builds the draft on ModuleV3.
 """
 
-from .arch import dspark_speculators_draft_arch
-from .dspark_speculators_draft import DSparkSpeculatorsDraft
+from .arch import dspark_speculators_draft_modulev3_arch
+from .draft import DSparkDrafter, DSparkDrafterConfig
 
 __all__ = [
-    "DSparkSpeculatorsDraft",
-    "dspark_speculators_draft_arch",
+    "DSparkDrafter",
+    "DSparkDrafterConfig",
+    "dspark_speculators_draft_modulev3_arch",
 ]

@@ -50,6 +50,8 @@ from max.pipelines.lib import (
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
 from max.pipelines.modeling.types import TextGenerationRequest
 
+from .model_config import max_images_per_request
+
 # The per-tile patch grids, forwarded by the stock tokenizer from the
 # processor's `spatial_shapes` output.
 TILE_GRIDS_KEY = "spatial_shapes"
@@ -119,12 +121,23 @@ class _RecordingProcessor:
         return out
 
 
+_NO_TORCHVISION = (
+    "an image request reached a serve built without the vision processor "
+    "(torchvision is missing); images are not served"
+)
+_TEXT_ONLY = (
+    "this serve is text only (max_images_per_request 0); images are not served"
+)
+
+
 class _TextOnlyProcessor:
-    """Serves text where the vision processor cannot be constructed.
+    """Serves text where images are not served.
 
     This family's image processor needs torchvision, which some serve
     environments do not ship; AutoProcessor then raises and the stock
-    tokenizer cannot be built at all. This shim covers the two members
+    tokenizer cannot be built at all. A text-only serve (an image cap of
+    0) builds no tower, so it refuses images too. This shim covers the two
+    members
     the stock path uses for text requests - the call (delegated to the
     text tokenizer) and apply_chat_template (the checkpoint ships one
     chat_template.jinja, which the text tokenizer loads as well, so the
@@ -132,8 +145,9 @@ class _TextOnlyProcessor:
     with the reason rather than mis-served.
     """
 
-    def __init__(self, delegate: Any) -> None:
+    def __init__(self, delegate: Any, reason: str) -> None:
         self._delegate = delegate
+        self._reason = reason
 
     def __call__(
         self,
@@ -144,10 +158,7 @@ class _TextOnlyProcessor:
         **kwargs: Any,
     ) -> dict[str, Any]:
         if images:
-            raise ValueError(
-                "an image request reached a serve built without the vision "
-                "processor (torchvision is missing); images are not served"
-            )
+            raise ValueError(self._reason)
         ids = self._delegate(text, add_special_tokens=add_special_tokens)[
             "input_ids"
         ]
@@ -166,11 +177,7 @@ class _TextOnlyProcessor:
                 continue
             for part in content:
                 if part.get("type") != "text":
-                    raise ValueError(
-                        "an image request reached a serve built without "
-                        "the vision processor (torchvision is missing); "
-                        "images are not served"
-                    )
+                    raise ValueError(self._reason)
         rendered = self._delegate.apply_chat_template(
             messages, tokenize=tokenize, tools=tools, **options
         )
@@ -194,11 +201,12 @@ class Lfm2VlTokenizer(TextAndVisionTokenizer):
             # stock init's remaining steps; the shim below covers text.
             self._finish_init_text_only(pipeline_config)
         processor = getattr(self, "processor", None)
-        self.processor = (
-            _RecordingProcessor(processor)
-            if processor is not None
-            else _TextOnlyProcessor(self.delegate)
-        )
+        if max_images_per_request(pipeline_config) == 0:
+            self.processor = _TextOnlyProcessor(self.delegate, _TEXT_ONLY)
+        elif processor is None:
+            self.processor = _TextOnlyProcessor(self.delegate, _NO_TORCHVISION)
+        else:
+            self.processor = _RecordingProcessor(processor)
 
     def _finish_init_text_only(self, pipeline_config: PipelineConfig) -> None:
         """Completes what the stock init does after building the processor."""

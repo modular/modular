@@ -41,7 +41,6 @@ from max.pipelines.architectures.glm5_next.layers.mlp import (
     Glm5NextExpertParallelMoE,
 )
 from max.tensor import Tensor
-from max.tensor.executor import CompilingExecutor, set_default_executor
 from max.tensor.realization_context import lazy
 
 _BUFFER_ROWS = 8192
@@ -126,7 +125,7 @@ def test_ep_gate_up_swiglu_quantize_is_two_kernels(
         # Compiled like the model graph. Only the result outlives the lazy
         # scope, so the gate/up output is an intermediate the compiler is
         # free to fuse away.
-        with set_default_executor(CompilingExecutor()), lazy():
+        with lazy():
             out = quant_ops.grouped_matmul_silu(
                 tokens,
                 gate_up,

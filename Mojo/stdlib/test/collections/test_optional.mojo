@@ -13,13 +13,19 @@
 
 from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
+from std.collections.optional import EmptyOptionalError
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
+from std.memory import MaybeUninit
 from std.sys import size_of
-from std.utils._nicheable import UnsafeNicheable
+from std.utils._nicheable import (
+    NicheIndex,
+    UnsafeNicheable,
+    _NonNegativeScalarNiche,
+)
 
 from std.testing import *
 from std.testing import TestSuite
@@ -27,6 +33,7 @@ from test_utils import (
     DelCounter,
     ExplicitDelOnly,
     MoveOnly,
+    Observable,
     PinnedExplicitDelOnly,
     check_write_to,
 )
@@ -138,9 +145,9 @@ def _describe_optional_reg[
     T: TrivialRegisterPassable & Writable
 ](value: OptionalReg[T]) -> String:
     match value:
-        case .Some(payload):
+        case .some(payload):
             return String("some:", payload)
-        case .None:
+        case .none:
             return "none"
 
 
@@ -149,21 +156,78 @@ def test_optional_reg_pattern_matching() raises:
     assert_equal(_describe_optional_reg(OptionalReg[Int]()), "none")
 
     var counter: OptionalReg[Int] = 1
-    if case .Some(ref count) = counter:
+    if case .some(ref count) = counter:
         count += 41
     assert_equal(counter.value(), 42)
 
     var target = 5
     comptime PointerType = Pointer[Int, origin_of(target)]
     var ptr: OptionalReg[PointerType] = PointerType(to=target)
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         assert_equal(p[], 5)
     else:
         raise Error("expected a pointer")
 
     ptr = None
-    if case .Some(_) = ptr:
+    if case .some(_) = ptr:
         raise Error("expected no pointer")
+
+
+@fieldwise_init
+struct RegisterPair(ImplicitlyCopyable, RegisterPassable):
+    """A trivial register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var first: Int
+    var second: Int
+
+
+def test_optional_reg_register_passable_payload() raises:
+    assert_false(OptionalReg[RegisterPair]())
+
+    var pair = OptionalReg(RegisterPair(1, 2))
+    if case .some(p) = pair:
+        assert_equal(p.first, 1)
+        assert_equal(p.second, 2)
+    else:
+        raise Error("expected a pair")
+
+
+struct NonNegativeInt(ImplicitlyCopyable, RegisterPassable, UnsafeNicheable):
+    """A nicheable register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    comptime Niche = _NonNegativeScalarNiche[Self, "value"]
+
+    @staticmethod
+    def niche_count() -> Int:
+        return Self.Niche.niche_count()
+
+    @staticmethod
+    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
+        Self.Niche.write_niche[index](memory)
+
+    @staticmethod
+    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
+        return Self.Niche.classify_niche(memory)
+
+
+def test_optional_reg_nicheable_register_passable_payload() raises:
+    assert_equal(
+        size_of[OptionalReg[NonNegativeInt]](), size_of[NonNegativeInt]()
+    )
+    assert_false(OptionalReg[NonNegativeInt]())
+
+    var value = OptionalReg(NonNegativeInt(7))
+    if case .some(v) = value:
+        assert_equal(v.value, 7)
+    else:
+        raise Error("expected a value")
 
 
 def test_optional_take_mutates() raises:
@@ -233,15 +297,24 @@ struct _NonTrivial(Copyable):
 
 
 def test_optional_triviality() raises:
-    comptime trivial = Optional[Int]
-    assert_true(IsTriviallyCopyable[trivial])
-    assert_true(IsTriviallyMovable[trivial])
-    assert_true(IsTriviallyDeinitable[trivial])
+    comptime Trivial = Optional[Int]
+    assert_true(is_trivially_copyable[Trivial])
+    assert_true(is_trivially_movable[Trivial])
+    assert_true(is_trivially_deinitable[Trivial])
 
-    comptime not_trivial = Optional[_NonTrivial]
-    assert_false(IsTriviallyCopyable[not_trivial])
-    assert_false(IsTriviallyMovable[not_trivial])
-    assert_false(IsTriviallyDeinitable[not_trivial])
+    comptime NotTrivial = Optional[_NonTrivial]
+    assert_false(is_trivially_copyable[NotTrivial])
+    assert_false(is_trivially_movable[NotTrivial])
+    assert_false(is_trivially_deinitable[NotTrivial])
+
+    comptime NichedTrivial = Optional[Pointer[Int, ImmStaticOrigin]]
+    assert_true(is_trivially_copyable[NichedTrivial])
+    assert_true(is_trivially_movable[NichedTrivial])
+    assert_true(is_trivially_deinitable[NichedTrivial])
+
+    comptime NichedNotTrivial = Optional[List[Int]]
+    assert_false(is_trivially_copyable[NichedNotTrivial])
+    assert_false(is_trivially_deinitable[NichedNotTrivial])
 
 
 def test_optional_write_to() raises:
@@ -311,7 +384,7 @@ def test_optional_unwrap() raises:
     assert_true(a)
     assert_equal(123, a[])
     a = Optional[Int](None)
-    with assert_raises(contains="EmptyOptionalError"):
+    with assert_raises[EmptyOptionalError[Int]]():
         _ = a[]
 
 
@@ -328,8 +401,8 @@ def test_optional_iter() raises:
     assert_equal(it.bounds()[0], 1)
     assert_equal(it.bounds()[1].value(), 1)
     assert_equal(it.__next__(), 10)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional(20)
@@ -343,8 +416,8 @@ def test_optional_iter_empty() raises:
     var it = o.__iter__()
     assert_equal(it.bounds()[0], 0)
     assert_equal(it.bounds()[1].value(), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional[Int](None)
@@ -385,6 +458,52 @@ def test_nicheable_size() raises:
     )
 
 
+def test_niched_optional_lifecycle() raises:
+    var copies = 0
+    var moves = 0
+    var dels = 0
+    comptime NicheableType = Observable[
+        CopyOrigin=origin_of(copies),
+        MoveOrigin=origin_of(moves),
+        DelOrigin=origin_of(dels),
+        opt_into_unsafe_niche=True,
+    ]
+    assert_equal(size_of[Optional[NicheableType]](), size_of[NicheableType]())
+
+    var empty = Optional[NicheableType](None)
+    _ = empty^
+    assert_equal(copies, 0)
+    assert_equal(moves, 0)
+    assert_equal(dels, 0)
+
+    var observe = Optional(
+        NicheableType(
+            copies=Pointer(to=copies),
+            moves=Pointer(to=moves),
+            dels=Pointer(to=dels),
+        )
+    )
+    assert_equal(copies, 0)
+    assert_equal(moves, 1)
+    assert_equal(dels, 0)
+
+    # The copy is written in place, so it does not move.
+    var copy_observe = observe.copy()
+    assert_equal(copies, 1)
+    assert_equal(moves, 1)
+    assert_equal(dels, 0)
+
+    var moved = copy_observe^
+    assert_equal(moves, 2)
+    assert_equal(dels, 0)
+
+    _ = moved^
+    _ = observe^
+    assert_equal(copies, 1)
+    assert_equal(moves, 2)
+    assert_equal(dels, 2)
+
+
 def test_optional_reg_nicheable_size() raises:
     comptime PointerType = Pointer[Int, AnyOrigin[mut=True]]
 
@@ -415,7 +534,7 @@ def test_optional_reg_to_optional_implicit_conversion_nicheable() raises:
     assert_true(conforms_to(PointerType, UnsafeNicheable))
 
     var some: Optional[PointerType] = OptionalReg(PointerType(to=target))
-    if case .Some(ptr) = some:
+    if case .some(ptr) = some:
         assert_equal(ptr[], 5)
     else:
         raise Error("expected a pointer")
@@ -486,6 +605,34 @@ def test_optional_iter_owned_bounds() raises:
     assert_equal(it.bounds()[0], 1)
     _ = it.__next__()
     assert_equal(it.bounds()[0], 0)
+
+
+def test_or_else_lazy() raises:
+    var calls = 0
+
+    def fallback() {mut calls} -> Int:
+        calls += 1
+        return 2
+
+    assert_equal(Optional(1).or_else(fallback), 1)
+    assert_equal(calls, 0)
+    assert_equal(Optional[Int]().or_else(fallback), 2)
+    assert_equal(calls, 1)
+    assert_equal(Optional[Int]().or_else(lambda: 3), 3)
+
+
+def test_or_else_lazy_linear_type() raises:
+    var kept = Optional(ExplicitDelOnly(5)).or_else(lambda: ExplicitDelOnly(9))
+    var kept_data = kept.data
+    kept^.destroy()
+    assert_equal(kept_data, 5)
+
+    var fallback = Optional[ExplicitDelOnly]().or_else(
+        lambda: ExplicitDelOnly(9)
+    )
+    var fallback_data = fallback.data
+    fallback^.destroy()
+    assert_equal(fallback_data, 9)
 
 
 def double(var x: Int) -> Float64:
@@ -634,9 +781,7 @@ def test_optional_non_movable_element_type() raises:
 
 def test_optional_non_movable_construct_in_place() raises:
     # `init_with=` populates an `Optional` with a non-`Movable` value in place.
-    var opt = Optional[_NotMovable](
-        init_with=lambda () -> _NotMovable: _NotMovable(7)
-    )
+    var opt = Optional[_NotMovable](init_with=lambda (): _NotMovable(7))
     assert_true(opt)
     assert_equal(opt.bounds()[0], 1)
     assert_equal(opt.value().x, 7)
@@ -782,6 +927,47 @@ def test_large_nested_optional_moves() raises:
     assert_equal(moved.b.value().head, 9)
     for i in range(128):
         assert_equal(moved.b.value().words[i], 9 + i)
+
+
+def test_payload_references_alias() raises:
+    # Every payload accessor and pattern binding references the same storage,
+    # and obtaining one does not invalidate an earlier one.
+    var opt = Optional(10)
+    ref a = opt.value()
+    ref b = opt.unsafe_value()
+    ref c = opt[]
+    a += 1
+    b += 1
+    c += 1
+    match opt:
+        case .some(ref payload):
+            payload += 1
+        case _:
+            pass
+    if case .some(ref payload) = opt:
+        payload += 1
+    assert_equal(a, 15)
+    assert_equal(b, 15)
+    assert_equal(c, 15)
+    assert_equal(opt.value(), 15)
+
+
+def test_guard_case_binding() raises:
+    var opt = Optional(5)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 5)
+    # Reassigning the subject after the binding's last use is allowed.
+    opt = Optional(9)
+    assert_true(opt)
+    assert_equal(opt.value(), 9)
+
+
+def test_optional_reg_guard_case_binding() raises:
+    var opt = OptionalReg[Int](90)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 90)
 
 
 def main() raises:

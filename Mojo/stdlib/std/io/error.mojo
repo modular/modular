@@ -21,12 +21,13 @@ from std.io import IOError, IOErrorKind
 """
 
 import std.format._utils as fmt
+from std.collections.string import UTF8Error
 from std.ffi import ErrNo, get_errno
 from std.hash.hasher import Hasher
 from std.net.addr import SocketAddr
 
 
-__enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
+enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """Classifies an `IOError` independently of the platform.
 
     The enum is open: later releases can add kinds, so a `match` over it is
@@ -41,6 +42,9 @@ __enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """An entity, such as a file, already exists."""
     case invalid_input
     """An argument was invalid."""
+    case invalid_data
+    """The data the operation read was invalid, such as bytes that aren't
+    valid UTF-8."""
     case write_zero
     """A write that had to make progress wrote zero bytes."""
     case connection_refused
@@ -70,6 +74,9 @@ __enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """The operation timed out."""
     case interrupted
     """The operation was interrupted, typically by a signal."""
+    case unsupported
+    """The operation can never succeed on this kind of entity or on this
+    platform, such as waiting for a regular file to become readable."""
     case uncategorized
     """An operating system error that no other kind covers."""
     # TODO: Add more ErrNo/IOErrorKind mappings
@@ -132,6 +139,8 @@ def _kind_from_errno(errno: ErrNo) -> IOErrorKind:
             return .timed_out
         case == ErrNo.EINTR:
             return .interrupted
+        case == ErrNo.ENOSYS:
+            return .unsupported
         # TODO: Add more ErrNo cases
         case _:
             return .uncategorized
@@ -143,16 +152,23 @@ struct _Custom(ImplicitlyCopyable):
     var message: StaticString
 
 
-__union _Cause(ImplicitlyCopyable):
+union _Cause(ImplicitlyCopyable):
     case os(ErrNo)
     case custom(_Custom)
+    # Holds the decode error itself, so its byte offset survives without
+    # formatting a message.
+    case utf8(UTF8Error)
 
 
 # Kept typed rather than preformatted, so attaching an address to a
 # would-block error on a hot path doesn't allocate.
 # TODO: Add a case for operations on two paths, such as `link` and `rename`,
 # written as `link a -> b: ...`, when the file APIs move to `IOError`.
-__union _Subject(ImplicitlyCopyable):
+# TODO: Add a case for a descriptor, written as `epoll_ctl fd 7: ...`, and one
+# for a rejected integer argument, written as `kqueue capacity=0: ...`. The
+# pollers in `std.io._poll` need both: their messages are `StaticString`, so
+# today they can't name the descriptor or the value they rejected.
+union _Subject(ImplicitlyCopyable):
     case none()
     case path(String)
     case addr(SocketAddr)
@@ -205,6 +221,18 @@ struct IOError(ImplicitlyCopyable, Writable):
         self._subject = .none()
 
     @doc_hidden
+    def __init__(out self, *, utf8_error: UTF8Error, operation: StaticString):
+        """Constructs an `invalid_data` error for bytes that aren't UTF-8.
+
+        Args:
+            utf8_error: The decode error.
+            operation: The name of the operation that failed.
+        """
+        self._cause = .utf8(utf8_error)
+        self._operation = operation
+        self._subject = .none()
+
+    @doc_hidden
     def __init__(out self, *, errno: ErrNo, operation: StaticString):
         """Constructs an error from an operating system error code.
 
@@ -240,6 +268,8 @@ struct IOError(ImplicitlyCopyable, Writable):
                 return _kind_from_errno(errno)
             case .custom({kind = kind}):
                 return kind
+            case .utf8(_):
+                return .invalid_data
 
     def _with_subject(var self, var subject: _Subject) -> Self:
         """Returns the error with the path or address it concerns attached.
@@ -278,6 +308,8 @@ struct IOError(ImplicitlyCopyable, Writable):
                 t"{errno} (os error {errno.value})".write_to(writer)
             case .custom({message = message}):
                 message.write_to(writer)
+            case .utf8(utf8_error):
+                utf8_error.write_to(writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
         """Writes the error's debug representation to a writer.
@@ -307,6 +339,11 @@ struct IOError(ImplicitlyCopyable, Writable):
                 case .custom({kind = kind, message = message}):
                     (
                         t", kind={fmt.Repr(kind)}, message={fmt.Repr(message)}"
+                    ).write_to(w)
+                case .utf8(utf8_error):
+                    (
+                        t", kind={fmt.Repr(IOErrorKind.invalid_data)},"
+                        t" message='{utf8_error}'"
                     ).write_to(w)
 
         fmt.FormatStruct(writer, "IOError").fields(write_fields)

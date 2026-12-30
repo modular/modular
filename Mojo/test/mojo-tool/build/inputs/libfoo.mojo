@@ -13,5 +13,5 @@
 
 
 @export("foo")
-def foo(x: Int) abi("C"):
+def foo(x: Int) abi(.c):
     print("hello from foo:", x)

@@ -22,7 +22,7 @@ from std.sys import (
     size_of,
 )
 from std.ffi import external_call, _get_global_or_null
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from std.os import getenv
 
@@ -474,7 +474,7 @@ def select_config[
         256,
         2 * _bk_base[a_type](),
         3,
-    ) if gpu_info == A100 else (1024, 1024, 1024, 1024)
+    ) if gpu_info == A100.gpu_info() else (1024, 1024, 1024, 1024)
 
     comptime opt_list = [_128x128_4, _256x64_4, _256x128_3]
 
@@ -484,7 +484,7 @@ def select_config[
         var bk = bmnk_stage[2]
         var num_stages = bmnk_stage[3]
         var num_blocks = ceildiv(M, bm) * ceildiv(N, bn)
-        var num_waves_base = ceildiv(num_blocks, A100.sm_count)
+        var num_waves_base = ceildiv(num_blocks, A100.gpu_info().sm_count)
 
         # Skip if it requires more shared memory than the GPU supports.
         if (
@@ -517,7 +517,7 @@ def select_config[
                 continue
 
             var num_waves = ceildiv(
-                num_k_partitions * num_blocks, A100.sm_count
+                num_k_partitions * num_blocks, A100.gpu_info().sm_count
             )
             var work_per_SM = bm * bn * k_partition * num_waves
 
@@ -651,7 +651,7 @@ def get_hilbert_lut_with_cache(
     # use runtime lookup since key is computed at runtime
     var cached_ptr = _get_global_or_null(key_str)
 
-    if case .Some(cached_ptr) = cached_ptr:
+    if case .some(cached_ptr) = cached_ptr:
         var device_ptr = cached_ptr.unsafe_bitcast[UInt32]()
         var num_blocks = grid_x * grid_y
         # the cached buffer stays alive as long as the program runs

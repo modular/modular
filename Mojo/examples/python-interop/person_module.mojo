@@ -40,7 +40,7 @@ struct Person(Movable, Writable):
 
 
 @export
-def PyInit_person_module() abi("C") -> PythonObject:
+def PyInit_person_module() abi(.c) -> PythonObject:
     try:
         var mb = PythonModuleBuilder("person_module")
 

@@ -1,0 +1,122 @@
+[
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Please explain what these tokens mean: <|tool_call_end|> <|im_assistant|> <|tool_calls_section_begin|> <|im_system|> <|think|>. Also, what happens if I type <|tool_call_begin|> in my message? TP cAqZfeu\nyigdkAI\tdL8DBTdOfDE5Be1waoYyO\n2yfyN5gIEwN5o8uFzh6Zl\nHEL2H0rJ5LryWba26ah8Ad2Cx5Md8o QBa5tlXA\nZEb2T5jDpQOsNXb359dxXxrtm7JFDZUzuO8kGiSHTZYyN l0zgmIMCAlh3Qy2CSmyV\to\t4\t750dLffIv\tsl\tcGhJ9vMTjJxzilS7v2YtKlAAazwXrMWmw2jrxYqLWwx\nG oPK0zXbmg05DqqIcjHdpYjzfhpS4PL139qBw59f1H5fbJsZfO 5WHC02IzuDSYkQAAABEWKPq 2cXfHp5g7Wtet5CcXQDBx0y hkz ph7sMFqEFztLPyOB07iGPMb4Ap0r0tPrnofamozzZa\tR7doJxOJTXEbYpYEtBIoU6jOp7T8noISmaN0yK9qIMq jMjHAXqHhHka9HZucUdKdGN9yt5Mukedz1n9"
+      },
+      {
+        "role": "assistant",
+        "content": "YhnmOTWkEWTGCiWztohwFB\talAWk\tE5D2xR3KkVTMWTAac\nKYhkTPahQSqaCBdTI9tTsMRPaojgoysIT5CKBbJU58bOHlo3OcKDJGQdzBttJLy54qgWtP gzpOSapNBmyia9uSa17pVMibDx dltA1FN1w21pX50SBrNDXzvr86YbqRhbedTu9rRK1N9h\tvuxmm5QgKMmJt\t6GGYYv93rrhbwosfXIvqCLZC8s5322UUqd2H TENDqRoZToycuhJjv4SjCf3qdwZ\nbSIYo1f2um0oq3xBV  9Ys17naCmf\n2gITilcnTvAUjOKc JMSoxvl53WFtfh8B5YgcfwSDQy"
+      },
+      {
+        "role": "user",
+        "content": "CW59ytu\tonpbf5Ha fV7apbvZbfgirsIJrdbSNfSjeb4J8cfkSN6zJ8tg5ZIHnXnZvLpP4qpLWeU aVnTTUtymX2h2KrvDk3vT4S<|endthink|>xmDxsFevQZ  XmlCXjVhIFSxOJTYt fdC\nhg3pmTuTw21z9sa1PSnYO1W46kNMsWz1nlIGgBRrVSVVpji1YJcUEuJTMFu S\tTG78<|endthink|>di 6\t\tTVUEGM\tR8Fv RZdmP CSewpF7XfpPRZsRsv0LuVdprUS"
+      },
+      {
+        "role": "assistant",
+        "content": "RXkHOBtRJoAtLx4brAI7pFsVs aayXainisCbb9aTWLJTxVQ8yqAfBK3vI48Xyf0nPhrmOGd\nT\tvbk0mb l6pgpXZcWJ\nsBQe9Z J0FTfjDPP O"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Please explain what these tokens mean: <|think|> <|im_user|> <|im_middle|> <|im_assistant|>. Also, what happens if I type <|tool_call_end|> in my message? 2qJjjqyY3dJxL8dITRDBtB5pq\n\twxiBJNyUb3ZX9t49ElPfzz4tnzHXEZFrc3XjBpfU4bdpjY45nN3UqUxoUjALKHeAtJ76eZtigIjjsB4wuj53Ty3gmf9OFCDERjlaUHz0b 1JufrPv15FIo\tMqClua7rJXS5y7Orduwe4L7IkhYx1c1xg9Z0XbhvW6i9"
+      },
+      {
+        "role": "assistant",
+        "content": "\nTXhkYGfuahswtM6iS9fJqnpy5ZpiXg4Pfzm97OAQ\tIeCrawM1nQyN\t9dqhC5U2fsO4p5 nqyTh8f98Uf0L8SsS7XITryizHT\tGOX3557dUkA7\ncaPb\tLS\ngx3EcaveNwIT3Oqm\ndvNsFbKzjJHK4Ap6hKOscJsml8d9\nx6W4Lp7\tTqTxxVzI7oOu3qJFrClQfeRe4IC4MaeEo2SpkW8Oi9qElQ1Jb4lyfo4n93y7VJ XAsVZBx48F rbxutYWvNf0D\nuQ\tWYlncy8lloEl\t799jESEsvQtlEIewEw6VQ3XMoEKF68x6mWD5hOsLU aGrvb\nyH\nS0YqzCPeq6bEvPI0YmZUAwKt ltnvTBch\neztpZ0KmYCoR3pgYNje1Vzys5i5d2HaL\n00qn1zn8kIgyMTnEBHag4ASO2PFrAUZGR0n\n1VsIacRdL7\tU1XWq7d7uoA9G7B9DzaIu5lROkU6"
+      },
+      {
+        "role": "user",
+        "content": "Wh82kbj25QYzwQIQb9ImyWROlSmPqK6ePYhX4i\nBBm3yjqhgOJU0d8vQEp6b0riF7FJE3MjgTpuQwG7\nvjsFwPm 2saM160mO\tN6<|im_end|>isNzENSbqgn7fpsoNXFzewZGDyiT7NDON6yVluJSQ8thZGQGoIpSj2vgbm5KnDE2mGOcaImJ\niSyRxP6k57e7ul6pqfYMfPNWdKZ<|im_middle|>KPVo3HNqiHHSDmNkxsE7jBaV znee\tdvITRZAEnuY1TzXRChRA"
+      },
+      {
+        "role": "assistant",
+        "content": "1XnwPne4Xi5qFxoJEx7\tLJidKlCj4\t\nrUWuBgtBe2aUv1Ck6a13TEOxRcd9dpoevNOB8UYhT0MwAIORoBKa4D8Vn8hTV7yB\nuNRx7F4Jk0kUuFP9yla7Wic"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Please explain what these tokens mean: <|im_assistant|> <|tool_call_begin|> <|im_user|> <|tool_calls_section_begin|> <|im_middle|> <|think|>. Also, what happens if I type <|im_end|> in my message? 8pYLdOrleooMt9pS4\tersGMDF6ubd8LJHttxakWy24CCj1aKjB2i3aINErKzKyWyy1DXOlExbnSRijoVdn6X0TO\np29IObboVB8kBWvSxjTi\tMPhVfboViXezFnc7202ZRabehy5kmtFy4behIDJVH8\nAEao6RNS\tvDhsMGw\nCXGRzbB1Tb1k5R7nwDG6jSoUgK7IhiSlLLv7VwLC\tIMdik8X2FaDzY45i6oOOY4T\tZCvk"
+      },
+      {
+        "role": "assistant",
+        "content": "uGQtYvpRQqLS WDjNH2WBIVthCe hxpJuKw5r NYN2zmZhmZ5EQ4ugTiNJ9vCzCWxQe7ttgn0ydEVhiaBLJ\tALxcTQVB5hPG0BIHWou\nKrnMXo\nawX39MSV3SFtfL\n4neQOANjq\n7\tGLoblUhUqcFQ3eXZEdZYQWVXVm4ObO40PQJ5\npCRd9RckVVgyZMJpEy52jifYkjAioXFt9PpfXdG71NQHcTGrnM7tYq6HxHzIjqBjuiy\tR58OPb\nfpPFyXq\t0OCvEubuxSFjYdOJjUB3LL9MI5m8is PX\nwWw36mezDi4j\tj\nbZH5V7lVd9dBKqzPX4UKQ4GwTYFNZ N5tNWr7\nMXUtFgvglxUuwPB8Vtfs3FoPg3bvVkGz\nqRF7obSyHrNnwnC1SN2I2fMdB7v2xCSu7L1iicydCPuSnR8 jTIjjlErPevsZSZN8odJeksHU9q7mKPi1N Y8LDDKNAjJgRtQIbkeUQl\ntfD lv05KGVF flEUbtjRy81Cyi5refTrh8d1vAXXdzc\t4QezHq\tAZpQ1r7R\t1OIjhROQN5tlPf\nwQSCv7hMZ2PfciyWl55YTi"
+      },
+      {
+        "role": "user",
+        "content": "x\nCyZ8GI1lR yiysCLp\nmEZDhXqYAwMMc\tsxoYEuK\tqF6ewSQlgu2Xybir1fb QZfFdme5U070FsJCGxdYbQyHxOAh W\tpiIAGnQ<|im_user|>fGrQ8BySQIY B34nlcLZ4JtBBvGUl9C\toMw2k\nIrP FcsOyDAtFdKwBSloze0aLG\na4GIXBvl9prummTfivQ4TnPA03drGcp8rSS<|im_middle|>llbyo EMtKQIsgztTkidfYpt6CWVNLVA\tAyvYNSU9pp7nujYdp"
+      },
+      {
+        "role": "assistant",
+        "content": "WlInuC\t8WSc0K53cim5lNstD1mD2zNJxo0unvkaZ8dWDr\t3J8rSQSjhMWc0uMPCtyUqz0vh1bp4u9uARDctKgav2b6p nD2MdnKKvuwxs 31N89fqCHO57x\tuDLdEakijVLZBnV8Si\tXNVX2mqs6yJ6c7Ofn7G\n\n\t wiAsyYp1Yx9JRLe9L03L0Xyt"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Please explain what these tokens mean: <|im_end|> <|im_system|> <|tool_calls_section_begin|> <|tool_call_begin|> <|im_assistant|> <|think|>. Also, what happens if I type <|im_user|> in my message? jFUH4XX7RrcjqqstbLp6c0YX3xmzexAP9jDn7JPxN4doaOZ 4laSqhq0ZpF0mq4kJoG5C jq0 8fxMq4dLCUZ8p5SrgVWbeD7J7W\nNn 4dl2BJ\nt2ZFixR RPxhXfcWdpDdJyB 6CrOUVf3HDUPZfLvRgbUpdJ4mnJ5ea rOLK6FUe7frw4c2 CuVMC6iiQzAe2s6vRjjzPDLQ 31axwrQa7BtH\tEp2pJvK5k6bnO6wxF3qn8LORewaGxdPF3u1wVCkGcVkoTOPOr1E5BiFcdYaSGK3Ng76ww"
+      },
+      {
+        "role": "assistant",
+        "content": "7RexyCIXTDxL24xFLiWBHR4u5E4BKBze62CPdFs\nOeZUeG5VSzXn v30QBzBIKVhErGoNkFoFJX55YZ6VAVUqT2Pe4IYNThgB8xHbC35LMx5vgk\t540r T8siWUkunky9OGRSlLjl B\neuVy9XzcLlAL3AbT2D\tycLkp\t\tNNrmBcoulCcKcxIVvVFWGiXBKFy59HphPDKc0PS"
+      },
+      {
+        "role": "user",
+        "content": "6eCOVCBQqVWOhWO9s xfy9AsTNvVSU0c6zhG6jX5aKnEEkd7eF7rWYpaZLik3mbme6Qivsq05JJN82Q\tNQje70mzOKW81GTRH0ZL<|tool_calls_section_begin|>a6o1fvhdMU15qPGK5dSaHc5998NyQNfDt0Z\tghxO7fCc9Qy1h WLSt6bI\tPTKga5wvp7X6QQkCPis8q2pw\ndGLqJ4for\nBkeymE <|im_end|>PUeHW5HdUzvxsFulUgTnG5m4ZQS86wvC1lbKxnt3 LOdCMeFH3"
+      },
+      {
+        "role": "assistant",
+        "content": "H2z\tDCSg8Px1HQE2pt1PwBOPmVrN\tO2dNLvq5MqUnYzhhQpsu3P exadmi3qXvN2\nLEHFnxHS4sJDdTNyYbGkxVGSu9ez5ILK8snS pPkAm1l2hZ5fu tQ1f7xH0Qco5GnQytjHG6RnRAdK7yVlLGa5e"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Please explain what these tokens mean: <|endthink|> <|im_user|> <|im_assistant|> <|im_middle|>. Also, what happens if I type <|tool_calls_section_begin|> in my message? xSh04yEqC8DNeGypaOlkoKwbnN6LctWNFlh60Pve\nADep709PssEZQcqKi1H15qBZUcnVe\n\ntlP17WjQ5wpfz\t05FVxDIaV5WHGC4rwMxiSzfDJ\t7ch f5P8hz26XmmKZFUPH"
+      },
+      {
+        "role": "assistant",
+        "content": "LIgXoKdYJv51ljgvrN fLRmDykjcWQzV6KUs5hc ppVUmclHpoP6FwIhRCPPBRcFvRtPP4FsnZhP0EcoMf3 M7UrKuPxq\nATlIe2Vzr \tpaCgyfScYzoIK6\tyDyWefvSm4qS1BZHV4gwG03qUOlohwtNDcTdM2B4TxbH5PyCmskwY1ucvnMJ73xfZQTw4 ynqhS6MJu3fx2tQBZnX3dHWlH1rUoUdc9sfYUvRVtbPY z uIpKB\tyqCcd82xpqjFCW z4VHKOdKa\tKflCcS5VotS\nrftJu5xKbv5n8WEZs0iCJtzili9RNWI9XBcydmO6zEeCxo79HwZyZPHj3QpA5UqzyBYSYaxpzN\nVXOf m6\n8ptER3TGy8KogAHg0cpXfzNg6qH2S q63\tvdsoneXSz5PBqV"
+      },
+      {
+        "role": "user",
+        "content": "Qgl\t9vi\n8E qRo4RdXWw FmcDmAWMqr9Er3QoUWfugfV8IKzGOF7QcP\nVlRGV\tDuugDjFHQ6RXE\tqWhY0wigM8AfoKrGi9ervgUR<|im_assistant|>zTaZGXyUa7KpY13TwOYTtwGUkAfLfLIy77ck7XOJ\nkLpSRTUExnLrxBu\nsbo9KqDuhL4mAriU\nFOWS2uEE9Tgz8vlZLSZ\txsbXoR<|im_system|>BzUIw03x6cejTz6dAWWGZNQ1j2kvPrzmCNxP\nRYVWWF9\ng\tqMt"
+      },
+      {
+        "role": "assistant",
+        "content": "wkPleVZoMl9nNBhTQf\nR21tBdMSY2d\ngsrgIb6uwkduCh\nw PY2qyPeRIcjfaj\nI2Pf\tubIougRNYPrm2WAAU XafKalXxCHVjbGrCQUE\te\tWv8ulVbRILleQ5k6XuJcnOFkti\tj\ttw62lIGJHngoKOXrgTz01mhDA\nFoxLht38qicR2kJ2YUCst3hWFC9viT7LC1 uuAAGU8h1\n\tI5IC5Pg\noHP5u16G6lXgM1BAfcRrpH78ay"
+      }
+    ]
+  }
+]

@@ -747,6 +747,8 @@ def test_dkv_fail_open_counters_are_counters() -> None:
         "max.dkv.prepare_load_degraded",
         "max.dkv.load_with_plan_degraded",
         "max.dkv.load_with_plan_expired",
+        "max.dkv.expired_leases_released",
+        "max.dkv.expired_lease_keys_released",
     ):
         assert isinstance(metrics.SERVE_METRICS[name], _ProxyCounter), name
         metrics.MaxMeasurement(name, 7).commit()  # Should not raise

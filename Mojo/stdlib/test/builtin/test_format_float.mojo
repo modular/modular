@@ -141,9 +141,8 @@ def test_float32() raises:
     cases["2.0000002"] = Float32(2.0000002)
     cases["-2.0000002"] = Float32(-2.0000002)
     # Subnormal numbers for float32
-    # TODO(MSTDL-1610): use Float32(1.4e-45) and Float32(-1.4e-45)
-    cases["1e-45"] = Float32(1.4e-44) / 10  # Near minimum subnormal float32
-    cases["-1e-45"] = Float32(-1.4e-44) / 10
+    cases["1e-45"] = Float32(1.4e-45)  # Minimum subnormal float32
+    cases["-1e-45"] = Float32(-1.4e-45)
     # Numbers near system limits for float32
     cases["3.4028235e+38"] = Float32(3.4028234e38)  # Rounds to max float32
     cases["-3.4028235e+38"] = Float32(-3.4028234e38)

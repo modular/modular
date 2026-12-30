@@ -19,10 +19,9 @@ from max import functional as F
 from max.dtype import DType
 from max.nn import Module
 from max.nn.linear import Linear
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
 from max.tensor import Tensor
+
+from ..model_config import Gemma4ForConditionalGenerationConfig
 
 
 class Gemma4VisionPatchEmbedder(Module[..., Tensor]):

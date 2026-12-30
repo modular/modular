@@ -83,6 +83,15 @@ struct TestPassDiagnosticValidator : public mlir::ScopedDiagnosticHandler {
   /// Flag indicating if the expected diagnostic was emitted.
   bool foundExpectedDiagnostic = false;
 };
+
+/// Returns the IR of a module with `numFuncs` empty functions.
+static std::string getFuncsIR(size_t numFuncs) {
+  std::string ir;
+  llvm::raw_string_ostream os(ir);
+  for (size_t i = 0; i < numFuncs; ++i)
+    os << "func.func @f" << i << "() { return }\n";
+  return ir;
+}
 } // namespace
 
 // We can have transform functions that write to a buffer and return a buffer.
@@ -228,4 +237,88 @@ TEST(CachedTransformTest, KeyIgnoresSourceLocations) {
   EXPECT_FALSE(keyA.empty());
   EXPECT_EQ(keyA, keyB)
       << "Cache key must not depend on absolute source-location paths";
+}
+
+// The key of a module with more than one top-level op is written in parallel.
+// It must not depend on the thread count or on source locations, and it must
+// still depend on the IR.
+TEST(CachedTransformTest, ParallelKey) {
+  MLIRContext ctx;
+  ctx.getOrLoadDialect<mlir::func::FuncDialect>();
+  std::string ir = getFuncsIR(/*numFuncs=*/100);
+
+  auto buildKey = [&](StringRef path, bool changeIR) -> std::string {
+    OwningOpRef<ModuleOp> module = parseSourceString<ModuleOp>(ir, &ctx);
+    EXPECT_TRUE(module) << "failed to parse test IR";
+    auto fileLoc = FileLineColLoc::get(&ctx, path, /*line=*/1, /*column=*/1);
+    module->walk([&](Operation *op) { op->setLoc(fileLoc); });
+    if (changeIR) {
+      func::FuncOp func = *module->getOps<func::FuncOp>().begin();
+      func->setAttr("hello", UnitAttr::get(&ctx));
+    }
+
+    WriteableBufferRef key = WriteableBuffer::get();
+    EXPECT_FALSE(failed(writeOperationToCacheKey(module.get(), key)));
+    auto buf = key->getBuffer();
+    return std::string(buf.data(), buf.size());
+  };
+
+  std::string key = buildKey("/install/a/k.mojo", /*changeIR=*/false);
+  EXPECT_TRUE(StringRef(key).starts_with("parallel-key-v1"))
+      << "expected the key to be written in parallel";
+  EXPECT_EQ(key, buildKey("/install/b/k.mojo", /*changeIR=*/false));
+  EXPECT_NE(key, buildKey("/install/a/k.mojo", /*changeIR=*/true));
+
+  ctx.disableMultithreading();
+  EXPECT_EQ(key, buildKey("/install/a/k.mojo", /*changeIR=*/false))
+      << "Cache key must not depend on the thread count";
+}
+
+// A cache hit must rebuild the IR and the diagnostics that the pass pipeline
+// produced on the miss. A module with more than one top-level op is cached as
+// bytecode chunks, and a module with one op as a single bytecode file.
+TEST(CachedTransformTest, PassPipelineResultRoundTrips) {
+  for (size_t numFuncs : {1, 2, 100}) {
+    TempDir tempDir = createTempDir();
+    CPUDeviceRef cpuDevice = getOrCreateCPUDevice(
+        AsyncRT::CPUDeviceSource::Test, CPUDeviceOptions().forDebug());
+    auto transformBackendChainOr =
+        getLocalDefaultBackendChain(tempDir.getPath() / "xform");
+    ASSERT_FALSE(failed(transformBackendChainOr));
+    auto transformCache =
+        RCRef<TransformCache>::create(transformBackendChainOr.takeValue());
+
+    MLIRContext ctx;
+    ctx.getOrLoadDialect<mlir::func::FuncDialect>();
+    std::string ir = getFuncsIR(numFuncs);
+    bool actuallyRun = true;
+
+    auto runCached = [&]() -> std::string {
+      OwningOpRef<ModuleOp> module = parseSourceString<ModuleOp>(ir, &ctx);
+      EXPECT_TRUE(module) << "failed to parse test IR";
+      unsigned line = 0;
+      module->walk([&](Operation *op) {
+        op->setLoc(FileLineColLoc::get(&ctx, "k.mojo", ++line, /*column=*/1));
+      });
+
+      PassManager pm(&ctx);
+      pm.addNestedPass<func::FuncOp>(std::make_unique<TestPass>(&actuallyRun));
+      TestPassDiagnosticValidator validator(&ctx);
+      AnyAsyncValueRef ready =
+          cachedTransform(module->getOperation(), transformCache.copy(),
+                          cpuDevice->getReadyChain().copy(), pm);
+      await(ready);
+      EXPECT_FALSE(ready.isError());
+      EXPECT_TRUE(validator.foundExpectedDiagnostic);
+
+      std::string result;
+      llvm::raw_string_ostream os(result);
+      module->print(os, OpPrintingFlags().enableDebugInfo());
+      return result;
+    };
+
+    std::string missIR = runCached();
+    actuallyRun = false;
+    EXPECT_EQ(missIR, runCached()) << "numFuncs = " << numFuncs;
+  }
 }

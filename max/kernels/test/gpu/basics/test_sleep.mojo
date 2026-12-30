@@ -26,7 +26,9 @@ from max.gpu.host import DeviceContext
 from std.testing import assert_true
 
 
-def sleep_kernel_100ms(result_ptr: MutPointer[UInt64, MutUntrackedOrigin]):
+def sleep_kernel_100ms(
+    result_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
+):
     """GPU kernel that sleeps for 100ms and stores elapsed time."""
     # Use global_perf_counter_ns() which returns actual nanoseconds on GPUs.
     var start = global_perf_counter_ns()
@@ -35,7 +37,9 @@ def sleep_kernel_100ms(result_ptr: MutPointer[UInt64, MutUntrackedOrigin]):
     result_ptr[] = end - start
 
 
-def sleep_kernel_500us(result_ptr: MutPointer[UInt64, MutUntrackedOrigin]):
+def sleep_kernel_500us(
+    result_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
+):
     """GPU kernel that sleeps for 500 microseconds (sub-1ms)."""
     var start = global_perf_counter_ns()
     sleep(0.0005)
@@ -43,7 +47,7 @@ def sleep_kernel_500us(result_ptr: MutPointer[UInt64, MutUntrackedOrigin]):
     result_ptr[] = end - start
 
 
-def sleep_kernel_zero(result_ptr: MutPointer[UInt64, MutUntrackedOrigin]):
+def sleep_kernel_zero(result_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """GPU kernel that sleeps for zero duration (should return immediately)."""
     var start = global_perf_counter_ns()
     sleep(0.0)
@@ -118,7 +122,7 @@ def test_sleep_zero(ctx: DeviceContext) raises:
 
 
 def perf_counter_kernel(
-    result_ptr: MutPointer[UInt64, MutUntrackedOrigin],
+    result_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
 ):
     """GPU kernel that measures a single sleep with both timer functions."""
     # Measure the SAME sleep interval with both counters. If both return
@@ -130,8 +134,8 @@ def perf_counter_kernel(
     sleep(0.01)
     var pc_end = perf_counter_ns()
     var gpc_end = global_perf_counter_ns()
-    result_ptr[0] = UInt64(pc_end - pc_start)
-    result_ptr[1] = gpc_end - gpc_start
+    result_ptr[] = UInt64(pc_end - pc_start)
+    result_ptr.unsafe_offset(1)[] = gpc_end - gpc_start
 
 
 def test_perf_counter_ns(ctx: DeviceContext) raises:

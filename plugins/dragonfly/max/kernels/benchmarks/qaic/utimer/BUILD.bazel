@@ -1,0 +1,9 @@
+load("//bazel:api.bzl", "mojo_library")
+
+package(default_visibility = ["//visibility:public"])
+
+mojo_library(
+    name = "utimer",
+    srcs = ["utimer/__init__.mojo"],
+    deps = ["@mojo//:std"],
+)

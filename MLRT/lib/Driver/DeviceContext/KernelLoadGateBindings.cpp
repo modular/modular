@@ -35,7 +35,7 @@ using namespace M;
 // Returns true if the collective owns the gate now, which is always the case
 // on a backend without one. Otherwise constructs the grant to dispatch from
 // into `grantOut`, which the caller owns and destroys. Takes the CPUDevice
-// from the current thread, since the collective's fan-out is a TaskGroup.
+// from the current thread, since the collective's fan-out is a StaticForkJoin.
 MODULAR_EXPORT bool AsyncRT_KernelLoadGate_tryAcquireCollective(
     Driver::DeviceContext *ctx,
     AsyncRT::AsyncValueRef<AsyncRT::Chain> *grantOut) {

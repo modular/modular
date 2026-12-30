@@ -19,6 +19,7 @@
 #ifndef KGEN_LITDIALECT_LITUTILS_H
 #define KGEN_LITDIALECT_LITUTILS_H
 
+#include "Mojo/KGENDialect/KGENEnums.h"
 #include "Mojo/KGENDialect/KGENPogUtils.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITAttrs.h"
@@ -31,7 +32,14 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/SMLoc.h"
 
-#define UNI_CLOSURE_TRAIT_NAME "##__mojo_closure__##"
+namespace mlir {
+class ImplicitLocOpBuilder;
+}
+
+/// The universal parametric closure traits, one per `self` argument convention.
+#define UNI_CLOSURE_TRAIT_IMM_NAME "##__mojo_closure_imm__##"
+#define UNI_CLOSURE_TRAIT_MUT_NAME "##__mojo_closure_mut__##"
+#define UNI_CLOSURE_TRAIT_DEINIT_NAME "##__mojo_closure_deinit__##"
 
 namespace mlir {
 class SymbolOpInterface;
@@ -58,7 +66,28 @@ enum class PassingKind : uint32_t;
 enum class VariadicKind : uint32_t;
 
 namespace LIT {
+
+/// Mark locally held deinit arguments destroyed on a function exit.
+void markDeinitArgumentsDestroyed(FnOp fn, mlir::ImplicitLocOpBuilder &builder);
 class ImplicitOriginRefAttr;
+
+/// The `ArgConvention` values a closure's `self` may take, in trait order.
+inline constexpr KGEN::ArgConvention closureSelfConventions[] = {
+    KGEN::ArgConvention::ImmMem,
+    KGEN::ArgConvention::Mut,
+    KGEN::ArgConvention::DeinitMem,
+};
+
+/// Returns true if `convention` is one a closure's `self` may take.
+bool isClosureSelfConvention(KGEN::ArgConvention convention);
+
+/// Given an effect name return the corresponding argConvention.
+std::optional<KGEN::ArgConvention>
+argConventionForName(llvm::StringRef spelling);
+
+/// Returns the synthetic trait name given convention.
+StringRef getClosureTraitName(KGEN::ArgConvention convention);
+bool isClosureTraitName(StringRef name);
 
 /// This specifies how the argument or parameter is passed (e.g. `**x`).  This
 /// is not the same as PassingKind or ArgConventions.
@@ -146,6 +175,12 @@ static constexpr StringRef subtreeInteriorOriginAttrName =
 /// we can use for analysis of an interior origin that might be contained within
 /// it.  This is used by CheckLifetimes to model subtree origins.
 InteriorOriginAttr getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree);
+
+/// Call \p fn for each interior origin that \p origin mentions. A subtree
+/// origin (~a) may have erased an interior origin, so this reports its
+/// synthetic interior origin.
+void forEachInteriorOrigin(TypedAttr origin,
+                           llvm::function_ref<void(InteriorOriginAttr)> fn);
 
 /// Return the default access through an argument's implicit reference origin.
 /// Returns the mutability of the default root access, or nullopt when the
@@ -420,6 +455,17 @@ TypedAttr conjoinAssumptions(TypedAttr assumptions,
 /// Returns true if `assumptions` prove that `proposition` cannot hold.
 bool isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions);
 
+/// Build a branch assumption from a comptime boolean condition `cond`,
+/// inverting it for branches where `cond` must be false.
+ConstraintAttr buildBranchAssumption(TypedAttr cond, bool invertCondition,
+                                     Location loc);
+
+/// Append the assumptions that hold in `block` because it is nested inside an
+/// arm of an enclosing `hlcf.comptime.if`: the arm's condition and the negation
+/// of each earlier arm's condition. Walks enclosing ops up to `stopAt`.
+void appendComptimeBranchAssumptions(Block *block, Operation *stopAt,
+                                     SmallVectorImpl<ConstraintAttr> &result);
+
 /// Visit each `TypeConformsToTraitAttr` found in a constraint proposition.
 /// Canonical AND is already flattened to a single n-ary node, so a single
 /// top-level loop over its operands is sufficient. OR / NOT are not visited
@@ -467,7 +513,6 @@ constexpr StringLiteral kFnRegisterShapeFunction = "register_shape_function";
 /// types in MLIR symbol references.
 constexpr StringLiteral kPackageStd = "std";
 constexpr StringLiteral kPackageExtensibility = "extensibility";
-constexpr StringLiteral kLeafManagedTensorSlice = "ManagedTensorSlice";
 constexpr StringLiteral kLeafDeviceContext = "DeviceContext";
 
 } // namespace KGEN

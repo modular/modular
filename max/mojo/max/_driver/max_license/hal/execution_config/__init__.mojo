@@ -13,33 +13,8 @@
 
 from std.collections import BitSet
 from max.gpu.host import ConstantMemoryMapping, Dim
-from max.gpu.host import _DumpPath
 from max.gpu.host import ExecutionConfig
 from .gpu_execution_config import GPUExecutionConfiguration
-
-
-trait AsmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump kernel ASM to a path.
-    """
-
-    comptime asm_dump_path: _DumpPath = False
-    """The output path used for ASM dumps."""
-
-
-trait LlvmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump LLVM IR to a path."""
-
-    comptime llvm_dump_path: _DumpPath = False
-    """The output path used for LLVM IR dumps."""
-
-
-# NOTE: This is where PTX goes, SASS is ASM for NVIDIA.
-trait VendorIRDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump vendor-specific IR to a path.
-    """
-
-    comptime vendor_ir_dump_path: _DumpPath = False
-    """The output path used for vendor-specific IR dumps."""
 
 
 trait ConstantMemoryMappingExecutionConfig(ExecutionConfig):
@@ -302,43 +277,3 @@ trait ThreadMaskExecutionConfig(
         var thread_mask = BitSet[Int(Self.MAX_THREAD_COUNT)]()
         thread_mask.set_all()
         self.set_thread_mask(thread_mask^)
-
-
-trait OptionalMatrixUnitExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to specify whether enable
-    matrix units (e.g. Intel AMX) before or during kernel launch.
-    """
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        ...
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        ...
-
-
-def check_config_fields_launchable[
-    ExecutionConfigType: ExecutionConfig, api_name: StringLiteral
-]():
-    """Fails to compile if `ExecutionConfigType` can hold constant memory
-    mappings.
-
-    No HAL launch plumbs them yet, so a launch refuses a config that can hold
-    them rather than drop what it holds.
-
-    Parameters:
-        ExecutionConfigType: The config a launch was given.
-        api_name: The launch API, for the error message.
-    """
-    comptime assert not conforms_to(
-        ExecutionConfigType, ConstantMemoryMappingExecutionConfig
-    ), String(api_name, " does not support `constant_memory` mappings.")

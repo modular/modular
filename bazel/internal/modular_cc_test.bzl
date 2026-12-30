@@ -3,7 +3,7 @@
 load("@cc_compatibility_proxy//:proxy.bzl", _upstream_cc_test = "cc_test")
 load("@rules_mojo//mojo/private:transitions.bzl", "python_version_transition")  # buildifier: disable=bzl-visibility
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "device_graph_constraints", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load(":modular_cc_binary.bzl", "modular_cc_binary")
 load(":mojo_test_environment.bzl", "mojo_test_environment")
 
@@ -57,13 +57,16 @@ def modular_cc_test(
         fail("A test with no deps does nothing")
 
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
+    target_compatible_with = target_compatible_with + device_graph_constraints(tags)
 
     extra_toolchains = ["//bazel/internal:current_gpu_toolchain"]
     extra_data = RUNTIME_SANITIZER_DATA + [
         "@llvm-project//llvm:llvm-symbolizer",
     ]
     all_exec_properties = get_default_exec_properties(tags, gpu_constraints) | exec_properties
-    extra_env = env_for_available_tools() | GPU_TEST_ENV | runtime_sanitizer_env() | get_default_test_env(all_exec_properties) | {
+    default_test_env = get_default_test_env(name, all_exec_properties, target_compatible_with + gpu_constraints)
+    extra_toolchains += default_test_env.toolchains
+    extra_env = env_for_available_tools() | GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | {
         "GTEST_COLOR": "1",
         "CC_CODE_COVERAGE_SCRIPT": "bazel/internal/cc-toolchain/collect-cc-coverage.sh",
     }
@@ -102,7 +105,7 @@ def modular_cc_test(
             ALLOW_UNUSED_TAG,
         ],
         toolchains = toolchains + extra_toolchains,
-        **kwargs
+        **kwargs,
     )
 
     cc_test(
@@ -113,5 +116,5 @@ def modular_cc_test(
         toolchains = toolchains + extra_toolchains,
         size = size,
         python_version = python_version,
-        **kwargs
+        **kwargs,
     )

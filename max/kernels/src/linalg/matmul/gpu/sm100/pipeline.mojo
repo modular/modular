@@ -10,11 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""SM100 pipeline utilities - re-exports from sm100_structured.
+"""Re-exports `ProducerConsumerPipeline` for the legacy SM100 kernels.
 
-This module re-exports pipeline types from sm100_structured for backward
-compatibility. New code should import directly from sm100_structured.pipeline.
+New code imports it from `structured_kernels.pipeline`.
 """
 
 from structured_kernels.pipeline import ProducerConsumerPipeline
-from structured_kernels.pipeline_backend import MbarPtr

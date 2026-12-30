@@ -438,11 +438,15 @@ DeviceRefAttr MojoRegistry::getDeviceRefForOp(mlir::Operation *op) {
   return getHostDevice(op->getContext());
 }
 
+bool M::MOGG::hasKernelDecls(mlir::ModuleOp module) {
+  return !module.getOps<KernelDeclOp>().empty();
+}
+
 void M::MOGG::copyKernelDecls(mlir::ModuleOp src, mlir::ModuleOp dst) {
-  // Idempotent: a mapping attribute means `dst` is already seeded (e.g. by a
-  // prior compile, or in re-imported textual MLIR), and re-cloning the decls
-  // would redefine their symbols.
-  if (dst->hasAttr(kOpaqueTypeMappingAttrName))
+  // Idempotent: `dst` may already be seeded (e.g. by a prior compile, or in
+  // re-imported textual MLIR), and re-cloning the decls would redefine their
+  // symbols.
+  if (hasKernelDecls(dst))
     return;
 
   mlir::OpBuilder builder(dst.getContext());
@@ -454,12 +458,8 @@ void M::MOGG::copyKernelDecls(mlir::ModuleOp src, mlir::ModuleOp dst) {
   for (auto decl : src.getOps<ShapeFunctionDeclOp>())
     builder.clone(*decl.getOperation());
 
-  // Also carry over the opaque-type mapping so `mogg-rewrite-opaque-types`
-  // can run on `dst` without re-loading any packages.
-  if (auto mapping = src->getAttrOfType<mlir::DictionaryAttr>(
-          kOpaqueTypeMappingAttrName)) {
-    dst->setAttr(kOpaqueTypeMappingAttrName, mapping);
-  }
+  if (src->hasAttr(kKernelDeclsSeededAttrName))
+    dst->setAttr(kKernelDeclsSeededAttrName, builder.getUnitAttr());
 }
 
 namespace {

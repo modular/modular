@@ -11,17 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.collections import List, Span
+from std.memory import Pointer
 
 
-def to_byte_span[
+def pointer_to[
     is_mutable: Bool,
     //,
     origin: Origin[mut=is_mutable],
-](ref[origin] list: List[Byte]) -> Span[Byte, origin]:
-    return Span(list)
+](ref[origin] list: List[Byte]) -> Pointer[List[Byte], origin]:
+    return Pointer(to=list)
 
 
 def main():
     var list: List[Byte] = [77, 111, 106, 111]
-    _ = to_byte_span(list)
+    _ = pointer_to(list)

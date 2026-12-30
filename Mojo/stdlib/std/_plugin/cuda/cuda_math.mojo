@@ -143,7 +143,7 @@ def _nvptx_unary_math_fn[
             return comptime (
                 _lowering[_cos, dtype in (DType.float32, DType.float64)]
             )
-        case .exp:
+        case .exp | .round:
             return None
 
 

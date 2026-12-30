@@ -70,7 +70,15 @@ def test_speculative_config_model_copy_update() -> None:
     config = SpeculativeConfig(speculative_method="dflash")
     patched = config.model_copy(update={"num_speculative_tokens": 7})
     assert patched.num_speculative_tokens == 7
+    assert patched.model_fields_set == {"speculative_method", "verify_widths"}
+    assert patched.model_dump(exclude_unset=True)["num_speculative_tokens"] == 7
     assert config.num_speculative_tokens is None
+
+    adaptive = patched.model_copy(update={"num_speculative_tokens": [7, 3, 3]})
+    assert adaptive.num_speculative_tokens == 7
+    assert adaptive.adaptive_verify_widths == (3, 7)
+    with pytest.raises(ValueError, match="num_speculative_tokens"):
+        config.model_copy(update={"verify_widths": 7})
 
 
 def test_rejection_sampling_strategy_is_rejected() -> None:
@@ -111,6 +119,17 @@ def test_synthetic_acceptance_rate_invalid() -> None:
         SpeculativeConfig(synthetic_acceptance_rate=-0.1)
     with pytest.raises(Exception):
         SpeculativeConfig(synthetic_acceptance_rate=1.5)
+
+
+def test_synthetic_acceptance_schedule_needs_a_rate() -> None:
+    assert SpeculativeConfig().synthetic_acceptance_schedule == "geometric"
+    config = SpeculativeConfig(
+        synthetic_acceptance_rate=0.5,
+        synthetic_acceptance_schedule="minimum_variance",
+    )
+    assert config.synthetic_acceptance_schedule == "minimum_variance"
+    with pytest.raises(ValueError, match="needs synthetic_acceptance_rate"):
+        SpeculativeConfig(synthetic_acceptance_schedule="minimum_variance")
 
 
 def test_sampled_draft_proposal_rejects_relaxed_acceptance() -> None:
@@ -187,22 +206,23 @@ def test_compute_synthetic_acceptance_base_rate(
 
 def test_acceptance_sampler_greedy_by_default() -> None:
     sampler = AcceptanceSampler()
-    assert sampler._base_rate is None
+    assert sampler.acceptance_rule == "greedy"
+    assert sampler.synthetic_acceptance_length is None
 
 
 def test_acceptance_sampler_synthetic() -> None:
-    """Calibration solves for base_rate so the mean joint acceptance
-    matches the target rate."""
+    """Calibration solves for one per-position rate so the mean joint
+    acceptance matches the target rate."""
     rate = 0.8
     num_steps = 5
     sampler = AcceptanceSampler(
         synthetic_acceptance_rate=rate, num_draft_steps=num_steps
     )
-    assert sampler._base_rate is not None
+    assert sampler.acceptance_rule == "synthetic"
+    rates = sampler._synthetic_rates
+    assert rates is not None and len(set(rates)) == 1
 
-    mean_joint = (
-        sum(sampler._base_rate ** (i + 1) for i in range(num_steps)) / num_steps
-    )
+    mean_joint = sum(rates[0] ** (i + 1) for i in range(num_steps)) / num_steps
     assert abs(mean_joint - rate) < 1e-6
 
 

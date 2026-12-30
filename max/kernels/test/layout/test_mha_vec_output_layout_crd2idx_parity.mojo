@@ -132,14 +132,14 @@ comptime _TTVecOutputLayout[
     Coord[
         Coord[ComptimeInt[num_row_blocks_per_mma], ComptimeInt[num_m_mmas]],
         Coord[ComptimeInt[frag_cols], ComptimeInt[num_n_mmas]],
-    ].element_types,
+    ].Ts,
     Coord[
         Coord[ComptimeInt[frag_simdwidth], ComptimeInt[frag_size]],
         Coord[
             ComptimeInt[num_row_blocks_per_mma * frag_simdwidth],
             ComptimeInt[num_m_mmas * frag_size],
         ],
-    ].element_types,
+    ].Ts,
 ]
 
 

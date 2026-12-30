@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
 from layout import Coord, Idx, TileTensor, row_major
@@ -51,14 +50,14 @@ def test_grouped_nvfp4_quantization[
     comptime SENTINEL = 0xEE
 
     # Derive row_offsets, tile_starts, scales_offsets from expert_counts.
-    var row_offsets_host = unsafe_alloc[UInt32](num_experts + 1)
-    var scales_offsets_host = unsafe_alloc[UInt32](num_experts)
-    var expert_ids_host = unsafe_alloc[Int32](num_experts)
-    var sf_tensor_host = unsafe_alloc[Float32](num_experts)
-    var tile_starts = unsafe_alloc[Int](num_experts + 1)
+    var row_offsets_host = List(length=num_experts + 1, fill=UInt32(0))
+    var scales_offsets_host = List(length=num_experts, fill=UInt32(0))
+    var expert_ids_host = List[Int32](
+        length=num_experts, fill_with=lambda i: Int32(i)
+    )
+    var sf_tensor_host = tensor_sfs.copy()
+    var tile_starts = List(length=num_experts + 1, fill=0)
 
-    row_offsets_host[0] = 0
-    tile_starts[0] = 0
     for i in range(num_experts):
         row_offsets_host[i + 1] = row_offsets_host[i] + UInt32(expert_counts[i])
         tile_starts[i + 1] = tile_starts[i] + ceildiv(
@@ -67,15 +66,13 @@ def test_grouped_nvfp4_quantization[
         scales_offsets_host[i] = UInt32(
             tile_starts[i] - Int(row_offsets_host[i]) // SF_MN_GROUP_SIZE
         )
-        expert_ids_host[i] = Int32(i)
-        sf_tensor_host[i] = tensor_sfs[i]
 
     var total_tokens = Int(row_offsets_host[num_experts])
     var total_m_tiles = tile_starts[num_experts]
     var total_scales = total_m_tiles * scales_per_m_tile
 
     # --- Grouped kernel buffers ---
-    var host_input = unsafe_alloc[Scalar[dtype]](total_tokens * N)
+    var host_input = List(length=total_tokens * N, fill=Scalar[dtype](0))
     var host_input_tensor = TileTensor(
         host_input, row_major(total_tokens, Idx[N])
     )
@@ -89,11 +86,10 @@ def test_grouped_nvfp4_quantization[
     var dev_output = ctx.enqueue_create_buffer[out_dtype](
         max(total_tokens * output_N, 1) + output_N
     )
-    var sentinel_host = unsafe_alloc[Scalar[out_dtype]](
-        total_tokens * output_N + output_N
+    var sentinel_host = List(
+        length=total_tokens * output_N + output_N,
+        fill=Scalar[out_dtype](SENTINEL),
     )
-    for i in range(total_tokens * output_N + output_N):
-        sentinel_host[i] = SENTINEL
     ctx.enqueue_copy(dev_output, sentinel_host)
     var dev_scales = ctx.enqueue_create_buffer[scales_dtype](
         max(total_scales, 1)
@@ -147,10 +143,12 @@ def test_grouped_nvfp4_quantization[
     )
 
     # --- Copy grouped results back to host ---
-    var host_output = unsafe_alloc[Scalar[out_dtype]](
-        total_tokens * output_N + output_N
+    var host_output = List(
+        length=total_tokens * output_N + output_N, fill=Scalar[out_dtype](0)
     )
-    var host_scales = unsafe_alloc[Scalar[scales_dtype]](max(total_scales, 1))
+    var host_scales = List(
+        length=max(total_scales, 1), fill=Scalar[scales_dtype](0)
+    )
 
     ctx.enqueue_copy(host_output, dev_output)
     ctx.enqueue_copy(host_scales, dev_scales)
@@ -174,7 +172,9 @@ def test_grouped_nvfp4_quantization[
         var ref_output = ctx.enqueue_create_buffer[out_dtype](count * output_N)
         var ref_scales = ctx.enqueue_create_buffer[scales_dtype](scales_total_i)
 
-        ctx.enqueue_copy(ref_input, host_input.unsafe_offset(row_start * N))
+        ctx.enqueue_copy(
+            ref_input, host_input.unsafe_ptr().unsafe_offset(row_start * N)
+        )
 
         var ref_input_shape = Coord(count, Idx[N])
         var ref_output_shape = Coord(count, Idx[output_N])
@@ -204,8 +204,12 @@ def test_grouped_nvfp4_quantization[
             tensor_sf=tensor_sfs[expert_i],
         )
 
-        var host_ref_output = unsafe_alloc[Scalar[out_dtype]](count * output_N)
-        var host_ref_scales = unsafe_alloc[Scalar[scales_dtype]](scales_total_i)
+        var host_ref_output = List(
+            length=count * output_N, fill=Scalar[out_dtype](0)
+        )
+        var host_ref_scales = List(
+            length=scales_total_i, fill=Scalar[scales_dtype](0)
+        )
 
         ctx.enqueue_copy(host_ref_output, ref_output)
         ctx.enqueue_copy(host_ref_scales, ref_scales)
@@ -213,7 +217,7 @@ def test_grouped_nvfp4_quantization[
 
         # Compare output for this expert.
         var grouped_out = TileTensor(
-            host_output.unsafe_offset(row_start * output_N),
+            host_output.unsafe_ptr().unsafe_offset(row_start * output_N),
             row_major(ref_output_shape),
         )
         var ref_out = TileTensor(host_ref_output, row_major(ref_output_shape))
@@ -237,7 +241,9 @@ def test_grouped_nvfp4_quantization[
         # Compare scales for this expert.
         var tile_start_i = tile_starts[expert_i]
         var grouped_scales = TileTensor(
-            host_scales.unsafe_offset(tile_start_i * scales_per_m_tile),
+            host_scales.unsafe_ptr().unsafe_offset(
+                tile_start_i * scales_per_m_tile
+            ),
             row_major(ref_scales_shape),
         )
         var ref_sc = TileTensor(host_ref_scales, row_major(ref_scales_shape))
@@ -259,20 +265,18 @@ def test_grouped_nvfp4_quantization[
                                 ref_sc[c].cast[.float64](),
                             )
 
-        host_ref_output.unsafe_free()
-        host_ref_scales.unsafe_free()
-
     # --- Fused gather variant ---
     # Shuffle the input rows and hand the kernel the inverse permutation
     # as row indices. Gathering through those indices during the quantize
     # loads must reproduce the identity run byte for byte, on both the
     # packed payload and the scale tiles. A rotation is not its own inverse
     # beyond two rows, so indices applied in the wrong direction fail.
-    var perm = unsafe_alloc[Int](total_tokens)
-    var indices_host = unsafe_alloc[Int32](total_tokens)
-    for i in range(total_tokens):
-        perm[i] = (i + 1) % total_tokens
-    var shuffled_host = unsafe_alloc[Scalar[dtype]](total_tokens * N)
+    var perm = List[Int](
+        length=total_tokens,
+        fill_with=lambda i: (i + 1) % total_tokens,
+    )
+    var indices_host = List(length=total_tokens, fill=Int32(0))
+    var shuffled_host = List(length=total_tokens * N, fill=Scalar[dtype](0))
     for j in range(total_tokens):
         for c in range(N):
             shuffled_host[j * N + c] = host_input[perm[j] * N + c]
@@ -293,10 +297,12 @@ def test_grouped_nvfp4_quantization[
     var shuffled_tensor = TileTensor(dev_shuffled, row_major(input_shape))
     var output2_tensor = TileTensor(dev_output2, row_major(output_shape))
     var scales2_tensor = TileTensor(dev_scales2, row_major(scales_shape))
-    var host_output2 = unsafe_alloc[Scalar[out_dtype]](
-        total_tokens * output_N + output_N
+    var host_output2 = List(
+        length=total_tokens * output_N + output_N, fill=Scalar[out_dtype](0)
     )
-    var host_scales2 = unsafe_alloc[Scalar[scales_dtype]](max(total_scales, 1))
+    var host_scales2 = List(
+        length=max(total_scales, 1), fill=Scalar[scales_dtype](0)
+    )
 
     # MoE passes the uint32 slot order from moe_create_indices, where slot s
     # belongs to token s // top_k. The remainder varies across slots, so a
@@ -304,11 +310,12 @@ def test_grouped_nvfp4_quantization[
     # int32 token rows.
     comptime for top_k in [1, 6]:
         comptime idx_dtype = DType.int32 if top_k == 1 else DType.uint32
-        var slots_host = unsafe_alloc[Scalar[idx_dtype]](total_tokens)
-        for i in range(total_tokens):
-            slots_host[i] = Scalar[idx_dtype](
-                Int(indices_host[i]) * top_k + i % top_k
-            )
+        var slots_host = List[Scalar[idx_dtype]](
+            length=total_tokens,
+            fill_with=lambda i {imm indices_host}: (
+                Scalar[idx_dtype](Int(indices_host[i]) * top_k + i % top_k)
+            ),
+        )
         var dev_slots = ctx.enqueue_create_buffer[idx_dtype](
             max(total_tokens, 1)
         )
@@ -345,23 +352,15 @@ def test_grouped_nvfp4_quantization[
                 host_scales2[i].cast[.float64](),
                 host_scales[i].cast[.float64](),
             )
-        slots_host.unsafe_free()
+        # Keep `slots_host` alive until its async copy completes.
+        _ = slots_host^
 
-    shuffled_host.unsafe_free()
-    indices_host.unsafe_free()
-    perm.unsafe_free()
-    host_output2.unsafe_free()
-    host_scales2.unsafe_free()
+    _ = shuffled_host^
 
-    host_input.unsafe_free()
-    host_output.unsafe_free()
-    host_scales.unsafe_free()
-    sentinel_host.unsafe_free()
-    row_offsets_host.unsafe_free()
-    scales_offsets_host.unsafe_free()
-    expert_ids_host.unsafe_free()
-    sf_tensor_host.unsafe_free()
-    tile_starts.unsafe_free()
+    _ = sentinel_host^
+    _ = scales_offsets_host^
+    _ = expert_ids_host^
+    _ = sf_tensor_host^
 
 
 def test_grouped_nvfp4_zero_rows(ctx: DeviceContext) raises:
@@ -377,16 +376,12 @@ def test_grouped_nvfp4_zero_rows(ctx: DeviceContext) raises:
     comptime num_experts = 2
     comptime SENTINEL = 0xEE
 
-    var row_offsets_host = unsafe_alloc[UInt32](num_experts + 1)
-    var scales_offsets_host = unsafe_alloc[UInt32](num_experts)
-    var expert_ids_host = unsafe_alloc[Int32](num_experts)
-    var sf_host = unsafe_alloc[Float32](num_experts)
-    for i in range(num_experts):
-        row_offsets_host[i] = 0
-        scales_offsets_host[i] = 0
-        expert_ids_host[i] = Int32(i)
-        sf_host[i] = 1.0
-    row_offsets_host[num_experts] = 0
+    var row_offsets_host = List(length=num_experts + 1, fill=UInt32(0))
+    var scales_offsets_host = List(length=num_experts, fill=UInt32(0))
+    var expert_ids_host = List[Int32](
+        length=num_experts, fill_with=lambda i: Int32(i)
+    )
+    var sf_host = List(length=num_experts, fill=Float32(1.0))
 
     var dev_input = ctx.enqueue_create_buffer[dtype](1)
     var dev_output = ctx.enqueue_create_buffer[DType.uint8](1)
@@ -395,8 +390,7 @@ def test_grouped_nvfp4_zero_rows(ctx: DeviceContext) raises:
     var dev_scales_offsets = ctx.enqueue_create_buffer[.uint32](num_experts)
     var dev_expert_ids = ctx.enqueue_create_buffer[.int32](num_experts)
     var dev_sf = ctx.enqueue_create_buffer[.float32](num_experts)
-    var sentinel = unsafe_alloc[UInt8](1)
-    sentinel[0] = SENTINEL
+    var sentinel: List[UInt8] = [SENTINEL]
     ctx.enqueue_copy(dev_output, sentinel)
     ctx.enqueue_copy(dev_row_offsets, row_offsets_host)
     ctx.enqueue_copy(dev_scales_offsets, scales_offsets_host)
@@ -441,8 +435,13 @@ def test_grouped_nvfp4_zero_rows(ctx: DeviceContext) raises:
         ctx,
     )
     ctx.synchronize()
+    _ = sentinel^
+    _ = row_offsets_host^
+    _ = scales_offsets_host^
+    _ = expert_ids_host^
+    _ = sf_host^
 
-    var host_output = unsafe_alloc[UInt8](1)
+    var host_output = List(length=1, fill=UInt8(0))
     ctx.enqueue_copy(host_output, dev_output)
     ctx.synchronize()
     assert_equal(host_output[0], UInt8(SENTINEL))

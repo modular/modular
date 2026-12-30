@@ -28,9 +28,22 @@ from max.pipelines.speculative import proposers, spec_adapters
 @pytest.mark.parametrize(
     ("target_arch", "method"),
     [
-        ("Qwen3_5ForConditionalGeneration", "mtp"),
-        ("Qwen3_5ForConditionalGeneration", "dflash2"),
+        ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
+        ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
         ("NemotronHForCausalLM_ModuleV3", "dspark"),
+        # Its recurrent leaf is the artifact's Engram lookback history.
+        ("DeepseekV41ForCausalLM", "dspark"),
+        # Its KDA layers commit a prompt row on the SM100 prefill, and the
+        # rollback seeds its indexer tail rings from the row's real tokens.
+        ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
+        # Their only recurrent state is short_conv_ring, sized for the draft
+        # rollback so a prompt row leaves all kernel_size - 1 taps intact.
+        ("InklingForConditionalGeneration", "mtp"),
+        ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
+        # Their KDA verify ops commit a prompt row's conv window and recurrent
+        # state at its last real token on the gfx950 chunk pipeline.
+        ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),
+        ("KimiK31ForConditionalGeneration_ModuleV3", "dspark"),
     ],
 )
 def test_a_recurrent_target_commits_long_rows(
@@ -42,10 +55,9 @@ def test_a_recurrent_target_commits_long_rows(
 @pytest.mark.parametrize(
     ("target_arch", "method"),
     [
-        # Its indexer tail ring has no proof for a long row.
-        ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
-        ("LlamaForCausalLM", "eagle"),
+        ("LlamaForCausalLM_ModuleV3", "eagle"),
         ("HYV4ForCausalLM", "mtp"),
+        ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ],
 )
 def test_other_targets_do_not_declare_long_row_commits(

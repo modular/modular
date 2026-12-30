@@ -20,6 +20,13 @@ prelude.
 """
 
 from .anytype import AnyType
-from .copyable import Copyable, ImplicitlyCopyable, IsTriviallyCopyable
-from .deinitable import Deinitable, IsTriviallyDeinitable
-from .movable import Movable, IsTriviallyMovable
+from .copyable import (
+    Copyable,
+    ImplicitlyCopyable,
+    is_trivially_copyable,
+)
+from .deinitable import (
+    Deinitable,
+    is_trivially_deinitable,
+)
+from .movable import Movable, is_trivially_movable

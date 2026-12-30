@@ -23,9 +23,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from max.driver import Device, DeviceSpec
+from max.dtype import DType
+from max.graph import DeviceRef
+from max.nn.kv_cache import (
+    MHAKVCacheParams,
+    MultiKVCacheParams,
+    RecurrentStateParams,
+    RecurrentStateRegion,
+)
 from max.nn.legacy.comm import MulticastPool
-from max.pipelines.lib import memory_ledger
+from max.pipelines import kv_cache as kv_cache_module
+from max.pipelines.lib import memory_ledger, memory_plan
+from max.pipelines.lib.interfaces import ArchConfigWithKVCache
 from max.pipelines.lib.memory_plan import FreeMemory, MemoryPlan
+from max.pipelines.lib.vision_encoder_cache import VisionCachePlan
 from test_common.mocks import DummyPipelineConfig
 from test_common.pipeline_model_dummy import DUMMY_LLAMA_ARCH
 
@@ -36,6 +47,8 @@ _CONFIG = "max.pipelines.lib.config.config"
 def _device_with_stats(**stats: int | None) -> MagicMock:
     device = MagicMock(spec=Device)
     device.stats = stats
+    device.is_host_unified = False
+    device.budgets_from_free_memory = False
     return device
 
 
@@ -269,14 +282,19 @@ def test_measures__only_accelerators_with_measuring_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
-    gpu = MagicMock(is_host=False, api="cuda")
-    host = MagicMock(is_host=True, api="cpu")
-    npu = MagicMock(is_host=False, api="npu")
+    gpu = MagicMock(is_host=False, api="cuda", budgets_from_free_memory=False)
+    host = MagicMock(is_host=True, api="cpu", budgets_from_free_memory=False)
+    npu = MagicMock(is_host=False, api="npu", budgets_from_free_memory=False)
+    budgeted = MagicMock(
+        is_host=False, api="npu", budgets_from_free_memory=True
+    )
     assert memory_ledger.measures([gpu, gpu])
     assert not memory_ledger.measures([host])
     assert not memory_ledger.measures([])
     # An accelerator that loads precompiled programs is sized before loading.
     assert not memory_ledger.measures([npu])
+    # One that budgets from free memory is sized after loading, unmeasured.
+    assert not memory_ledger.measures([budgeted])
     with memory_ledger.measuring_off():
         assert not memory_ledger.measures([gpu])
     assert memory_ledger.measures([gpu])
@@ -286,13 +304,17 @@ def test_sizes_after_load__gpus_even_with_measuring_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
-    gpu = MagicMock(is_host=False, api="cuda")
-    host = MagicMock(is_host=True, api="cpu")
-    npu = MagicMock(is_host=False, api="npu")
+    gpu = MagicMock(is_host=False, api="cuda", budgets_from_free_memory=False)
+    host = MagicMock(is_host=True, api="cpu", budgets_from_free_memory=False)
+    npu = MagicMock(is_host=False, api="npu", budgets_from_free_memory=False)
+    budgeted = MagicMock(
+        is_host=False, api="npu", budgets_from_free_memory=True
+    )
     assert memory_ledger.sizes_after_load([gpu, gpu])
     assert not memory_ledger.sizes_after_load([host])
     assert not memory_ledger.sizes_after_load([])
     assert not memory_ledger.sizes_after_load([npu])
+    assert memory_ledger.sizes_after_load([budgeted])
     # An exporter turns measuring off, but its GPUs still size the cache
     # from what the weights left rather than from the checkpoint's size.
     with memory_ledger.measuring_off():
@@ -332,6 +354,56 @@ def test_unmeasured_budget__an_accelerator_that_reports_no_free_memory() -> (
     assert memory_ledger.unmeasured_budget([device], 0.7) == int(32 * GIB * 0.7)
 
 
+def test_plan_memory__subtracts_a_weight_copy_per_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = _device_with_stats(free_memory=20 * GIB, total_memory=32 * GIB)
+    device.is_host = False
+    device.api = "npu"
+    devices = [device] * 4
+    monkeypatch.setattr(memory_plan, "load_devices", lambda specs: devices)
+    monkeypatch.setattr(memory_plan, "is_virtual_device_mode", lambda: False)
+    monkeypatch.setattr(memory_plan, "_vision_row", lambda *args: None)
+    monkeypatch.setattr(
+        memory_plan, "vision_cache_plan", lambda *args: (0, None)
+    )
+    monkeypatch.setattr(
+        kv_cache_module, "max_seq_len_fitting_in_cache", lambda **kw: None
+    )
+    arch_config = MagicMock(spec=ArchConfigWithKVCache)
+    arch_config.get_kv_params.return_value.maps_pages_on_demand = True
+    arch: Any = SimpleNamespace(
+        config=SimpleNamespace(initialize=lambda *a, **kw: arch_config),
+        requires_max_batch_context_length=False,
+        name="dp2",
+    )
+    model = SimpleNamespace(
+        device_specs=[DeviceSpec.accelerator(i) for i in range(4)],
+        max_length=1024,
+        data_parallel_degree=2,
+        weights_size=lambda: GIB,
+        kv_cache=SimpleNamespace(device_memory_utilization=0.7),
+        model_name="dp2",
+        huggingface_config=None,
+    )
+    pipeline_config: Any = SimpleNamespace(
+        models={"main": model},
+        model=model,
+        draft_model=None,
+        runtime=SimpleNamespace(
+            max_batch_size=4,
+            max_batch_input_tokens=8192,
+            max_num_input_tokens=None,
+            max_batch_total_tokens=None,
+        ),
+    )
+
+    plan = memory_plan.plan_memory(pipeline_config, arch)
+
+    # Two replicas, each holding the whole one-GiB checkpoint.
+    assert plan.available_cache_memory == 4 * int(20 * GIB * 0.7) - 2 * GIB
+
+
 def _live_device(live: int) -> MagicMock:
     device = MagicMock()
     device.memory_manager_stats = {"live_bytes": live}
@@ -360,6 +432,17 @@ def test_check_capture__without_a_ledger_is_a_no_op() -> None:
     memory_ledger.check_capture(pipeline)
 
 
+def _kv_params(maps_pages_on_demand: bool = False) -> MHAKVCacheParams:
+    return MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=8,
+        num_layers=1,
+        devices=[DeviceRef.CPU()],
+        n_kv_heads=1,
+        maps_pages_on_demand=maps_pages_on_demand,
+    )
+
+
 def _sizing_pipeline(max_batch_size: int | None) -> MagicMock:
     from max.pipelines.kv_cache import NullKVCache
 
@@ -374,6 +457,7 @@ def _sizing_pipeline(max_batch_size: int | None) -> MagicMock:
     }
     pipeline = MagicMock()
     pipeline._devices = [device]
+    pipeline._pipeline_model.kv_params = _kv_params()
     pipeline.kv_manager = MagicMock(spec=NullKVCache, slab_bytes=0)
     config = pipeline.pipeline_config
     config.model.kv_cache.device_memory_utilization = 0.9
@@ -421,6 +505,40 @@ def test_size_kv_cache__claims_eager_plus_capture_and_installs_once(
     assert pipeline.memory_ledger.devices[0].capture_bytes == 2 * GIB
 
 
+def test_size_kv_cache__unified_memory_reserves_for_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    pipeline._devices[0].is_host_unified = True
+    pipeline._devices[0].api = "cuda"
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=32768,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger,
+            "run_warmups",
+            return_value={"prefill": [9 * GIB], "decode": [2 * GIB]},
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    # 90 - 50 resident - 9 eager - 2 capture - 1 margin - the host reserve.
+    assert (
+        got.available_cache_memory
+        == 28 * GIB - memory_ledger._UNIFIED_HOST_RESERVE_BYTES
+    )
+
+
 def test_size_kv_cache__eager_skips_the_warmups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -446,6 +564,66 @@ def test_size_kv_cache__eager_skips_the_warmups(
         got = memory_ledger.size_kv_cache(pipeline, plan)
     warmups.assert_not_called()
     assert got.available_cache_memory == 10 * GIB
+
+
+def test_size_kv_cache__unmeasured_gives_the_null_slab_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.DISABLE_ENV, "1")
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    (device,) = pipeline._devices
+    device.api = "cuda"
+    pipeline.kv_manager.slab_bytes = 8 * GIB
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(memory_ledger, "run_warmups") as warmups,
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    warmups.assert_not_called()
+    # 90 - 50 used - 6 reserve = 34 GiB, plus the 8 GiB null slab the used
+    # bytes include.
+    assert got.available_cache_memory == 42 * GIB
+
+
+def test_size_kv_cache__a_device_that_budgets_from_free_memory_takes_a_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    (device,) = pipeline._devices
+    device.api = "npu"
+    device.budgets_from_free_memory = True
+    pipeline.kv_manager.slab_bytes = 8 * GIB
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(memory_ledger, "run_warmups") as warmups,
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    warmups.assert_not_called()
+    # 0.9 of the 50 GiB free after load, plus the 8 GiB null slab.
+    assert got.available_cache_memory == int(0.9 * 50 * GIB) + 8 * GIB
 
 
 def test_size_kv_cache__counts_what_the_warmups_kept_once(
@@ -507,6 +685,109 @@ def test_size_kv_cache__the_capped_cache_must_hold_one_chunk(
     load.assert_not_called()
 
 
+def test_size_kv_cache__a_cache_that_maps_pages_on_demand_skips_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger, "run_warmups", return_value={"decode": [GIB]}
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        # The budget is ample, but the device's largest allocation is not,
+        # so a cache whose kernels map the whole buffer stays capped below
+        # one prefill chunk.
+        whole_buffer = _sizing_pipeline(max_batch_size=64)
+        whole_buffer._devices[0].max_single_alloc_size = GIB // 2
+        whole_buffer._pipeline_model.kv_params = _kv_params()
+        with pytest.raises(RuntimeError, match="one prefill chunk needs"):
+            memory_ledger.size_kv_cache(whole_buffer, plan)
+
+        # One whose kernels map only the pages they touch keeps the
+        # free-memory budget: 90 - 50 resident - 1 eager - 1 capture - 1
+        # margin.
+        paged = _sizing_pipeline(max_batch_size=64)
+        paged._devices[0].max_single_alloc_size = GIB // 2
+        paged._pipeline_model.kv_params = _kv_params(maps_pages_on_demand=True)
+        got = memory_ledger.size_kv_cache(paged, plan)
+    assert got.available_cache_memory == 37 * GIB
+
+
+def test_size_kv_cache__one_child_that_does_not_map_pages_keeps_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    pipeline = _sizing_pipeline(max_batch_size=64)
+    pipeline._devices[0].max_single_alloc_size = GIB // 2
+    pipeline._pipeline_model.kv_params = MultiKVCacheParams.from_params(
+        {"paged": _kv_params(maps_pages_on_demand=True), "plain": _kv_params()}
+    )
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger, "run_warmups", return_value={"decode": [GIB]}
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch("max.pipelines.kv_cache.load_kv_manager") as load,
+        pytest.raises(RuntimeError, match="one prefill chunk needs"),
+    ):
+        memory_ledger.size_kv_cache(pipeline, plan)
+    load.assert_not_called()
+
+
+def test_multi_kv_cache_params__maps_pages_on_demand_needs_every_child() -> (
+    None
+):
+    paged = _kv_params(maps_pages_on_demand=True)
+    plain = _kv_params()
+    state = RecurrentStateParams(
+        regions=(
+            RecurrentStateRegion(
+                leaf_id="state",
+                num_layers=1,
+                row_shape=(4,),
+                dtype=DType.bfloat16,
+            ),
+        ),
+        devices=[DeviceRef.CPU()],
+    )
+    assert MultiKVCacheParams.from_params({"a": paged}).maps_pages_on_demand
+    # One child that maps the whole buffer keeps the cap for the tree.
+    assert not MultiKVCacheParams.from_params(
+        {"a": paged, "b": plain}
+    ).maps_pages_on_demand
+    # A child that does not define the flag counts as False too.
+    assert not MultiKVCacheParams.from_params(
+        {"a": paged, "s": state}
+    ).maps_pages_on_demand
+
+
+def test_default_batch_size__batches_on_the_host_too() -> None:
+    host = MagicMock(is_host=True)
+    gpu = MagicMock(is_host=False)
+    assert memory_plan._default_batch_size(True, [host]) == 64
+    assert memory_plan._default_batch_size(True, [gpu]) == 512
+    assert memory_plan._default_batch_size(False, [host]) == 1
+    assert memory_plan._default_batch_size(False, [gpu]) == 1
+
+
 def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -522,7 +803,11 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         footprint=0,
         planned_max_length=4096,
         device_specs=(),
+        vision_cache_plan=VisionCachePlan(
+            bytes_per_device=0, hidden_size=8, dtype=DType.bfloat16
+        ),
     )
+    pipeline.pipeline_config.runtime.vision_cache_utilization = 0.1
     calls: list[int] = []
 
     def warmups(
@@ -545,6 +830,35 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         got = memory_ledger.size_kv_cache(pipeline, plan)
     assert calls == [64, 32, 16]
     assert got.planned_max_batch_size == 16
+    null_plans = [
+        c.args[1]
+        for c in pipeline.install_kv_manager.call_args_list
+        if c.args[0] is not None
+    ][:-1]
+    assert [p.planned_max_batch_size for p in null_plans] == [32, 16]
+    assert all(p.vision_cache_plan is None for p in null_plans)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA error: out of memory",
+        "Memory manager cannot satisfy allocation (request exceeds memory "
+        "manager chunk size)",
+    ],
+)
+def test_is_oom__driver_and_memory_manager_errors(
+    message: str,
+) -> None:
+    assert memory_ledger._is_oom(RuntimeError(message))
+
+
+def test_is_oom__memory_manager_setup_failure_is_not_oom() -> None:
+    assert not memory_ledger._is_oom(
+        RuntimeError(
+            "Memory manager cannot satisfy allocation (arena unavailable)"
+        )
+    )
 
 
 def test_size_kv_cache__a_user_batch_that_does_not_fit_raises(
@@ -848,6 +1162,52 @@ def test_cached_contexts_tokenize_once_and_keep_their_own_state() -> None:
     assert contexts[0].tokens.processed_length == 4096
     assert all(c.tokens.processed_length == 4095 for c in contexts[1:])
     assert all(len(c.tokens) == 4096 for c in contexts[1:])
+
+
+class _TokensPerStepPipeline:
+    """Appends up to ``tokens_per_step`` tokens to each row a step runs.
+
+    More than one is a block-diffusion canvas, cut where the request ends.
+    """
+
+    def __init__(self, tokens_per_step: int) -> None:
+        self.tokens_per_step = tokens_per_step
+        self.reach: list[int] = []
+        self.rows: list[int] = []
+        self.kv_manager = SimpleNamespace(
+            contains=lambda ctx: True, release=lambda ctx: None
+        )
+
+    def execute(self, inputs: Any) -> None:
+        self.rows.append(len(inputs.flat_batch))
+        for ctx in inputs.flat_batch:
+            self.reach.append(ctx.tokens.current_position)
+            for _ in range(self.tokens_per_step):
+                ctx.advance_token_buffer(new_token=7)
+                if ctx.is_done:
+                    break
+
+    def release(self, request_id: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("tokens_per_step", "rows_per_step"), [(1, [64, 64, 64]), (256, [64])]
+)
+def test_run_never_steps_a_row_past_its_max_length(
+    tokens_per_step: int, rows_per_step: list[int]
+) -> None:
+    contexts = memory_ledger._cached(
+        _CountingTextTokenizer(), prompt_len=4096, cached=4095, n=64
+    )
+    pipeline = _TokensPerStepPipeline(tokens_per_step)
+
+    memory_ledger._run(pipeline, contexts, dp=1, steps=3)
+
+    # Past max_length, a row reaches more KV pages than the lookup tables
+    # the graph binds are sized for.
+    assert max(pipeline.reach) <= contexts[0].max_length
+    assert pipeline.rows == rows_per_step
 
 
 @pytest.mark.parametrize(

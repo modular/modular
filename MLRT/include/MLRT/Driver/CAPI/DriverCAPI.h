@@ -77,6 +77,17 @@ extern "C" {
 // `MODULAR_DRIVER_EXPORT`; the `extern "C"` half is the block above.
 #define M_DRIVER_API DRIVER_VISIBILITY_EXPORT
 
+// In C++, gives an enum that callers pass in an `int` underlying type. A caller
+// built against a newer header can pass a value this library does not name,
+// and without a fixed type such a value can fall outside the C++ enum's range,
+// which is undefined behavior. The C compilers MAX supports give these enums an
+// `int`-sized type already, so the size is the same in both languages.
+#ifdef __cplusplus
+#define M_DRIVER_ENUM_BASE : int
+#else
+#define M_DRIVER_ENUM_BASE
+#endif
+
 //===----------------------------------------------------------------------===//
 // Version
 //===----------------------------------------------------------------------===//
@@ -91,7 +102,7 @@ extern "C" {
 /// does not know, so it treats an unknown status as a failure and an unknown
 /// enum value as unsupported rather than ignoring it.
 #define M_DRIVER_CAPI_VERSION_MAJOR 2
-#define M_DRIVER_CAPI_VERSION_MINOR 2
+#define M_DRIVER_CAPI_VERSION_MINOR 4
 #define M_DRIVER_CAPI_VERSION_PATCH 0
 
 /// Returns the interface version the library implements, packed as
@@ -124,8 +135,7 @@ typedef enum M_DriverStatus {
   /// The driver reported a failure, the operation was rejected by the
   /// driver's own state (busy peer, mismatched device, etc.), or a backend
   /// lacks the operation where this layer cannot tell that apart from a
-  /// driver failure, such as the allocation range on the CPU device or the
-  /// elapsed time between two CPU events.
+  /// driver failure, such as the elapsed time between two CPU events.
   M_DRIVER_RUNTIME_ERROR = 3,
   /// An allocation failed. The message says whether the device was out of
   /// memory, because a pending error taken from the shared context (see the
@@ -291,12 +301,12 @@ M_DRIVER_API size_t M_DriverDeviceModelName(const M_DriverDevice *device,
 /// Writes the device's PCI bus ID to `buffer` (e.g. `"0000:65:00.0"`), the
 /// identity a caller uses to look the device up in the host's topology -- for
 /// example to read its NUMA node from sysfs before pinning host memory. The
-/// spelling is the vendor's: HIP writes a four digit lowercase domain, while
-/// NVIDIA's comes from NVML, so normalize before comparing across vendors.
+/// spelling is the vendor's: HIP writes a four digit lowercase domain, NVIDIA
+/// an eight digit uppercase one, so normalize before comparing across vendors.
 ///
 /// Returns the size the identity needs including the NUL terminator, or 0 when
-/// the backend cannot report it (the query needs NVML on NVIDIA): read
-/// `M_DriverLastErrorMessage` to tell the two apart.
+/// the device has no PCI address (such as the CPU device) or the legacy NVIDIA
+/// build lacks NVML; `M_DriverLastErrorMessage` then says which.
 M_DRIVER_API size_t M_DriverDevicePciBusId(const M_DriverDevice *device,
                                            char *buffer, size_t capacity);
 
@@ -442,19 +452,6 @@ M_DRIVER_API M_DriverStatus
 M_DriverDeviceGetAttribute(const M_DriverDevice *device,
                            M_DriverDeviceAttribute attribute, int64_t *out);
 
-/// Resolves the driver allocation that contains `address`: writes its base to
-/// `*out_base` and its byte size to `*out_size`.
-///
-/// This is the extent a transport may register or export as one unit (CUDA:
-/// `cuMemGetAddressRange`, HIP: `hipMemGetAddressRange`); the same boundaries
-/// UCX exports. `address` must be inside an allocation of this device, and a
-/// null one is `M_DRIVER_INVALID_ARGUMENT`. CUDA and HIP answer; a backend
-/// without the query, such as the CPU device, returns `M_DRIVER_RUNTIME_ERROR`
-/// with a message saying so.
-M_DRIVER_API M_DriverStatus
-M_DriverDeviceAllocationRange(const M_DriverDevice *device, const void *address,
-                              void **out_base, uint64_t *out_size);
-
 /// Enables bidirectional peer access between every pair of accelerators in the
 /// process. Idempotent.
 ///
@@ -470,6 +467,11 @@ M_DRIVER_API M_DriverStatus M_DriverAllPeerAccessEnabled(bool *out);
 ///
 /// Opaque: valid only as an identity to hand back to MAX, never to dereference
 /// or to pass to a vendor API.
+///
+/// In a HAL device context build the handle is the one MAX passes to Mojo
+/// code, so it is valid for entry points that build a Mojo `DeviceContext`
+/// from it, but `M_DriverStreamFromContextHandle` cannot adopt it. A virtual
+/// device returns `M_DRIVER_NOT_SUPPORTED`.
 M_DRIVER_API M_DriverStatus
 M_DriverDeviceContextHandle(const M_DriverDevice *device, void **out);
 
@@ -513,6 +515,32 @@ M_DRIVER_API void M_DriverUnbindFromCurrentThread(void);
 /// which may be blocking, because that build keeps no pool.
 M_DRIVER_API M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
                                                  M_DriverStream **out);
+
+/// Priority hint for `M_DriverStreamCreateWithPriority`.
+typedef enum M_DriverStreamPriority M_DRIVER_ENUM_BASE {
+  /// Backend default priority (same as `M_DriverStreamCreate`).
+  M_DRIVER_STREAM_PRIORITY_DEFAULT = 0,
+  /// Greatest (highest) priority the device supports. On ROCm, a
+  /// high-priority stream that waits on lower-priority work is a priority
+  /// inversion that can hang the device.
+  M_DRIVER_STREAM_PRIORITY_HIGH = 1,
+  /// Least (lowest) priority the device supports. On ROCm a least-priority
+  /// stream gets hardware queues apart from normal-priority streams, so its
+  /// copies do not wait behind compute. On CUDA it is the default priority.
+  M_DRIVER_STREAM_PRIORITY_LOW = 2,
+} M_DriverStreamPriority;
+
+/// Like `M_DriverStreamCreate`, with an explicit priority hint.
+///
+/// On CUDA and HIP, `HIGH` and `LOW` map to the greatest and the least stream
+/// priority the device reports, and `DEFAULT` creates the stream
+/// `M_DriverStreamCreate` would. Backends without stream priorities ignore the
+/// hint and create their usual stream. A caller built against a newer header
+/// may pass a value this library does not know, which is
+/// `M_DRIVER_NOT_SUPPORTED`.
+M_DRIVER_API M_DriverStatus M_DriverStreamCreateWithPriority(
+    const M_DriverDevice *device, M_DriverStreamPriority priority,
+    M_DriverStream **out);
 
 /// Retains the device's shared queue, the one MAX enqueues the device's own
 /// work on, as a stream.
@@ -900,6 +928,19 @@ M_DRIVER_API M_DriverStatus M_DriverBufferByteSize(const M_DriverBuffer *buffer,
 M_DRIVER_API M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer,
                                                  bool *out);
 
+/// Writes to `*out_bytes` the bytes from `offset` in `buffer` to the end of the
+/// driver allocation that holds that byte, the extent a transport such as UCX
+/// registers as one unit (CUDA: `cuMemGetAddressRange`, HIP:
+/// `hipMemGetAddressRange`). The count can pass the end of `buffer`, which can
+/// be part of a larger allocation.
+///
+/// A host buffer, or an `offset` not less than the buffer's size, is
+/// `M_DRIVER_INVALID_ARGUMENT`. A device that cannot answer, such as the CPU
+/// device or a HAL plugin without the `allocation_range` group, returns
+/// `M_DRIVER_NOT_SUPPORTED`. A driver failure returns `M_DRIVER_RUNTIME_ERROR`.
+M_DRIVER_API M_DriverStatus M_DriverBufferBytesToAllocationEnd(
+    const M_DriverBuffer *buffer, uint64_t offset, uint64_t *out_bytes);
+
 /// Exports the buffer as a dma-buf, which another driver imports to access the
 /// memory directly, for example `ibv_reg_dmabuf_mr` with an RDMA NIC. Writes
 /// the fd, which the caller owns and closes, to `*fd`. The dma-buf covers
@@ -907,17 +948,91 @@ M_DRIVER_API M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer,
 ///
 /// The buffer must be device memory that starts and ends on host page
 /// boundaries; anything else is `M_DRIVER_INVALID_ARGUMENT`. A device or
-/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`.
+/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`. HIP
+/// exports only whole allocations and fails part of one with
+/// `M_DRIVER_RUNTIME_ERROR`, since this layer cannot tell that from a driver
+/// failure.
 M_DRIVER_API M_DriverStatus
 M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer, int *fd);
+
+//===----------------------------------------------------------------------===//
+// Reserved buffers and the allocator budget
+//===----------------------------------------------------------------------===//
+//
+// A reserved buffer fixes its address range now and gets memory later, for a
+// caller that must bind work, such as a captured device graph, to a buffer
+// before it knows how big the buffer can be. Committing to it takes the same
+// bytes from the device memory manager's budget, and decommitting or releasing
+// it gives them back, so the manager never counts on memory the buffer holds.
+//
+// A typical boot: reserve the most the buffer could need, commit a little,
+// capture against the buffer, measure what capture and warmup used, read
+// `M_DriverDeviceAllocatorHeadroom`, then commit the rest. No call takes or
+// returns a device address.
+//
+// Needs VMM on the device and a memory manager with a VMM arena; elsewhere,
+// and in a HAL device context build, these return `M_DRIVER_NOT_SUPPORTED`.
+
+/// Reserves `capacity` bytes of address space on `device`, rounded up to
+/// `M_DriverDeviceCommitGranularity`, with nothing committed, and writes the
+/// buffer to `*out`. Its byte size is the rounded capacity. Touching bytes
+/// that are not committed faults. Release it with `M_DriverBufferDestroy`.
+/// When its last reference drops, it synchronizes the device's context, then
+/// releases the committed memory and the address range and gives the budget
+/// back.
+M_DRIVER_API M_DriverStatus M_DriverBufferCreateReserved(
+    const M_DriverDevice *device, uint64_t capacity, M_DriverBuffer **out);
+
+/// Writes the granularity reserved buffers commit and decommit in, in bytes:
+/// the device's mapping granularity, raised to the memory manager's arena
+/// page so a large commit stays within the process's mapping limit.
+M_DRIVER_API M_DriverStatus
+M_DriverDeviceCommitGranularity(const M_DriverDevice *device, uint64_t *out);
+
+/// Commits memory to [`offset`, `offset` + `byte_size`) of a reserved buffer.
+/// Both must be multiples of the commit granularity and inside the buffer.
+/// Pages already committed are left as they are, so committing a range twice
+/// is fine. The bytes this call newly commits come out of the device memory
+/// manager's budget first: it returns the memory the device's context and its
+/// idle streams cache, waiting for those streams, drains the frees whose work
+/// has finished, and releases that much physical memory to the driver. If the
+/// manager cannot hand the bytes back, it fails with `M_DRIVER_OUT_OF_MEMORY`.
+/// On any failure nothing this call committed or took stays. The new bytes are
+/// uninitialized. Not while the device's context captures.
+M_DRIVER_API M_DriverStatus M_DriverBufferCommit(const M_DriverBuffer *buffer,
+                                                 uint64_t offset,
+                                                 uint64_t byte_size);
+
+/// Decommits [`offset`, `offset` + `byte_size`) of a reserved buffer, with the
+/// same alignment rules as `M_DriverBufferCommit`, and gives the bytes back to
+/// the memory manager's budget. It synchronizes the device's context first, so
+/// work queued on its streams finishes before the pages go. Not while the
+/// device's context captures. On failure, the pages before the one that failed
+/// stay decommitted.
+M_DRIVER_API M_DriverStatus M_DriverBufferDecommit(const M_DriverBuffer *buffer,
+                                                   uint64_t offset,
+                                                   uint64_t byte_size);
+
+/// Writes how many bytes of the buffer are committed. For a buffer that is not
+/// reserved, that is its byte size.
+M_DRIVER_API M_DriverStatus
+M_DriverBufferCommittedSize(const M_DriverBuffer *buffer, uint64_t *out);
+
+/// Writes a lower bound on how many bytes `M_DriverBufferCommit` could take
+/// from the device memory manager's budget now: the budget less the memory it
+/// holds that it cannot hand back, because something uses it or a stream's
+/// free list still owns it. Memory the device's context and its idle streams
+/// cache counts as held here, though a commit returns it first.
+M_DRIVER_API M_DriverStatus
+M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device, uint64_t *out);
 
 /// A host range the caller owns that has been made device-accessible for DMA,
 /// for example a `MAP_SHARED` mapping of a memory file descriptor that a
 /// remote peer also maps. Unregister with `M_DriverMappingDestroy`.
 ///
 /// The driver grants access, not ownership: the caller keeps the pages, and
-/// must unmap them only after every context that touched the range has been
-/// synchronized.
+/// unmaps them after the unregister runs. The unregister waits only for this
+/// interface's copies; synchronize other work, such as kernels, first.
 
 /// Makes the host range [`pointer`, `pointer` + `byte_size`) DMA-accessible to
 /// `device`, without allocating or copying it, and writes the resulting
@@ -938,12 +1053,31 @@ M_DRIVER_API M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                                    uint64_t byte_size,
                                                    M_DriverMapping **out);
 
+/// Properties of a host range that the device must honor. Pass a bitwise OR
+/// of these to `M_DriverMemoryRegisterWithFlags`.
+typedef enum M_DriverMemoryRegisterFlag {
+  /// Ordinary host memory, as `M_DriverMemoryRegister` registers.
+  M_DRIVER_MEMORY_REGISTER_NONE = 0,
+  /// A peer device's memory-mapped I/O (a PCIe BAR), not RAM. CUDA and HIP
+  /// only. Device code may load and store through `M_DriverMappingPointer`;
+  /// copies through the mapping are undefined and are not checked.
+  M_DRIVER_MEMORY_REGISTER_IO_MEMORY = 1u << 0,
+} M_DriverMemoryRegisterFlag;
+
+/// `M_DriverMemoryRegister` with `flags`, a bitwise OR of
+/// `M_DriverMemoryRegisterFlag` values. A bit this library does not know is
+/// `M_DRIVER_INVALID_ARGUMENT`. A backend that cannot honor a flag fails with
+/// `M_DRIVER_RUNTIME_ERROR` and never registers the range without it.
+M_DRIVER_API M_DriverStatus M_DriverMemoryRegisterWithFlags(
+    const M_DriverDevice *device, void *pointer, uint64_t byte_size,
+    uint32_t flags, M_DriverMapping **out);
+
 /// Queues the unregister of a range registered by `M_DriverMemoryRegister`
-/// and releases the handle. A null handle is `M_DRIVER_INVALID_ARGUMENT`.
+/// or `M_DriverMemoryRegisterWithFlags` and releases the handle. A null handle
+/// is `M_DRIVER_INVALID_ARGUMENT`.
 ///
-/// Nothing orders the unregister behind streams that copied through the
-/// range: synchronize them first, and unmap the pages after. The unregister
-/// is queued; `M_DriverDeviceSynchronize` runs it and reports a refused one.
+/// The unregister is queued behind this interface's copies through the range;
+/// `M_DriverDeviceSynchronize` runs it and reports a refused one.
 /// To register the same pages again at once, use
 /// `M_DriverMappingDestroySync`.
 M_DRIVER_API M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping);
@@ -951,9 +1085,8 @@ M_DRIVER_API M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping);
 /// Unregisters the range on the calling thread and releases the handle,
 /// returning the vendor's unregister status, where `M_DriverMappingDestroy`
 /// only queues the unregister. This is the call to make before unmapping the
-/// pages or registering the same address again. Nothing orders it behind the
-/// streams that copied through the range, so the caller synchronizes every
-/// one of them first. The handle is released whether or not the unregister
+/// pages or registering the same address again. It waits for this
+/// interface's copies. The handle is released whether or not the unregister
 /// succeeded. Unregisters `M_DriverMappingDestroy` queued earlier on the same
 /// device run first and share the status; if one of them fails, this call's
 /// own unregister stays queued for the next `M_DriverDeviceSynchronize`. A
@@ -1151,18 +1284,22 @@ M_DriverCopyBufferPeerUnordered(const M_DriverStream *stream,
 /// Enqueues `count` device-to-device copies, `srcs[i]` to `dsts[i]`, on
 /// `stream`, and returns without waiting for them.
 ///
-/// One vendor submission where the driver has a batched copy (CUDA 12.8+ and
-/// recent HIP), otherwise the equivalent sequence of single copies. Each
-/// `dsts[i]` is on `stream`'s device, each `srcs[i]` is on that device or a
-/// peer it can access with access enabled (`M_DriverDeviceEnablePeerAccess`),
-/// a source it cannot reach fails in the driver as `M_DRIVER_RUNTIME_ERROR`,
-/// and `dsts[i].size` equals `srcs[i].size`. Unlike `M_DriverCopyBufferPeer`,
-/// nothing waits for the source device, so the caller orders `stream` after
-/// the sources' producer, for example with `M_DriverStreamWaitForDevice`.
+/// Each `dsts[i]` is on `stream`'s device, each `srcs[i]` is on that device or
+/// a peer of it, and `dsts[i].size` equals `srcs[i].size`. The pieces whose
+/// source is on that device or on a peer it can access
+/// (`M_DriverDeviceCanAccess`) go in one vendor submission where the driver
+/// has a batched copy (CUDA 12.8+ and recent HIP), otherwise the equivalent
+/// sequence of single copies; a peer source there needs access enabled
+/// (`M_DriverDeviceEnablePeerAccess`). A source on a device that `stream`'s
+/// device cannot access is copied as `M_DriverCopyBufferPeerUnordered` copies
+/// it, after that submission. Unlike `M_DriverCopyBufferPeer`, nothing waits
+/// for the source device, so the caller orders `stream` after the sources'
+/// producer, for example with `M_DriverStreamWaitForDevice`.
 ///
 /// A `count` of 0 succeeds. A null array with a non zero count, or a bad
 /// piece, is `M_DRIVER_INVALID_ARGUMENT`, the message names the piece's
-/// index, and nothing is enqueued.
+/// index, and nothing is enqueued. A runtime error from the driver can leave
+/// earlier pieces enqueued.
 M_DRIVER_API M_DriverStatus M_DriverCopyBufferBatch(
     const M_DriverStream *stream, const M_DriverBufferView *dsts,
     const M_DriverBufferView *srcs, size_t count);

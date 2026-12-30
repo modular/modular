@@ -143,8 +143,8 @@ def execute_dual_cache_fused_mxfp6[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime IndexCollection = PagedKVCacheCollection[
@@ -152,8 +152,8 @@ def execute_dual_cache_fused_mxfp6[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -233,11 +233,11 @@ def execute_dual_cache_fused_mxfp6[
     )
 
     var main_n0 = main_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(main_blocks.host_tensor().ptr, main_n0)
-    unsafe_memset_zero(main_blocks_ref.host_tensor().ptr, main_n0)
+    unsafe_memset_zero(main_blocks.host_tensor().unsafe_ptr(), main_n0)
+    unsafe_memset_zero(main_blocks_ref.host_tensor().unsafe_ptr(), main_n0)
     var index_n0 = index_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(index_blocks.host_tensor().ptr, index_n0)
-    unsafe_memset_zero(index_blocks_ref.host_tensor().ptr, index_n0)
+    unsafe_memset_zero(index_blocks.host_tensor().unsafe_ptr(), index_n0)
+    unsafe_memset_zero(index_blocks_ref.host_tensor().unsafe_ptr(), index_n0)
 
     var main_lut = PagedLookupTable[page_size].build(
         prompt_lens, cache_sizes, max_ctx, num_paged_blocks, ctx

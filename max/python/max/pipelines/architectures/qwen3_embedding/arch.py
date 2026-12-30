@@ -13,7 +13,6 @@
 """Registers Qwen3Embedding with the registry."""
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.llama3 import weight_adapters
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphRole,
@@ -22,7 +21,8 @@ from max.pipelines.lib import (
 )
 from max.pipelines.modeling.types import PipelineTask
 
-from .encoder import Qwen3EmbeddingEncoder
+from . import weight_adapters
+from .encoder import Qwen3Embedding
 from .model_config import Qwen3EmbeddingConfig
 
 qwen3_embedding_arch = SupportedArchitecture(
@@ -35,14 +35,13 @@ qwen3_embedding_arch = SupportedArchitecture(
     ],
     default_encoding=Qwen3EmbeddingConfig.DEFAULT_ENCODING,
     supported_encodings=Qwen3EmbeddingConfig.SUPPORTED_ENCODINGS,
-    modules={GraphRole.ENCODER: Qwen3EmbeddingEncoder},
+    modules={GraphRole.ENCODER: Qwen3Embedding},
     tokenizer=TextTokenizer,
     context_type=TextContext,
     default_weights_format=WeightsFormat.safetensors,
     weight_adapters={
         WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
-        WeightsFormat.gguf: weight_adapters.convert_gguf_state_dict,
     },
     config=Qwen3EmbeddingConfig,
-    supports_device_graph_capture=False,
+    multi_gpu_supported=False,
 )

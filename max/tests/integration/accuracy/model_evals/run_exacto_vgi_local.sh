@@ -387,11 +387,13 @@ args=(
 # once those pass the error budget exacto_report enforces afterwards, so a
 # server that dies mid-run fails within the budget instead of retrying every
 # remaining sample for hours.
+# As in eval_common, 0 tolerates no error and 1 turns the check off. Inspect
+# fails on any error when given no flag, so 0 passes none.
 error_budget="${EVAL_MAX_ERROR_RATE:-0.10}"
-if awk -v b="$error_budget" 'BEGIN { exit !(b > 0 && b < 1) }'; then
-  args+=(--fail-on-error "$error_budget")
-else
+if awk -v b="$error_budget" 'BEGIN { exit !(b >= 1) }'; then
   args+=(--no-fail-on-error)
+elif awk -v b="$error_budget" 'BEGIN { exit !(b > 0) }'; then
+  args+=(--fail-on-error "$error_budget")
 fi
 [[ -n "$limit" ]] && args+=(--limit "$limit")
 [[ -n "$temperature" ]] && args+=(--temperature "$temperature")

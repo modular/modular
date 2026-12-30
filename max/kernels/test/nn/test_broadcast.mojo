@@ -54,7 +54,7 @@ def test_broadcast_same_shape():
     # Create a 3D tensor of shape (1, 2, 1), of the form
     # [[[1], [2]]]
     var input_stack = Array[Int, input_layout.product()](
-        fill_with=lambda (i: Int) -> Int: i + 1
+        fill_with=lambda i: i + 1
     )
     var input = TileTensor(input_stack, input_layout)
 
@@ -88,7 +88,7 @@ def test_broadcast_single_axis():
     # Create a 2D tensor of shape (1, 2), of the form
     # [[1, 2]]
     var input_stack = Array[Int, input_layout.product()](
-        fill_with=lambda (i: Int) -> Int: i + 1
+        fill_with=lambda i: i + 1
     )
     var input = TileTensor(input_stack, input_layout)
 
@@ -130,7 +130,7 @@ def test_broadcast_multi_axes():
     # Create a 3D tensor of shape (1, 2, 1), of the form
     # [[[1], [2]]]
     var input_stack = Array[Int, input_layout.product()](
-        fill_with=lambda (i: Int) -> Int: i + 1
+        fill_with=lambda i: i + 1
     )
     var input = TileTensor(input_stack, input_layout)
 
@@ -182,7 +182,7 @@ def test_broadcast_multi_axes_nested():
     # Create a 5D tensor of shape (2, 1, 2, 1, 2), of the form
     # [[[[[1, 2]], [[3, 4]]]], [[[[5, 6]], [[7, 8]]]]]
     var input_stack = Array[Int, input_layout.product()](
-        fill_with=lambda (i: Int) -> Int: i + 1
+        fill_with=lambda i: i + 1
     )
     var input = TileTensor(input_stack, input_layout)
 

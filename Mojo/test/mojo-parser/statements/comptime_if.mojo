@@ -79,12 +79,12 @@ def param_if[a: __mlir_type.`!kgen.scalar<bool>`, b: Bool]():
 
 # CHECK-LABEL: lit.fn @"param_if_andor_i1{{.*}}"<a: scalar<bool>, b: scalar<bool>>()
 def param_if_andor_i1[a: __mlir_type.`!kgen.scalar<bool>`, b: __mlir_type.`!kgen.scalar<bool>`]():
-    # CHECK: hlcf.comptime.if cond(a, b, a)
+    # CHECK: hlcf.comptime.if #kgen.prop_chain<and, [a, b]>
     comptime if a and b:
         # CHECK:   lit.var.decl "v" var
         var v: Int
     # CHECK:   hlcf.comptime.yield
-    # CHECK: } elif cond(a, a, b)
+    # CHECK: } elif #kgen.prop_chain<or, [a, b]>
     elif a or b:
         # CHECK:   lit.var.decl "w" var
         var w: Int
@@ -92,7 +92,7 @@ def param_if_andor_i1[a: __mlir_type.`!kgen.scalar<bool>`, b: __mlir_type.`!kgen
 
 # CHECK-LABEL: lit.fn @"param_if_and{{.*}}"<a: !Bool, b: !Bool>()
 def param_if_and[a: Bool, b: Bool]():
-    # CHECK: hlcf.comptime.if #lit.struct.extract<:!Bool cond(#lit.struct.extract<:!Bool a, "_mlir_value">, b, a), "_mlir_value"> {
+    # CHECK: hlcf.comptime.if #kgen.prop_chain<and, [#lit.struct.extract<:!Bool a, "_mlir_value">, #lit.struct.extract<:!Bool b, "_mlir_value">]> {
     comptime if a and b:
         # CHECK:   lit.var.decl "v" var
         var v: Int

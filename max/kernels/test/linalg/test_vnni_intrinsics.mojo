@@ -38,13 +38,13 @@ def test_i8_to_i32() raises:
     var csat = unsafe_stack_allocation[16 * 16, DType.int32, alignment=64]()
 
     for i in range(16 * 64):
-        a[unsafe_offset=i] = UInt8(i & 255)
-        asat[unsafe_offset=i] = UInt8(i & 127)
-        b[unsafe_offset=i] = Int8((i & 255) - 128)
+        a.unsafe_offset(i)[] = UInt8(i & 255)
+        asat.unsafe_offset(i)[] = UInt8(i & 127)
+        b.unsafe_offset(i)[] = Int8((i & 255) - 128)
 
     for i in range(16 * 16):
-        c[unsafe_offset=i] = Int32(i)
-        csat[unsafe_offset=i] = c[unsafe_offset=i]
+        c.unsafe_offset(i)[] = Int32(i)
+        csat.unsafe_offset(i)[] = c.unsafe_offset(i)[]
 
     var av16u = (
         a.unsafe_offset(128 + 64)

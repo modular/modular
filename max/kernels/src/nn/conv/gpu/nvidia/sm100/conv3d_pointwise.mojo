@@ -50,7 +50,7 @@ from max.gpu.host.info import B200
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier
@@ -284,7 +284,7 @@ def dispatch_conv3d_pointwise_sm100[
     comptime if (
         # A bf16 QRSCF filter already runs the matmul route in the same time.
         (input_type == .bfloat16 and not filter_is_fcrs)
-        or not (ctx.default_device_info == B200)
+        or not (ctx.default_device_info == B200.gpu_info())
         or input_type != output_type
         or filter_type != input_type
         or not input.is_row_major
@@ -324,10 +324,11 @@ def dispatch_conv3d_pointwise_sm100[
             ):
                 return False
             if (
-                Int(input.unsafe_ptr()) % 16 != 0
-                or Int(output.unsafe_ptr()) % 16 != 0
-                or Int(filter.unsafe_ptr()) % align_of[Scalar[filter_type]]()
-                != 0
+                not input.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+                or not output.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+                or not filter.unsafe_ptr().is_aligned_to[
+                    .of[Scalar[filter_type]]()
+                ]()
             ):
                 return False
 
@@ -364,8 +365,10 @@ def dispatch_conv3d_pointwise_sm100[
                 Int32(_H_MEASURED * _W_MEASURED),
                 Int32(_W_MEASURED),
                 host_args=(epilogue_fn, compute_fn),
-                grid_dim=ceildiv(rows * _THREADS_PER_ROW, _THREADS),
-                block_dim=_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(rows * _THREADS_PER_ROW, _THREADS),
+                    block_dim=_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return True

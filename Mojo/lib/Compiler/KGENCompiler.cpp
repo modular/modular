@@ -73,10 +73,17 @@ using M::HLCF::UnreachableOp;
 // compileElaboratorAsm
 //===----------------------------------------------------------------------===//
 
+/// Record `launchLoc` on `root` so that the elaborator reports an error in
+/// `root` as called from `launchLoc`.
+static void setOffloadLaunchLoc(GeneratorOp root, LocationAttr launchLoc) {
+  if (launchLoc)
+    root->setAttr(CompileOffloadOp::getLaunchLocAttrName(), launchLoc);
+}
+
 /// Generate a stub function that calls into the sliced function with input
 /// parameters, then rename it to match the expected symbol name and export it
 /// This is how compilation is rooted at instantiations of parametric functions.
-static void
+static GeneratorOp
 generateInstantiateStub(GeneratorOp func, FuncSymbolAttr symbol,
                         StringAttr name, IRMapping &mapping,
                         SymbolTable *symtab = nullptr,
@@ -173,6 +180,7 @@ generateInstantiateStub(GeneratorOp func, FuncSymbolAttr symbol,
                                sigGen.getParamListAttrs()),
       entry->getArguments());
   ReturnOp::create(b, call.getResults());
+  return wrapper;
 }
 
 // Appends the target's post-elaboration pipeline, or the default one when the
@@ -241,15 +249,14 @@ compileElaboratorAsm(GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
                      CompilationOptions compilationOptions,
                      ElaborateGeneratorsOptions elaboratorOptions);
 
-static ErrorOr<OffloadCompilationResult>
-compileElaboratorKernel(GeneratorOp func, FuncSymbolAttr symbol,
-                        StringAttr name, const SymbolTable &symtab,
-                        TargetInfoAttr target, ArrayRef<EmitAs> emissionKinds,
-                        EmissionOptions emissionOptions,
-                        CompilationOptions compilationOptions,
-                        ElaborateGeneratorsOptions elaboratorOptions,
-                        llvm::StringMap<int> &nameCountMap,
-                        SmallVectorImpl<NamedAttribute> &pendingWrites);
+static ErrorOr<OffloadCompilationResult> compileElaboratorKernel(
+    GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
+    LocationAttr launchLoc, const SymbolTable &symtab, TargetInfoAttr target,
+    ArrayRef<EmitAs> emissionKinds, EmissionOptions emissionOptions,
+    CompilationOptions compilationOptions,
+    ElaborateGeneratorsOptions elaboratorOptions,
+    llvm::StringMap<int> &nameCountMap,
+    SmallVectorImpl<NamedAttribute> &pendingWrites);
 
 /// Given the pre-elaboration function `func` belonging to a module with the
 /// symbol table `symtab`, slice out a standalone module rooted at `func`,
@@ -258,7 +265,7 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
     GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
     const SymbolTable &symtab, TargetInfoAttr target, EmitAs emissionKind,
     EmissionOptions emissionOptions, CompilationOptions compilationOptions,
-    ElaborateGeneratorsOptions elaboratorOptions) {
+    ElaborateGeneratorsOptions elaboratorOptions, LocationAttr launchLoc = {}) {
   // Configure the compilation options given the new target.
   compilationOptions.targetTriple = target.getTripleStr();
   compilationOptions.targetCpu = target.getArch();
@@ -356,8 +363,10 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
   // FuncOp after elaboration (which may rename symbols for offload targets).
   static constexpr uint64_t kAsmEntryKernelId = 0;
   if (!symbol.getParamValues().empty()) {
-    generateInstantiateStub(func, symbol, name, mapping, /*symtab=*/nullptr,
-                            kAsmEntryKernelId);
+    GeneratorOp wrapper =
+        generateInstantiateStub(func, symbol, name, mapping,
+                                /*symtab=*/nullptr, kAsmEntryKernelId);
+    setOffloadLaunchLoc(wrapper, launchLoc);
   } else {
     GeneratorOp sliced = cast<GeneratorOp>(mapping.lookup(func));
     ImplicitLocOpBuilder b(func.getLoc(), OpBuilder(sliced));
@@ -367,6 +376,7 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
         StringAttr::get(sliced->getContext(), "kgen.offload.kernelid"));
     fnAttrs.push_back(b.getIndexAttr(kAsmEntryKernelId));
     sliced.setFnAttrsAttr(ArrayAttr::get(sliced.getContext(), fnAttrs));
+    setOffloadLaunchLoc(sliced, launchLoc);
   }
 
   // Lets a target annotate its own entry arguments before elaboration.
@@ -481,15 +491,14 @@ compileElaboratorAsm(GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
 }
 
 /// Per-kernel offload compilation.
-static ErrorOr<OffloadCompilationResult>
-compileElaboratorKernel(GeneratorOp func, FuncSymbolAttr symbol,
-                        StringAttr name, const SymbolTable &symtab,
-                        TargetInfoAttr target, ArrayRef<EmitAs> emissionKinds,
-                        EmissionOptions emissionOptions,
-                        CompilationOptions compilationOptions,
-                        ElaborateGeneratorsOptions elaboratorOptions,
-                        llvm::StringMap<int> &nameCountMap,
-                        SmallVectorImpl<NamedAttribute> &pendingWrites) {
+static ErrorOr<OffloadCompilationResult> compileElaboratorKernel(
+    GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
+    LocationAttr launchLoc, const SymbolTable &symtab, TargetInfoAttr target,
+    ArrayRef<EmitAs> emissionKinds, EmissionOptions emissionOptions,
+    CompilationOptions compilationOptions,
+    ElaborateGeneratorsOptions elaboratorOptions,
+    llvm::StringMap<int> &nameCountMap,
+    SmallVectorImpl<NamedAttribute> &pendingWrites) {
   assert(!emissionKinds.empty() && "expected at least one emission kind");
   // The kind `--emit` writes need not be one the kernel embeds.
   bool wantsOutputFile = !compilationOptions.offloadOutputPrefix.empty();
@@ -504,7 +513,7 @@ compileElaboratorKernel(GeneratorOp func, FuncSymbolAttr symbol,
   for (EmitAs kind : kinds) {
     ErrorOr<StringAttr> compiledOr = compileStandaloneKernel(
         func, symbol, name, symtab, target, kind, emissionOptions,
-        compilationOptions, elaboratorOptions);
+        compilationOptions, elaboratorOptions, launchLoc);
     if (compiledOr.isError())
       return compiledOr.takeError();
     StringAttr compiled = compiledOr.takeValue();
@@ -631,9 +640,10 @@ static ElaboratorCompileOffloadRetType compileOffloads(
                                               kernelInfo.emissionKinds.end());
             ErrorOr<OffloadCompilationResult> kernelOr =
                 compileElaboratorKernel(
-                    func, symbol, kernelInfo.name, symtab, kernelTarget,
-                    emissionKinds, perKernelOptions, compilationOptions,
-                    elabOptions, kernelNameCounts, offloadPendingWrites);
+                    func, symbol, kernelInfo.name, kernelInfo.launchLoc, symtab,
+                    kernelTarget, emissionKinds, perKernelOptions,
+                    compilationOptions, elabOptions, kernelNameCounts,
+                    offloadPendingWrites);
             if (kernelOr.isError())
               return kernelOr.takeError();
             targetResult.insert({kernelInfo.kernelId, kernelOr.takeValue()});
@@ -718,8 +728,10 @@ static ElaboratorCompileOffloadRetType compileOffloads(
               symToRename.insert({funcSym, newCalleeName});
             }
 
-            generateInstantiateStub(func, symbol, kernelInfo.name, mapping,
-                                    &slicedSymtab, kernelInfo.kernelId);
+            GeneratorOp wrapper =
+                generateInstantiateStub(func, symbol, kernelInfo.name, mapping,
+                                        &slicedSymtab, kernelInfo.kernelId);
+            setOffloadLaunchLoc(wrapper, kernelInfo.launchLoc);
           } else {
             // Set kernelId
             GeneratorOp sliced = cast<GeneratorOp>(mapping.lookup(func));
@@ -730,6 +742,7 @@ static ElaboratorCompileOffloadRetType compileOffloads(
                 StringAttr::get(sliced->getContext(), "kgen.offload.kernelid"));
             fnAttrs.push_back(b.getIndexAttr(kernelInfo.kernelId));
             sliced.setFnAttrsAttr(ArrayAttr::get(sliced.getContext(), fnAttrs));
+            setOffloadLaunchLoc(sliced, kernelInfo.launchLoc);
           }
         }
         if (newName) {

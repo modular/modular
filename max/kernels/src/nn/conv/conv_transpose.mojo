@@ -608,9 +608,11 @@ struct ConvTransposedPacked[
             g * self.conv_shape.f_per_group() + self.partition.f_offset
         )
         var num_rows = self.conv_shape.output_image_flat_size()
-        var output_ptr = self.output.ptr.unsafe_offset(
-            n * num_rows * self.conv_shape.f
-        ).unsafe_offset(f_offset)
+        var output_ptr = (
+            self.output.unsafe_ptr()
+            .unsafe_offset(n * num_rows * self.conv_shape.f)
+            .unsafe_offset(f_offset)
+        )
 
         for _ in range(num_rows):
 
@@ -749,12 +751,14 @@ struct ConvTransposedPacked[
         var g = self.conv_shape.f_to_group(f_tile_offset)
 
         # Filter pointer to the current cf tile offset location.
-        var filter_ptr: ImmPointer[Scalar[Self.filter_type], ImmUntrackedOrigin]
+        var filter_ptr: ImmPointer[
+            Scalar[Self.filter_type], ImmUnsafeUntrackedOrigin
+        ]
 
         # Move the pointer to the current group's start.
         filter_ptr = _get_group_filter_base(
             self.filter.as_imm(), g, self.conv_shape.f_per_group()
-        ).unsafe_origin_cast[ImmUntrackedOrigin]()
+        ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         # Move the pointer to (c_tile_offset, f_tile_offset) mapped in
         # current group.
         filter_ptr = filter_ptr.unsafe_offset(
@@ -768,11 +772,11 @@ struct ConvTransposedPacked[
 
         # Pointer to input and output of the current sample (batch dim).
         # fmt: off
-        var input_ptr  = self.input.ptr.unsafe_offset(c_tile_offset) \
+        var input_ptr  = self.input.unsafe_ptr().unsafe_offset(c_tile_offset) \
                        .unsafe_offset(self.conv_shape.input_image_flat_size() \
                        * self.conv_shape.c * n)
 
-        var output_ptr = self.output.ptr.unsafe_offset(f_tile_offset) \
+        var output_ptr = self.output.unsafe_ptr().unsafe_offset(f_tile_offset) \
                        .unsafe_offset(self.conv_shape.output_image_flat_size() \
                        * self.conv_shape.f * n)
 
@@ -1037,9 +1041,11 @@ struct ConvTransposedPacked[
             g * self.conv_shape.f_per_group() + self.partition.f_offset
         )
         var num_rows = self.conv_shape.output_image_flat_size()
-        var output_base = self.output.ptr.unsafe_offset(
-            n * num_rows * self.conv_shape.f
-        ).unsafe_offset(f_offset)
+        var output_base = (
+            self.output.unsafe_ptr()
+            .unsafe_offset(n * num_rows * self.conv_shape.f)
+            .unsafe_offset(f_offset)
+        )
 
         comptime if Self.has_epilogue:
             var output_ptr = output_base
@@ -1394,7 +1400,7 @@ def _get_group_filter_base(
     address_space=packed_filter.address_space,
 ]:
     # TODO: support groups > 1.
-    return packed_filter.ptr
+    return packed_filter.unsafe_ptr()
 
 
 @inline(.always)
@@ -1628,9 +1634,11 @@ def conv_transposed_cpu[
     ):
         comptime packed_filter_rank = filter.rank if filter_packed else filter.rank + 1
 
-        var packed_filter_ptr = filter.ptr.unsafe_mut_cast[
-            True
-        ]().unsafe_origin_cast[MutUntrackedOrigin]()
+        var packed_filter_ptr = (
+            filter.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        )
         var packed_filter_shape: DynamicCoord[DType.int, packed_filter_rank]
 
         # If filter is not packed, we have to pack it before the kernel.
@@ -1675,7 +1683,9 @@ def conv_transposed_cpu[
 
         # FIXME: The epilogue captures output while the convolution also takes
         # it mutably; each row is read only after convolution writes it.
-        var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+        var output_untracked = output.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
         # The closure updates a row segment of the output.
         @inline(.always)
@@ -1984,9 +1994,9 @@ def _conv_transposed_cudnn[
             cudnn_handle[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             cudnn_handle[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             cudnn_handle[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             cudnn_handle[].ptr_conv_desc,
             algo,
             workspace_buffer.unsafe_ptr()
@@ -1995,7 +2005,7 @@ def _conv_transposed_cudnn[
             workspace_size,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             cudnn_handle[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
     )
     _ = workspace_buffer^

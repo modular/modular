@@ -26,6 +26,7 @@
 #include "mlir/IR/DialectImplementation.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include <algorithm>
 #include <numeric>
 
 using namespace M;
@@ -383,6 +384,48 @@ void SliceSpecAttr::print(AsmPrinter &printer) const {
   printer << ">";
 }
 
+SliceSpecAttr
+MAP::getStaticSliceSpec(function_ref<InFlightDiagnostic()> emitError,
+                        MOSH::ShapeAttr in, MOSH::ShapeAttr out,
+                        ArrayRef<int64_t> starts, ArrayRef<int64_t> steps) {
+  MLIRContext *ctx = in.getContext();
+  SmallVector<int64_t> inDims = in.getIntDims();
+  SmallVector<int64_t> outDims = out.getIntDims();
+  SmallVector<int64_t> normStarts(starts);
+  SmallVector<int64_t> stops(starts.size(), ShapedType::kDynamic);
+  // A spec of the wrong rank is left for `verify` to report.
+  size_t rank =
+      std::min({inDims.size(), outDims.size(), starts.size(), steps.size()});
+  for (size_t i = 0; i < rank; ++i) {
+    if (ShapedType::isDynamic(inDims[i]) || steps[i] == 0)
+      continue;
+    // A reverse slice walks down to -1, so it clamps one below the forward
+    // range.
+    int64_t lo = steps[i] > 0 ? 0 : -1;
+    int64_t hi = steps[i] > 0 ? inDims[i] : inDims[i] - 1;
+    normStarts[i] = std::clamp<int64_t>(
+        starts[i] < 0 ? starts[i] + inDims[i] : starts[i], lo, hi);
+    if (!ShapedType::isDynamic(outDims[i]))
+      stops[i] =
+          std::clamp<int64_t>(normStarts[i] + outDims[i] * steps[i], lo, hi);
+  }
+
+  ViewSignatureAttr signature = ViewSignatureAttr::get(ctx, in, out);
+  auto startsAttr = mlir::DenseI64ArrayAttr::get(ctx, normStarts);
+  auto stopsAttr = mlir::DenseI64ArrayAttr::get(ctx, stops);
+  auto stepsAttr = mlir::DenseI64ArrayAttr::get(ctx, steps);
+  // Verify first: `get` asserts on a rejected spec.
+  if (failed(SliceSpecAttr::verify(emitError, signature, startsAttr, stopsAttr,
+                                   stepsAttr)))
+    return {};
+  return SliceSpecAttr::get(ctx, signature, startsAttr, stopsAttr, stepsAttr);
+}
+
+bool SliceSpecAttr::hasStaticStartsAndSteps() const {
+  return llvm::none_of(getStarts().asArrayRef(), ShapedType::isDynamic) &&
+         llvm::none_of(getSteps().asArrayRef(), ShapedType::isDynamic);
+}
+
 LogicalResult SliceSpecAttr::verify(
     function_ref<InFlightDiagnostic()> emitError,
     MAP::ViewSignatureAttr signature, mlir::DenseI64ArrayAttr starts,
@@ -407,8 +450,7 @@ LogicalResult SliceSpecAttr::verify(
   ArrayRef<int64_t> stepVals = steps.asArrayRef();
   for (int64_t i = 0; i < rank; ++i) {
     // A dimension with any unknown bound is left to MO's own shape function,
-    // which raises at run time -- see E2E/raising-shape-funcs.mlir, which
-    // compiles a zero step on purpose and expects the runtime diagnostic.
+    // which raises at run time.
     if (ShapedType::isDynamic(inDims[i]) ||
         ShapedType::isDynamic(startVals[i]) ||
         ShapedType::isDynamic(stopVals[i]))

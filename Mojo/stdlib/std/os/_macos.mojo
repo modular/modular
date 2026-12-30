@@ -13,9 +13,22 @@
 
 from std.collections import Array
 from std.ffi import external_call
+from std.io import IOError
+from std.sys import CompilationTarget
+from std.testing._ffi import CStruct
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
+
+# Intel Macs export two versions of `stat` and `lstat`. The plain symbols fill
+# in an old struct layout with 32-bit inode numbers. The `$INODE64` symbols
+# fill in the 64-bit-inode layout that `_CStat` (below) declares. Apple Silicon
+# has only the 64-bit-inode layout, under the plain names. This module is only
+# used on macOS, so checking for x86 is enough.
+comptime _stat_symbol = "stat$INODE64" if CompilationTarget.is_x86() else "stat"
+comptime _lstat_symbol = (
+    "lstat$INODE64" if CompilationTarget.is_x86() else "lstat"
+)
 
 comptime dev_t = Int32
 comptime mode_t = UInt16
@@ -30,7 +43,8 @@ comptime blksize_t = Int32
 
 
 @fieldwise_init
-struct _c_stat(Copyable, Defaultable, Writable):
+@__annotation(CStruct(rename="stat"))
+struct _CStat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     """ID of device containing file."""
     var st_mode: mode_t
@@ -112,22 +126,22 @@ struct _c_stat(Copyable, Defaultable, Writable):
 
 
 @inline(.always)
-def _stat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
-    var err = external_call["stat", Int32](
+def _stat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
+    var err = external_call[_stat_symbol, Int32](
         path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to stat '", path, "'")
+        raise IOError.last_os_error("stat")._with_subject(.path(path))
     return stat^
 
 
 @inline(.always)
-def _lstat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
-    var err = external_call["lstat", Int32](
+def _lstat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
+    var err = external_call[_lstat_symbol, Int32](
         path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to lstat '", path, "'")
+        raise IOError.last_os_error("lstat")._with_subject(.path(path))
     return stat^

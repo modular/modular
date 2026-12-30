@@ -20,14 +20,81 @@ from dataclasses import dataclass
 from .codec import ref_from_dict, ref_to_dict
 from .value_types import ArtifactError, HuggingFaceRef, JsonValue
 
-ARTIFACT_VERSION = 3
+ARTIFACT_VERSION = 7
 """The artifact format version written at export and required at load.
 
-Version 2 records the parallel layout, the capture limits and the
-speculative facts in ``engine_config``, and stores the overlap helpers as
-``model`` roles. Version 3 adds each KV cache's dispatch descriptor, which an
-engine needs to boot. An artifact of another version is re-exported, not read.
+An artifact of another version is re-exported, not read.
+:data:`FORMAT_CHANGES` says what each version changed.
 """
+
+FORMAT_CHANGES: Mapping[int, str] = {
+    2: (
+        "engine_config records the parallel layout, the capture limits and"
+        " the speculative facts, and the overlap helpers are model roles"
+    ),
+    3: "each KV cache records the dispatch descriptor an engine boots with",
+    4: (
+        "the fast-tokenizer tables live in the artifact, beside the LICENSE"
+        " and README.md every artifact carries"
+    ),
+    5: (
+        "engine_config's capture limits drop max_batch_size: graphs without"
+        " step limits capture every batch size"
+    ),
+    6: (
+        "weight_loader can name a stage's graph's weights per stage, and"
+        " stages that compile to one program share its MEF"
+    ),
+    7: (
+        "decoder heads name their output leaves logits and tap declarations,"
+        " and a decoder takes logit_rows or no row input where it took"
+        " return_n_logits"
+    ),
+}
+"""What each artifact format version changed, keyed by version.
+
+A bump adds its entry, so a refused artifact's message names every change
+since the version it was exported in. The Mach engine and the orchestrator
+keep the same table.
+"""
+
+
+def check_format_version(
+    where: object, metadata: ArtifactMetadata, max_version: str
+) -> None:
+    """Refuses an artifact of another format version, saying why.
+
+    Args:
+        where: The artifact, as the message names it.
+        metadata: The artifact's metadata.
+        max_version: The version of the MAX reading it.
+
+    Raises:
+        ArtifactError: If the artifact is not of :data:`ARTIFACT_VERSION`.
+    """
+    version = metadata.artifact_version
+    if version == ARTIFACT_VERSION:
+        return
+    current = f"this MAX ({max_version}, format {ARTIFACT_VERSION})"
+    exported = (
+        f"{where} was exported by MAX {metadata.max_version} in artifact"
+        f" format {version}"
+    )
+    if version > ARTIFACT_VERSION:
+        raise ArtifactError(
+            f"{exported}, which {current} cannot read. Upgrade MAX, or export"
+            " the artifact with this version."
+        )
+    changes = "; ".join(
+        FORMAT_CHANGES[v]
+        for v in range(version + 1, ARTIFACT_VERSION + 1)
+        if v in FORMAT_CHANGES
+    )
+    raise ArtifactError(
+        f"{exported}. The artifact format has changed significantly since,"
+        f" and {current} reads only the new one: {changes}. Regenerate the"
+        " artifact with `max export` from this version of MAX."
+    )
 
 
 @dataclass(frozen=True)
@@ -62,6 +129,9 @@ class ArtifactMetadata:
     files: Mapping[str, str]
     """Maps file names to their hex sha256 checksums."""
 
+    export_inputs: Mapping[str, JsonValue] | None = None
+    """The settings the export ran with, or ``None`` if none were recorded."""
+
     def to_dict(self) -> dict[str, JsonValue]:
         """Returns the JSON form of the metadata."""
         return {
@@ -71,6 +141,9 @@ class ArtifactMetadata:
             "export_time": self.export_time,
             "host": {"system": self.host_system, "machine": self.host_machine},
             "files": dict(self.files),
+            "export_inputs": dict(self.export_inputs)
+            if self.export_inputs is not None
+            else None,
         }
 
     @classmethod
@@ -97,6 +170,9 @@ class ArtifactMetadata:
         files = _expect_dict(data.get("files"), "files")
         if not all(isinstance(v, str) for v in files.values()):
             raise ArtifactError("metadata: file checksums must be strings")
+        export_inputs = data.get("export_inputs")
+        if export_inputs is not None and not isinstance(export_inputs, dict):
+            raise ArtifactError("metadata: export_inputs must be an object")
         return cls(
             artifact_version=artifact_version,
             model_sources=tuple(ref_from_dict(ref) for ref in model_sources),
@@ -105,6 +181,7 @@ class ArtifactMetadata:
             host_system=_expect_str(host, "system"),
             host_machine=_expect_str(host, "machine"),
             files={k: str(v) for k, v in files.items()},
+            export_inputs=export_inputs,
         )
 
 

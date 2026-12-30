@@ -23,7 +23,7 @@ covered by the GPU launch test in `max/mojo/test/gpu/collections/`.
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 comptime SharedTile = Span[
-    mut=True, Float32, MutUntrackedOrigin, address_space=.shared
+    mut=True, Float32, MutUnsafeUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -114,7 +114,7 @@ def test_fill_accepts_non_generic_address_space() raises:
     assert_equal(type_of(tile).address_space, AddressSpace.shared)
 
     comptime LocalTile = Span[
-        mut=True, UInt8, MutUntrackedOrigin, address_space=.local
+        mut=True, UInt8, MutUnsafeUntrackedOrigin, address_space=.local
     ]
     var local = LocalTile()
     local.fill(0)
@@ -128,7 +128,7 @@ def test_fill_accepts_non_generic_address_space() raises:
 
 def test_fill_accepts_register_passable_structs() raises:
     comptime SharedVecs = Span[
-        mut=True, Vec2, MutUntrackedOrigin, address_space=.shared
+        mut=True, Vec2, MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var vecs = SharedVecs()
     vecs.fill(Vec2(1.0, 2.0))

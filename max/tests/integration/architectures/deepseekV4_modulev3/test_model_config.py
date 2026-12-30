@@ -20,7 +20,7 @@ from unittest.mock import NonCallableMock
 import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.deepseekV4_modulev3 import (
     deepseekV4_modulev3_arch,
 )
@@ -34,6 +34,7 @@ from max.pipelines.architectures.deepseekV4_modulev3.tool_parser import (
     DeepseekV4ToolParser,
 )
 from max.pipelines.lib import reasoning, tool_parsing
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 
 
 def _config(**overrides: Any) -> DeepseekV4Config:
@@ -71,7 +72,6 @@ def test_supported_config_builds() -> None:
         ({"expert_dtype": None}, "expert_dtype"),
         ({"expert_dtype": "fp8"}, "expert_dtype"),
         ({"data_parallel_degree": 2}, "data_parallel_degree"),
-        ({"return_logits": ReturnLogits.ALL}, "enable_echo"),
     ],
 )
 def test_unsupported_setting_is_rejected(
@@ -79,3 +79,12 @@ def test_unsupported_setting_is_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=names):
         _config(**overrides)
+
+
+def test_enable_echo_is_rejected() -> None:
+    with pytest.raises(ValueError, match="enable_echo"):
+        _config().finalize(
+            NonCallableMock(),
+            {},
+            ModelOutputConfig(logit_row_kind=LogitRows.ALL),
+        )

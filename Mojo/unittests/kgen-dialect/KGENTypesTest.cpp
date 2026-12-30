@@ -76,13 +76,11 @@ TEST_F(FuncTypeGeneratorTypeTest, TestSpecialization) {
     FnOriginMetadataAttr fnMetadata = FnOriginMetadataAttr::get(
         &ctx,
         /*numImplicitOriginDecls=*/0, /*captureOrigins=*/nullptr,
-        /*definesInteriorOrigins=*/false,
-        /*isUnsafeNestedOriginsReadOnly=*/false);
+        /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
     FnOriginMetadataAttr fnMetadataNoParams = FnOriginMetadataAttr::get(
         &ctx,
         /*numImplicitOriginDecls=*/0, /*captureOrigins=*/nullptr,
-        /*definesInteriorOrigins=*/false,
-        /*isUnsafeNestedOriginsReadOnly=*/false);
+        /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
     FuncTypeGeneratorType sigGen =
         FuncTypeGeneratorType::get(inputParamTypes, funcType, /*argConvs=*/{},
                                    /*effects=*/{}, fnMetadata,

@@ -39,12 +39,10 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
     NOPE_MLA_GROUP,
     ROPE_MLA_GROUP,
     build_kv_params,
+    pin_verify_split,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.layers.sparse_mla import (
     sparse_selection_width,
-)
-from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
-    _pin_verify_split,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     ML4_DSPARK_VERIFY_ROWS,
@@ -102,7 +100,7 @@ def _served_tree() -> MultiKVCacheParams:
     the builder returns, which is why it is applied here rather than passed in.
     """
     tree = _built_tree()
-    _pin_verify_split(tree, ROPE_LAYERS)
+    pin_verify_split(tree, ROPE_LAYERS)
     return tree
 
 

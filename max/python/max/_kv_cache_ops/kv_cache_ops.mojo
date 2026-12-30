@@ -14,6 +14,7 @@
 from std.os import abort
 from std.memory import OpaquePointer
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import default_accelerator_or_unknown
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
 
@@ -30,36 +31,38 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
 
 
 @export
-def PyInit_kv_cache_ops() abi("C") -> PythonObject:
+def PyInit_kv_cache_ops() abi(.c) -> PythonObject:
     """Creates a Python module with KV-cache helper bindings."""
     try:
         var b = PythonModuleBuilder("kv_cache_ops")
-        b.def_function[mha_decode_num_partitions](
-            "mha_decode_num_partitions",
-            docstring="Returns the MHA decode partition count.",
-        )
         b.def_function[mha_split_kv_decode_num_partitions](
             "mha_split_kv_decode_num_partitions",
-            docstring=(
+            docstring=StaticString(
                 "Returns the decode partition count for a split KV cache."
             ),
         )
+        b.def_function[mha_decode_num_partitions](
+            "mha_decode_num_partitions",
+            docstring=StaticString("Returns the MHA decode partition count."),
+        )
         b.def_function[multiprocessor_count](
             "multiprocessor_count",
-            docstring="Returns the device's multiprocessor count.",
+            docstring=StaticString(
+                "Returns the device's multiprocessor count."
+            ),
         )
         b.def_function[mla_dispatch_args_scalar](
             "mla_dispatch_args_scalar",
-            docstring=(
+            docstring=StaticString(
                 "Returns the MLA dispatch metadata scalars and the kernel"
                 " variant."
             ),
         )
         b.def_function[attn_dispatch_resolve](
             "attn_dispatch_resolve",
-            docstring=(
-                "Returns the decode dispatch of one KV cache: the key length,"
-                " then the key, then the dispatch record scalars."
+            docstring=StaticString(
+                "Returns the decode dispatch of one KV cache: the key"
+                " length, then the key, then the dispatch record scalars."
             ),
         )
         return b.finalize()
@@ -79,11 +82,11 @@ def _make_int_list[n: Int](values: Array[Int, n]) -> PythonObject:
 
 def _get_ctx(
     device_context_ptr: PythonObject,
-) raises -> OpaquePointer[MutUntrackedOrigin]:
+) raises -> OpaquePointer[MutUnsafeUntrackedOrigin]:
     var addr = Int(py=device_context_ptr)
     if addr == 0:
         raise Error("Expected a non-null device context pointer.")
-    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr)
+    return OpaquePointer[MutUnsafeUntrackedOrigin](unsafe_from_address=addr)
 
 
 def mha_decode_num_partitions(
@@ -104,7 +107,7 @@ def mha_decode_num_partitions(
     if n_kv_heads < 1:
         raise Error("n_kv_heads must be positive.")
 
-    var device_ctx = DeviceContext(ctx)
+    var device_ctx = DeviceContext[default_accelerator_or_unknown()](ctx)
     var num_partitions = mha_decoding_num_partitions(
         batch_size,
         max_cache_valid_length,
@@ -150,7 +153,9 @@ def mha_split_kv_decode_num_partitions(
 def multiprocessor_count(
     device_context_ptr: PythonObject,
 ) raises -> PythonObject:
-    var device_ctx = DeviceContext(_get_ctx(device_context_ptr))
+    var device_ctx = DeviceContext[default_accelerator_or_unknown()](
+        _get_ctx(device_context_ptr)
+    )
     var sm_count = device_ctx.device().multiprocessor_count()
     ref cpython = Python().cpython()
     return PythonObject(from_owned=cpython.PyLong_FromSsize_t(sm_count))
@@ -198,7 +203,7 @@ def mla_dispatch_args_scalar(
     if page_size < 0:
         raise Error("page_size must be non-negative.")
 
-    var device_ctx = DeviceContext(ctx)
+    var device_ctx = DeviceContext[default_accelerator_or_unknown()](ctx)
 
     var scalars = mla_decode_dispatch_scalars(
         device_ctx,
@@ -246,7 +251,9 @@ def attn_dispatch_resolve(
         flags=Int(py=fields_obj[8]),
     )
     var resolved = _attn_dispatch_resolve(
-        DeviceContext(_get_ctx(device_context_ptr)),
+        DeviceContext[default_accelerator_or_unknown()](
+            _get_ctx(device_context_ptr)
+        ),
         desc,
         Int(py=batch_size_obj),
         Int(py=q_max_seq_len_obj),

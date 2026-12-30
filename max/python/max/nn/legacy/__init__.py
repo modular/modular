@@ -52,7 +52,6 @@ from max.nn.kv_cache import (
     KVCacheParams,
     build_max_lengths_tensors,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -92,6 +91,7 @@ from .layer import Layer, LayerList, MissingLayer, Module, Shardable
 from .linear import MLP, ColumnParallelLinear, GPTQLinear, Linear
 from .moe import MoE, MoEGate, MoEQuantized, forward_moe_sharded_layers
 from .norm import ConstantLayerNorm, GroupNorm, LayerNorm, RMSNorm
+from .outputs import ReturnHiddenStates, ReturnLogits
 from .rotary_embedding import (
     DynamicRotaryEmbedding,
     Llama3RotaryEmbedding,

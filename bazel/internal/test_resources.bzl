@@ -364,12 +364,6 @@ TEST_RESOURCES = {
             "memory": 5705,
         },
     },
-    "//max/tests/integration/architectures/mistral3:tests": {
-        "default": {
-            "cpu": 2,
-            "memory": 721,
-        },
-    },
     "//max/tests/integration/nn/kv_cache:test_block_hasher": {
         "default": {
             "cpu": 2,
@@ -449,17 +443,6 @@ TEST_RESOURCES = {
         "default": {
             "cpu": 2,
             "memory": 2246,
-        },
-    },
-    "//max/tests/integration/architectures/qwen2_5vl:test_compute_scatter_gather_indices": {
-        "default": {
-            "cpu": 2,
-            "memory": 776,
-        },
-    },
-    "//max/tests/integration/architectures/qwen2_5vl:test_vision_functions": {
-        "default": {
-            "memory": 14933,
         },
     },
     "//max/tests/integration/architectures/qwen3vl:test_vision_functions": {
@@ -1118,12 +1101,6 @@ TEST_RESOURCES = {
             "cpu": 6,
         },
     },
-    "//max/tests/tests/serve/scheduler:test_di": {
-        "default": {
-            "cpu": 2,
-            "memory": 2719,
-        },
-    },
     "//max/tests/tests/serve/scheduler:test_paged_scheduler": {
         "default": {
             "memory": 4590,
@@ -1197,12 +1174,6 @@ TEST_RESOURCES = {
         "default": {
             "cpu": 2,
             "memory": 868,
-        },
-    },
-    "//max/tests/tests/serve:test_kserve_routes": {
-        "default": {
-            "cpu": 2,
-            "memory": 912,
         },
     },
     "//max/tests/tests/serve:test_llm": {

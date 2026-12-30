@@ -175,17 +175,32 @@ def test_the_inputs_round_trip_through_the_decode() -> None:
     assert len(tree.leaves(named)) == len(types)
 
 
-def test_max_serve_refuses_a_per_row_verify_graph() -> None:
-    """MAX Serve feeds no draft scores, so packing a per-row step refuses."""
-    spec = SpecDecodeInputTypeSpec(
-        devices=[CPU],
-        distributed=False,
-        include_per_row_verify=True,
-        num_draft_positions=K,
-    )
+@pytest.mark.parametrize(
+    ("spec", "feature"),
+    [
+        (
+            SpecDecodeInputTypeSpec(
+                devices=[CPU],
+                distributed=False,
+                include_per_row_verify=True,
+                num_draft_positions=K,
+            ),
+            "per_row_verify",
+        ),
+        (
+            SpecDecodeInputTypeSpec(
+                devices=[CPU], distributed=False, request_pools={}
+            ),
+            "an export's graph",
+        ),
+    ],
+)
+def test_max_serve_refuses_unsupported_inputs(
+    spec: SpecDecodeInputTypeSpec, feature: str
+) -> None:
     inputs = UnifiedSpecDecodeInputs(spec=spec)
     unused = Buffer.zeros([1], DType.int64)
-    with pytest.raises(ValueError, match="per_row_verify is not served"):
+    with pytest.raises(ValueError, match=f"{feature} is not served"):
         inputs._spec_decode_buffers(
             tokens=unused, input_row_offsets=unused, return_n_logits=unused
         )

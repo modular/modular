@@ -151,13 +151,13 @@ mo.graph @minimal(%arg0: !mo.tensor<[300, 1], f32>) -> !mo.tensor<[300, 1], f32>
   mo.output %5 : !mo.tensor<[300, 1], f32>
 }
 
-// On CPU, removing a trailing 1, adding a broadcast constant and putting the 1
-// back used to loop between the reshape patterns; the add now moves to [8, 1].
-// CHECK-LABEL: mo.graph @no_loop_squeeze_add_constant_unsqueeze
-// CHECK:       %[[C:.*]] = mo.constant
-// CHECK-NEXT:  %[[B:.*]] = mo.static.broadcast_to(%[[C]]) : !mo.tensor<[], f32> -> !mo.tensor<[8, 1], f32>
-// CHECK-NEXT:  %[[A:.*]] = mo.add(%{{.*}}, %[[B]]) : !mo.tensor<[8, 1], f32>
-mo.graph @no_loop_squeeze_add_constant_unsqueeze(%x: !mo.tensor<[8, 1], f32, cpu:0>) -> !mo.tensor<[8, 1], f32, cpu:0> {
+// A reshape that only adds or drops unit dims stays: MAP fuses elementwise ops
+// through it.
+// CHECK-LABEL: mo.graph @keep_squeeze_add_constant_unsqueeze
+// CHECK:       %[[R:.*]] = mo.static.reshape(%{{.*}}) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8], f32>
+// CHECK-NEXT:  %[[A:.*]] = mo.add(%[[R]], %{{.*}}) : !mo.tensor<[8], f32>
+// CHECK-NEXT:  mo.static.reshape(%[[A]]) : !mo.tensor<[8], f32> -> !mo.tensor<[8, 1], f32>
+mo.graph @keep_squeeze_add_constant_unsqueeze(%x: !mo.tensor<[8, 1], f32, cpu:0>) -> !mo.tensor<[8, 1], f32, cpu:0> {
   %c = mo.constant <#M.dense_array<1.0> : tensor<f32>> : !mo.tensor<[], f32, cpu:0>
   %cb = mo.static.broadcast_to(%c) : !mo.tensor<[], f32, cpu:0> -> !mo.tensor<[8], f32, cpu:0>
   %r = mo.static.reshape(%x) : !mo.tensor<[8, 1], f32, cpu:0> -> !mo.tensor<[8], f32, cpu:0>
@@ -169,11 +169,11 @@ mo.graph @no_loop_squeeze_add_constant_unsqueeze(%x: !mo.tensor<[8, 1], f32, cpu
 // The view is the si32 exponent of a pow with a constant f32 base: the pow
 // keeps its f32 result after the swim.
 // CHECK-LABEL: mo.graph @swim_reshape_of_exponent_through_pow
-// CHECK:       mo.pow({{.*}}) : !mo.tensor<[8, 1], f32>
-mo.graph @swim_reshape_of_exponent_through_pow(%e: !mo.tensor<[8, 1], si32>) -> !mo.tensor<[8], f32> {
+// CHECK:       mo.pow({{.*}}) : !mo.tensor<[2, 4], f32>
+mo.graph @swim_reshape_of_exponent_through_pow(%e: !mo.tensor<[2, 4], si32>) -> !mo.tensor<[8], f32> {
   %c = mo.constant <#M.dense_array<2.0> : tensor<f32>> : !mo.tensor<[], f32>
   %cb = mo.static.broadcast_to(%c) : !mo.tensor<[], f32> -> !mo.tensor<[8], f32>
-  %r = mo.static.reshape(%e) : !mo.tensor<[8, 1], si32> -> !mo.tensor<[8], si32>
+  %r = mo.static.reshape(%e) : !mo.tensor<[2, 4], si32> -> !mo.tensor<[8], si32>
   %p = mo.pow(%cb : !mo.tensor<[8], f32>, %r : !mo.tensor<[8], si32>) : !mo.tensor<[8], f32>
   mo.output %p : !mo.tensor<[8], f32>
 }

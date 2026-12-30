@@ -43,12 +43,12 @@ comptime S_IFSOCK = 0o0140000
 """Bits that determine the socket."""
 
 
-def S_ISLNK[intable: Intable](mode: intable) -> Bool:
+def S_ISLNK[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a symlink.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -59,12 +59,12 @@ def S_ISLNK[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFLNK
 
 
-def S_ISREG[intable: Intable](mode: intable) -> Bool:
+def S_ISREG[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a regular file.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -75,12 +75,12 @@ def S_ISREG[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFREG
 
 
-def S_ISDIR[intable: Intable](mode: intable) -> Bool:
+def S_ISDIR[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a directory.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -91,12 +91,12 @@ def S_ISDIR[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFDIR
 
 
-def S_ISCHR[intable: Intable](mode: intable) -> Bool:
+def S_ISCHR[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a character device.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -107,12 +107,12 @@ def S_ISCHR[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFCHR
 
 
-def S_ISBLK[intable: Intable](mode: intable) -> Bool:
+def S_ISBLK[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a block device.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -123,12 +123,12 @@ def S_ISBLK[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFBLK
 
 
-def S_ISFIFO[intable: Intable](mode: intable) -> Bool:
+def S_ISFIFO[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a fifo.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.
@@ -139,12 +139,12 @@ def S_ISFIFO[intable: Intable](mode: intable) -> Bool:
     return (Int(mode) & S_IFMT) == S_IFIFO
 
 
-def S_ISSOCK[intable: Intable](mode: intable) -> Bool:
+def S_ISSOCK[T: Intable](mode: T) -> Bool:
     """
     Returns True if the mode is a socket.
 
     Parameters:
-      intable: A type conforming to Intable.
+      T: A type conforming to Intable.
 
     Args:
       mode: The file mode.

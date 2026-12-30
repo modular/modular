@@ -23,6 +23,7 @@
 #include "Mojo/Support/MojoPrecompiledFile.h"
 #include "Mojo/ToolCommon/CLOptions.h"
 #include "Mojo/ToolCommon/Debug.h"
+#include "Mojo/ToolCommon/IRPrintFilter.h"
 #include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Mojo/ToolCommon/KGENPasses.h"
 #include "Support/Context.h"
@@ -60,6 +61,21 @@ LogicalResult runMlirOptMain(int argc, char **argv,
   llvm::InitLLVM y(argc, argv);
   mlir::MlirOptMainConfig config =
       mlir::MlirOptMainConfig::createFromCLOptions();
+
+  // MlirOptMain owns the pass manager and applies the CL options to it, so the
+  // filtered printer goes in through the pipeline setup, which runs after.
+  if (ErrorOrSuccess err = KGEN::readAndClearIRPrintCLOptions()) {
+    llvm::errs() << err.getError() << "\n";
+    return failure();
+  }
+  config.setPassPipelineSetupFn(
+      [withCLPipeline = config](mlir::PassManager &pm) {
+        if (ErrorOrSuccess err = KGEN::addFilteredIRPrinter(pm)) {
+          llvm::errs() << err.getError() << "\n";
+          return failure();
+        }
+        return withCLPipeline.setupPassPipeline(pm);
+      });
   // MlirOptMain creates its own context, so the linked backends' context
   // settings cannot be applied to it directly. Probe a context for the
   // settings MlirOptMain's config can carry (unregistered dialects) and

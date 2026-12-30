@@ -12,16 +12,21 @@
 # ===----------------------------------------------------------------------=== #
 """Tests the HAL `Context` loaded-function cache."""
 
+from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Context, Driver
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    DeviceSpec,
-    get_device_spec,
+)
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
 )
 from max.gpu import global_idx
 from std.memory import (
     ArcPointer,
+    ImmOpaquePointer,
     OpaquePointer,
     Pointer,
 )
@@ -32,12 +37,12 @@ from std.testing import assert_equal, assert_not_equal
 def scale_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int):
     var tid = global_idx.x
     if tid < n:
-        data[unsafe_offset=tid] = data[unsafe_offset=tid] * 2.0
+        data.unsafe_offset(tid)[] = data.unsafe_offset(tid)[] * 2.0
 
 
 def test_content_dedupes_across_buffers[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """Identical code in two distinct buffers loads once."""
     var info = ctx._compile_inner[type_of(scale_kernel), scale_kernel]()
     var name = String(info.function_name)
@@ -61,8 +66,8 @@ def test_content_dedupes_across_buffers[
 
 
 def test_static_and_dynamic_agree[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """The address fast path resolves to the same entry as a content lookup."""
     var info = ctx._compile_inner[type_of(scale_kernel), scale_kernel]()
     var name = String(info.function_name)
@@ -80,8 +85,8 @@ def test_static_and_dynamic_agree[
 
 
 def test_compile_function_inline_uses_cache[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """`compile_function_inline` resolves to its function's cached entry."""
     var first = ctx.compile_function_inline[scale_kernel]()
     var second = ctx.compile_function_inline[scale_kernel]()
@@ -93,8 +98,8 @@ def test_compile_function_inline_uses_cache[
 
 
 def test_compile_function_inline_launches[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """The returned handle launches the kernel it was compiled from."""
     var func = ctx.compile_function_inline[scale_kernel]()
 
@@ -105,31 +110,29 @@ def test_compile_function_inline_launches[
 
     var data_addr = ctx.memory_get_address(buf)
     var n_val = Int(n)
-    var args_storage = Array[OpaquePointer[ImmUntrackedOrigin], 2](
-        uninitialized=True
-    )
+    var args_storage: Array[
+        ImmOpaquePointer[ImmOrigin(origin_of(data_addr, n_val))], 2
+    ] = [
+        ImmPointer(to=data_addr).unsafe_bitcast[NoneType](),
+        ImmPointer(to=n_val).unsafe_bitcast[NoneType](),
+    ]
     var args = args_storage.unsafe_ptr()
-    var arg_sizes_storage = Array[UInt64, 2](uninitialized=True)
+    var arg_sizes_storage: Array[UInt64, 2] = [
+        UInt64(size_of[UInt64]()),
+        UInt64(size_of[Int]()),
+    ]
     var arg_sizes = arg_sizes_storage.unsafe_ptr()
-    args[unsafe_offset=0] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=data_addr)
-    )
-    args[unsafe_offset=1] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=n_val)
-    )
-    arg_sizes[unsafe_offset=0] = UInt64(size_of[UInt64]())
-    arg_sizes[unsafe_offset=1] = UInt64(size_of[Int]())
 
     var queue = ctx.create_queue()
-    queue[].execute(
+    queue.execute_raw_grid_block(
         func,
-        grid=(UInt32(1), UInt32(1), UInt32(1)),
-        block=(UInt32(n), UInt32(1), UInt32(1)),
-        args=args,
-        arg_sizes=rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes),
-        num_args=UInt32(2),
+        config=M_driver_queue_execute_config_gpu(
+            grid=(UInt32(1), UInt32(1), UInt32(1)),
+            block=(UInt32(n), UInt32(1), UInt32(1)),
+        ),
+        args=UntypedKernelArgsSpan(args.as_imm(), arg_sizes, 2),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     var result = SIMD[DType.float32, n](0.0)
     ctx.copy_from_device(Pointer(to=result).unsafe_bitcast[UInt8](), buf.view())
@@ -137,10 +140,10 @@ def test_compile_function_inline_launches[
     ctx.free_sync(buf^)
 
 
-def test_cache_key_distinguishes[device_spec: DeviceSpec]() raises:
+def test_cache_key_distinguishes[target: CompilationTarget]() raises:
     """Every component of the key participates, so nothing aliases on a partial
     match."""
-    comptime Ctx = Context[device_spec]
+    comptime Ctx = Context[target]
     var base = Ctx._function_cache_key(1, 10, "kernel")
 
     assert_not_equal(base, Ctx._function_cache_key(2, 10, "kernel"))
@@ -154,12 +157,12 @@ def main() raises:
     if not plugin_spec:
         raise Error("MODULAR_DRIVER_PLUGINS not set")
 
-    comptime device_spec = get_device_spec[0]()
-    test_cache_key_distinguishes[device_spec]()
+    comptime target = default_accelerator()
+    test_cache_key_distinguishes[target]()
 
     var driver = Driver.create(plugin_spec)
-    var device: ArcPointer[Device[device_spec]] = driver[].get_device[0]()
-    var ctx: ArcPointer[Context[device_spec]] = device[].get_context()
+    var device: Device[target] = driver[].get_device[0]()
+    var ctx: Context[target] = device[].get_context()
 
     test_content_dedupes_across_buffers(ctx[])
     test_static_and_dynamic_agree(ctx[])

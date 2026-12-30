@@ -58,7 +58,7 @@ compiler compares predicates only through string equality on the four device
 fields.
 """
 
-from std.builtin.enum_like import KGENString
+from std.builtin._enum import KGENString
 
 
 comptime PlatformExpr = __generator_type[

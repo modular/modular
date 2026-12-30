@@ -18,7 +18,6 @@ from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu import thread_idx
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 
@@ -34,16 +33,16 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
             address_space=.shared,
             alignment=align_of[Float32](),
         ]()
-        dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
-        sram[thread_idx.x] = Float32(thread_idx.x)
+        dynamic_sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
+        sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
         barrier()
-        data[thread_idx.x] = dynamic_sram[thread_idx.x] + sram[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = (
+            dynamic_sram.unsafe_offset(thread_idx.x)[]
+            + sram.unsafe_offset(thread_idx.x)[]
+        )
 
-    var res_host_ptr = unsafe_alloc[Float32](16)
+    var res_host_ptr = List(length=16, fill=Float32(0))
     var res_device = ctx.enqueue_create_buffer[.float32](16)
-
-    for i in range(16):
-        res_host_ptr[i] = 0
 
     ctx.enqueue_copy(res_device, res_host_ptr)
 
@@ -62,25 +61,27 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
         assert_equal(res_host_ptr[i], Float32(2 * i))
 
     _ = res_device
-    res_host_ptr.unsafe_free()
 
 
 # Above CUDA's 48 KB default cap on dynamic shared memory.
 comptime LARGE_SMEM_BYTES = 64 * 1024
 
 
-def large_dynamic_smem_kernel(data: MutPointer[Float32, MutUntrackedOrigin]):
+def large_dynamic_smem_kernel(
+    data: MutPointer[Float32, MutUnsafeUntrackedOrigin]
+):
     comptime last = LARGE_SMEM_BYTES // size_of[Float32]() - 16
     var dynamic_sram = external_memory[
         Float32,
         address_space=.shared,
         alignment=align_of[Float32](),
     ]()
-    dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
-    dynamic_sram[last + thread_idx.x] = Float32(thread_idx.x)
+    dynamic_sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
+    dynamic_sram.unsafe_offset(last + thread_idx.x)[] = Float32(thread_idx.x)
     barrier()
-    data[thread_idx.x] = (
-        dynamic_sram[thread_idx.x] + dynamic_sram[last + thread_idx.x]
+    data.unsafe_offset(thread_idx.x)[] = (
+        dynamic_sram.unsafe_offset(thread_idx.x)[]
+        + dynamic_sram.unsafe_offset(last + thread_idx.x)[]
     )
 
 
@@ -111,12 +112,11 @@ def test_external_shared_mem_above_default_limit(ctx: DeviceContext) raises:
             execution_config=config,
         )
 
-        var res_host_ptr = unsafe_alloc[Float32](16)
+        var res_host_ptr = List(length=16, fill=Float32(0))
         ctx.enqueue_copy(res_host_ptr, res_device)
         ctx.synchronize()
         for i in range(16):
             assert_equal(res_host_ptr[i], Float32(2 * i))
-        res_host_ptr.unsafe_free()
 
 
 def main() raises:

@@ -29,6 +29,15 @@ settings.register_profile("graph_tests", deadline=None)
 settings.load_profile("graph_tests")
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "cpu: test targets CPU and runs in CPU test targets"
+    )
+    config.addinivalue_line(
+        "markers", "gpu: test targets GPU and runs in GPU test targets"
+    )
+
+
 @pytest.fixture(autouse=True)
 def clean_up_gpus() -> Generator[None, None, None]:
     """Call synchronize after each test on all accelerators.
@@ -62,13 +71,6 @@ def graph_testdata() -> Path:
     """Returns the path to the Modular .derived directory."""
     path = os.getenv("GRAPH_TESTDATA")
     assert path is not None
-    return Path(path)
-
-
-@pytest.fixture
-def counter_mojoc() -> Path:
-    path = os.getenv("MODULAR_COUNTER_OPS_PATH")
-    assert path is not None, "Test couldn't find `MODULAR_COUNTER_OPS_PATH` env"
     return Path(path)
 
 

@@ -13,7 +13,9 @@
 
 """Muse Spark vision encoder (ModuleV3 API)."""
 
-from max.pipelines.architectures.muse_glimmer.vision import vision_input_types
+from max.pipelines.architectures.muse_glimmer.vision import (
+    vision_input_tree,
+)
 
 from .data_processing import vision_inputs
 from .vision_model import MuseSparkVisionModel, parse_vision_config
@@ -21,6 +23,6 @@ from .vision_model import MuseSparkVisionModel, parse_vision_config
 __all__ = [
     "MuseSparkVisionModel",
     "parse_vision_config",
-    "vision_input_types",
+    "vision_input_tree",
     "vision_inputs",
 ]

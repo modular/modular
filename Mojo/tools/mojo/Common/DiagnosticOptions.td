@@ -36,6 +36,13 @@ def diagnose_missing_doc_strings : Flag<["--", "-"],
   HelpText<"Emits diagnostics for missing or partial doc strings.">,
   MarshallingInfoFlag<FrontendOpts<"diagnoseMissingDocStrings">>;
 
+def emit_closure_struct : Flag<["--", "-"],
+  "emit-closure-struct">, Group<DiagnosticOptionGroup>,
+  HelpText<"Emits a nested closure's body directly as the `__call__` method of "
+           "its storage struct instead of lifting it afterwards.">,
+  Flags<[HelpHidden]>,
+  MarshallingInfoFlag<FrontendOpts<"emitClosureStruct">>;
+
 defm max_notes : CommandOption<["--", "-"], "max-notes-per-diagnostic",
   DiagnosticOptionGroup, MetaVarName<"INTEGER">,
   HelpText<"When the Mojo compiler emits diagnostics, it sometimes also prints "
@@ -43,6 +50,12 @@ defm max_notes : CommandOption<["--", "-"], "max-notes-per-diagnostic",
            "threshold on the number of notes that can be printed with a "
            "diagnostic. If not specified, the default maximum is 10.">>,
   MarshallingInfoInt<FrontendOpts<"maxNotesPerDiagnostic">, "10", "int">;
+
+defm max_expr_nesting_depth : CommandOption<["--", "-"],
+  "max-expr-nesting-depth", DiagnosticOptionGroup, MetaVarName<"INTEGER">,
+  HelpText<"The maximum nesting depth of an expression. A deeper expression "
+           "is an error. Default is 1000.">>,
+  MarshallingInfoInt<FrontendOpts<"maxExprNestingDepth">, "1000">;
 
 defm strip_file_prefix : CommandOptionHidden<["-"], "strip-file-prefix",
   DiagnosticOptionGroup, MetaVarName<"PATH">,

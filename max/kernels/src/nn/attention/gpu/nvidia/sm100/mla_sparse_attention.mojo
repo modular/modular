@@ -92,7 +92,10 @@ def mla_sparse_attention[
         Engine=DefaultEngine[element_width=1],
     ](None, row_major[3]())
     var lengths = NonNullPointer[DType.int32](
-        topk_lengths.ptr.unsafe_bitcast[Int32]().as_imm().as_unsafe_any_origin()
+        topk_lengths.unsafe_ptr()
+        .unsafe_bitcast[Int32]()
+        .as_imm()
+        .as_unsafe_any_origin()
     )
 
     @inline(.always)
@@ -156,7 +159,7 @@ def mla_sparse_attention_flat[
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     ctx: DeviceContext,
     scales_ptr_override: Optional[MutPointer[Float32, MutAnyOrigin]] = None,
@@ -199,7 +202,7 @@ def mla_sparse_attention_flat[
             scales_ptr_override=scales_ptr_override,
         )
 
-    if case .Some(sink) = attn_sink_ptr:
+    if case .some(sink) = attn_sink_ptr:
         launch(NonNullPointer[DType.float32](sink))
     else:
         launch(NullPointer[DType.float32]())

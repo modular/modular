@@ -1,0 +1,16 @@
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# The static KV pages fixture the KV cache test regenerates. The engine's Rust
+# fixed-plan test reads the same copy.
+exports_files(
+    ["static_kv_pages.json"],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/tests:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
+)

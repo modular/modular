@@ -81,6 +81,16 @@ lit.struct.decl @Foo {
 // CHECK-SAME: #lit.struct<{foo = 5, bar: dtype = f32}>
 "struct.attr"() {a = #lit.struct<{foo = 5, bar: dtype = f32}> : !lit.struct<@Foo>} : () -> ()
 
+// CHECK-LABEL: lit.struct.decl @FieldDefaults<n>
+// CHECK-NEXT: lit.struct.field required : index{{$}}
+// CHECK-NEXT: lit.struct.field literal : index = 3 : index{{$}}
+// CHECK-NEXT: lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index{{$}}
+lit.struct.decl @FieldDefaults<n> {
+  lit.struct.field required : index
+  lit.struct.field literal : index = 3 : index
+  lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index
+}
+
 // CHECK-LABEL: "origin.attr"
 // CHECK: #lit.any.origin : !lit.origin<true>
 "origin.attr"() {a = #lit.any.origin : !lit.origin<true>} : () -> ()
@@ -116,6 +126,36 @@ kgen.generator @field_attr<life: !lit.origin<false>>
 
   // CHECK-NEXT: "verbose_attr"() {attr = #lit.origin.field<#kgen.param.decl.ref<"life"> : !lit.origin<false>, "field0"> : !lit.origin<false>} : () -> ()
   "verbose_attr"() {attr = #lit.origin.field<#kgen.param.decl.ref<"life"> : !lit.origin<false>, "field0"> : !lit.origin<false>} : () -> ()
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>(
+// CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm life[idx index]>)
+kgen.generator @element_attr<life: !lit.origin<false>, index: index>(
+    %arg0: !lit.ref<@Foo, imm life[idx index]>) {
+  // CHECK-NEXT: "constant_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, 0 : index> : !lit.origin<false>} : () -> ()
+  "constant_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      0 : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "parametric_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>} : () -> ()
+  "parametric_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "nested_element"() {attr = #lit.origin.element<#lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>, 1 : index> : !lit.origin<false>} : () -> ()
+  "nested_element"() {
+    attr = #lit.origin.element<
+      #lit.origin.element<
+        #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+        #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>,
+      1 : index> : !lit.origin<false>
+  } : () -> ()
+
   hlcf.return
 }
 
@@ -179,6 +219,16 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
                                :origin<false> #kgen.param.decl.ref<"x">>
         : !lit.origin<false>} : () -> ()
 
+  // CHECK-NEXT: "element_absorbed"() {a = #kgen.param.decl.ref<"x"> : !lit.origin<false>} : () -> ()
+  "element_absorbed"() {
+    a = #lit.origin.union<
+      :origin<false> #kgen.param.decl.ref<"x">,
+      :origin<false> #lit.origin.element<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false>,
+        0 : index> : !lit.origin<false>>
+      : !lit.origin<false>
+  } : () -> ()
+
   // CHECK-NEXT: "e"() {a = #lit<origin.union <:origin<false> *[0,1], :origin<false> *[1,0]>> : !lit.origin<false>}
   "e"() {a = #lit.origin.union<:origin<false> #lit.implicit.origin.ref<1, 0>,
                                 :origin<false> #lit.implicit.origin.ref<0, 1>> : !lit.origin<false>} : () -> ()
@@ -188,13 +238,13 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
   kgen.param.declare b: origin<false> = <#lit.any.origin>
   kgen.param.declare c: origin<is_mut> = <#lit.any.origin>
 
-  // CHECK: <{(is_mut) c, mut a, imm b}>
+  // CHECK: <{(is_mut) c, imm b, mut a}>
   kgen.param.constant: origin.set = <{imm b, mut a, (is_mut) c, mut a}>
   // CHECK-NEXT: <{mut a}>
   kgen.param.constant: origin.set = <{imm (mutcast mut a)}>
-  // CHECK-NEXT: <{mut a, imm b, mut #lit.any.origin}>
+  // CHECK-NEXT: <{imm b, mut a, mut #lit.any.origin}>
   kgen.param.constant: origin.set = <{mut #lit.any.origin, mut a, imm b}>
-  // CHECK-NEXT: <{mut a, imm b}>
+  // CHECK-NEXT: <{imm b, mut a}>
   kgen.param.constant: origin.set = <{mut {(mutcast imm b), a}}>
 
   // CHECK-NEXT: <{(mutcast mut a), b}>

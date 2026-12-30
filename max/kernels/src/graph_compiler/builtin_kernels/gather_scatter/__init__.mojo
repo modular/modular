@@ -37,7 +37,6 @@ from max.gpu.host import (
 from max.gpu.host.info import is_cpu
 from layout import (
     Coord,
-    coord_to_index_list,
     CoordLike,
     row_major,
     TileTensor,
@@ -98,10 +97,11 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels._checks import _check_tensor_tuple
+from builtin_kernels._coords import _dim_at, _set_dim_at
 from builtin_kernels.concat_shapes import concat_shape_impl
 
 
@@ -147,7 +147,7 @@ def _is_shape_index_listed[
         if (
             Int(
                 normalize_neg_index(
-                    indices[unsafe_offset=j * indices_stride], rank
+                    indices.unsafe_offset(j * indices_stride)[], rank
                 )
             )
             == position
@@ -166,14 +166,16 @@ def _check_shape_index[
     rank: Int,
 ):
     var index = Int(
-        normalize_neg_index(indices[unsafe_offset=j * indices_stride], rank)
+        normalize_neg_index(indices.unsafe_offset(j * indices_stride)[], rank)
     )
     assert (
         0 <= index < rank
     ), "Shape indices must be between [-r, r-1] where r is the rank they index."
     for k in range(j):
         assert index != Int(
-            normalize_neg_index(indices[unsafe_offset=k * indices_stride], rank)
+            normalize_neg_index(
+                indices.unsafe_offset(k * indices_stride)[], rank
+            )
         ), "Duplicate shape indices point to the same dimension."
 
 
@@ -208,7 +210,9 @@ def _count_listed_at_or_below[
     var equal = 0
     for j in range(num_indices):
         var index = Int(
-            normalize_neg_index(indices[unsafe_offset=j * indices_stride], rank)
+            normalize_neg_index(
+                indices.unsafe_offset(j * indices_stride)[], rank
+            )
         )
         if index < 0 or index > position:
             continue
@@ -217,7 +221,7 @@ def _count_listed_at_or_below[
             if (
                 Int(
                     normalize_neg_index(
-                        indices[unsafe_offset=k * indices_stride], rank
+                        indices.unsafe_offset(k * indices_stride)[], rank
                     )
                 )
                 == index
@@ -263,9 +267,9 @@ def _squeeze_shape[
         # Duplicate indices with asserts compiled out would overrun the output.
         if output_index >= final_rank:
             return
-        output[unsafe_offset=output_index * output_stride] = input[
-            unsafe_offset=input_index * input_stride
-        ]
+        output.unsafe_offset(
+            output_index * output_stride
+        )[] = input.unsafe_offset(input_index * input_stride)[]
         output_index += 1
 
 
@@ -300,9 +304,9 @@ def _unsqueeze_shape[
             # positions still get their 1, as in the GPU kernel.
             if input_index >= num_input_dims:
                 continue
-            dim = input[unsafe_offset=input_index * input_stride]
+            dim = input.unsafe_offset(input_index * input_stride)[]
             input_index += 1
-        output[unsafe_offset=output_index * output_stride] = dim
+        output.unsafe_offset(output_index * output_stride)[] = dim
 
 
 # Shape vectors hold a handful of entries, so each thread handles one position
@@ -316,11 +320,11 @@ comptime _SHAPE_BLOCK = 64
 def _squeeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -342,20 +346,20 @@ def _squeeze_shape_kernel[
     var out_pos = i - counts[0]
     if out_pos < 0 or out_pos >= rank - count:
         return
-    output[unsafe_offset=out_pos * Int(output_stride)] = input[
-        unsafe_offset=i * Int(input_stride)
-    ]
+    output.unsafe_offset(out_pos * Int(output_stride))[] = input.unsafe_offset(
+        i * Int(input_stride)
+    )[]
 
 
 @__name(t"mo_unsqueeze_shape_{dtype}_{indices_type}")
 def _unsqueeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -377,8 +381,8 @@ def _unsqueeze_shape_kernel[
         var in_pos = o - counts[0]
         if in_pos < 0 or in_pos >= Int(num_input_dims):
             return
-        dim = input[unsafe_offset=in_pos * Int(input_stride)]
-    output[unsafe_offset=o * Int(output_stride)] = dim
+        dim = input.unsafe_offset(in_pos * Int(input_stride))[]
+    output.unsafe_offset(o * Int(output_stride))[] = dim
 
 
 def squeeze_shape_gpu[
@@ -553,23 +557,20 @@ struct SqueezeShape:
 @extensibility.register_shape_function("mo.squeeze_shape")
 def squeeze_shape_fn(
     input_shape: Some[Tensor], remove_indices: Some[Tensor]
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.squeeze_shape` graph op."""
     comptime assert type_of(input_shape).rank == 1, "input_shape must be rank 1"
     comptime assert (
         type_of(remove_indices).rank == 1
     ), "remove_indices must be rank 1"
-    var out_dim = (
-        coord_to_index_list(input_shape.shape())[0]
-        - coord_to_index_list(remove_indices.shape())[0]
-    )
+    var out_dim = Int(input_shape.shape()[0]) - Int(remove_indices.shape()[0])
 
     if out_dim < 0:
         raise Error(
             "[squeeze_shape] cannot remove more dimensions than there exists"
         )
 
-    return IndexList[1](out_dim)
+    return DynamicCoord[.int, 1](out_dim)
 
 
 @extensibility.register("mo.unsqueeze_shape")
@@ -641,17 +642,14 @@ struct UnsqueezeShape:
 @extensibility.register_shape_function("mo.unsqueeze_shape")
 def unsqueeze_shape_fn(
     input_shape: Some[Tensor], remove_indices: Some[Tensor]
-) -> IndexList[1]:
+) -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.unsqueeze_shape` graph op."""
     comptime assert type_of(input_shape).rank == 1, "input_shape must be rank 1"
     comptime assert (
         type_of(remove_indices).rank == 1
     ), "remove_indices must be rank 1"
-    var out_dim = (
-        coord_to_index_list(input_shape.shape())[0]
-        + coord_to_index_list(remove_indices.shape())[0]
-    )
-    return IndexList[1](out_dim)
+    var out_dim = Int(input_shape.shape()[0]) + Int(remove_indices.shape()[0])
+    return DynamicCoord[.int, 1](out_dim)
 
 
 @extensibility.register("mo.scatter_nd")
@@ -688,7 +686,7 @@ def scatter_nd_shape_fn(
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter_nd` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -698,7 +696,7 @@ def scatter_nd_shape_fn(
         updates.to_tile_tensor().bitcast[type_of(input).dtype]().as_imm(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("gather_scatter.scatter_nd.skip_oob_indices")
@@ -774,7 +772,7 @@ def scatter_nd_add_shape(
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter_nd.add` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -784,7 +782,7 @@ def scatter_nd_add_shape(
         updates.to_tile_tensor().bitcast[type_of(input).dtype]().as_imm(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter_nd.mul")
@@ -832,7 +830,7 @@ def scatter_nd_mul_shape(
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter_nd.mul` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -842,7 +840,7 @@ def scatter_nd_mul_shape(
         updates.to_tile_tensor().bitcast[type_of(input).dtype]().as_imm(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter_nd.min")
@@ -890,7 +888,7 @@ def scatter_nd_min_shape(
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter_nd.min` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -900,7 +898,7 @@ def scatter_nd_min_shape(
         updates.to_tile_tensor().bitcast[type_of(input).dtype]().as_imm(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter_nd.max")
@@ -948,7 +946,7 @@ def scatter_nd_max_shape(
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter_nd.max` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -958,7 +956,7 @@ def scatter_nd_max_shape(
         updates.to_tile_tensor().bitcast[type_of(input).dtype]().as_imm(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("sampler.apply_packed_bitmask")
@@ -1061,7 +1059,7 @@ def scatter_shape_fn[
     input: Some[TileTensorable],
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -1078,7 +1076,7 @@ def scatter_shape_fn[
         indices.to_tile_tensor(),
         axis,
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter.add")
@@ -1121,7 +1119,7 @@ def scatter_add_shape_fn(
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
     axis: Scalar,
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter.add` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -1138,7 +1136,7 @@ def scatter_add_shape_fn(
         indices.to_tile_tensor(),
         Int(axis),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter.max")
@@ -1189,7 +1187,7 @@ def scatter_max_shape_fn(
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
     axis: Scalar,
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter.max` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -1206,7 +1204,7 @@ def scatter_max_shape_fn(
         indices.to_tile_tensor(),
         Int(axis),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter.min")
@@ -1257,7 +1255,7 @@ def scatter_min_shape_fn(
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
     axis: Scalar,
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter.min` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -1274,7 +1272,7 @@ def scatter_min_shape_fn(
         indices.to_tile_tensor(),
         Int(axis),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.scatter.mul")
@@ -1325,7 +1323,7 @@ def scatter_mul_shape_fn(
     updates: Some[TileTensorable],
     indices: Some[TileTensorable],
     axis: Scalar,
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int64, type_of(input).rank]:
     """Computes the output shape for the `mo.scatter.mul` graph op."""
     comptime assert (
         type_of(updates).dtype == type_of(input).dtype
@@ -1342,7 +1340,7 @@ def scatter_mul_shape_fn(
         indices.to_tile_tensor(),
         Int(axis),
     )
-    return rebind[IndexList[type_of(input).rank]](coord_to_index_list(shape))
+    return rebind[DynamicCoord[.int64, type_of(input).rank]](shape)
 
 
 @extensibility.register("mo.broadcast_to")
@@ -1362,12 +1360,12 @@ struct BroadcastTo:
     @staticmethod
     def shape_impl[
         output_rank: Int
-    ](input: Some[Tensor], shape: Some[TileTensorable]) raises -> IndexList[
-        output_rank
+    ](input: Some[Tensor], shape: Some[TileTensorable]) raises -> DynamicCoord[
+        .int, output_rank
     ]:
         comptime input_rank = type_of(input).rank
         comptime assert type_of(shape).rank == 1, "shape must be rank 1"
-        var input_shape = coord_to_index_list(input.shape())
+        var input_shape = input.shape()
         var shape_tt = shape.to_tile_tensor()
         if output_rank != Int(shape_tt.dim(0)):
             raise Error(
@@ -1377,18 +1375,20 @@ struct BroadcastTo:
             raise Error("[broadcast_to] requires (input_rank <= output_rank)")
 
         # move the output shape from buffer into a static int tuple
-        var output_shape = IndexList[output_rank]()
+        var output_shape = DynamicCoord[.int, output_rank]()
 
-        for axis in range(output_rank):
-            output_shape[axis] = Int(shape_tt[axis])
+        comptime for axis in range(output_rank):
+            output_shape.replace_dynamic[axis](
+                Scalar[DType.int](Int(shape_tt[axis]))
+            )
 
         # Validate the compatibility between input and output shapes
         # NOTE we don't need to check the padded dims
-        for i in range(input_rank):
-            var input_axis = input_rank - i - 1
-            var output_axis = output_rank - i - 1
-            var input_dim = input_shape[input_axis]
-            var output_dim = output_shape[output_axis]
+        comptime for i in range(input_rank):
+            comptime input_axis = input_rank - i - 1
+            comptime output_axis = output_rank - i - 1
+            var input_dim = Int(input_shape[input_axis])
+            var output_dim = Int(output_shape[output_axis])
             if input_dim != 1 and input_dim != output_dim:
                 raise Error(
                     "[broadcast_to] input dimension at index ",
@@ -1407,8 +1407,8 @@ struct BroadcastTo:
 @extensibility.register_shape_function("mo.broadcast_to")
 def broadcast_to_shape_fn[
     output_rank: Int
-](input: Some[Tensor], shape: Some[TileTensorable]) raises -> IndexList[
-    output_rank
+](input: Some[Tensor], shape: Some[TileTensorable]) raises -> DynamicCoord[
+    .int, output_rank
 ]:
     """Computes the output shape for the `mo.broadcast_to` graph op."""
     return BroadcastTo.shape_impl[output_rank=output_rank](input, shape)
@@ -1492,13 +1492,13 @@ struct BroadcastShape:
 @extensibility.register_shape_function("mo.broadcast_shape")
 def broadcast_shape_fn(
     lhs_buf: Some[Tensor], rhs_buf: Some[Tensor]
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.broadcast_shape` graph op."""
     comptime assert type_of(lhs_buf).rank == 1, "lhs_buf must be rank 1"
     comptime assert type_of(rhs_buf).rank == 1, "rhs_buf must be rank 1"
-    var lhs_dim = coord_to_index_list(lhs_buf.shape())[0]
-    var rhs_dim = coord_to_index_list(rhs_buf.shape())[0]
-    return IndexList[1](max(lhs_dim, rhs_dim))
+    var lhs_dim = Int(lhs_buf.shape()[0])
+    var rhs_dim = Int(rhs_buf.shape()[0])
+    return DynamicCoord[.int, 1](max(lhs_dim, rhs_dim))
 
 
 @extensibility.register("mo.reshape")
@@ -1521,18 +1521,14 @@ struct Reshape:
 @extensibility.register_shape_function("mo.reshape")
 def reshape_shape_fn[
     output_rank: Int
-](input: Some[TileTensorable], shape: Some[TileTensorable]) raises -> IndexList[
-    output_rank
-]:
+](
+    input: Some[TileTensorable], shape: Some[TileTensorable]
+) raises -> DynamicCoord[.int, output_rank]:
     """Computes the output shape for the `mo.reshape` graph op."""
     comptime assert type_of(shape).rank == 1, "shape must be rank 1"
-    return rebind[IndexList[output_rank]](
-        coord_to_index_list(
-            reshape_shape[output_rank=output_rank](
-                input.to_tile_tensor(),
-                shape.to_tile_tensor(),
-            )
-        )
+    return reshape_shape[output_rank=output_rank](
+        input.to_tile_tensor(),
+        shape.to_tile_tensor(),
     )
 
 
@@ -1541,7 +1537,7 @@ def reshape_shape_fn[
 def transpose_shape_fn(
     input: Some[Tensor],
     permutations: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.transpose` graph op."""
     comptime rank = type_of(input).rank
     comptime assert (
@@ -1558,11 +1554,13 @@ def transpose_shape_fn(
                 "[transpose] each permutation must be within range [0, rank)"
             )
 
-    var input_shape = coord_to_index_list(input.shape())
-    var out = IndexList[rank]()
+    var input_shape = input.shape()
+    var out = DynamicCoord[.int, rank]()
 
     comptime for i in range(rank):
-        out[i] = input_shape[Int(perms[i])]
+        out.replace_dynamic[i](
+            Scalar[DType.int](_dim_at(input_shape, Int(perms[i])))
+        )
 
     return out
 
@@ -1575,19 +1573,17 @@ def slice_shape_fn(
     starts: Some[TileTensorable],
     stops: Some[TileTensorable],
     steps: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.slice` graph op."""
     comptime assert type_of(starts).rank == 1, "starts must be rank 1"
     comptime assert type_of(stops).rank == 1, "stops must be rank 1"
     comptime assert type_of(steps).rank == 1, "steps must be rank 1"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            slice_shape(
-                input.to_tile_tensor(),
-                starts.to_tile_tensor(),
-                stops.to_tile_tensor(),
-                steps.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        slice_shape(
+            input.to_tile_tensor(),
+            starts.to_tile_tensor(),
+            stops.to_tile_tensor(),
+            steps.to_tile_tensor(),
         )
     )
 
@@ -1681,7 +1677,7 @@ def gather_nd_shape_fn[
     batch_dims: Int, output_rank: Int
 ](
     data: Some[TileTensorable], indices: Some[TileTensorable]
-) raises -> IndexList[output_rank]:
+) raises -> DynamicCoord[.int64, output_rank]:
     """Computes the output shape for the `mo.gather_nd` graph op."""
     var shape = gather_nd_shape[
         batch_dims=batch_dims,
@@ -1690,7 +1686,7 @@ def gather_nd_shape_fn[
         data.to_tile_tensor(),
         indices.to_tile_tensor(),
     )
-    return rebind[IndexList[output_rank]](coord_to_index_list(shape))
+    return shape
 
 
 @extensibility.register("mo.gather")
@@ -1784,14 +1780,14 @@ def gather_shape_fn[
     axis: Int,
 ](
     input: Some[TileTensorable], indices: Some[TileTensorable]
-) raises -> IndexList[output_rank]:
+) raises -> DynamicCoord[.int64, output_rank]:
     """Computes the output shape for the `mo.gather` graph op."""
     var shape = gather_shape[output_rank=output_rank](
         input.to_tile_tensor(),
         indices.to_tile_tensor(),
         axis,
     )
-    return rebind[IndexList[output_rank]](coord_to_index_list(shape))
+    return shape
 
 
 @extensibility.register("mo.gather_sum")
@@ -1852,15 +1848,13 @@ struct Tile:
 def tile_shape_fn(
     input: Some[TileTensorable],
     repeats: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.tile` graph op."""
     comptime assert type_of(repeats).rank == 1, "repeats must be rank 1"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            tile_shape(
-                input.to_tile_tensor(),
-                repeats.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        tile_shape(
+            input.to_tile_tensor(),
+            repeats.to_tile_tensor(),
         )
     )
 
@@ -1915,7 +1909,7 @@ def concat_shape_fn[
     Ins: TypeList[Trait=Tensor, ...],
     //,
     axis: Int,
-](inputs: TensorTuple[*Ins]) raises -> IndexList[Ins[0].rank]:
+](inputs: TensorTuple[*Ins]) raises -> DynamicCoord[.int, Ins[0].rank]:
     """Computes the output shape for the `mo.concat` graph op."""
     comptime for i in range(len(Ins)):
         comptime assert (
@@ -1948,10 +1942,10 @@ struct Split:
             comptime assert Outs[i].dtype == dtype, "unexpected output dtype"
             comptime assert Outs[i].rank == rank, "unexpected output rank"
 
-        comptime shape_types = DynamicCoord[.int64, rank].element_types
+        comptime shape_types = DynamicCoord[.int64, rank].Ts
         # Use Scalar for strides as well since make_dynamic produces all
         # runtime strides.
-        comptime stride_types = DynamicCoord[.int64, rank].element_types
+        comptime stride_types = DynamicCoord[.int64, rank].Ts
 
         check_axis_in_range[rank](axis)
 
@@ -1961,7 +1955,7 @@ struct Split:
             TileTensor[
                 dtype,
                 Layout[shape_types=shape_types, stride_types=stride_types],
-                MutUntrackedOrigin,
+                MutUnsafeUntrackedOrigin,
             ],
             len(Outs),
         ]()
@@ -1969,7 +1963,7 @@ struct Split:
         comptime for i in range(len(Outs)):
             comptime assert conforms_to(type_of(output[i]), TileTensorable)
             var output_tt = output[i].to_tile_tensor[dtype]()
-            output_bufs[i] = rebind[output_bufs.element_type](
+            output_bufs[i] = rebind[output_bufs.T](
                 TileTensor(
                     output_tt.unsafe_ptr(),
                     output_tt.layout.make_dynamic[.int64](),
@@ -2008,7 +2002,7 @@ def split_ith_output_shape_fn(
     split_sizes_buf: Some[TileTensorable],
     split_axis: Scalar,
     output_idx: Scalar,
-) raises -> IndexList[type_of(input_buf).rank]:
+) raises -> DynamicCoord[.int, type_of(input_buf).rank]:
     """Computes the output shape for the `split_ith_output_shape` graph op."""
     comptime rank = type_of(input_buf).rank
     comptime assert (
@@ -2031,16 +2025,16 @@ def split_ith_output_shape_fn(
 
     for i in range(num_splits):
         split_sizes_sum += Int(split_sizes[i])
-    var output_shape = rebind[IndexList[rank]](
-        coord_to_index_list(input_buf.shape())
+    var output_shape = rebind[DynamicCoord[.int, rank]](
+        input_buf.shape().make_dynamic[.int]()
     )
-    if split_sizes_sum != output_shape[normalized_split_axis]:
+    if split_sizes_sum != _dim_at(output_shape, normalized_split_axis):
         raise Error(
             "[split] sum of split sizes must match input dimension at split"
             " axis"
         )
 
-    output_shape[normalized_split_axis] = output_split_size
+    _set_dim_at(output_shape, normalized_split_axis, output_split_size)
     return output_shape
 
 

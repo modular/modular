@@ -41,7 +41,7 @@ from max.nn.kernels.quant import (
     rms_norm_quantize_dynamic_scaled_float8,
     rms_norm_quantize_dynamic_scaled_float8_dual,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import (
     InputScaleSpec,
     ScaleGranularity,
@@ -63,7 +63,7 @@ from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh, Sharded, TensorLayout
 from max.tensor.sharding.rules import rms_norm_rule
 from mimo_v3_runner import kv_params
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 FUSED_QKV = "kv_cache.chunked_qkv_rope_store.ragged.paged"
 SLIDING_LAYERS = sum(sliding for sliding, _ in tiny_fixture.LAYERS)
@@ -85,7 +85,7 @@ def _staged(
     set_virtual_device_count(n_devices)
 
     tiny_fixture.write(tmp_path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
     devices = [Accelerator(i) for i in range(n_devices)]
     refs = [DeviceRef.GPU(i) for i in range(n_devices)]
     config = MiMoV2Config.from_huggingface_config(
@@ -94,7 +94,7 @@ def _staged(
         kv_params=kv_params(hf, refs, 128),
         max_seq_len=256,
     )
-    config.return_logits = ReturnLogits.ALL
+    config.logit_row_kind = LogitRows.ALL
     config.fused_sliding_qkv = sliding
     config.fused_full_qkv = full
     weights = SafetensorWeights(sorted(tmp_path.glob("*.safetensors")))
@@ -106,6 +106,7 @@ def _staged(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

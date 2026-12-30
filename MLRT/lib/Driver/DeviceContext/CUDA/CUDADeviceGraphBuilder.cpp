@@ -21,6 +21,7 @@
 #include "MLRT/Driver/DeviceContext/ErrorMacros.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/Twine.h"
 
 #include <cstring>
@@ -40,6 +41,72 @@ using namespace M::Driver;
                    llvm::Twine(static_cast<unsigned>(_result_)));              \
   } while (0)
 
+namespace {
+
+class CUDASMPartition final : public SMPartition {
+public:
+  CUDASMPartition(CUDADevice &device, CUgreenCtx green, CUcontext context,
+                  uint32_t smCount)
+      : device_(DeviceRef::copy(&device)), green_(green), context_(context),
+        smCount_(smCount) {}
+
+  ~CUDASMPartition() override {
+    (void)CUDADevice::cast(*device_).cudaDriver().cuGreenCtxDestroy(green_);
+  }
+
+  const Device &device() const override { return *device_; }
+  uint32_t smCount() const override { return smCount_; }
+
+  CUgreenCtx greenContext() const { return green_; }
+  CUcontext cudaContext() const { return context_; }
+
+private:
+  DeviceRef device_;
+  CUgreenCtx green_;
+  CUcontext context_;
+  uint32_t smCount_;
+};
+
+using CUDASMPartitionRef = RCRef<CUDASMPartition>;
+
+// Valid after the device check: only this builder creates CUDA partitions.
+const CUDASMPartition &asCUDA(const SMPartition &partition) {
+  return static_cast<const CUDASMPartition &>(partition);
+}
+
+ErrorOr<SMPartitionRef> createPartition(CUDADevice &device,
+                                        CUdevResource &resource) {
+  const CUDADriver &driver = device.cudaDriver();
+  CUdevResourceDesc desc = nullptr;
+  CUDA_GRAPH_CHECK_ERR(driver.cuDevResourceGenerateDesc(&desc, &resource, 1));
+  CUgreenCtx green = nullptr;
+  CUDA_GRAPH_CHECK_ERR(driver.cuGreenCtxCreate(
+      &green, desc, device.cudaDevice(), CU_GREEN_CTX_DEFAULT_STREAM));
+  CUcontext context = nullptr;
+  CUDADriver::Result result = driver.cuCtxFromGreenCtx(&context, green);
+  if (result != CUDADriver::SUCCESS) {
+    (void)driver.cuGreenCtxDestroy(green);
+    RETURN_ERROR(llvm::Twine("cuCtxFromGreenCtx failed with error code ") +
+                 llvm::Twine(static_cast<unsigned>(result)));
+  }
+  return SMPartitionRef(
+      CUDASMPartitionRef::create(device, green, context, resource.sm.smCount));
+}
+
+ErrorOr<bool> hasPendingCapture(const CUDADriver &driver, CUstream stream) {
+  CUstreamCaptureStatus status =
+      CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
+  unsigned long long captureId = 0;
+  CUgraph capturingGraph = nullptr;
+  const CUgraphNode *leaves = nullptr;
+  size_t numLeaves = 0;
+  CUDA_GRAPH_CHECK_ERR(driver.cuStreamGetCaptureInfo_v2(
+      stream, &status, &captureId, &capturingGraph, &leaves, &numLeaves));
+  return numLeaves != 0;
+}
+
+} // namespace
+
 CUDADeviceGraphBuilder::CUDADeviceGraphBuilder(CUDADeviceContext &ctx,
                                                CUgraph graph,
                                                DeviceGraphMemoryPoolRef pool)
@@ -47,23 +114,23 @@ CUDADeviceGraphBuilder::CUDADeviceGraphBuilder(CUDADeviceContext &ctx,
       ctx_(CUDADeviceContextRef::copy(&ctx)), graph_(graph) {}
 
 CUDADeviceGraphBuilder::~CUDADeviceGraphBuilder() {
-  if (!graph_ && !captureStream_)
+  if (!graph_ && recordingStreams_.empty())
     return;
   DeviceContextScope scope(*ctx_);
-  // The recording stream is armed for the builder's whole lifetime: end the
+  // A recording stream is armed for the builder's whole lifetime: end the
   // open capture (discarding any unharvested orphan work) and destroy the
   // builder-owned stream. Best effort — the builder is being torn down. This
-  // runs even when the graph was already consumed by instantiate().
-  if (captureStream_) {
+  // runs even when the graph was already consumed by instantiate(). Streams go
+  // before the partitions whose green contexts own them.
+  for (RecordingStream &recording : recordingStreams_) {
     CUgraph orphan = nullptr;
-    ctx_->cudaDriver().cuStreamEndCapture(rawCaptureStream_, &orphan);
+    ctx_->cudaDriver().cuStreamEndCapture(recording.raw, &orphan);
     if (orphan)
       ctx_->cudaDriver().cuGraphDestroy(orphan);
-    ctx_->cudaDriver().cuStreamDestroy(rawCaptureStream_);
-    rawCaptureStream_ = nullptr;
-    // The wrapper is non-owning, so releasing it after the destroy is safe.
-    captureStream_ = {};
+    ctx_->cudaDriver().cuStreamDestroy(recording.raw);
   }
+  // The wrappers are non-owning, so releasing them after the destroy is safe.
+  recordingStreams_.clear();
   if (graph_) {
     CUDADeviceContext::cast(*ctx_).cudaDriver().cuGraphDestroy(graph_);
     graph_ = nullptr;
@@ -150,6 +217,17 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addFunctionDirect(
 
   DEFINE_OR_RETURN_ERROR(llvm::SmallVector<CUgraphNode>, deps,
                          resolveDeps(dependencies));
+  // A kernel node runs in the context that is current when it is added.
+  const CUDADriver &driver = ctx_->cudaDriver();
+  CUcontext previous = nullptr;
+  if (partition_) {
+    CUDA_GRAPH_CHECK_ERR(driver.cuCtxGetCurrent(&previous));
+    CUDA_GRAPH_CHECK_ERR(driver.cuCtxSetCurrent(nodeContext()));
+  }
+  auto restoreContext = llvm::scope_exit([&] {
+    if (partition_)
+      (void)driver.cuCtxSetCurrent(previous);
+  });
   CUgraphNode node = nullptr;
   if (!programmatic) {
     CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGraphAddKernelNode(
@@ -219,11 +297,91 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addFunctionDirect(
   return DeviceGraphNode{id};
 }
 
+CUcontext CUDADeviceGraphBuilder::nodeContext() const {
+  return partition_ ? asCUDA(*partition_).cudaContext() : ctx_->cudaContext();
+}
+
+CUDADeviceGraphBuilder::RecordingStream *
+CUDADeviceGraphBuilder::currentRecordingStream() {
+  for (RecordingStream &recording : recordingStreams_)
+    if (recording.partition.getPointer() == partition_.getPointer())
+      return &recording;
+  return nullptr;
+}
+
+bool CUDADeviceGraphBuilder::supportsSMPartitions() const {
+  return ctx_->cudaDriver().hasGreenContexts();
+}
+
+ErrorOr<SMPartitionSplit> CUDADeviceGraphBuilder::splitSMs(uint32_t smCount) {
+  const CUDADriver &driver = ctx_->cudaDriver();
+  if (!supportsSMPartitions())
+    RETURN_ERROR("the CUDA driver does not provide green contexts");
+  if (smCount == 0)
+    RETURN_ERROR("an SM partition needs at least one SM");
+
+  DeviceContextScope scope(*ctx_);
+  RETURN_IF_ERROR(scope.err());
+
+  auto &device = CUDADevice::cast(ctx_->device());
+  CUdevResource all = {};
+  CUDA_GRAPH_CHECK_ERR(driver.cuDeviceGetDevResource(
+      device.cudaDevice(), &all, CUdevResourceType::CU_DEV_RESOURCE_TYPE_SM));
+  if (smCount > all.sm.smCount)
+    RETURN_ERROR(llvm::Twine("an SM partition of ") + llvm::Twine(smCount) +
+                 " SMs exceeds the device's " + llvm::Twine(all.sm.smCount));
+
+  CUdevResource part = {};
+  CUdevResource rest = {};
+  unsigned int numGroups = 1;
+  CUDA_GRAPH_CHECK_ERR(driver.cuDevSmResourceSplitByCount(
+      &part, &numGroups, &all, &rest, /*flags=*/0, smCount));
+  if (numGroups != 1)
+    RETURN_ERROR(llvm::Twine("cannot split ") + llvm::Twine(smCount) +
+                 " SMs from the device");
+
+  SMPartitionSplit split;
+  DEFINE_OR_RETURN_ERROR(SMPartitionRef, partition,
+                         createPartition(device, part));
+  split.partition = std::move(partition);
+  if (rest.sm.smCount != 0) {
+    DEFINE_OR_RETURN_ERROR(SMPartitionRef, remainder,
+                           createPartition(device, rest));
+    split.remainder = std::move(remainder);
+  }
+  return split;
+}
+
+ErrorOrSuccess CUDADeviceGraphBuilder::setPartition(SMPartitionRef partition) {
+  if (partition && &partition->device() != &ctx_->device())
+    RETURN_ERROR("the SM partition belongs to another device");
+  if (partition.getPointer() == partition_.getPointer())
+    return success();
+
+  // Captured work belongs to the partition whose stream captured it.
+  if (RecordingStream *recording = currentRecordingStream()) {
+    DeviceContextScope scope(*ctx_);
+    RETURN_IF_ERROR(scope.err());
+    DEFINE_OR_RETURN_ERROR(
+        bool, pending, hasPendingCapture(ctx_->cudaDriver(), recording->raw));
+    if (pending)
+      RETURN_ERROR("captured work waits on the current partition's recording "
+                   "stream; call finalizeRecordingStream first");
+  }
+
+  if (partition && llvm::none_of(partitions_, [&](const SMPartitionRef &used) {
+        return used.getPointer() == partition.getPointer();
+      }))
+    partitions_.push_back(partition.copy());
+  partition_ = std::move(partition);
+  return success();
+}
+
 ErrorOr<DeviceStreamRef> CUDADeviceGraphBuilder::recordingStream() {
   // The stream stays armed for the builder's lifetime, so a stream that
   // already exists is already recording.
-  if (captureStream_)
-    return captureStream_;
+  if (RecordingStream *recording = currentRecordingStream())
+    return recording->stream.copy();
 
   DeviceContextScope scope(*ctx_);
   RETURN_IF_ERROR(scope.err());
@@ -232,9 +390,14 @@ ErrorOr<DeviceStreamRef> CUDADeviceGraphBuilder::recordingStream() {
   // exactly the builder's (destroyed in the destructor), not the context's.
   unsigned int constexpr kNonBlocking = 0x1;
   CUstream raw = nullptr;
-  unsigned int constexpr kDefaultPriority = 0;
-  CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuStreamCreateWithPriority(
-      &raw, kNonBlocking, kDefaultPriority));
+  int constexpr kDefaultPriority = 0;
+  if (partition_)
+    CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGreenCtxStreamCreate(
+        &raw, asCUDA(*partition_).greenContext(), kNonBlocking,
+        kDefaultPriority));
+  else
+    CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuStreamCreateWithPriority(
+        &raw, kNonBlocking, kDefaultPriority));
 
   CUDADriver::Result beginResult = ctx_->cudaDriver().cuStreamBeginCapture(
       raw, CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_RELAXED);
@@ -244,45 +407,40 @@ ErrorOr<DeviceStreamRef> CUDADeviceGraphBuilder::recordingStream() {
                  llvm::Twine(static_cast<unsigned>(beginResult)));
   }
 
-  rawCaptureStream_ = raw;
-  captureStream_ =
+  RecordingStream recording;
+  recording.partition = partition_ ? partition_.copy() : SMPartitionRef();
+  recording.raw = raw;
+  recording.stream =
       CUDADeviceStreamRef::create(CUDADeviceContext::cast(*ctx_), raw);
-  return captureStream_;
+  recordingStreams_.push_back(std::move(recording));
+  return recordingStreams_.back().stream.copy();
 }
 
 ErrorOr<std::optional<DeviceGraphNode>>
 CUDADeviceGraphBuilder::finalizeRecordingStream(
     llvm::ArrayRef<DeviceGraphNode> dependencies) {
   const std::optional<DeviceGraphNode> none = std::nullopt;
-  if (!captureStream_)
+  RecordingStream *recording = currentRecordingStream();
+  if (!recording)
     return none;
+  CUstream rawCaptureStream = recording->raw;
 
   DeviceContextScope scope(*ctx_);
   RETURN_IF_ERROR(scope.err());
 
-  // The capture's current leaf set is empty until the first enqueue lands on
-  // the capture stream. Nothing to harvest then — leave the stream armed (a
-  // caller may still be preparing host state before enqueueing, e.g.
-  // cuBLAS's workspace setup).
-  CUstreamCaptureStatus status =
-      CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
-  unsigned long long captureId = 0;
-  CUgraph capturingGraph = nullptr;
-  const CUgraphNode *leaves = nullptr;
-  size_t numLeaves = 0;
-  CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuStreamGetCaptureInfo_v2(
-      rawCaptureStream_, &status, &captureId, &capturingGraph, &leaves,
-      &numLeaves));
-  if (numLeaves == 0)
+  // Leave an empty capture armed: the caller may not have enqueued yet.
+  DEFINE_OR_RETURN_ERROR(
+      bool, pending, hasPendingCapture(ctx_->cudaDriver(), rawCaptureStream));
+  if (!pending)
     return none;
 
   CUgraph childGraph = nullptr;
   CUDA_GRAPH_CHECK_ERR(
-      ctx_->cudaDriver().cuStreamEndCapture(rawCaptureStream_, &childGraph));
+      ctx_->cudaDriver().cuStreamEndCapture(rawCaptureStream, &childGraph));
   // Re-arm immediately so handed-out stream objects never observe a
   // non-recording stream, whatever happens to the harvested graph below.
   CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuStreamBeginCapture(
-      rawCaptureStream_, CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_RELAXED));
+      rawCaptureStream, CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_RELAXED));
 
   DEFINE_OR_RETURN_ERROR(llvm::SmallVector<CUgraphNode>, deps,
                          resolveDeps(dependencies));
@@ -330,7 +488,7 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addCopyHostToDevice(
                          resolveDeps(dependencies));
   CUgraphNode node = nullptr;
   CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGraphAddMemcpyNode(
-      &node, graph_, deps.data(), deps.size(), &params, ctx_->cudaContext()));
+      &node, graph_, deps.data(), deps.size(), &params, nodeContext()));
 
   DeviceGraphNodeId id = static_cast<DeviceGraphNodeId>(nodes_.size());
   nodes_.push_back(node);
@@ -353,7 +511,7 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addCopyDeviceToHost(
                          resolveDeps(dependencies));
   CUgraphNode node = nullptr;
   CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGraphAddMemcpyNode(
-      &node, graph_, deps.data(), deps.size(), &params, ctx_->cudaContext()));
+      &node, graph_, deps.data(), deps.size(), &params, nodeContext()));
 
   DeviceGraphNodeId id = static_cast<DeviceGraphNodeId>(nodes_.size());
   nodes_.push_back(node);
@@ -396,7 +554,7 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addCopyDeviceToDevice(
                          resolveDeps(dependencies));
   CUgraphNode node = nullptr;
   CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGraphAddMemcpyNode(
-      &node, graph_, deps.data(), deps.size(), &params, ctx_->cudaContext()));
+      &node, graph_, deps.data(), deps.size(), &params, nodeContext()));
 
   DeviceGraphNodeId id = static_cast<DeviceGraphNodeId>(nodes_.size());
   nodes_.push_back(node);
@@ -456,7 +614,7 @@ ErrorOr<DeviceGraphNode> CUDADeviceGraphBuilder::addSetMemory(
                          resolveDeps(dependencies));
   CUgraphNode node = nullptr;
   CUDA_GRAPH_CHECK_ERR(ctx_->cudaDriver().cuGraphAddMemsetNode(
-      &node, graph_, deps.data(), deps.size(), &params, ctx_->cudaContext()));
+      &node, graph_, deps.data(), deps.size(), &params, nodeContext()));
 
   DeviceGraphNodeId id = static_cast<DeviceGraphNodeId>(nodes_.size());
   nodes_.push_back(node);
@@ -493,6 +651,14 @@ ErrorOr<DeviceGraphRef> CUDADeviceGraphBuilder::instantiate() {
       finalizeRecordingStream(tailDeps);
   if (flushed.isError())
     return flushed.takeError();
+  for (const RecordingStream &recording : recordingStreams_) {
+    DEFINE_OR_RETURN_ERROR(
+        bool, pending, hasPendingCapture(ctx_->cudaDriver(), recording.raw));
+    if (pending)
+      RETURN_ERROR("captured work waits on another partition's recording "
+                   "stream; set that partition and call "
+                   "finalizeRecordingStream first");
+  }
 
   CUgraph rawGraph = graph_;
   graph_ = nullptr;
@@ -508,5 +674,6 @@ ErrorOr<DeviceGraphRef> CUDADeviceGraphBuilder::instantiate() {
   graph->setOutputs(takeOutputs());
   graph->setStableAssignments(takeStableAssignments());
   graph->setMemoryPool(takeMemoryPool());
+  graph->setPartitions(std::move(partitions_));
   return DeviceGraphRef(std::move(graph));
 }

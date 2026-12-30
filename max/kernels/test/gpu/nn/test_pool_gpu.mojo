@@ -493,13 +493,13 @@ def test_pool_gpu_strided_channels[is_max: Bool](ctx: DeviceContext) raises:
     comptime InLayout = Layout[
         shape_types=Coord[
             ComptimeInt[1], ComptimeInt[H], ComptimeInt[W], ComptimeInt[C]
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             ComptimeInt[H * W * C * in_channel_stride],
             ComptimeInt[W * C * in_channel_stride],
             ComptimeInt[C * in_channel_stride],
             ComptimeInt[in_channel_stride],
-        ].element_types,
+        ].Ts,
     ]
     comptime OutLayout = Layout[
         shape_types=Coord[
@@ -507,13 +507,13 @@ def test_pool_gpu_strided_channels[is_max: Bool](ctx: DeviceContext) raises:
             ComptimeInt[out_h],
             ComptimeInt[out_w],
             ComptimeInt[C],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             ComptimeInt[out_h * out_w * C * out_channel_stride],
             ComptimeInt[out_w * C * out_channel_stride],
             ComptimeInt[C * out_channel_stride],
             ComptimeInt[out_channel_stride],
-        ].element_types,
+        ].Ts,
     ]
 
     var in_host_buffer = ctx.enqueue_create_host_buffer[.float32](in_size)

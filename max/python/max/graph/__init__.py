@@ -41,7 +41,6 @@ from .type import (
     TensorType,
     Type,
     _ChainType,
-    _OpaqueType,
 )
 from .value import (
     BufferValue,
@@ -50,7 +49,6 @@ from .value import (
     TensorValueLike,
     Value,
     _ChainValue,
-    _OpaqueValue,
 )
 from .weight import ShardingStrategy, Weight
 

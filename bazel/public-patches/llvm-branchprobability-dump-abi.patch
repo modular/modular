@@ -1,0 +1,13 @@
+diff --git a/llvm/include/llvm/Support/BranchProbability.h b/llvm/include/llvm/Support/BranchProbability.h
+index 941909e66eeb..24fd46eae0d5 100644
+--- a/llvm/include/llvm/Support/BranchProbability.h
++++ b/llvm/include/llvm/Support/BranchProbability.h
+@@ -96,7 +96,7 @@ public:
+   LLVM_ABI raw_ostream &print(raw_ostream &OS) const;
+ 
+ #if !defined(NDEBUG) || defined(LLVM_ENABLE_DUMP)
+-  LLVM_DUMP_METHOD void dump() const;
++  LLVM_ABI LLVM_DUMP_METHOD void dump() const;
+ #endif
+ 
+   /// Scale a large integer.

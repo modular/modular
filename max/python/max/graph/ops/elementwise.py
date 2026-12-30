@@ -1770,10 +1770,8 @@ def acos(x: TensorValue) -> TensorValue:
         )
 
     Args:
-        x: The input tensor with values in ``[-1, 1]``. For the ``float16``,
-            ``bfloat16``, and ``float32`` dtypes, values outside this domain
-            are clamped to the valid range. For ``float64``, they yield
-            ``NaN``. Must have a floating-point dtype.
+        x: The input tensor with values in ``[-1, 1]``. Values outside this
+            domain yield ``NaN``. Must have a floating-point dtype.
 
     Returns:
         A ``TensorValue`` of the same shape and dtype as ``x`` representing the

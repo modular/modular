@@ -3,7 +3,6 @@
 !tt = !mo.tensor<[3, 3], f32>
 !bt = !mo.buffer<[3, 3], f32>
 !ct = !mo.chain
-!ot = !mo.opaque<"T">
 
 // CHECK-LABEL: mo.graph @one_long_sequence
 // CHECK-SAME: [[buf0:%.*]]:{{.*}}[[buf1:%.*]]:
@@ -61,44 +60,6 @@ mo.graph @custom_ops(%buf0: !bt, %buf1: !bt)
 
   %ch1 = mo.custom [symbol = "foo", device = #M.device_ref<"cpu", 0>](%buf0, %ch0) : (!bt, !ct) -> (!ct)
   %ch2 = mo.custom [symbol = "foo", device = #M.device_ref<"cpu", 0>](%buf1, %ch1) : (!bt, !ct) -> (!ct)
-
-  mo.output
-}
-
-// CHECK-LABEL: mo.graph @custom_ops_opaque
-// CHECK-SAME: [[BUF:%.*]]:{{.*}}[[OPAQUE:%.*]]:
-mo.graph @custom_ops_opaque(%buf: !bt, %opaque: !ot)
-{
-  // CHECK: [[CH0:%.*]] = mo.chain.create()
-  %ch0 = mo.chain.create()
-
-  // Pair of custom ops whose linear chains should get decomposed.
-  // CHECK-DAG: [[CH1:%.*]] = mo.custom{{.*}}foo{{.*}}([[BUF]], [[CH0]])
-  // CHECK-DAG: [[CH2:%.*]] = mo.custom{{.*}}bar{{.*}}([[OPAQUE]], [[CH0]])
-  %ch1 = mo.custom [symbol = "foo", device = #M.device_ref<"cpu", 0>](%buf, %ch0) : (!bt, !ct) -> (!ct)
-  %ch2 = mo.custom [symbol = "bar", device = #M.device_ref<"cpu", 0>] (%opaque, %ch1) : (!ot, !ct) -> (!ct)
-
-  // Check that this true linear dependency on %opaque remains.
-  // CHECK-DAG: [[CH3:%.*]] = mo.custom{{.*}}baz{{.*}}([[OPAQUE]], [[CH2]])
-  %ch3 = mo.custom [symbol = "baz", device = #M.device_ref<"cpu", 0>] (%opaque, %ch2) : (!ot, !ct) -> (!ct)
-
-  mo.output
-}
-
-// CHECK-LABEL: mo.graph @different_opaque_vals_same_type
-// CHECK-SAME: [[OPAQUE1:%.*]]: !mo.opaque<"T">, [[OPAQUE2:%.*]]: !mo.opaque<"T">
-mo.graph @different_opaque_vals_same_type(%opaque1: !ot, %opaque2: !ot)
-{
-  // CHECK: [[CH0:%.*]] = mo.chain.create()
-  %ch0 = mo.chain.create()
-
-  // Check that we don't move baz past bar even though since they operate on an
-  // opaque value of the same type (and we do have the potential of aliasing).
-
-  // CHECK-DAG: [[CH1:%.*]] = mo.custom{{.*}}bar{{.*}}([[OPAQUE1]], [[CH0]])
-  // CHECK-DAG: [[CH2:%.*]] = mo.custom{{.*}}baz{{.*}}([[OPAQUE2]], [[CH1]])
-  %ch1 = mo.custom [symbol = "bar", device = #M.device_ref<"cpu", 0>] (%opaque1, %ch0) : (!ot, !ct) -> (!ct)
-  %ch2 = mo.custom [symbol = "baz", device = #M.device_ref<"cpu", 0>] (%opaque2, %ch1) : (!ot, !ct) -> (!ct)
 
   mo.output
 }

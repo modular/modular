@@ -25,8 +25,8 @@ def test_map() raises:
     assert_equal(next(m), 2)
     assert_equal(next(m), 3)
     assert_equal(next(m), 4)
-    with assert_raises():
-        _ = m.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = m.__next__()
 
     def to_str(x: Int) -> String:
         return String(x)
@@ -35,8 +35,8 @@ def test_map() raises:
     assert_equal(next(m2), "1")
     assert_equal(next(m2), "2")
     assert_equal(next(m2), "3")
-    with assert_raises():
-        _ = m2.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = m2.__next__()
 
 
 def test_map_function_can_take_owned_value() raises:
@@ -66,7 +66,7 @@ def test_map_owned() raises:
     assert_equal(next(m), 2)
     assert_equal(next(m), 4)
     assert_equal(next(m), 6)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(m)
 
 

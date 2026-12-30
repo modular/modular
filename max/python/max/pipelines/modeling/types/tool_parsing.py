@@ -131,7 +131,7 @@ class ToolParser(Protocol):
 
         Note:
             The empty-list suppression state is currently only implemented by
-            :class:`~max.pipelines.architectures.kimik2_5.tool_parser.KimiToolParser`.
+            :class:`~max.pipelines.architectures.kimik2_5_modulev3.tool_parser.KimiToolParser`.
             Other model tool parsers return only non-empty lists or ``None``
             and should be updated to adopt this convention.
         """

@@ -236,6 +236,24 @@ kgen.generator @use_struct_reflection_kgen(%arg0: !StructFieldTypesExpected, %ar
 
 // -----
 
+// Field defaults are generator metadata, not part of the concrete struct type.
+kgen.struct.generator @WithDefault = struct_inst<"WithDefault"(x: index, y: index)> <{fieldDefaults = {x = 42 : index}}>
+
+#with_default = #kgen.type<typevalue<#kgen.genref<@WithDefault<>>>, struct<(index, index)>> : !kgen.type
+
+// CHECK-LABEL: kgen.generator @reflect_field_defaults
+kgen.generator @reflect_field_defaults() -> (index, i1, i1) {
+  // CHECK: kgen.param.constant = <42>
+  %value = kgen.param.constant : index = <#kgen.struct_field_default<#with_default, 0 : index>>
+  // CHECK: kgen.param.constant: i1 = <1>
+  %present = kgen.param.constant : i1 = <#kgen.struct_field_has_default<#with_default, 0 : index>>
+  // CHECK: kgen.param.constant: i1 = <0>
+  %missing = kgen.param.constant : i1 = <#kgen.struct_field_has_default<#with_default, 1 : index>>
+  hlcf.return %value, %present, %missing : index, i1, i1
+}
+
+// -----
+
 // Test `#kgen.get_witness` contextual evaluation through a `#kgen.extension`.
 
 kgen.generator @call(%arg0: !kgen.struct<(index)>) -> index {

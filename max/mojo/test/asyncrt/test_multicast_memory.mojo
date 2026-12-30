@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from asyncrt_test_utils import create_test_device_context
 from max.gpu import *
 from max.gpu.host import DeviceContext, DeviceMulticastBuffer
 from std.testing import TestSuite
@@ -33,7 +32,7 @@ def _test_multicast_memory(contexts: List[DeviceContext[]]) raises:
 
 
 def test_multicast() raises:
-    var ctx0 = create_test_device_context(device_id=0)
+    var ctx0 = DeviceContext(device_id=0)
     if not ctx0.supports_multicast():
         print("Multicast memory not supported")
         return
@@ -43,7 +42,7 @@ def test_multicast() raises:
         print("Too few devices")
         return
 
-    var ctx1 = create_test_device_context(device_id=1)
+    var ctx1 = DeviceContext(device_id=1)
 
     _test_multicast_memory([ctx0, ctx1])
 

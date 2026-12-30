@@ -547,8 +547,8 @@ def run_dense[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout = Collection.blocks_tt_layout
@@ -683,8 +683,8 @@ def run_nvfp4[
         packed_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=fp8,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -697,8 +697,8 @@ def run_nvfp4[
         mirror_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var lut = table.copy_lut(ctx, 0, cell.batch_size, cell.pages)

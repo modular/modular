@@ -30,6 +30,7 @@ RUNNERS = {
     "4xMI355": "modrunner-mi355-4x",
     "8xB200": "modrunner-b200-efa-8x",
     "8xMI355": "modrunner-mi355-8x",
+    "CPU": "modrunner-m7i-xlarge",
 }
 
 _1xB200 = {"B200"}
@@ -40,6 +41,7 @@ _4xB200 = {"4xB200"}
 _4xMI355 = {"4xMI355"}
 _8xB200 = {"8xB200"}
 _8xMI355 = {"8xMI355"}
+_CPU = {"CPU"}
 DISABLE: set[str] = set()
 NIGHTLY = {"NIGHTLY"}
 VARIANT = {"VARIANT"}
@@ -69,90 +71,92 @@ MACH = {"MACH"}
 # Linear ticket at the end of the line, as `# TODO(PROJ-1234)`.
 # fmt: off
 MODELS: Mapping[str, set[str]] = {
-    "amd/MiniMax-M3-MXFP4": NIGHTLY | _4xMI355,
+    "Amazon-FMR/Ergo": NIGHTLY | MACH | _8xB200,
     "ByteDance-Seed/academic-ds-9B": DISABLE,  # TODO(SERVOPT-1120)
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": NIGHTLY | VARIANT | _2xB200,
-    "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": NIGHTLY | VARIANT | _2xB200,
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": NIGHTLY | _4xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": MACH | _4xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": NIGHTLY | MACH | _4xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
-    "google/gemma-3-1b-it": _1xB200,  # TODO(KERN-3014)
-    "google/gemma-3-27b-it": _1xB200 | _1xMI355,
-    "google/gemma-3-27b-it__modulev3": VARIANT | _1xB200 | _1xMI355 | _2xB200 | _2xMI355,
+    "google/gemma-4-12B-it": NIGHTLY | MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,
-    "google/gemma-4-12B-it__dspark": NIGHTLY | VARIANT | _1xB200 | _1xMI355,
-    "google/gemma-4-26B-A4B-it": NIGHTLY | _1xB200 | _1xMI355,
+    "google/gemma-4-26B-A4B-it": NIGHTLY | MACH | _1xB200 | _1xMI355,
     "google/gemma-4-26B-A4B-it__modulev3": VARIANT | _1xB200,
-    "google/gemma-4-26B-A4B-it__tuned": NIGHTLY | VARIANT | _1xB200,
-    "google/gemma-4-31B-it": NIGHTLY | _1xB200 | _1xMI355,
+    "google/gemma-4-26B-A4B-it__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
+    "google/gemma-4-31B-it": NIGHTLY | MACH | _1xB200 | _1xMI355,
     "google/gemma-4-31B-it__cascade": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__device_graph_synthesis_tp2": VARIANT | _2xB200,
+    "google/gemma-4-31B-it__dflash": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__modulev3": VARIANT | _1xB200 | _1xMI355,
-    "google/gemma-4-31B-it__mtp": VARIANT | MACH | _1xB200,
-    "google/gemma-4-31B-it__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
-    "google/gemma-4-31B-it__tuned": NIGHTLY | VARIANT | _1xB200,
-    "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200,
-    "meta-llama/Llama-3.1-8B-Instruct": _1xB200 | _1xMI355,
+    "google/gemma-4-31B-it__mtp": NIGHTLY | VARIANT | MACH | _1xB200,
+    "google/gemma-4-31B-it__rust_tiered_kvconnector": VARIANT | MACH | _1xB200 | _1xMI355,
+    "google/gemma-4-31B-it__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
+    "HuggingFaceTB/SmolLM-135M-Instruct": MACH | _1xB200,
+    "LiquidAI/d1-3B": MACH | _1xB200,
+    "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200 | _1xMI355,
+    "Mapika/decider-0.8b": MACH | _1xB200,
+    "Mapika/decider-2b": MACH | _1xB200,
+    "meta-llama/Llama-3.1-8B-Instruct": NIGHTLY | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__dflash": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
-    "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": VARIANT | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
+    "meta-llama/Llama-3.2-1B-Instruct": NIGHTLY | _CPU,
     "meta-models/Muse-Glimmer-30B": NIGHTLY | _1xB200,
     "meta-models/Muse-Glimmer-30B__gpu_vision_cache": NIGHTLY | VARIANT | MACH | _1xB200,
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4": NIGHTLY | MACH | _8xB200,
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark": NIGHTLY | VARIANT | MACH | _8xB200,
     "MiniMaxAI/MiniMax-M3-MXFP8": NIGHTLY | _8xMI355,  # TODO(MODELS-1611)
-    "MiniMaxAI/MiniMax-M3-MXFP8__mtp": NIGHTLY | VARIANT | PRIVATE | _8xB200,
     "mistralai/Mistral-Large-4-1T-A52B-NVFP4": NIGHTLY | MACH | _8xB200,
-    "modularai/Llama-3.1-405B-Instruct-autofp8": _4xMI355 | _8xB200,
-    "modularai/MiniMax-M3-MXFP6": NIGHTLY | _4xMI355 | _8xMI355,
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
     "moonshotai/Kimi-K3__dspark": NIGHTLY | VARIANT | MACH | _8xMI355,
-    "nvidia/DeepSeek-V4.1-Flash-NVFP4": _4xB200,
+    "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4": MACH | _4xB200,
+    "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4__artifact_vision": VARIANT | MACH | _4xB200,
     "nvidia/diffusiongemma-26B-A4B-it-NVFP4": _1xB200,
-    "nvidia/Gemma-4-26B-A4B-NVFP4": NIGHTLY | _1xB200,
+    "nvidia/Gemma-4-26B-A4B-NVFP4": NIGHTLY | MACH | _1xB200,
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": VARIANT | _1xB200,
-    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": NIGHTLY | VARIANT | _1xB200,
-    "nvidia/Gemma-4-31B-IT-NVFP4": NIGHTLY | _1xB200 | _2xB200,
-    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": NIGHTLY | VARIANT | _1xB200,
+    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
+    "nvidia/Gemma-4-31B-IT-NVFP4": NIGHTLY | MACH | _1xB200 | _2xB200,
+    "nvidia/Gemma-4-31B-IT-NVFP4__mtp": NIGHTLY | VARIANT | MACH | _2xB200,
+    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
     "nvidia/GLM-5.2-NVFP4__mtp_tpep": NIGHTLY | VARIANT | _8xB200,
-    "nvidia/Llama-3.1-405B-Instruct-NVFP4": _8xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16__modulev3": NIGHTLY | VARIANT | _1xMI355 | _2xMI355,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3": NIGHTLY | VARIANT | _1xB200 | _2xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark": NIGHTLY | VARIANT | _1xB200 | _2xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark_mixed": VARIANT | MACH | _1xB200 | _2xB200,
-    "openai/gpt-oss-20b": _1xB200 | _1xMI355 | _2xB200,
+    "Qwen/Qwen3-30B-A3B": MACH | _1xB200,
     "Qwen/Qwen3-VL-30B-A3B-Instruct-FP8": _1xB200 | _2xB200,
     "Qwen/Qwen3-VL-4B-Instruct-FP8": _1xB200 | _2xB200,
-    "Qwen/Qwen3.5-9B": _1xB200,
-    "Qwen/Qwen3.6-27B": _1xB200,
-    "Qwen/Qwen3.8-27B": NIGHTLY | _1xB200 | _1xMI355 | _2xB200 | _2xMI355,
     "Qwen/Qwen3.8-27B__modulev3": VARIANT | _2xB200,
-    "Qwen/Qwen3.8-27B__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
+    "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_dpep": VARIANT | MACH | _8xB200,
+    "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_tpep": VARIANT | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__mtp_dpep": NIGHTLY | VARIANT | MACH | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__mtp_tpep": NIGHTLY | VARIANT | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__pcp4_dcp4_mtp": NIGHTLY | VARIANT | MACH | _8xB200,
     "RadixArk/Qwen3.8-27B-NVFP4": NIGHTLY | _1xB200,
-    "RadixArk/Qwen3.8-27B-NVFP4__dflash2": NIGHTLY | VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": VARIANT | _1xB200,
-    "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": VARIANT | _1xB200,
-    "RadixArk/Qwen3.8-27B-NVFP4__mtp": NIGHTLY | VARIANT | _1xB200,
-    "RecursiveSI/flint": NIGHTLY | _1xB200,
-    "RedHatAI/gemma-3-27b-it-FP8-dynamic": _1xB200 | _1xMI355,  # TODO(MODELS-1021)
-    "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": _4xMI355 | _8xB200,
+    "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": NIGHTLY | VARIANT | _1xB200,
+    "RecursiveSI/flint": NIGHTLY | _1xB200 | _1xMI355,
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4__dflash2": NIGHTLY | VARIANT | MACH | _4xB200,
+    "ricursiveAI/Ripple-65B-Preview-NVFP4": NIGHTLY | _1xB200,
+    "tencent/Hy4-flash": NIGHTLY | MACH | _4xB200,
+    "tencent/Hy4-flash__dfly_mixed": NIGHTLY | VARIANT | MACH | _4xB200,
     "tencent/Hy4-FP8": NIGHTLY | MACH | _8xB200,
-    "thinkingmachines/Inkling-2-Small": NIGHTLY | _4xB200,
+    "thinkingmachines/Inkling-2-Small": NIGHTLY | _8xB200,
     "thinkingmachines/Inkling-Small-NVFP4": NIGHTLY | _2xB200,
     "thinkingmachines/Inkling-Small-NVFP4__mtp": NIGHTLY | VARIANT | _2xB200,
     "XiaomiMiMo/MiMo-V2.6-Flash-RL": NIGHTLY | _2xB200,
     "XiaomiMiMo/MiMo-V2.6-Flash-RL__dflash": NIGHTLY | VARIANT | _2xB200,
+    "XiaomiMiMo/MiMo-V2.6-Pro-MOPD": NIGHTLY | _8xB200,
+    "XiaomiMiMo/MiMo-V2.6-Pro-MOPD__dflash": NIGHTLY | VARIANT | _8xB200,
     "zai-org/GLM-5.3-Flash__mtp_tpep_4xb200": NIGHTLY | VARIANT | MACH | _4xB200,
     "zai-org/GLM-5.3-Flash__mtp_tpep_4xmi355": NIGHTLY | VARIANT | MACH | _4xMI355,
-    "zai-org/GLM-5.3-Flash__mtp_tpep_mi355": VARIANT | _2xMI355,
-    "zai-org/GLM-5.3-Flash__tpep": NIGHTLY | VARIANT | _4xB200,
+    "zai-org/GLM-5.3-Flash__mtp_tpep_8xb200": VARIANT | MACH | _8xB200,
+    "zai-org/GLM-5.3-Flash__mtp_tpep_mi355": VARIANT | MACH | _2xMI355,
+    "zai-org/GLM-5.3-Flash__tpep": NIGHTLY | VARIANT | MACH | _4xB200,
     "zai-org/GLM-5.3-Flash__tpep_4xmi355": NIGHTLY | VARIANT | MACH | _4xMI355,
-    "zai-org/GLM-5.3-Flash__tpep_mi355": VARIANT | _2xMI355,
+    "zai-org/GLM-5.3-Flash__tpep_8xb200": VARIANT | MACH | _8xB200,
+    "zai-org/GLM-5.3-Flash__tpep_mi355": VARIANT | MACH | _2xMI355,
     "zai-org/GLM-5.3__fp8_tpep_mi355": NIGHTLY | VARIANT | _8xMI355,
 }
 # fmt: on
@@ -227,6 +231,7 @@ def parse_override(raw: str | None) -> list[str]:
 @click.option("--run-on-4xmi355", is_flag=True)
 @click.option("--run-on-8xb200", is_flag=True)
 @click.option("--run-on-8xmi355", is_flag=True)
+@click.option("--run-on-cpu", is_flag=True)
 def main(
     framework: str,
     models_override: str | None,
@@ -239,6 +244,7 @@ def main(
     run_on_4xmi355: bool,
     run_on_8xb200: bool,
     run_on_8xmi355: bool,
+    run_on_cpu: bool,
 ) -> None:
     flags = {
         "B200": run_on_b200,
@@ -249,6 +255,7 @@ def main(
         "4xMI355": run_on_4xmi355,
         "8xB200": run_on_8xb200,
         "8xMI355": run_on_8xmi355,
+        "CPU": run_on_cpu,
     }
     gpus = [gpu for gpu, ok in flags.items() if ok]
     models = parse_override(models_override) or tier_models(tier)

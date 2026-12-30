@@ -25,7 +25,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.qwen2_modulev3 import (
     Qwen2,
     Qwen2Config,
@@ -106,13 +106,18 @@ def test_finalize_returns_a_finalized_copy() -> None:
     finalized = config.finalize(
         SimpleNamespace(tie_word_embeddings=False),
         {"language_model.lm_head.weight": _weight()},
-        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+        ModelOutputConfig(
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec((-1,), rows=LogitRows.LAST),),
+        ),
     )
 
     assert finalized is not config
-    assert finalized.return_logits == ReturnLogits.VARIABLE
+    assert finalized.logit_row_kind is LogitRows.VERIFY
+    assert finalized.taps == (TapSpec((-1,), rows=LogitRows.LAST),)
     assert not finalized.tie_word_embeddings
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
+    assert config.logit_row_kind is LogitRows.LAST
+    assert config.taps == ()
 
 
 def test_finalize_ties_embeddings_without_an_lm_head() -> None:

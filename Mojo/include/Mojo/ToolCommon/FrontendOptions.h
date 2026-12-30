@@ -24,6 +24,7 @@ class AutoFixItHandler;
 
 namespace M::KGEN::LIT {
 class ParserListener;
+class PrecompiledPackageCache;
 } // namespace M::KGEN::LIT
 
 namespace M::KGEN {
@@ -54,13 +55,27 @@ struct FrontendOptions {
   /// If true, auto-import the builtin package.
   bool useBuiltinModule = true;
 
+  /// If true, emit a nested closure's body directly as the `__call__` method of
+  /// its storage struct. When false, the closure is emitted as a nested `FnOp`
+  /// and lifted into the storage struct afterwards (MOCO-5662).
+  bool emitClosureStruct = false;
+
   /// An optional listener that is used to inspect certain events of the parser.
   /// For simplicity it is a single item, but it could evolve into a list of
   /// listeners.
   LIT::ParserListener *parserListener = nullptr;
 
+  /// If set, imported precompiled packages are read through this cache, which
+  /// lets a long-lived caller reuse them across parses.
+  LIT::PrecompiledPackageCache *precompiledPackageCache = nullptr;
+
   /// Maximum number of notes to print per compiler error or warning.
   int maxNotesPerDiagnostic = 10;
+
+  /// Maximum nesting depth of an expression. The parser and the IR emitter
+  /// recurse once per level, so a deeper expression is an error instead of a
+  /// stack overflow.
+  unsigned maxExprNestingDepth = 1000;
 
   /// Base library path prefix for generated documentation links.
   std::string docsBasePath;

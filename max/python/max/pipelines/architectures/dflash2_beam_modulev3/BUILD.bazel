@@ -17,7 +17,7 @@ modular_py_library(
         # The dflash_config parser is shared with the Qwen3.5 DFlash2 and
         # MiMo-V2 DFlash drafters; the export record lives in the shared
         # speculative library.
-        "//max/python/max/pipelines/architectures/dflash2_qwen3_5",
+        "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",

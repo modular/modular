@@ -13,19 +13,74 @@
 """Defines the Hasher trait and default hasher implementations.
 
 This module provides the `Hasher` trait for implementing hash algorithms and
-default hasher instances for common use cases. The `default_hasher` uses AHash
-for runtime hashing, while `default_comp_time_hasher` uses FNV-1a for
+default hasher instances for common use cases. The `DefaultHasher` uses AHash
+for runtime hashing, while `DefaultComptimeHasher` uses FNV-1a for
 compile-time hashing.
 """
 
 from ._ahash import AHasher
 from ._fnv1a import Fnv1a
 
-comptime default_hasher = AHasher[SIMD[.uint64, 4](0)]
+comptime DefaultHasher = AHasher[SIMD[.uint64, 4](0)]
 """The default hasher for runtime hashing."""
 
-comptime default_comp_time_hasher = Fnv1a
+comptime DefaultComptimeHasher = Fnv1a
 """The default hasher for compile-time hashing."""
+
+
+struct DefaultHashBuilder[H: Hasher & Defaultable & Deinitable](
+    Defaultable, HasherBuilder, ImplicitlyCopyable
+):
+    """HasherBuilder that simply default constructs a hasher.
+
+    Parameters:
+        H: The hasher to construct.
+    """
+
+    comptime Hasher = Self.H
+    """Type of the produced Hasher."""
+
+    def build_hasher(self) -> Self.Hasher:
+        """Produces the hasher by default initialization.
+
+        Returns:
+            A new defaulted hasher.
+        """
+        return Self.H()
+
+
+trait HasherBuilder:
+    """Type that can be converted into a hasher.
+
+    Typically used to store initialization state for a hasher.
+    """
+
+    comptime Hasher: Hasher & Deinitable
+    """Type of the produced hasher."""
+
+    def build_hasher(self) -> Self.Hasher:
+        """Constructs the hasher.
+
+        Returns:
+            The hasher.
+        """
+        ...
+
+    def hash[T: Hashable](self, hashable: T) -> UInt64:
+        """Hashes a value using a newly constructed hasher.
+
+        Parameters:
+            T: Type of hashable.
+
+        Args:
+            hashable: The type to hash.
+
+        Returns:
+            The hash.
+        """
+        var hasher = self.build_hasher()
+        hashable.__hash__(hasher)
+        return hasher.finish()
 
 
 trait Hasher:
@@ -42,7 +97,7 @@ trait Hasher:
         ...
 
     def update(mut self, value: ImmSpan[Byte, _]):
-        """Update the hash with a value.
+        """Updates the hash with a value.
 
         Args:
             value: The value to incorporate into the hash.

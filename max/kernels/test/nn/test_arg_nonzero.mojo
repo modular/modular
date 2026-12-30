@@ -115,7 +115,7 @@ def test_where_1d() raises:
     comptime num_indices = 6
 
     var values_stack = Array[Float32, num_elements](
-        fill_with=lambda (i: Int) -> Float32: Float32(i % 2)
+        fill_with=lambda i: Float32(i % 2)
     )
     var values = TileTensor(values_stack, row_major[num_elements]())
 
@@ -124,9 +124,7 @@ def test_where_1d() raises:
         computed_stack, row_major[num_indices, 1]()
     )
 
-    var golden_stack = Array[Int, num_indices](
-        fill_with=lambda (i: Int) -> Int: 2 * i + 1
-    )
+    var golden_stack = Array[Int, num_indices](fill_with=lambda i: 2 * i + 1)
     var golden_outputs = TileTensor(golden_stack, row_major[num_indices]())
 
     arg_nonzero(

@@ -270,10 +270,10 @@ mo.graph @fold_concat_split_no_fold(%in : !mo.tensor<[10, 2], f32>, %splitsizes:
 // CHECK-NEXT: mo.output %[[OUT]]
 
 
-mo.graph @fold_concat_split_no_fold_mismatch_elems(%in : !mo.tensor<[?, ?], f32>, %splitsizes: !mo.tensor<[6], si64>) -> !mo.tensor<[?, ?], f32> {
-  %split:6 = mo.split(%in, %splitsizes) [axis = -2] : (!mo.tensor<[?, ?], f32>, !mo.tensor<[6], si64>) -> (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>)
-  %concat = mo.concat[-2] (%split#0, %split#1, %split#2, %split#3, %split#4) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[?, ?], f32>
-  mo.output %concat : !mo.tensor<[?, ?], f32>
+mo.graph @fold_concat_split_no_fold_mismatch_elems<M, N>(%in : !mo.tensor<[M, N], f32>, %splitsizes: !mo.tensor<[6], si64>) -> !mo.tensor<[10, 2], f32> {
+  %split:6 = mo.split(%in, %splitsizes) [axis = -2] : (!mo.tensor<[M, N], f32>, !mo.tensor<[6], si64>) -> (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>)
+  %concat = mo.concat[-2] (%split#0, %split#1, %split#2, %split#3, %split#4) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[10, 2], f32>
+  mo.output %concat : !mo.tensor<[10, 2], f32>
 }
 // No folding as not all split outputs are accounted for
 // CHECK-LABEL: mo.graph @fold_concat_split_no_fold_mismatch_elems
@@ -281,10 +281,10 @@ mo.graph @fold_concat_split_no_fold_mismatch_elems(%in : !mo.tensor<[?, ?], f32>
 // CHECK-NEXT: %[[OUT:.*]] = mo.concat
 // CHECK-NEXT: mo.output %[[OUT]]
 
-mo.graph @fold_concat_split_no_fold_uses_input(%in : !mo.tensor<[?, ?], f32>, %in2 : !mo.tensor<[2, 2], f32>, %splitsizes: !mo.tensor<[6], si64>) -> !mo.tensor<[?, ?], f32> {
-  %split:6 = mo.split(%in, %splitsizes) [axis = -2] : (!mo.tensor<[?, ?], f32>, !mo.tensor<[6], si64>) -> (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>)
-  %concat = mo.concat[-2] (%split#0, %split#1, %split#2, %split#3, %in2) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[?, ?], f32>
-  mo.output %concat : !mo.tensor<[?, ?], f32>
+mo.graph @fold_concat_split_no_fold_uses_input<M, N>(%in : !mo.tensor<[M, N], f32>, %in2 : !mo.tensor<[2, 2], f32>, %splitsizes: !mo.tensor<[6], si64>) -> !mo.tensor<[10, 2], f32> {
+  %split:6 = mo.split(%in, %splitsizes) [axis = -2] : (!mo.tensor<[M, N], f32>, !mo.tensor<[6], si64>) -> (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>)
+  %concat = mo.concat[-2] (%split#0, %split#1, %split#2, %split#3, %in2) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[10, 2], f32>
+  mo.output %concat : !mo.tensor<[10, 2], f32>
 }
 // No folding as not all split outputs are accounted for
 // CHECK-LABEL: mo.graph @fold_concat_split_no_fold_uses_input

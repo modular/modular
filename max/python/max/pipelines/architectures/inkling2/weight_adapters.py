@@ -21,13 +21,13 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .vision import INKLING2_VISION_WEIGHT_RULES
 
 
 def inkling2_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules for Inkling 2's checkpoint tensors.
 

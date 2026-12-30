@@ -30,6 +30,7 @@ from max.tensor.sharding.mappings import DeviceMapping
 from max.tensor.sharding.placements import (
     Placement,
     Replicated,
+    Sharded,
     ShardingError,
 )
 from max.tensor.sharding.types import TensorLayout
@@ -222,6 +223,28 @@ def replicated_rows(*args: Any, output_count: int = 1) -> list[AxisAssignment]:
             (Replicated(),) * len(layouts), (Replicated(),) * output_count
         )
     ]
+
+
+def row_sharded_rows(*args: Any, output_count: int = 1) -> list[AxisAssignment]:
+    """Returns the one row of a per-row op whose devices hold their own rows.
+
+    It suits an op that computes each output row from the same row of every
+    operand, when data-parallel replicas each hold different rows.
+
+    Args:
+        *args: The op's arguments, as the rule receives them.
+        output_count: The number of results. Defaults to ``1``.
+
+    Returns:
+        A single row placing every operand and result ``Sharded(0)``.
+
+    Raises:
+        ValueError: If ``args`` holds no tensor operand.
+    """
+    if not (layouts := tensor_layouts_in(args)):
+        raise ValueError("row_sharded_rows: at least one layout required.")
+    rows = Sharded(0)
+    return [AxisAssignment((rows,) * len(layouts), (rows,) * output_count)]
 
 
 def match_operand_placement(

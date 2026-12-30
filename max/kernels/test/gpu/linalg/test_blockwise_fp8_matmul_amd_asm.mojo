@@ -18,7 +18,7 @@ the AMD code-object metadata (`.vgpr_count`, `.sgpr_count`, `.agpr_count`,
 register spills, which would silently wreck performance.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout
 from layout.tensor_engine import DefaultEngine
@@ -30,12 +30,12 @@ from linalg.matmul.gpu.amd.blockwise_scaled_fp8_matmul_amd import (
 
 
 def parse_directive_value(asm: String, directive: String) -> Int:
-    guard case .Some(directive_idx) = asm.find(directive) else:
+    guard case .some(directive_idx) = asm.find(directive) else:
         return 0
-    guard case .Some(line_end) = asm.find("\n", directive_idx) else:
+    guard case .some(line_end) = asm.find("\n", directive_idx) else:
         return 0
     var line = asm[byte=directive_idx:line_end]
-    guard case .Some(colon_idx) = line.find(":") else:
+    guard case .some(colon_idx) = line.find(":") else:
         return 0
     try:
         return Int(line[byte = colon_idx + 1 :].strip())
@@ -89,7 +89,7 @@ def main() raises:
         K_SCALE=128,
     ]
 
-    var compiled = _compile_code[kernel, target=get_gpu_target["gfx950"]()]()
+    var compiled = _compile_code[kernel, target=MI355X]()
     var asm = compiled.asm
 
     var vgprs = parse_directive_value(asm, ".vgpr_count")

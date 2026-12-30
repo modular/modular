@@ -10,22 +10,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The DFlash drafter of a Laguna target, on ModuleV3."""
+"""The DFlash drafter of a Laguna target, on ModuleV3.
+
+The drafter runs only inside the fused speculative graph beside its target,
+whose package holds the drafter's module and config. This architecture
+registers the draft checkpoint and builds the module for the pairing.
+"""
 
 from .arch import dflash_laguna_modulev3_draft_arch
-from .dflash_laguna import DFlashLaguna
-from .model_config import (
-    SERVING_BLOCK_SIZE,
-    DFlashLagunaConfig,
-    DFlashLagunaDraftConfig,
-    dflash_laguna_draft_width,
-)
+from .model import DFlashLagunaDraftArchConfig
 
 __all__ = [
-    "SERVING_BLOCK_SIZE",
-    "DFlashLaguna",
-    "DFlashLagunaConfig",
-    "DFlashLagunaDraftConfig",
-    "dflash_laguna_draft_width",
+    "DFlashLagunaDraftArchConfig",
     "dflash_laguna_modulev3_draft_arch",
 ]

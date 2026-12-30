@@ -17,7 +17,7 @@ from std.itertools import product
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 
 # ========================== TILING CONFIGURATION ==========================
 comptime STENCIL_WIDTH = 7
@@ -28,9 +28,9 @@ comptime IN_TILE_DIM = OUT_TILE_DIM + ((STENCIL_WIDTH - 1) // STENCIL_ORDER)
 
 # ========================== KERNEL CODE ==========================
 def stencil_kernel(
-    d_in: ImmPointer[Float32, ImmUntrackedOrigin],
-    d_out: MutPointer[Float32, MutUntrackedOrigin],
-    d_c: ImmPointer[Float32, ImmUntrackedOrigin],  # Stencil coefficients
+    d_in: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    d_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    d_c: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],  # Stencil coefficients
     n_dev: Int32,
 ):
     """3D stencil kernel with shared memory tiling and halo cells.
@@ -44,11 +44,11 @@ def stencil_kernel(
     # `Int` is not device-passable; widen the fixed-width arg.
     var N = Int(n_dev)
     # Allocate shared memory tile (includes halo cells)
-    @__address_space(.shared)
-    var in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM * IN_TILE_DIM](
-        uninitialized=True
-    )
-    var in_s = in_s_storage.unsafe_ptr()
+    var in_s = unsafe_stack_allocation[
+        IN_TILE_DIM * IN_TILE_DIM * IN_TILE_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Get thread and block indices
     var tx = thread_idx.x
@@ -64,7 +64,9 @@ def stencil_kernel(
     if i >= 0 and i < N and j >= 0 and j < N and k >= 0 and k < N:
         var global_idx = i * N * N + j * N + k
         var shared_idx = tz * IN_TILE_DIM * IN_TILE_DIM + ty * IN_TILE_DIM + tx
-        in_s[shared_idx] = Float32(d_in[global_idx])
+        in_s.unsafe_offset(shared_idx)[] = Float32(
+            d_in.unsafe_offset(global_idx)[]
+        )
 
     # Wait for all threads to finish loading
     barrier()
@@ -92,17 +94,31 @@ def stencil_kernel(
 
             # Compute 7-point stencil using shared memory
             var result = Float32(0)
-            result += d_c[0] * Float32(in_s[center_idx])  # center
-            result += d_c[1] * Float32(in_s[k_minus])  # k-1
-            result += d_c[2] * Float32(in_s[k_plus])  # k+1
-            result += d_c[3] * Float32(in_s[j_minus])  # j-1
-            result += d_c[4] * Float32(in_s[j_plus])  # j+1
-            result += d_c[5] * Float32(in_s[i_minus])  # i-1
-            result += d_c[6] * Float32(in_s[i_plus])  # i+1
+            result += d_c[] * Float32(
+                in_s.unsafe_offset(center_idx)[]
+            )  # center
+            result += d_c.unsafe_offset(1)[] * Float32(
+                in_s.unsafe_offset(k_minus)[]
+            )  # k-1
+            result += d_c.unsafe_offset(2)[] * Float32(
+                in_s.unsafe_offset(k_plus)[]
+            )  # k+1
+            result += d_c.unsafe_offset(3)[] * Float32(
+                in_s.unsafe_offset(j_minus)[]
+            )  # j-1
+            result += d_c.unsafe_offset(4)[] * Float32(
+                in_s.unsafe_offset(j_plus)[]
+            )  # j+1
+            result += d_c.unsafe_offset(5)[] * Float32(
+                in_s.unsafe_offset(i_minus)[]
+            )  # i-1
+            result += d_c.unsafe_offset(6)[] * Float32(
+                in_s.unsafe_offset(i_plus)[]
+            )  # i+1
 
             # Write result to global memory
             var output_idx = i * N * N + j * N + k
-            d_out[output_idx] = result
+            d_out.unsafe_offset(output_idx)[] = result
 
 
 # ========================== TEST CODE ==========================
@@ -116,17 +132,23 @@ def cpu_3d_stencil(
     for i, j, k in product(range(N), range(N), range(N)):
         var idx = i * N * N + j * N + k
         if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
-            h_out[idx] = (
-                coeffs[0] * h_in[idx]
-                + coeffs[1] * h_in[i * N * N + j * N + (k - 1)]
-                + coeffs[2] * h_in[i * N * N + j * N + (k + 1)]
-                + coeffs[3] * h_in[i * N * N + (j - 1) * N + k]
-                + coeffs[4] * h_in[i * N * N + (j + 1) * N + k]
-                + coeffs[5] * h_in[(i - 1) * N * N + j * N + k]
-                + coeffs[6] * h_in[(i + 1) * N * N + j * N + k]
+            h_out.unsafe_offset(idx)[] = (
+                coeffs[] * h_in.unsafe_offset(idx)[]
+                + coeffs.unsafe_offset(1)[]
+                * h_in.unsafe_offset(i * N * N + j * N + (k - 1))[]
+                + coeffs.unsafe_offset(2)[]
+                * h_in.unsafe_offset(i * N * N + j * N + (k + 1))[]
+                + coeffs.unsafe_offset(3)[]
+                * h_in.unsafe_offset(i * N * N + (j - 1) * N + k)[]
+                + coeffs.unsafe_offset(4)[]
+                * h_in.unsafe_offset(i * N * N + (j + 1) * N + k)[]
+                + coeffs.unsafe_offset(5)[]
+                * h_in.unsafe_offset((i - 1) * N * N + j * N + k)[]
+                + coeffs.unsafe_offset(6)[]
+                * h_in.unsafe_offset((i + 1) * N * N + j * N + k)[]
             )
         else:
-            h_out[idx] = Float32(0.0)
+            h_out.unsafe_offset(idx)[] = Float32(0.0)
 
 
 def main() raises:
@@ -143,29 +165,25 @@ def main() raises:
 
     # Define stencil coefficients
     # c[0] = center, c[1] = k-1, c[2] = k+1, c[3] = j-1, c[4] = j+1, c[5] = i-1, c[6] = i+1
-    var h_c = unsafe_alloc[Float32](7)
-    h_c[0] = 1.0  # center
-    h_c[1] = 1.0  # k-1
-    h_c[2] = 1.0  # k+1
-    h_c[3] = 1.0  # j-1
-    h_c[4] = 1.0  # j+1
-    h_c[5] = 1.0  # i-1
-    h_c[6] = 1.0  # i+1
+    var h_c: List[Float32] = [
+        1.0,  # center
+        1.0,  # k-1
+        1.0,  # k+1
+        1.0,  # j-1
+        1.0,  # j+1
+        1.0,  # i-1
+        1.0,  # i+1
+    ]
 
     # Host memory allocation
-    var h_in = unsafe_alloc[Float32](total_elements)
-    var h_out = unsafe_alloc[Float32](total_elements)
-    var h_ref = unsafe_alloc[Float32](total_elements)
+    var h_in = List(length=total_elements, fill=Float32(0))
+    var h_out = List(length=total_elements, fill=Float32(0))
+    var h_ref = List(length=total_elements, fill=Float32(0))
 
     # Initialize input with random values
     print("Initializing input data...")
     for i in range(total_elements):
         h_in[i] = Float32(random_float64(0, 1.0))
-
-    # Initialize output to zero
-    for i in range(total_elements):
-        h_out[i] = Float32(0.0)
-        h_ref[i] = Float32(0.0)
 
     # Create GPU context
     var ctx = DeviceContext()
@@ -228,7 +246,7 @@ def main() raises:
 
     # Run CPU reference
     print("Running CPU reference...")
-    cpu_3d_stencil(h_in, h_ref, N, h_c)
+    cpu_3d_stencil(h_in.unsafe_ptr(), h_ref.unsafe_ptr(), N, h_c.unsafe_ptr())
     print()
 
     # Verify results
@@ -262,9 +280,3 @@ def main() raises:
         print("✓ SUCCESS: All values match!")
     else:
         print("✗ FAILED: Found", errors, "errors")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()
-    h_c.unsafe_free()

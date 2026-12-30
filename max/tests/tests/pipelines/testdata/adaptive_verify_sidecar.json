@@ -1,0 +1,22 @@
+{
+  "speculative_method": "mtp",
+  "num_speculative_tokens": 3,
+  "draft_proposal": "argmax",
+  "acceptance_mode": "stochastic",
+  "reasoning_parser": null,
+  "draft_query_len": 1,
+  "proposer": "sequential",
+  "verify_widths": [
+    1,
+    3
+  ],
+  "mixed_verify_width": null,
+  "verify_takes_prefill_rows": false,
+  "verify_commits_long_rows": false,
+  "successor_replay": false,
+  "adaptive_verify_widths": [
+    1,
+    3
+  ],
+  "adaptive_verify_min_batch_size": 2
+}

@@ -22,6 +22,7 @@ modular_py_test(
     mojo_deps = ["//max:shmem"],
     precompile_device_count = 2,
     precompile_mefs = True,
+    precompile_shards = 6,
     tags = [
         "gpu",
         "requires-network",

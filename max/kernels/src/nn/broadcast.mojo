@@ -80,8 +80,8 @@ def broadcast[
 
     var input_output_have_same_shape = rightmost_broadcast_axis == -1
     if input_output_have_same_shape:
-        var src_ptr = input.ptr
-        var dst_ptr = output.ptr
+        var src_ptr = input.unsafe_ptr()
+        var dst_ptr = output.unsafe_ptr()
         unsafe_memcpy(dest=dst_ptr, src=src_ptr, count=input.num_elements())
         return
 
@@ -139,8 +139,8 @@ def broadcast_impl[
 
     if axis == rightmost_broadcast_axis:
         _tile_1d(
-            output.ptr.unsafe_offset(output_offset),
-            input.ptr.unsafe_offset(input_offset),
+            output.unsafe_ptr().unsafe_offset(output_offset),
+            input.unsafe_ptr().unsafe_offset(input_offset),
             input_axis_stride,
             Int(output.dim(axis)),
         )
@@ -169,7 +169,7 @@ def broadcast_impl[
     # --> [[1, 1, 1], [0, 0, 0]]   after recursive call to next axis
     # --> [[1, 1, 1], [1, 1, 1]]   after duplicating data in output
     if Int(input.dim(axis)) != Int(output.dim(axis)):
-        var output_tile_start = output.ptr.unsafe_offset(output_offset)
+        var output_tile_start = output.unsafe_ptr().unsafe_offset(output_offset)
         _tile_1d(
             # AnyOrigin needed for exclusivity check
             (

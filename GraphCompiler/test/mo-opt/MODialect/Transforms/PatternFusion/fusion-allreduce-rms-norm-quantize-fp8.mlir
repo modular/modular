@@ -6,6 +6,11 @@
 // RUN: mo-opt %s --mo-pattern-fusion \
 // RUN:   | FileCheck --enable-var-scope %s
 
+// The fusion needs a kernel for the composite on every GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @bundled_allreduce_add_rms_norm_quant_fp8 registration = "mo.composite.bundled.allreduce_add_rms_norm_quant_fp8" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 // ============================================================================
 // Graph 1: allreduce -> add -> rms_norm -> quantize_fp8 (no residual reuse)
 // ============================================================================
@@ -111,7 +116,7 @@ mo.graph @all_reduce_rms_norm_quantize_dynamic_scaled_fp8<total_seq_len>(
 // CHECK: mo.parallel
 // CHECK:   mo.bundled.expand
 // CHECK:   mo.composite.bundled.allreduce_add_rms_norm_quant_fp8
-// CHECK-SAME: {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>}
+// CHECK-SAME: {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = true}
 // CHECK:   mo.yield
 // CHECK-NOT: mo.bundled.allreduce.sum
 // CHECK-NOT: mo.composite.reduce.rms_norm

@@ -476,9 +476,12 @@ class Inkling2DSpark(Module[..., Tensor]):
             final_logit_softcapping: The target's logit softcap.
             unpadded_vocab_size: The trained rows of the vocabulary; the
                 padded tail is never drafted.
-            sampler: Draws step ``i``'s token from its ``[seqs, vocab]``
-                logits. The step takes an argmax when it is ``None``, and a
-                sampled draft keeps every step's draw as it goes.
+            sampler: Draws step ``i``'s token from its logits. The step
+                takes an argmax when it is ``None``, and a sampled draft
+                keeps every step's draw as it goes. With a padded
+                vocabulary the sampler gets the full ``[seqs, vocab_size]``
+                width, the columns from ``unpadded_vocab_size`` on set to
+                ``-inf``, so its distribution is as wide as the target's.
 
         Returns:
             The draft tokens, ``[seqs, block_size - 1]``.
@@ -517,6 +520,7 @@ class Inkling2DSpark(Module[..., Tensor]):
         ).cast(DType.float32)
         tokens: list[Tensor] = []
         previous = anchors
+        tail_mask: Tensor | None = None
         for step in range(num_steps):
             # Mask row ``step + 1`` predicts the token at its own position.
             state, latent = head.step(state, previous, context_all[:, step, :])
@@ -531,7 +535,23 @@ class Inkling2DSpark(Module[..., Tensor]):
             logits = (cap * F.tanh(summed / cap)).cast(DType.bfloat16)
             if logits.is_distributed:
                 logits = F.allgather(logits, tensor_axis=-1)
-            if padded:
+            if padded and sampler is not None:
+                # A sampled draft keeps the padded width and gives the tail
+                # zero probability: its distribution then matches the
+                # target's width with no pad copy, and the softmax runs on a
+                # vector-aligned row.
+                if tail_mask is None:
+                    head_row = logits[:1, :unpadded_vocab_size]
+                    tail_row = logits[:1, unpadded_vocab_size:]
+                    tail_mask = F.concat(
+                        [
+                            F.full_like(head_row, 0.0),
+                            F.full_like(tail_row, float("-inf")),
+                        ],
+                        axis=-1,
+                    )
+                logits = logits + tail_mask
+            elif padded:
                 logits = logits[:, :unpadded_vocab_size]
             picked = (
                 F.argmax(logits, axis=-1)

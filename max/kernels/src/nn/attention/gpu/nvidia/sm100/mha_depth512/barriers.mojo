@@ -168,7 +168,9 @@ struct Depth512MBars[
                 one barrier when `lane_idx < size`.
         """
         if lane_idx < Int32(Self.size):
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
 
     # ---- S pipeline accessors (score MMA double-buffer) -----------------------
     # Even/odd alternation handled by caller; each buffer has 1 producer

@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Mojo/TransformUtils/SlicingUtils.h"
+#include "AsyncRT/Runtime/Algorithms.h"
 #include "Mojo/KGENDialect/KGENInterfaces.h"
 #include "Mojo/Support/CompilerProfiling.h"
 #include "mlir/Analysis/SymbolTableAnalysis.h"
@@ -20,6 +21,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Threading.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/Support/Debug.h"
 
 using namespace M;
@@ -490,6 +492,21 @@ LogicalResult LLVMDialectModuleSplitter::plan(
   return success();
 }
 
+llvm::StringMap<llvm::SmallVector<unsigned>>
+LLVMDialectModuleSplitter::getSharedFunctions() const {
+  llvm::StringMap<llvm::SmallVector<unsigned>> holders;
+  for (auto [sliceIdx, slice] : llvm::enumerate(slices)) {
+    for (unsigned member : slice.members) {
+      if (numSlicesUsing[member] < 2)
+        continue;
+      auto func = dyn_cast<mlir::LLVM::LLVMFuncOp>(symbols[member]);
+      if (func && !func.isExternal())
+        holders[func.getSymName()].push_back(sliceIdx);
+    }
+  }
+  return holders;
+}
+
 OwningOpRef<ModuleOp> LLVMDialectModuleSplitter::takeSlice(size_t idx) {
   Slice &slice = slices[idx];
   if (!module)
@@ -518,4 +535,75 @@ OwningOpRef<ModuleOp> LLVMDialectModuleSplitter::takeSlice(size_t idx) {
   }
   declareBefore(~0u);
   return std::move(slice.module);
+}
+
+//===----------------------------------------------------------------------===//
+// SharedFunctionOwners
+//===----------------------------------------------------------------------===//
+
+SharedFunctionOwners::SharedFunctionOwners(
+    AsyncRT::CPUDevice &cpuDevice, size_t numSlices,
+    llvm::StringMap<llvm::SmallVector<unsigned>> holders)
+    : holders(std::move(holders)) {
+  defined.reserve(numSlices);
+  for (size_t idx = 0; idx != numSlices; ++idx) {
+    defined.push_back(
+        AsyncRT::AsyncValueRef<llvm::StringSet<>>::allocate(cpuDevice));
+  }
+}
+
+void SharedFunctionOwners::record(size_t idx, ArrayRef<StringRef> definedFns) {
+  llvm::StringSet<> fns;
+  for (StringRef fn : definedFns) {
+    if (holders.contains(fn))
+      fns.insert(fn);
+  }
+  defined[idx].copy().emplace(std::move(fns));
+}
+
+llvm::StringSet<> SharedFunctionOwners::getSharedWithHigherSlices(
+    size_t idx, ArrayRef<StringRef> definedFns) const {
+  llvm::StringSet<> fns;
+  for (StringRef fn : definedFns) {
+    auto it = holders.find(fn);
+    if (it != holders.end() && it->second.back() > idx)
+      fns.insert(fn);
+  }
+  return fns;
+}
+
+void SharedFunctionOwners::afterHigherSlicesRecord(
+    size_t idx, llvm::StringSet<> fns,
+    llvm::unique_function<void(const llvm::StringSet<> &dropFns)> fn) {
+  llvm::BitVector higher(defined.size());
+  for (const auto &entry : fns) {
+    for (unsigned holder : getHoldersAbove(entry.getKey(), idx))
+      higher.set(holder);
+  }
+  SmallVector<AsyncRT::AnyAsyncValueRef> records;
+  for (unsigned holder : higher.set_bits())
+    records.push_back(defined[holder].copy());
+
+  AsyncRT::andThenSyncMoving(
+      records,
+      [self = shared_from_this(), idx, fns = std::move(fns),
+       fn = std::move(fn)](MutableArrayRef<AsyncRT::AnyAsyncValueRef>) mutable {
+        llvm::StringSet<> dropFns;
+        for (const auto &entry : fns) {
+          StringRef name = entry.getKey();
+          auto definesFn = [&](unsigned holder) {
+            return self->defined[holder].get().contains(name);
+          };
+          if (llvm::any_of(self->getHoldersAbove(name, idx), definesFn))
+            dropFns.insert(name);
+        }
+        fn(dropFns);
+      });
+}
+
+ArrayRef<unsigned> SharedFunctionOwners::getHoldersAbove(StringRef fn,
+                                                         size_t idx) const {
+  ArrayRef<unsigned> fnHolders = holders.find(fn)->second;
+  return fnHolders.drop_front(llvm::upper_bound(fnHolders, idx) -
+                              fnHolders.begin());
 }

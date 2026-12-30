@@ -223,9 +223,9 @@ def tiled_matmul_run[
 
     # Construct simple TileTensors to strip any extra type params (e.g.
     # linear_idx_type, element_size) from the existential `...` pattern.
-    var c_tt = TileTensor(c.ptr, c.layout)
-    var a_tt = TileTensor(a.ptr, a.layout)
-    var b_tt = TileTensor(b.ptr, b.layout)
+    var c_tt = TileTensor(c.unsafe_ptr(), c.layout)
+    var a_tt = TileTensor(a.unsafe_ptr(), a.layout)
+    var b_tt = TileTensor(b.unsafe_ptr(), b.layout)
     var matmul = TiledMatmul[
         config,
         transpose_b,

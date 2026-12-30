@@ -1,0 +1,128 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:api.bzl", "modular_cc_library", "modular_cc_test", "modular_shared_library")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The copts both shim builds need. The modular toolchain defaults to
+# -fno-exceptions/-fno-rtti and -Werror, while the shim's try/catch and
+# xgrammar's reflection need both; -w silences the toolchain's
+# -Wglobal-constructors error on the thread_local error string. copts land after
+# the toolchain flags, so they win.
+#
+# Hidden visibility because max._core statically embeds this same xgrammar: at
+# default visibility the loader merges the two copies' symbols, vtables and
+# template COMDATs included, so this library would run against another module's
+# grammar state. v0.2.3 sets no visibility attributes of its own; shim.h marks
+# the fsxg_* entries FSXG_API so they stay reachable.
+_SHIM_COPTS = [
+    "-w",
+    "-fexceptions",
+    "-frtti",
+    "-fvisibility=hidden",
+    "-fvisibility-inlines-hidden",
+]
+
+# The extern "C" bridge over the vendored xgrammar core (@xgrammar plus
+# //bazel/public-patches:xgrammar.patch); DLPack arrives transitively from it.
+# Static, for the bazel-built rust_library below.
+modular_cc_library(
+    name = "formatspec-xgrammar-shim",
+    srcs = ["cpp/shim.cpp"],
+    hdrs = ["cpp/shim.h"],
+    copts = _SHIM_COPTS,
+    tags = ["maybe-unused"],
+    deps = ["@xgrammar"],
+)
+
+# The same shim as a shared library, bundling xgrammar's objects, for a consumer
+# that cargo builds rather than rules_rust: `mach` links this instead of
+# recompiling xgrammar, so one bazel-owned xgrammar serves the whole repo. The
+# rust build.rs finds it under bazel-bin, mirroring how mach consumes
+# //max/mach/crates/max-sys-internal:max_sys_internal_shim.
+#
+# Tagged top-level because no in-tree bazel target depends on it, so the
+# find-unused-targets lint would otherwise flag it.
+modular_shared_library(
+    name = "formatspec_xgrammar_shim",
+    srcs = ["cpp/shim.cpp"],
+    hdrs = ["cpp/shim.h"],
+    copts = _SHIM_COPTS,
+    includes = ["cpp"],
+    tags = ["top-level"],
+    deps = ["@xgrammar"],
+)
+
+# Needs no GPU: it reads the shared library's export table. Paths come through
+# args so the runfiles layout stays Bazel's to compute.
+sh_test(
+    name = "shim_isolation_test",
+    srcs = ["shim_isolation_test.sh"],
+    args = [
+        "$(rootpath @llvm-project//llvm:llvm-nm)",
+        "$(rootpath :formatspec_xgrammar_shim)",
+    ],
+    data = [
+        ":formatspec_xgrammar_shim",
+        "@llvm-project//llvm:llvm-nm",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+rust_library(
+    name = "formatspec-xgrammar",
+    srcs = glob(["src/**/*.rs"]),
+    # mach's tests use the test-util helpers; one target serves every consumer.
+    crate_features = [
+        "test-util",
+        "xgrammar-ffi",
+    ],
+    edition = "2024",
+    tags = ["maybe-unused"],
+    deps = [
+        ":formatspec-xgrammar-shim",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# `crate_features` is NOT inherited from the crate under test, and the whole
+# backend sits behind `xgrammar-ffi`: without it here the test binary compiles
+# zero tests and still reports success.
+modular_rust_test(
+    name = "formatspec-xgrammar_test",
+    crate = ":formatspec-xgrammar",
+    crate_features = ["xgrammar-ffi"],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+modular_cc_test(
+    name = "earley_parser_test",
+    srcs = ["cpp/earley_parser_test.cpp"],
+    copts = _SHIM_COPTS,
+    deps = ["@xgrammar"],
+)
+
+modular_cc_test(
+    name = "stable_compact_2d_array_test",
+    srcs = ["cpp/stable_compact_2d_array_test.cpp"],
+    copts = _SHIM_COPTS,
+    deps = ["@xgrammar"],
+)
+
+modular_cc_test(
+    name = "shim_test",
+    srcs = ["cpp/shim_test.cpp"],
+    copts = _SHIM_COPTS,
+    deps = [
+        ":formatspec-xgrammar-shim",
+        "@xgrammar",
+    ],
+)

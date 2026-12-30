@@ -14,6 +14,7 @@
 import numpy as np
 import pytest
 import torch
+from fusion_utils import check_fusion, execute
 from max.driver import CPU, Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
@@ -65,6 +66,33 @@ def test_gather_sum_on_cpu() -> None:
     # EmbeddingBag-style multi-hot sums: one row per batch element.
     expected = table[indices.numpy()].sum(axis=1)
     np.testing.assert_allclose(actual.reshape(2, 3), expected)
+
+
+def test_gather_sum_on_cpu_symbolic_dims() -> None:
+    """Fused multi-hot embedding sums run on the host when every table and
+    index dim is symbolic."""
+    session = InferenceSession(devices=[CPU()])
+    cpu = DeviceRef.CPU()
+    with Graph(
+        "gather_sum_symbolic",
+        input_types=[
+            TensorType(DType.float32, ["rows", "cols"], device=cpu),
+            TensorType(DType.int32, ["batch", "bag"], device=cpu),
+        ],
+    ) as graph:
+        table, indices = (v.tensor for v in graph.inputs)
+        graph.output(reduce_sum(gather(table, indices, axis=0), axis=1))
+    model = session.load(graph)
+    check_fusion(model, r"mo\.gather_sum")
+
+    rng = np.random.default_rng(0)
+    # Small integers keep the float32 sums exact in any order.
+    table_np = rng.integers(-5, 5, (30, 20)).astype(np.float32)
+    indices_np = rng.integers(0, 30, (10, 20)).astype(np.int32)
+    (actual,) = execute(model, table_np, indices_np)
+    np.testing.assert_array_equal(
+        actual, table_np[indices_np].sum(axis=1, keepdims=True)
+    )
 
 
 @pytest.mark.skipif(

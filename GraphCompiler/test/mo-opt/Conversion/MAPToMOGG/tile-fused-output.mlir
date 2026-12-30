@@ -1,5 +1,5 @@
-// RUN: mo-opt %s --split-input-file --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg | FileCheck %s
-// RUN: mo-opt %s --split-input-file --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-outline-structured-kernel-bodies --canonicalize --cse --map-to-mogg | FileCheck %s --check-prefix=FOREACH
+// RUN: mo-opt %s --split-input-file --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-to-mogg | FileCheck %s
+// RUN: mo-opt %s --split-input-file --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-outline-structured-kernel-bodies --canonicalize --cse --map-to-mogg | FileCheck %s --check-prefix=FOREACH
 
 // With `tile_based_fusion = true` the sm_100a `mo.matmul` registration and
 // the `tile_rms_norm` test kernel are tile kernels, whose outputs are declared

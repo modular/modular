@@ -4,13 +4,13 @@
 // In emit-mojo mode, constants are lowered to buffer constants and ops like
 // index.add and mgp.buffer.slice are kept inline (not converted to mogg.call).
 
-mgp.model @basic devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @basic devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %chain = grt.chain.create ()
   %context = mgp.context.create 2
   %out_chain = mgp.runtime.create %chain, %context[1]
 
-  mef.output %out_chain, %context, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %out_chain, %context, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   %ch0 = grt.chain.create ()
 
   %lhs = index.constant 42
@@ -45,12 +45,12 @@ mgp.model @basic devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"
 
 // -----
 
-mgp.model @buffer_borrow devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %arg0: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_borrow devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %arg0: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<?xsi32>) {
+  mef.output %ch2, %ctx, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<?xsi32>) {
   %idx0 = index.constant 12
   %idx1 = index.constant 12
   %idx2 = index.constant 3

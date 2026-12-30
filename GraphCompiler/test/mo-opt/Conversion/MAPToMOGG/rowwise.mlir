@@ -30,16 +30,15 @@ mo.graph @fused(%x: !mo.tensor<[8, 128], bf16>, %b: !mo.tensor<[8, 1], f32>) -> 
 }
 
 // Dynamic dims and a non-inner axis; one store per output field.
-// CHECK-LABEL: mo.graph @argMaxDynamic
+// CHECK-LABEL: mo.graph @meanVarDynamic
 // CHECK:       dims (%[[M:.*]]: !mogg.dim<M>, %[[N:.*]]: !mogg.dim<N>)
-// CHECK:       mogg.tensor.create({{.*}}elementType = si64
-// CHECK:       %[[SHAPE2:.*]] = mogg.shape.create(%[[M]], %[[N]]) <shape = #mosh<ape[dyn, dyn]> : !mosh.ape>
-// CHECK-SAME:  !mogg.dim<M>, !mogg.dim<N>
-// CHECK-NEXT:  mogg.call.rowwise shape(%[[SHAPE2]]) axis(0)
-// CHECK-NEXT:    %[[F:.*]]:2 = mogg.rowwise.reduce @builtin_kernels.monoids.ArgMax (%i : !map.index<2>) -> (!mogg.simd<f32>, !mogg.simd<si64>) {
+// CHECK:       mogg.shape.create(%[[M]], %[[N]]) <shape = #mosh<ape[dyn, dyn]> : !mosh.ape>
+// CHECK:       mogg.call.rowwise shape(%{{.*}}) axis(0)
+// CHECK-NEXT:    %[[F:.*]]:3 = mogg.rowwise.reduce @builtin_kernels.monoids.Welford (%i : !map.index<2>) -> (!mogg.simd<f32>, !mogg.simd<f32>, !mogg.simd<f32>) {
 // CHECK:         mogg.tensor.store %cap1[%row] = %[[F]]#0 : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
-// CHECK-NEXT:    mogg.tensor.store %cap2[%row] = %[[F]]#1 : !mogg.tensor, !map.index<2>, !mogg.simd<si64>
-mo.graph @argMaxDynamic<M, N>(%x: !mo.tensor<[M, N], f32>) -> (!mo.tensor<[1, N], f32>, !mo.tensor<[1, N], si64>) {
-  %v, %i = mo.custom [symbol = "reduction.arg_max.tmp", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[M, N], f32>) -> (!mo.tensor<[1, N], f32>, !mo.tensor<[1, N], si64>)
-  mo.output %v, %i : !mo.tensor<[1, N], f32>, !mo.tensor<[1, N], si64>
+// CHECK-NEXT:    mogg.tensor.store %cap2[%row] = %[[F]]#1 : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+// CHECK-NEXT:    mogg.tensor.store %cap3[%row] = %[[F]]#2 : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+mo.graph @meanVarDynamic<M, N>(%x: !mo.tensor<[M, N], f32>) -> (!mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>) {
+  %count, %mean, %m2 = mo.reduce.mean_var(%x) : (!mo.tensor<[M, N], f32>) -> (!mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>)
+  mo.output %count, %mean, %m2 : !mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>, !mo.tensor<[1, N], f32>
 }

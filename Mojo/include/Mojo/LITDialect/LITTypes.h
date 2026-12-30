@@ -121,16 +121,6 @@ public:
   /// Get the origin set of the capture lifetimes.
   TypedAttr getCaptureOrigins() { return getBodyFnType().getCaptureOrigins(); }
 
-  /// Get whether nested lifetimes are excluded from exclusivity checking.
-  bool getIsNestedOriginsReadOnly() {
-    return getBodyFnType().getIsNestedOriginsReadOnly();
-  }
-
-  /// Get whether the checked nested-origin read-only promise is present.
-  bool getIsEnforcedNestedOriginsReadOnly() {
-    return getBodyFnType().getIsEnforcedNestedOriginsReadOnly();
-  }
-
   /// Get whether the function establishes new interior origins.
   bool getDefinesInteriorOrigins() {
     return getBodyFnType().getDefinesInteriorOrigins();
@@ -154,6 +144,11 @@ public:
 
   /// Returns true if the argument at this index is a positional vararg.
   bool isPosVarArg(size_t index) { return getBodyFnType().isPosVarArg(index); }
+
+  /// Returns the index of the positional vararg, or std::nullopt if none.
+  std::optional<size_t> findPosVarArgIndex() {
+    return getBodyFnType().findPosVarArgIndex();
+  }
 
   /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
   /// elements. For example: def x(mut *args: Int) is declared 'mut'.

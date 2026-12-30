@@ -262,12 +262,6 @@ DeadArgumentElimination::surveyUse(OpOperand &inputUse, CallGraphNode *node,
   while (!worklist.empty()) {
     OpOperand &use = worklist.back();
     worklist.pop_back();
-    if (visited.count(use.getOwner()) && !worklist.empty()) {
-      // Also check is worklist is not empty before continuing. This is needed
-      // because of the special handling in code below that can return `Live`.
-      continue;
-    }
-    visited.insert(use.getOwner());
 
     if (auto ret = dyn_cast<ReturnOp>(use.getOwner())) {
       DeadArgumentElimination::Liveness result = MaybeLive;
@@ -297,12 +291,18 @@ DeadArgumentElimination::surveyUse(OpOperand &inputUse, CallGraphNode *node,
         return Live;
 
       // Value passed to a normal call. It's only live when the corresponding
-      // argument to the called function turns out live.
+      // argument to the called function turns out live. Each operand maps to
+      // its own argument, so check every operand, even on a visited call.
       RetOrArg arg = createArg(calleeNode->func, use.getOperandNumber());
       Liveness result = markIfNotLive(arg, maybeLiveUses);
       if (result == Live || worklist.empty())
         return result;
     }
+
+    // Survey the results of an operation once, however many of its operands
+    // the value reaches.
+    if (!visited.insert(use.getOwner()).second)
+      continue;
 
     if ((!mlir::isPure(use.getOwner()) &&
          !isa<KGENCallOpInterface>(use.getOwner())) ||

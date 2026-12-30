@@ -18,10 +18,14 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+from max import functional as F
 from max.driver import Buffer
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.pipelines.architectures.llama3_modulev3.llama3 import _split_batch
+from max.pipelines.architectures.llama3_modulev3.llama3 import (
+    _join_logits,
+    _split_batch,
+)
 from max.tensor import Tensor
 
 
@@ -40,11 +44,10 @@ def _tensor(array: npt.NDArray[np.integer[Any]]) -> Tensor:
 
 
 def test_each_replica_gets_its_sequences() -> None:
-    (first_tokens, first_offsets), (second_tokens, second_offsets) = (
-        _split_batch(
-            [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], [0, 1, 2])
-        )
+    replicas, _ = _split_batch(
+        [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], [0, 1, 2])
     )
+    (first_tokens, first_offsets), (second_tokens, second_offsets) = replicas
 
     assert first_tokens.real and first_offsets.real
     assert first_tokens.to_numpy().tolist() == [0, 1]
@@ -61,7 +64,7 @@ def test_each_replica_gets_its_sequences() -> None:
 def test_a_replica_with_no_sequences_gets_no_rows(
     splits: list[int], empty: int, full: int
 ) -> None:
-    replicas = _split_batch(
+    replicas, _ = _split_batch(
         [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], splits)
     )
 
@@ -71,3 +74,30 @@ def test_a_replica_with_no_sequences_gets_no_rows(
     tokens, offsets = replicas[full]
     assert tokens.to_numpy().tolist() == [0, 1, 2, 3, 4]
     assert offsets.to_numpy().tolist() == [0, 2, 5]
+
+
+def test_the_replicas_logits_join_on_the_first_device() -> None:
+    # A decoder called eagerly joins real logits, outside any graph.
+    first = _tensor(np.array([[1, 2]], dtype=np.int64))
+    second = _tensor(np.array([[3, 4], [5, 6]], dtype=np.int64))
+
+    joined = _join_logits([DeviceRef.CPU(), DeviceRef.CPU()], [first, second])
+
+    assert joined.real
+    assert joined.to_numpy().tolist() == [[1, 2], [3, 4], [5, 6]]
+
+
+def test_a_traced_join_runs_in_the_callers_graph() -> None:
+    # A compiled decoder joins logits that are still graph values.
+    first = _tensor(np.array([[1, 2]], dtype=np.int64))
+    second = _tensor(np.array([[3, 4]], dtype=np.int64))
+
+    devices = [DeviceRef.CPU(), DeviceRef.CPU()]
+
+    @F.functional
+    def offset_then_join(a: Tensor, b: Tensor) -> Tensor:
+        return _join_logits(devices, [a + 1, b + 1])
+
+    joined = offset_then_join(first, second)
+
+    assert joined.to_numpy().tolist() == [[2, 3], [4, 5]]

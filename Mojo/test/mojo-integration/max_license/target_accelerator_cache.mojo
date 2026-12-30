@@ -20,7 +20,7 @@
 #      binaries.
 
 from std.compile import compile_info
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from std.sys import argv
 from std.sys.info import _is_sm_100x
 
@@ -42,8 +42,8 @@ def kernel_entry() -> Int:
 def main():
     var r = compile_info[
         kernel_entry,
-        target=get_gpu_target(),
-        emission_kind="asm",
+        target=default_accelerator(),
+        emission_kind=.asm,
     ]()
     print(r.asm)
 

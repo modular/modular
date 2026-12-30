@@ -53,6 +53,24 @@ struct DiamondMissingExplicitBase[T: Movable & Deinitable](
 
 
 # ===========================================================================
+# Diamond with reordered but logically identical constraints
+# ===========================================================================
+# Both paths carry the same constraint, only the operand order differs, so the
+# ancestor propagates and needs no explicit listing.
+
+
+struct DiamondReorderedExplicitBase[T: Movable & Deinitable](
+    DiamondDerivedA where conforms_to(T, Copyable) and conforms_to(T, Intable),
+    DiamondDerivedB where conforms_to(T, Intable) and conforms_to(T, Copyable),
+    Movable,
+):
+    var data: Self.T
+
+    def __init__(out self, var data: Self.T):
+        self.data = data^
+
+
+# ===========================================================================
 # Derived constraint must imply ancestor constraint
 # ===========================================================================
 # When both a derived trait and its ancestor are explicitly listed with
@@ -300,7 +318,7 @@ struct WeakerConformanceStrongerMethod[T: Movable](
     # expected-note @below {{cannot prove constraint for candidate}}
     def execute(
         self,
-        # expected-note @below {{constraint declared here needs evidence for 'conforms_to(T, Intable) if conforms_to(T, Copyable) else conforms_to(T, Copyable)'}}
+        # expected-note @below {{constraint declared here needs evidence for 'conforms_to(T, Copyable) and conforms_to(T, Intable)'}}
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Intable):
         pass
 
@@ -433,7 +451,7 @@ struct DisprovedWithWhereNot[T: Movable](
     Movable,
 ):
     # Disproved: `not conforms_to(T, Copyable)` contradicts conformance.
-    # expected-note @below {{candidate declared here with type 'def[T: Movable, //](self: DisprovedWithWhereNot[T]) thin -> None where not conforms_to(T, Copyable).__bool__()'}}
+    # expected-note @below {{candidate declared here with type 'def[T: Movable, //](self: DisprovedWithWhereNot[T]) thin -> None where not conforms_to(T, Copyable)'}}
     def apply(self) where not conforms_to(Self.T, Copyable):
         pass
 

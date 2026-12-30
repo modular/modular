@@ -32,11 +32,11 @@ including a particular item.
     - `SIMD`, `DType` — Included because they back the named `Scalar` aliases,
       and because a key feature of Mojo is the ergonomic support for `SIMD`
       operations and performance generally.
-    - `UnsafePointer`, `OpaquePointer` — These types might (should?) not be used
-      often in high level code, but they are *extremely* common in kernel
-      implementations, as well as the implementation of our fundamental data
-      structures. They are typically fundamental in many other languages, often
-      with built-in syntax.
+    - `UnsafePointer` — This type might (should?) not be used often in high
+      level code, but it is *extremely* common in kernel implementations, as
+      well as the implementation of our fundamental data structures. Pointers
+      are typically fundamental in many other languages, often with built-in
+      syntax.
 - **Present in the Python prelude.**
   - The item appears in the
     [Python ‘builtin’ module](https://docs.python.org/3/library/builtins.html).
@@ -88,7 +88,9 @@ That being said, some affirmative reasons *not* to include an item in the
 prelude include:
 
 - **Too low-level**
-  - *Examples:* `bitcast`, `simd_width_of`, `external_call`
+  - *Examples:* `bitcast`, `simd_width_of`, `external_call`, `OpaquePointer`
+    (a C `void*` is needed mostly at FFI boundaries, alongside
+    `external_call`)
 - **Language machinery**
   - *Examples:*
     - `VariadicList`, `VariadicPack`

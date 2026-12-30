@@ -161,7 +161,7 @@ def precompiled_mefs(
     """
     _precompiled_mefs(
         testonly = testonly,
-        **kwargs
+        **kwargs,
     )
 
 def precompiled_mefs_target(
@@ -182,5 +182,5 @@ def precompiled_mefs_target(
     """
     _precompiled_mefs_target(
         testonly = testonly,
-        **kwargs
+        **kwargs,
     )

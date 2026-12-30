@@ -104,12 +104,12 @@ def bad_inline_1():
 def bad_inline_2():
     pass
 
-@inline(99)  # expected-error {{cannot implicitly convert 'IntLiteral[99]' value to 'InlineLevel'}}
+@inline(99)  # expected-error {{cannot implicitly convert 'IntLiteral[99]' value to 'InlineLevel': no implicit constructor found}}
 def bad_inline_3():
     pass
 
 # COM: 3 is the compiler's AlwaysBuiltin, which needs @always_inline("builtin").
-@inline(3)  # expected-error {{cannot implicitly convert 'IntLiteral[3]' value to 'InlineLevel'}}
+@inline(3)  # expected-error {{cannot implicitly convert 'IntLiteral[3]' value to 'InlineLevel': no implicit constructor found}}
 def bad_inline_4():
     pass
 
@@ -186,9 +186,13 @@ struct CheckImplicit(Movable where False):
     @implicit
     def __init__(out self, *, z: Int): pass
 
-    # expected-error @+1 {{'@implicit' may only be applied to '__init__' methods}}
+    # expected-error @+1 {{'@implicit' cannot be applied to copy or move initializers}}
     @implicit
     def __init__(out self, *, copy: Self): pass
+
+    # expected-error @+1 {{'@implicit' cannot be applied to copy or move initializers}}
+    @implicit
+    def __init__(out self, *, var move: Self): pass
 
     # expected-error @+1 {{'@implicit' decorator takes 0 or 1 arguments, found 2}}
     @implicit(123, "abc")
@@ -207,7 +211,7 @@ struct CheckImplicit(Movable where False):
     def __init__(out self, c: Bool): pass
 
 struct DeprecatedImplicitConversion(Movable where False):
-    # expected-note @+2 {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
+    # expected-note @+2 @times(2) {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
     @implicit(deprecated=True)
     def __init__(out self, value: Int):
         pass
@@ -243,7 +247,7 @@ def bad_extern_4(): ...
 
 # expected-error @+2 {{unexpected function body in extern function declaration, use `...`}}
 @extern("add_one")
-def my_extern_add_one(x: Int) abi("Mojo") -> Int:
+def my_extern_add_one(x: Int) abi(.mojo) -> Int:
     return x + 1
 
 struct HasExtern(Movable where False):

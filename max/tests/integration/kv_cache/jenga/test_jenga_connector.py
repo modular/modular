@@ -970,7 +970,8 @@ def test_swa_connector_onload_null_pads_and_skips_prefix_cache_commit() -> None:
     pool = manager.pools[0]
     sliding_blocks = manager.get_req_blocks_per_leaf(replay)[SLIDING]
     null_count = len(asked) - groups[SLIDING].blocks_in_window(1)
-    assert sliding_blocks[:null_count] == [0] * null_count
+    null = pool.null_little_blocks[SLIDING].bid
+    assert sliding_blocks[:null_count] == [null] * null_count
     assert len(pool.prefix_caches[SLIDING]) == len(asked) - null_count
     assert all(
         not block.is_null for block in pool.prefix_caches[SLIDING].values()
@@ -1403,7 +1404,8 @@ def test_a_failed_windowed_onload_takes_back_the_window_it_freed() -> None:
     manager.claim(ctx)
     transfer = manager.alloc(ctx)
     sliding_row = manager.get_req_blocks_per_leaf(ctx)[SLIDING]
-    assert sliding_row[:3] == [0, 0, 0], "the device window was nulled"
+    null = pool.null_little_blocks[SLIDING].bid
+    assert sliding_row[:3] == [null] * 3, "the device window was nulled"
     assert isinstance(transfer, FakeTransfer)
     transfer.fails = True
     manager.poll_transfers()

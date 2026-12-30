@@ -22,7 +22,7 @@ def scaled(*, scale: PythonObject) raises -> PythonObject:
 
 
 @export
-def PyInit_keyword_only() abi("C") -> PythonObject:
+def PyInit_keyword_only() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("keyword_only")
         module.def_function[scaled]("scaled")

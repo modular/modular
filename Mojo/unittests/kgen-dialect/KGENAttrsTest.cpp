@@ -14,7 +14,12 @@
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENDType.h"
 #include "Mojo/KGENDialect/KGENDialect.h"
+#include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
+#include "Mojo/KGENDialect/ParameterEvaluator.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/Parser/Parser.h"
 #include "llvm/ADT/APInt.h"
 #include "gtest/gtest.h"
 
@@ -58,4 +63,72 @@ TEST_F(SIMDAttrTest, IndexValueUniquesAcrossBitWidths) {
   auto other = SIMDAttr::get(DTypeValue(llvm::APInt(64, 65), indexDType),
                              scalarIndexType);
   EXPECT_NE(wide, other);
+}
+
+// MOCO-5800 - caller and callee disagree on the type of a
+// parametric associated alias that tabulates conditional types.
+TEST_F(SIMDAttrTest, ParameterOrderIncludesLaneValues) {
+  auto one = SIMDAttr::getScalarIndex(&ctx, 1);
+  auto two = SIMDAttr::getScalarIndex(&ctx, 2);
+  EXPECT_TRUE(ParameterAttr::compare(one, two));
+  EXPECT_FALSE(ParameterAttr::compare(two, one));
+
+  auto narrow = DTypeValue(llvm::APInt(32, 1), KGENDType::index);
+  auto lhs = SIMDAttr::get(&ctx, {narrow, narrow});
+  auto rhs = SIMDAttr::get(&ctx, {one.getValues()[0], two.getValues()[0]});
+  EXPECT_TRUE(ParameterAttr::compare(lhs, rhs));
+  EXPECT_FALSE(ParameterAttr::compare(rhs, lhs));
+}
+
+namespace {
+class PendingConformanceContext : public SymTabEvaluationContext {
+public:
+  using SymTabEvaluationContext::SymTabEvaluationContext;
+  bool pending = true;
+
+protected:
+  FailureOr<TypedAttr>
+  evaluateContextSpecific(ContextuallyEvaluatedAttrInterface attr) override {
+    if (isa<TypeConformsToTraitAttr>(Attribute(attr))) {
+      if (pending)
+        return TypedAttr();
+      return TypedAttr(SIMDAttr::getScalarBool(attr.getContext(), true));
+    }
+    return SymTabEvaluationContext::evaluateContextSpecific(attr);
+  }
+};
+} // namespace
+
+TEST(KGENAttrsTest, ConditionalConformanceRetriesPendingConstraint) {
+  MLIRContext ctx;
+  ctx.loadDialect<KGENDialect>();
+  ParserConfig config(&ctx);
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    #wrapper = #kgen.type<typevalue<#kgen.genref<@Wrapper>>, struct<() memoryOnly>> : !kgen.type
+    #trait = #kgen.type<typevalue<#kgen.trait_ref<[@Conditional]>>, type> : !kgen.type
+    kgen.struct.generator @Wrapper = struct_inst<"Wrapper" memoryOnly> {
+      kgen.conformance @Conditional {
+      } where #kgen.constraint<conforms_to(:type #wrapper, :type #trait), loc(unknown)>
+    }
+  )mlir",
+                                            config);
+  ASSERT_TRUE(module);
+  auto decl = module->lookupSymbol<StructGeneratorOp>("Wrapper");
+  ASSERT_TRUE(decl);
+  auto conform = *decl->getRegion(0).getOps<ConformanceOp>().begin();
+  auto query =
+      cast<TypeConformsToTraitAttr>(conform.getConstraint().getProposition());
+  SymbolTableCollection tables;
+  LockedSymbolTableCollection lockedTables(tables);
+  PendingConformanceContext context(module->getOperation(), lockedTables);
+
+  // Evaluate the query directly so the context only intercepts the constraint.
+  auto result = query.evaluateWithContext(context);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_FALSE(*result);
+
+  context.pending = false;
+  result = query.evaluateWithContext(context);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(*result, SIMDAttr::getScalarBool(&ctx, true));
 }

@@ -15,8 +15,8 @@
 // CHECK-NEXT:    %[[ACC:.*]] = map.iter.reduce @builtin_kernels.monoids.ReduceSum
 // CHECK:         }
 // CHECK-NEXT:    %[[BV:.*]] = map.load %[[B]][%[[ROW]]] : !mo.tensor<[8, 1], f32>
-// CHECK-NEXT:    %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[ROW]], %[[ACC]], %[[BV]])
-// CHECK-NEXT:    %[[Z:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[ROW]], %[[Y]])
+// CHECK-NEXT:    %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[ACC]], %[[BV]])
+// CHECK-NEXT:    %[[Z:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[Y]])
 // CHECK-NEXT:    map.store %[[OUT]][%[[ROW]]] = %[[Z]] : !mo.tensor<[8, 1], f32>
 // CHECK-NEXT:  }
 // CHECK-NOT:   map.iter.elementwise
@@ -34,7 +34,7 @@ mo.graph @chain(%x: !mo.tensor<[8, 128], f32>, %b: !mo.tensor<[8, 1], f32>) -> !
 // CHECK:       outputs (%[[O0:.*]]: !mo.tensor<[8, 1], f32>, %[[O1:.*]]: !mo.tensor<[8, 1], f32>)
 // CHECK:       %[[ACC2:.*]] = map.iter.reduce
 // CHECK:       map.store %[[O0]][%[[ROW2:.*]]] = %[[ACC2]]
-// CHECK-NEXT:  %[[E:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[ROW2]], %[[ACC2]])
+// CHECK-NEXT:  %[[E:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[ACC2]])
 // CHECK-NEXT:  map.store %[[O1]][%[[ROW2]]] = %[[E]]
 // CHECK:       mo.output %[[R2]]#1, %[[R2]]#0
 mo.graph @sideOutput(%x: !mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 1], f32>, !mo.tensor<[8, 1], f32>) {
@@ -43,20 +43,36 @@ mo.graph @sideOutput(%x: !mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 1], f32>,
   mo.output %z, %r : !mo.tensor<[8, 1], f32>, !mo.tensor<[8, 1], f32>
 }
 
+// The cast that widens a narrowed arg_max index becomes a row-level op of the
+// rowwise kernel, so the kernel stores the si64 result directly.
+// CHECK-LABEL: mo.graph @widenArgMaxIndex
+// CHECK:       %[[RW:.*]] = map.iter.rowwise<[4, 16], axis = 1>
+// CHECK:       outputs (%[[OW:.*]]: !mo.tensor<[4, 1], si64>)
+// CHECK:       %{{.*}}, %[[IDX:.*]] = map.iter.reduce @builtin_kernels.monoids.ArgMax index ({{.*}}: !map.index<2>) -> (bf16, si32)
+// CHECK:       %[[WIDE:.*]] = map.call.elementwise @builtin_kernels.elementwise.Cast(%[[IDX]]) : si32 -> si64
+// CHECK-NEXT:  map.store %[[OW]][%{{.*}}] = %[[WIDE]]
+// CHECK:       mo.output %[[RW]]
+mo.graph @widenArgMaxIndex(%x: !mo.tensor<[4, 16], bf16>) -> !mo.tensor<[4, 1], si64> {
+  %n = mo.reduce.arg_max(%x) [axis = 1] : (!mo.tensor<[4, 16], bf16>) -> !mo.tensor<[4, 1], si32>
+  %i = mo.cast(%n) : (!mo.tensor<[4, 1], si32>) -> !mo.tensor<[4, 1], si64>
+  mo.output %i : !mo.tensor<[4, 1], si64>
+}
+
 // A multi-field monoid: the consumer reads one field, whose output goes away;
-// the other stays, ahead of the consumer's new output.
+// the others stay, ahead of the consumer's new output.
 // CHECK-LABEL: mo.graph @oneField
-// CHECK:       %[[R3:.*]]:2 = map.iter.rowwise<[4, 16], axis = 1>
-// CHECK:       outputs (%[[OI:.*]]: !mo.tensor<[4, 1], si64>, %[[ON:.*]]: !mo.tensor<[4, 1], f32>)
-// CHECK:       %[[VALS:.*]], %[[IDXS:.*]] = map.iter.reduce @builtin_kernels.monoids.ArgMax
-// CHECK:       map.store %[[OI]][{{.*}}] = %[[IDXS]]
-// CHECK-NEXT:  %[[N:.*]] = map.call.elementwise @builtin_kernels.elementwise.Negative({{.*}}, %[[VALS]])
+// CHECK:       %[[R3:.*]]:3 = map.iter.rowwise<[4, 16], axis = 1>
+// CHECK:       outputs (%[[OC:.*]]: !mo.tensor<[4, 1], f32>, %[[OM2:.*]]: !mo.tensor<[4, 1], f32>, %[[ON:.*]]: !mo.tensor<[4, 1], f32>)
+// CHECK:       %[[COUNT:.*]], %[[MEAN:.*]], %[[M2:.*]] = map.iter.reduce @builtin_kernels.monoids.Welford
+// CHECK:       map.store %[[OC]][{{.*}}] = %[[COUNT]]
+// CHECK-NEXT:  map.store %[[OM2]][{{.*}}] = %[[M2]]
+// CHECK-NEXT:  %[[N:.*]] = map.call.elementwise @builtin_kernels.elementwise.Negative(%[[MEAN]])
 // CHECK-NEXT:  map.store %[[ON]][{{.*}}] = %[[N]]
-// CHECK:       mo.output %[[R3]]#1, %[[R3]]#0
-mo.graph @oneField(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], si64>) {
-  %v, %i = mo.custom [symbol = "reduction.arg_max.tmp", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], si64>)
-  %n = mo.negative(%v) : !mo.tensor<[4, 1], f32>
-  mo.output %n, %i : !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], si64>
+// CHECK:       mo.output %[[R3]]#2, %[[R3]]#0, %[[R3]]#1
+mo.graph @oneField(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>) {
+  %count, %mean, %m2 = mo.reduce.mean_var(%x) : (!mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>)
+  %n = mo.negative(%mean) : !mo.tensor<[4, 1], f32>
+  mo.output %n, %count, %m2 : !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>
 }
 
 // The consumer's other input is computed after the reduction, so the rowwise
@@ -67,8 +83,8 @@ mo.graph @oneField(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !m
 // CHECK:       map.iter.rowwise<[8, 128], axis = 1>
 // CHECK-NEXT:  inputs  (%[[X4]]: !mo.tensor<[8, 128], f32>, %[[B4]]: !mo.tensor<[8, 1], f32>)
 // CHECK:       map.load %[[B4]][%[[ROW4:[[:alnum:]_]+]]]
-// CHECK:       %[[BB:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[ROW4]],
-// CHECK-NEXT:  map.call.elementwise @builtin_kernels.elementwise.Add(%[[ROW4]], {{.*}}, %[[BB]])
+// CHECK:       %[[BB:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%{{.*}}, %{{.*}})
+// CHECK-NEXT:  map.call.elementwise @builtin_kernels.elementwise.Add({{.*}}, %[[BB]])
 mo.graph @sinksPastInput(%x: !mo.tensor<[8, 128], f32>, %b: !mo.tensor<[8, 1], f32>) -> !mo.tensor<[8, 1], f32> {
   %r = mo.reduce.add(%x) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
   %bb = mo.mul(%b, %b) : !mo.tensor<[8, 1], f32>
@@ -86,7 +102,7 @@ mo.graph @sinksPastInput(%x: !mo.tensor<[8, 128], f32>, %b: !mo.tensor<[8, 1], f
 // CHECK-NEXT:  inputs  (%[[R5]]: !mo.tensor<[8, 1], f32>)
 // CHECK:         %[[MAX:.*]] = map.iter.reduce @builtin_kernels.monoids.ReduceMax
 // CHECK:         map.iter.map index
-// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Div({{.*}}, %[[MAX]])
+// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Div(%{{.*}}, %[[MAX]])
 // CHECK-NOT:   map.iter.elementwise
 mo.graph @cycle(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
   %r = mo.reduce.add(%x) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
@@ -131,7 +147,7 @@ mo.graph @transformedRead(%x: !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 1], f32
 // CHECK-NEXT:  inputs (%{{.*}}: !mo.tensor<[8, 128], f32>, %[[BUF:.*]]: !mo.buffer<[8, 1], f32>)
 // CHECK-NEXT:  outputs ()
 // CHECK-NEXT:  row (%[[ROW:.*]]: !map.index<2>) -> () {
-// CHECK:       %[[V:.*]] = map.call.elementwise @{{.*}}MutableStore(%[[ROW]], %{{.*}})
+// CHECK:       %[[V:.*]] = map.call.elementwise @{{.*}}MutableStore(%{{.*}})
 // CHECK-NEXT:  map.store %[[BUF]][%[[ROW]]] = %[[V]] : !mo.buffer<[8, 1], f32>
 // CHECK-NEXT:  } {{{.*}}hasWriteEffect = true}
 // CHECK-NOT:   map.iter.elementwise

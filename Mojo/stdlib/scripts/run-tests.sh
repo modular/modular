@@ -21,12 +21,14 @@ REPO_ROOT="${SCRIPT_DIR}"/../../..
 FILTER=""
 if [[ $# -gt 0 ]]; then
   FILTER="${1#./}" # remove leading relative file path if it has one
-  if [[ -f ${FILTER} ]]; then # specific file
-    FILTER="//mojo/$(dirname "$FILTER"):$(basename "$FILTER").test"
+  FILTER="${FILTER%/}" # remove trailing / if it has one
+  # Accept paths relative to the repository root as well as to `Mojo/`.
+  FILTER="${FILTER#Mojo/}"
+  if [[ ${FILTER} == *.mojo ]]; then # specific file
+    FILTER="//Mojo/$(dirname "$FILTER"):$(basename "$FILTER").test"
   else
     # specific test directory
-    FILTER="${FILTER%/}" # remove trailing / if it has one
-    FILTER="//mojo/${FILTER}/..."
+    FILTER="//Mojo/${FILTER}/..."
   fi
 else
   FILTER="//Mojo/stdlib/test/..."

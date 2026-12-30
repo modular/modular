@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::process::exit", reason = "runs atexit handlers and C++ static destructors while other threads hold the GPU; call engine_core::exit_now" },
+]

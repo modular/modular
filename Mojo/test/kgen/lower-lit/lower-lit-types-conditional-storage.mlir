@@ -20,7 +20,7 @@ lit.trait.decl @Custom {}
 
 lit.struct.decl @Int register_passable {
   lit.struct.field v : !kgen.scalar<index>
-}
+} <transparentWrapper>
 
 // Conforms to @Niche and not to @Custom, so the inner selection takes the
 // default branch.
@@ -30,11 +30,11 @@ lit.struct.decl @Ptr<T: !lit.trait<@AnyType>>(trait<@AnyType, @Niche>) register_
   }
   kgen.conformance @Niche {
   }
-}
+} <transparentWrapper>
 
 lit.struct.decl @CustomStorage<T: !lit.trait<@AnyType, @Custom>> register_passable {
   lit.struct.field v : !kgen.param<T>
-}
+} <transparentWrapper>
 
 lit.struct.decl @DefaultStorage<T: !lit.trait<@AnyType>> register_passable {
   lit.struct.field v : !kgen.param<T>
@@ -43,11 +43,11 @@ lit.struct.decl @DefaultStorage<T: !lit.trait<@AnyType>> register_passable {
 
 lit.struct.decl @NichedStorage<T: !lit.trait<@AnyType, @Niche>> register_passable {
   lit.struct.field m : !kgen.param<cond(conforms_to(:!lit.trait<@AnyType> upcast(:!lit.trait<@AnyType, @Niche> T), :meta<!lit.trait<@AnyType, @Custom>> !lit.trait<@AnyType, @Custom>), !lit.struct<@CustomStorage<:!lit.trait<@AnyType, @Custom> upcast(:!lit.trait<@AnyType, @Custom, @Niche> downcast(:!lit.trait<@AnyType, @Niche> T))>>, !lit.struct<@DefaultStorage<:!lit.trait<@AnyType> upcast(:!lit.trait<@AnyType, @Niche> T)>>)>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Var<T: !lit.trait<@AnyType>> register_passable {
   lit.struct.field s : !kgen.param<cond(conforms_to(:!lit.trait<@AnyType> T, :meta<!lit.trait<@Niche>> !lit.trait<@Niche>), !lit.struct<@NichedStorage<:!lit.trait<@AnyType, @Niche> downcast(:!lit.trait<@AnyType> T)>>, !lit.struct<@DefaultStorage<:!lit.trait<@AnyType> T>>)>
-}
+} <transparentWrapper>
 
 !VarPtrInt = !lit.struct<@Var<:!lit.trait<@AnyType> !lit.struct<@Ptr<:!lit.trait<@AnyType> !lit.struct<@Int>>>>>
 

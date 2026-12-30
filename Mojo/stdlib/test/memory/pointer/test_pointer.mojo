@@ -13,7 +13,7 @@
 
 from std.compile import compile_info
 from std.ffi import external_call
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from std.memory import Allocation, Layout, MaybeUninit, alloc, dealloc
 from std.memory.pointer import pointer_to_int
 from std.sys import align_of, bit_width_of, size_of
@@ -24,6 +24,7 @@ from test_utils import (
     MoveCounter,
     ObservableDel,
     ObservableMoveOnly,
+    PinnedDelRecorder,
     PinnedExplicitDelOnly,
     check_write_to,
 )
@@ -182,7 +183,7 @@ def test_unsafepointer_unsafe_write() raises:
 def test_unsafepointer_unsafe_write_closure() raises:
     var x = 66
     var ptr = Pointer(to=x)
-    ptr.unsafe_write(init_with=lambda () -> Int: 42)
+    ptr.unsafe_write(init_with=lambda (): 42)
     assert_equal(ptr[], 42)
 
 
@@ -201,6 +202,47 @@ def test_unsafepointer_unsafe_write_non_movable() raises:
     assert_equal(data, 5)
 
 
+@fieldwise_init
+struct WriteError(Movable):
+    var value: Int
+
+
+def test_unsafepointer_unsafe_write_raising_closure_non_movable() raises:
+    var destructor_recorder = List[Int]()
+    var recorder = Pointer(to=destructor_recorder).as_imm()
+
+    def make(
+        value: Int,
+    ) raises WriteError {imm} -> PinnedDelRecorder[recorder.origin]:
+        if value < 0:
+            raise WriteError(value)
+        return PinnedDelRecorder(value, recorder)
+
+    var allocation = alloc[PinnedDelRecorder[recorder.origin]]({length = 1})
+    var ptr = allocation.unsafe_ptr()
+    var raised_with = 0
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(-1))
+    except e:
+        raised_with = e.value
+    # The failed write left the pointee uninitialized, so nothing was
+    # destroyed and the next write does not need to destroy anything.
+    var destroyed_after_error = len(destructor_recorder)
+
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(7))
+    except e:
+        raised_with = e.value
+    var written = ptr[].value
+    ptr.unsafe_deinit_pointee()
+    dealloc(allocation^)
+
+    assert_equal(raised_with, -1)
+    assert_equal(destroyed_after_error, 0)
+    assert_equal(written, 7)
+    assert_equal(destructor_recorder, [7])
+
+
 def test_refitem() raises:
     var allocation = alloc[Int]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
@@ -213,9 +255,9 @@ def test_refitem_offset() raises:
     var allocation = alloc[Int]({length = 5}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(5):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
     for i in range(5):
-        assert_equal(ptr[unsafe_offset=i], i)
+        assert_equal(ptr.unsafe_offset(i)[], i)
 
 
 def test_address_of() raises:
@@ -243,7 +285,28 @@ def test_pointer_to_address_space_var() raises:
     var x = Array[Int, 1](uninitialized=True)
     var ptr = Pointer(to=x)
     comptime assert type_of(ptr).address_space == .shared
-    assert_equal(Int(ptr), Int(x.unsafe_ptr()))
+    assert_equal(Int(ptr), Int(x.ptr()))
+
+
+def test_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    var uninit_ptr = storage.ptr()
+    var ptr = uninit_ptr.unsafe_assume_init()
+
+    comptime assert type_of(ptr).T == Int
+    assert_equal(Int(ptr), Int(uninit_ptr))
+
+    for i in range(3):
+        ptr.unsafe_offset(i).unsafe_write(i * 10)
+    assert_equal(Span(storage).unsafe_assume_init(), Span([0, 10, 20]))
+
+
+def test_unsafe_assume_init_reads_initialized_value() raises:
+    var value = MaybeUninit(String("hello"))
+    var read = Pointer(to=value).unsafe_assume_init()[].copy()
+    value^.unsafe_deinit()
+
+    assert_equal(read, "hello")
 
 
 def test_explicit_copy_of_pointer_address() raises:
@@ -360,17 +423,20 @@ def test_unsafepointer_alloc_origin() raises:
 
     var obj_1 = ObservableDel(Pointer(to=did_del_1))
 
-    # Object has not been deleted, because MutAnyOrigin is keeping it alive.
+    # The pointee access keeps all mutable origins alive through this point.
     assert_false(did_del_1)
+    ptr_1.unsafe_offset(0)[] = 0
 
     dealloc(
         Allocation(
-            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[MutUntrackedOrigin](),
+            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             layout={length = 1},
         )
     )
 
-    # Now that `ptr` is out of scope, `obj_1` was destroyed as well.
+    # The origin cast and deallocation do not access the original origin.
     assert_true(did_del_1)
 
     # ----------------------------------------
@@ -409,34 +475,34 @@ def test_indexing() raises:
     var allocation = alloc[Int]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(4):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
 
-    assert_equal(ptr[unsafe_offset=Int(1)], 1)
-    assert_equal(ptr[unsafe_offset=3], 3)
+    assert_equal(ptr.unsafe_offset(Int(1))[], 1)
+    assert_equal(ptr.unsafe_offset(3)[], 3)
 
 
 def test_indexing_simd() raises:
     var allocation = alloc[Int]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(4):
-        ptr[unsafe_offset=UInt8(i)] = i
+        ptr.unsafe_offset(UInt8(i))[] = i
 
-    assert_equal(ptr[unsafe_offset=UInt8(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt8(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt16(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt16(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt32(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt32(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt64(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt64(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int8(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int8(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int16(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int16(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int32(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int32(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int64(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int64(3)], 3)
+    assert_equal(ptr.unsafe_offset(UInt8(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt8(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt16(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt16(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt32(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt32(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt64(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt64(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int8(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int8(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int16(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int16(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int32(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int32(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int64(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int64(3))[], 3)
 
 
 def test_alignment() raises:
@@ -457,7 +523,7 @@ def test_offset() raises:
     var ptr_allocation = alloc[Int]({length = 5}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(5):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
     var x = UInt(3)
     var y = Int(4)
     assert_equal(ptr.unsafe_offset(x)[], 3)
@@ -508,7 +574,7 @@ def test_load_and_store_simd() raises:
     var ptr_allocation = alloc[Int8]({length = 16}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(16):
-        ptr[unsafe_offset=i] = Int8(i)
+        ptr.unsafe_offset(i)[] = Int8(i)
     for i in range(0, 16, 4):
         var vec = ptr.unsafe_load[width=4](i)
         assert_equal(
@@ -521,7 +587,7 @@ def test_load_and_store_simd() raises:
     for i in range(0, 16, 4):
         ptr2.unsafe_store(i, SIMD[.int8, 4](i))
     for i in range(16):
-        assert_equal(ptr2[unsafe_offset=i], Int8(i // 4 * 4))
+        assert_equal(ptr2.unsafe_offset(i)[], Int8(i // 4 * 4))
 
 
 def test_load_and_store_simd_bool() raises:
@@ -530,18 +596,18 @@ def test_load_and_store_simd_bool() raises:
     var allocation = alloc[Scalar[.bool]]({length = 4}).into_managed()
     var p = allocation.unsafe_ptr()
     p.unsafe_store(0, SIMD[.bool, 2](True, False))
-    assert_true(p[unsafe_offset=0])
-    assert_false(p[unsafe_offset=1])
+    assert_true(p.unsafe_offset(0)[])
+    assert_false(p.unsafe_offset(1)[])
     for i in range(2):
-        assert_equal(p.unsafe_load[width=2](0)[i], p[unsafe_offset=i])
+        assert_equal(p.unsafe_load[width=2](0)[i], p.unsafe_offset(i)[])
 
     p.unsafe_store(0, SIMD[.bool, 4](False, True, True, False))
-    assert_false(p[unsafe_offset=0])
-    assert_true(p[unsafe_offset=1])
-    assert_true(p[unsafe_offset=2])
-    assert_false(p[unsafe_offset=3])
+    assert_false(p.unsafe_offset(0)[])
+    assert_true(p.unsafe_offset(1)[])
+    assert_true(p.unsafe_offset(2)[])
+    assert_false(p.unsafe_offset(3)[])
     for i in range(4):
-        assert_equal(p.unsafe_load[width=4](0)[i], p[unsafe_offset=i])
+        assert_equal(p.unsafe_load[width=4](0)[i], p.unsafe_offset(i)[])
 
 
 def test_unsafe_methods_on_safe_pointer() raises:
@@ -552,7 +618,7 @@ def test_unsafe_methods_on_safe_pointer() raises:
     var ptr = data.unsafe_ptr()
 
     assert_equal(ptr.unsafe_offset(2)[], Int32(2))
-    assert_equal(ptr[unsafe_offset=3], Int32(3))
+    assert_equal(ptr.unsafe_offset(3)[], Int32(3))
 
     ptr.unsafe_store(4, SIMD[.int32, 4](10, 11, 12, 13))
     assert_equal(ptr.unsafe_load[width=4](4), SIMD[.int32, 4](10, 11, 12, 13))
@@ -565,7 +631,7 @@ def test_volatile_load_and_store_simd() raises:
     var ptr_allocation = alloc[Int8]({length = 16}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(16):
-        ptr[unsafe_offset=i] = Int8(i)
+        ptr.unsafe_offset(i)[] = Int8(i)
     for i in range(0, 16, 4):
         var vec = ptr.unsafe_load[width=4, volatile=True](i)
         assert_equal(
@@ -578,7 +644,7 @@ def test_volatile_load_and_store_simd() raises:
     for i in range(0, 16, 4):
         ptr2.unsafe_store[volatile=True](i, SIMD[.int8, 4](i))
     for i in range(16):
-        assert_equal(ptr2[unsafe_offset=i], Int8(i // 4 * 4))
+        assert_equal(ptr2.unsafe_offset(i)[], Int8(i // 4 * 4))
 
 
 # Test pointer merging with ternary operation.
@@ -686,12 +752,12 @@ def test_unsafe_origin_cast() raises:
     _ref_to[origin_of(y)](ptr.unsafe_origin_cast[origin_of(y)]()[])
 
 
-def _ptr_to_int(ptr: Pointer[Int, MutUntrackedOrigin]) -> Int:
+def _ptr_to_int(ptr: Pointer[Int, MutUnsafeUntrackedOrigin]) -> Int:
     return Int(ptr)
 
 
 def test_ptr_to_int_llvm_lowering() raises:
-    var info = compile_info[_ptr_to_int, emission_kind="llvm-opt"]()
+    var info = compile_info[_ptr_to_int, emission_kind=.llvm_opt]()
     # https://llvm.org/docs/LangRef.html#ptrtoint-to-instruction
     # We need to check `ptrtoint` is used instead of `ptrtoaddr` to ensure
     # pointer provenance is preserved for the default ptr -> int conversion.
@@ -699,12 +765,12 @@ def test_ptr_to_int_llvm_lowering() raises:
     assert_false("ptrtoaddr" in info.asm)
 
 
-def _from_address(x: Int, out result: Pointer[Int, MutUntrackedOrigin]):
+def _from_address(x: Int, out result: Pointer[Int, MutUnsafeUntrackedOrigin]):
     result = type_of(result)(unsafe_from_address=x)
 
 
 def test_unsafe_from_address_llvm_lowering() raises:
-    var info = compile_info[_from_address, emission_kind="llvm-opt"]()
+    var info = compile_info[_from_address, emission_kind=.llvm_opt]()
     assert_true("inttoptr" in info.asm)
 
 
@@ -720,10 +786,12 @@ def test_unsafe_from_address_pointer_width() raises:
     # `debug_assert` is only compiled in when the pointer is narrower than
     # `Int`. On an AMDGPU target, GENERIC pointers are 64-bit (as wide as
     # `Int`, so the check is elided) while SHARED pointers are 32-bit.
-    comptime AMD_TARGET = get_gpu_target["mi355x"]()
+    comptime AMD_TARGET = MI355X
 
-    comptime GenericPtr = Pointer[Int, MutUntrackedOrigin]
-    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.shared]
+    comptime GenericPtr = Pointer[Int, MutUnsafeUntrackedOrigin]
+    comptime SharedPtr = Pointer[
+        Int, MutUnsafeUntrackedOrigin, address_space=.shared
+    ]
 
     assert_equal(
         bit_width_of[GenericPtr, target=AMD_TARGET](),
@@ -746,7 +814,7 @@ def test_write_repr_to() raises:
         Pointer(to=x),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -754,7 +822,7 @@ def test_write_repr_to() raises:
         Pointer(to=x).as_imm(),
         contains=(
             "Pointer[mut=False, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -762,7 +830,7 @@ def test_write_repr_to() raises:
         Pointer(to=x).unsafe_address_space_cast[.shared](),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.SHARED](0x"
+            " address_space=AddressSpace.shared](0x"
         ),
         is_repr=True,
     )
@@ -771,7 +839,7 @@ def test_write_repr_to() raises:
     check_write_to(
         Pointer(to=s),
         contains=(
-            "Pointer[mut=True, String, address_space=AddressSpace.GENERIC](0x"
+            "Pointer[mut=True, String, address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -791,11 +859,31 @@ def test_unsafe_pointer_niche() raises:
 
 
 def test_unsafe_pointer_dangling() raises:
-    var int_ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
-    assert_equal(Int(int_ptr) % align_of[Int](), 0)
+    var int_ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
+    assert_true(int_ptr.is_aligned_to[.of[Int]()]())
 
-    var str_ptr = Pointer[String, MutUntrackedOrigin].unsafe_dangling()
-    assert_equal(Int(str_ptr) % align_of[String](), 0)
+    var str_ptr = Pointer[String, MutUnsafeUntrackedOrigin].unsafe_dangling()
+    assert_true(str_ptr.is_aligned_to[.of[String]()]())
+
+
+def test_is_aligned_to() raises:
+    var storage = alloc(
+        Layout[UInt8, alignment=.of_bytes[64]()](length=128)
+    ).into_managed()
+    var base = storage.unsafe_ptr()
+
+    for offset in range(64):
+        var ptr = base.unsafe_offset(offset)
+        assert_true(ptr.is_aligned_to[.of_bytes[1]()]())
+        assert_equal(ptr.is_aligned_to[.of_bytes[2]()](), offset % 2 == 0)
+        assert_equal(ptr.is_aligned_to[.of_bytes[8]()](), offset % 8 == 0)
+        assert_equal(ptr.is_aligned_to[.of_bytes[64]()](), offset == 0)
+
+    var aligned = base.unsafe_bitcast[Int32]()
+    assert_true(aligned.is_aligned_to[.of[Int32]()]())
+    assert_true(aligned.unsafe_offset(1).is_aligned_to[.of[Int32]()]())
+    assert_false(aligned.unsafe_offset(1).is_aligned_to[.of_bytes[8]()]())
+    assert_true(aligned.unsafe_offset(2).is_aligned_to[.of_bytes[8]()]())
 
 
 def test_optional_unsafe_pointer_across_c_ffi() raises:
@@ -821,9 +909,9 @@ def _test_lower(pointer: Optional[Pointer[Int32, MutAnyOrigin]]) -> Bool:
 
 
 def test_optional_unsafe_pointer_llvm_lowering() raises:
-    var info = String(compile_info[_test_lower, emission_kind="llvm-opt"]())
+    var info = String(compile_info[_test_lower, emission_kind=.llvm_opt]())
 
-    for line in info.splitlines():
+    for line in info.split_lines():
         if "define" in line and "::_test_lower" in line:
             assert_true("ptr" in line, info)
             assert_false("[1 x ptr]" in line)

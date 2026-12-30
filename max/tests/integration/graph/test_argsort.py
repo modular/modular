@@ -16,10 +16,18 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from max.driver import Buffer
+from max.driver import Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Dim, Graph, TensorType, ops
+
+_DEVICES = [
+    DeviceRef.CPU(),
+    pytest.param(
+        DeviceRef.GPU(),
+        marks=pytest.mark.skipif(accelerator_count() == 0, reason="no GPU"),
+    ),
+]
 
 
 @pytest.mark.parametrize(
@@ -32,8 +40,10 @@ from max.graph import DeviceRef, Dim, Graph, TensorType, ops
         ((3,), False),
     ],
 )
+@pytest.mark.parametrize("device", _DEVICES)
 def test_argsort_execution(
     session: InferenceSession,
+    device: DeviceRef,
     input_shape: tuple[int, ...],
     ascending: bool,
 ) -> None:
@@ -45,7 +55,7 @@ def test_argsort_execution(
             TensorType(
                 DType.float32,
                 shape=[Dim("n")],
-                device=DeviceRef.from_device(session.devices[0]),
+                device=device,
             )
         ],
     )

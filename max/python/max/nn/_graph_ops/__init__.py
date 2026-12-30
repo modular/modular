@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast, overload
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -58,6 +58,7 @@ from max.graph.ops import assert_same_device
 from max.graph.ops.quantized import repack_gguf_quantized_weights
 from max.graph.ops.rms_norm import _float32_attr
 from max.graph.quantization import QuantizationConfig, QuantizationEncoding
+from max.nn._request_pools import PoolRows
 from max.nn.activation import GatedActivation
 from max.nn.attention_mask import AttentionMaskVariant, MHAMaskVariant
 from max.nn.kv_cache import (
@@ -89,6 +90,9 @@ _MHA_MASK_VARIANT_TO_ATTENTION_MASK = {
     ),
     MHAMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK: (
         AttentionMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK
+    ),
+    MHAMaskVariant.SLIDING_WINDOW_BAND_MASK: (
+        AttentionMaskVariant.SLIDING_WINDOW_BAND_MASK
     ),
 }
 
@@ -178,6 +182,22 @@ def _check_same_device(**tensors: TensorValue | BufferValue) -> None:
                 f"expected {first_name} and {name} to have the same device, "
                 f"but got {first.device} and {t.device}, respectively."
             )
+
+
+def _check_scale_operands(op: str, kv_collection: PagedCacheValues) -> None:
+    """Raises ``ValueError`` unless the collection has all its scale operands.
+
+    The flattened collection drops the scales unless all three are set, which
+    would give a ``.scaled`` op too few operands.
+    """
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError(
+            f"{op} needs the scale operands of a scaled quantized KV cache"
+        )
 
 
 def _mask_str(mask_variant: MHAMaskVariant) -> str:
@@ -356,37 +376,51 @@ def fused_chunked_qkv_rope_store_ragged(
     v_head_dim: int,
     chunk_padding: int = 0,
 ) -> TensorValue:
-    """Prepares chunked QKV projections and appends to a paged KV cache.
+    """Rotates chunked Q/K projections and appends K/V to a paged KV cache.
 
-    Applies partial NeoX RoPE to Q/K, scales V in FP32 before BF16 rounding,
-    and zero-pads each head to the cache width. Each contiguous input chunk
-    contains its query, key, and value head regions in that order.
-    Query rows at or past ``input_row_offsets[-1]`` are left unwritten.
+    Applies partial NeoX RoPE to Q and K, scales V in FP32 before BF16
+    rounding, and zero-pads each head to the cache row width. Each contiguous
+    input chunk contains its query, key, and value head regions in that
+    order. Query rows at or past ``input_row_offsets[-1]`` are left
+    unwritten.
 
     A cache whose rows pack a key and a narrower value
-    (:attr:`~max.nn.legacy.kv_cache.KVCacheParams.v_head_dim`) is not padded: its
+    (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`) is not padded: its
     rows must be ``qk_head_dim + v_head_dim`` wide, keys go to the first
     ``qk_head_dim`` columns, values after them, and the queries are
     ``qk_head_dim`` wide.
 
     Args:
-        qkv: BF16 projection with shape ``[tokens, chunks, chunk_width]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: BF16 interleaved RoPE coefficients, ``[positions, rotary_width]``.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to unpadded values.
-        num_q_heads: Total query heads across all input chunks.
-        qk_head_dim: Unpadded query/key head width.
-        v_head_dim: Unpadded value head width.
-        chunk_padding: Trailing projection rows to ignore per chunk, aligned to 8.
+        qkv: The BF16 projection, ``[tokens, chunks, chunk_width]``, where
+            ``chunk_width`` is ``(num_q_heads * qk_head_dim + kv_heads *
+            (qk_head_dim + v_head_dim)) // chunks + chunk_padding`` and
+            ``kv_heads`` is the cache's KV head count. ``chunks`` must divide
+            both head counts.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The BF16 interleaved RoPE coefficients,
+            ``[positions, rotary_width]``, where ``rotary_width`` is at most
+            ``qk_head_dim``.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``qkv``.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to unpadded values.
+        num_q_heads: The total query heads across all input chunks.
+        qk_head_dim: The unpadded query and key head width.
+        v_head_dim: The unpadded value head width.
+        chunk_padding: The trailing projection columns to ignore per chunk,
+            a multiple of 8. Defaults to ``0``.
 
     Returns:
-        Rotated queries, ``[tokens, num_q_heads, cache_head_width]``, or
-        ``[tokens, num_q_heads, qk_head_dim]`` for a split cache.
+        The rotated BF16 queries, ``[tokens, num_q_heads, row_width]``, where
+        ``row_width`` is the cache row width, or ``[tokens, num_q_heads,
+        qk_head_dim]`` for a split cache.
 
     Raises:
-        ValueError: If shapes, dtypes, devices, or cache layout are unsupported.
+        ValueError: If a rank, dtype, or device is unsupported. This includes
+            when ``qkv`` is not on a GPU, the cache is quantized or MLA, a
+            chunk, frequency, or cache extent is not static, a head or rotary
+            width is not a multiple of 8, ``chunk_width`` does not match the
+            head counts, or ``value_scale`` is not a finite float32.
     """
     _check_rank(3, qkv=qkv)
     _check_rank(2, freqs_cis=freqs_cis)
@@ -527,21 +561,23 @@ def fused_rope_qkv_store_ragged(
     ``input_row_offsets[-1]`` are left unwritten.
 
     Args:
-        q: BF16 queries, ``[tokens, query_heads, head_size]``.
-        k: BF16 unrotated keys, ``[tokens, kv_heads, head_size]``. The
-            rotated keys reach the cache, so an unrotated store first is
-            unnecessary.
-        v: BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: RoPE coefficients, ``[positions, rotary_width]``, in
-            either dtype; the rotation runs in the coefficients' own dtype,
-            as ``rope_k_cache`` does.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to V before rounding.
+        q: The BF16 queries, ``[tokens, query_heads, head_size]``, where
+            ``head_size`` is the cache row width.
+        k: The BF16 unrotated keys, ``[tokens, kv_heads, head_size]``, where
+            ``kv_heads`` is the cache's KV head count. The op stores the
+            rotated keys, so the caller stores no unrotated keys first.
+        v: The BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The RoPE coefficients, ``[positions, rotary_width]``,
+            where ``rotary_width`` is at most ``head_size``. The rotation runs
+            in the coefficients' dtype.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``k``, whose key and value head dims match.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to V before rounding.
 
     Returns:
-        Rotated queries, ``[tokens, query_heads, head_size]``.
+        The rotated BF16 queries, ``[tokens, query_heads, head_size]``.
 
     Raises:
         ValueError: If shapes, dtypes, devices, or cache layout are
@@ -704,23 +740,25 @@ def fused_k_rope_v_store_ragged(
 ) -> None:
     """Rotates head-major K and appends scaled K/V to a paged cache.
 
-    :func:`fused_rope_qkv_store_ragged` without the queries, for a call that
-    only fills a cache: each token covers its key and value heads alone, and
-    the op returns no tensor, so a context write neither rotates its keys a
-    second time into a discarded buffer nor allocates one.
+    Runs :func:`fused_rope_qkv_store_ragged` without the queries, for a call
+    that only fills a cache: each token covers its key and value heads alone,
+    and the op returns no tensor, so a context write neither rotates its keys
+    a second time into a discarded buffer nor allocates one.
 
     Args:
-        k: BF16 unrotated keys, ``[tokens, kv_heads, head_size]``. The
-            rotated keys reach the cache, so an unrotated store first is
-            unnecessary.
-        v: BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: RoPE coefficients, ``[positions, rotary_width]``, in
-            either dtype; the rotation runs in the coefficients' own dtype,
-            as ``rope_k_cache`` does.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to V before rounding.
+        k: The BF16 unrotated keys, ``[tokens, kv_heads, head_size]``, where
+            ``kv_heads`` and ``head_size`` are the cache's KV head count and
+            row width. The op stores the rotated keys, so the caller stores
+            no unrotated keys first.
+        v: The BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The RoPE coefficients, ``[positions, rotary_width]``,
+            where ``rotary_width`` is at most ``head_size``. The rotation runs
+            in the coefficients' dtype.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``k``, whose key and value head dims match.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to V before rounding.
 
     Raises:
         ValueError: If shapes, dtypes, devices, or cache layout are
@@ -786,25 +824,30 @@ def rope_split_store_ragged(
     the output.
 
     Args:
-        kv_params: The KV cache parameters.
+        kv_params: The KV cache parameters. ``head_dim`` sets each head's
+            width.
         qkv: The flat QKV matmul output,
             ``[total_seq_len, q_dim + k_dim + v_dim]``.
-        input_row_offsets: The ragged offsets, ``[batch_size + 1]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
         freqs_cis: The RoPE frequencies, ``[max_seq_len, head_dim]``.
         kv_collection: The paged KV cache.
-        layer_idx: The layer index.
+        layer_idx: The uint32 layer index.
         n_heads: The number of query attention heads.
         interleaved: Whether ``freqs_cis`` uses interleaved (re, im) format.
-        position_ids: The optional ragged 2D array of position IDs. If
-            ``None``, defaults to ``cache_length + token_idx`` for each
-            token. When ``num_sections > 1``, ``mrope_section`` must be
-            provided. Shape: ``[num_sections, total_seq_len]``.
+            Defaults to ``True``.
+        position_ids: The optional ragged 2D uint32 array of position IDs,
+            ``[num_sections, total_seq_len]``. If ``None``, each token's
+            position is ``cache_length + token_idx``. When
+            ``num_sections > 1``, ``mrope_section`` must be provided.
         mrope_section: The optional list of ints indicating the section of
-            the ``head_dim`` to apply RoPE to. Must be used with
-            ``position_ids``.
+            the ``head_dim`` to apply RoPE to, one entry per row of
+            ``position_ids``. Must be used with ``position_ids``.
         fuse: If ``True`` (the default), emits a single fused custom op. If
             ``False``, emits separate split, rope, and store ops for
-            testing graph compiler fusion.
+            testing graph compiler fusion; that path reads only
+            ``kv_params``, ``qkv``, ``input_row_offsets``, ``freqs_cis``,
+            ``kv_collection``, ``layer_idx``, ``n_heads``, and
+            ``interleaved``.
         q_out_dtype: The dtype for the roped Q output. Defaults to
             ``qkv.dtype``.
         q_norm_weight: The optional per-head RMSNorm gamma ``[head_dim]``
@@ -816,14 +859,28 @@ def rope_split_store_ragged(
             ``q_norm_weight``).
         rms_norm_eps: The epsilon for the fused qk-norm; required when
             ``q_norm_weight`` is set.
-        k_eq_v: When ``True`` (only valid with ``q_norm_weight``), V has no
-            own projection and reuses K's: ``qkv`` is ``[q|k]`` (no V
-            region) and the kernel reads the K head for both the K and V
-            stores, sharing the norm reduction. When ``False`` (the
-            default), ``qkv`` is ``[q|k|v]``.
+        k_eq_v: Whether V reuses K's projection. When ``True``, ``qkv`` is
+            ``[q|k]`` (no V region) and the kernel reads the K head for both
+            the K and V stores, sharing the norm reduction. The op reads it
+            only with ``q_norm_weight``. When ``False`` (the default),
+            ``qkv`` is ``[q|k|v]``.
+
+    A scaled quantized cache takes the fused qk-norm op with a ``.scaled``
+    suffix, which quantizes K and V and stores their per-block scales too.
+    Only a target that registers that op runs it.
 
     Returns:
         The roped Q output, ``[total_seq_len, n_heads * head_dim]``.
+
+    Raises:
+        ValueError: If a rank or dtype is unsupported. This includes when
+            a scaled quantized KV cache comes without the fused qk-norm or
+            without its scale operands, ``mrope_section`` comes without
+            ``position_ids`` or its length differs from
+            ``position_ids.shape[0]``, only one of ``q_norm_weight`` and
+            ``k_norm_weight`` is given, ``q_norm_weight`` comes with
+            ``position_ids``, or ``rms_norm_eps`` is missing with
+            ``q_norm_weight``.
     """
     _check_rank(2, qkv=qkv)
 
@@ -831,13 +888,17 @@ def rope_split_store_ragged(
         DType.uint32, input_row_offsets=input_row_offsets, layer_idx=layer_idx
     )
 
-    if kv_params.quantized_kv_cache:
+    scaled_cache = kv_params.quantized_kv_cache
+    if scaled_cache:
         assert kv_params.kvcache_quant_config is not None
-        raise ValueError(
-            "rope_split_store_ragged does not support a scaled quantized KV"
-            f" cache (dtype={kv_params.dtype},"
-            f" scale_dtype={kv_params.kvcache_quant_config.scale_dtype})."
-        )
+        if q_norm_weight is None or not fuse:
+            raise ValueError(
+                "rope_split_store_ragged stores to a scaled quantized KV cache"
+                f" (dtype={kv_params.dtype},"
+                f" scale_dtype={kv_params.kvcache_quant_config.scale_dtype})"
+                " only through the fused qk-norm op."
+            )
+        _check_scale_operands("rope_split_store_ragged", kv_collection)
 
     _check_rank(2, freqs_cis=freqs_cis)
 
@@ -904,6 +965,8 @@ def rope_split_store_ragged(
         if rms_norm_eps is None:
             raise ValueError("rms_norm_eps is required with q_norm_weight")
         op_name = "kv_cache.rope_split_store.ragged.paged.with_qk_norm"
+        if scaled_cache:
+            op_name += ".scaled"
         parameters["epsilon"] = float(rms_norm_eps)
         # When `k_eq_v`, V has no projection: `qkv` is `[q|k]` and the kernel
         # reads the K region for both K and V (sharing one norm reduction)
@@ -1025,11 +1088,37 @@ def store_k_scale_cache_ragged(
     dcp_interleave: int = 1,
     dcp_rank: TensorValue | int = 0,
 ) -> None:
-    """Store key scale tensor into the paged KV cache.
+    """Stores key scales into the scale pages of a paged KV cache.
 
     With ``dcp_size > 1`` this device is rank ``dcp_rank`` of a decode
     context-parallel group and stores only the positions it owns; see
     :func:`store_k_cache_ragged`.
+
+    Args:
+        kv_collection: The paged KV cache collection to write into. Its
+            ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        x_k_scale: The rank-3 key scales to store, in the dtype of the
+            cache's scale pages.
+        input_row_offsets: The ragged row offsets, ``[batch + 1]``.
+        layer_idx: The scalar layer index identifying which layer's cache to
+            update.
+        quantization_granularity: The number of key elements along the head
+            dimension that one scale covers.
+        dcp_size: The ranks in the decode context-parallel group. Defaults
+            to ``1``.
+        dcp_interleave: The consecutive positions a rank owns before the
+            next rank's turn. Defaults to ``1``.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host. Defaults to ``0``.
+
+    Raises:
+        ValueError: If ``kv_collection`` lacks its scale buffer, scale page
+            stride, or scale lookup table, or the decode context-parallel
+            arguments are invalid. This includes when ``dcp_size`` or
+            ``dcp_interleave`` is less than 1, ``dcp_rank`` is outside the
+            group, or ``dcp_size`` is 1 and ``dcp_rank`` is not the int
+            ``0``.
     """
     if kv_collection.kv_scales is None:
         raise ValueError(
@@ -1078,6 +1167,203 @@ def store_k_scale_cache_ragged(
 
 
 @_rejects_split_head_dims
+def indexer_k_norm_quant_store(
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    k_norm_epsilon: float,
+    input_row_offsets: TensorValue,
+    layer_idx: TensorValue,
+    quantization_granularity: int,
+    *,
+    dcp_size: int = 1,
+    dcp_interleave: int = 1,
+    dcp_rank: TensorValue | int = 0,
+) -> None:
+    """Normalizes, FP8-quantizes and stores index keys, in one launch.
+
+    One launch replaces, bit for bit, this chain: a biased LayerNorm (bias and
+    epsilon as given, ``keep_dtype=False``) over each 128-wide key,
+    :func:`quantize_dynamic_scaled_float8` of it with one E8M0 scale per key,
+    :func:`store_k_cache_ragged` of the FP8 keys and
+    :func:`store_k_scale_cache_ragged` of those scales as float32.
+
+    With ``dcp_size > 1`` this device is rank ``dcp_rank`` of a decode
+    context-parallel group and stores only the positions it owns; see
+    :func:`store_k_cache_ragged`.
+
+    Args:
+        kv_collection: The indexer's FP8 key cache, with float32 scales.
+        keys: ``[rows, 128]`` BF16 keys.
+        k_norm_weight: ``[128]`` LayerNorm scale weight.
+        k_norm_bias: ``[128]`` LayerNorm bias weight.
+        k_norm_epsilon: The LayerNorm epsilon.
+        input_row_offsets: ``[batch + 1]`` ragged row offsets.
+        layer_idx: The layer's slot in the cache.
+        quantization_granularity: Channels per stored scale; the kernel stores
+            one scale per key, so this must be 128.
+        dcp_size: Ranks in the decode context-parallel group.
+        dcp_interleave: Consecutive positions a rank owns before the next
+            rank's turn.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host.
+
+    Raises:
+        ValueError: If an operand is the wrong rank, dtype or width, or if the
+            cache carries no scales.
+    """
+    _check_rank(2, keys=keys)
+    _check_dtype(DType.bfloat16, keys=keys)
+    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
+    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
+    if isinstance(keys.shape[1], StaticDim) and int(keys.shape[1]) != 128:
+        raise ValueError(
+            f"an index key is 128 channels; got {int(keys.shape[1])}"
+        )
+    if quantization_granularity != 128:
+        raise ValueError(
+            "the indexer stores one scale per 128-wide key; got"
+            f" quantization_granularity={quantization_granularity}"
+        )
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError("indexer_k_norm_quant_store needs a cache with scales")
+    values: MutableSequence[Value[Any]] = [
+        keys,
+        kv_collection.kv_blocks,
+        kv_collection.page_stride,
+        kv_collection.cache_lengths,
+        kv_collection.lookup_table,
+        input_row_offsets,
+        kv_collection.max_prompt_length,
+        kv_collection.max_cache_length,
+        kv_collection.kv_scales,
+        kv_collection.scales_page_stride,
+        kv_collection.scales_lookup_table,
+        layer_idx,
+        k_norm_weight,
+        k_norm_bias,
+        ops.constant(k_norm_epsilon, DType.float32, device=DeviceRef.CPU()),
+    ]
+    parameters: dict[str, Any] = {
+        "quantization_granularity": quantization_granularity,
+    }
+    op_name = "indexer.k.norm_quant_store.fp8.paged.ragged"
+    _decode_context_parallel_operands(
+        op_name,
+        parameters,
+        values,
+        dcp_size=dcp_size,
+        dcp_interleave=dcp_interleave,
+        dcp_rank=dcp_rank,
+    )
+    ops.inplace_custom(
+        op_name,
+        device=keys.device,
+        values=values,
+        parameters=parameters,
+    )
+
+
+def _check_indexer_k_operands(
+    op_name: str,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    *,
+    key_col_offset: int,
+) -> tuple[BufferValue, TensorValue, TensorValue]:
+    """Checks the key-side operands of the indexer key-store ops.
+
+    Returns:
+        The cache's ``kv_scales``, ``scales_page_stride``, and
+        ``scales_lookup_table``.
+
+    Raises:
+        ValueError: If ``keys`` is not a rank-2 BF16 tensor, if
+            ``k_norm_weight`` or ``k_norm_bias`` is not rank 1, if ``keys``
+            has a static width other than ``key_col_offset + 128``, or if
+            ``kv_collection`` lacks its scale operands.
+    """
+    _check_rank(2, keys=keys)
+    _check_dtype(DType.bfloat16, keys=keys)
+    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
+    if (
+        isinstance(keys.shape[1], StaticDim)
+        and int(keys.shape[1]) != key_col_offset + 128
+    ):
+        raise ValueError(
+            f"an index key is 128 channels at offset {key_col_offset}; got a"
+            f" {int(keys.shape[1])}-wide operand"
+        )
+    kv_scales = kv_collection.kv_scales
+    scales_page_stride = kv_collection.scales_page_stride
+    scales_lookup_table = kv_collection.scales_lookup_table
+    if (
+        kv_scales is None
+        or scales_page_stride is None
+        or scales_lookup_table is None
+    ):
+        raise ValueError(f"{op_name} needs a cache with scales")
+    return kv_scales, scales_page_stride, scales_lookup_table
+
+
+def _check_indexer_ssmax_operands(
+    positions: TensorValue, ssmax_s: TensorValue, ssmax_b: TensorValue
+) -> None:
+    """Checks the SSMax operands of the indexer query ops.
+
+    Raises:
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16, or if
+            ``positions`` is not uint32.
+    """
+    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
+    _check_dtype(DType.uint32, positions=positions)
+
+
+def _indexer_q_operands(
+    q: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    *,
+    rope_dim: int,
+) -> TensorValue:
+    """Checks the query-side operands of the indexer query ops.
+
+    Returns:
+        ``freqs_cis`` on the device of ``q``.
+
+    Raises:
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, if
+            ``input_row_offsets`` or ``start_pos`` is not uint32, or if
+            ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16 or not
+            ``rope_dim`` columns wide.
+    """
+    _check_rank(3, q=q)
+    _check_dtype(DType.bfloat16, q=q)
+    _check_dtype(
+        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    )
+    if rope_dim:
+        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
+        if int(freqs_cis.shape[1]) != rope_dim:
+            raise ValueError(
+                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
+            )
+    # As in `rope_ragged`: a cross-device table must be materialized on the
+    # kernel's device rather than fused in as a view.
+    if freqs_cis.device != q.device:
+        freqs_cis = freqs_cis.to(q.device)
+    return freqs_cis
+
+
+@_rejects_split_head_dims
 def indexer_k_quantize_store(
     kv_collection: PagedCacheValues,
     keys: TensorValue,
@@ -1092,53 +1378,64 @@ def indexer_k_quantize_store(
     rope_dim: int = 0,
     key_col_offset: int = 0,
 ) -> None:
-    """Normalizes, rotates and FP8-quantizes index keys, then stores them.
+    """Normalizes, rotates, and FP8-quantizes indexer keys into the cache.
 
-    One launch replaces, bit for bit, a biased LayerNorm (bias and epsilon as
-    given, ``keep_dtype=False``) over each 128-wide key,
-    :func:`rope_ragged`
-    over its leading ``rope_dim`` columns, :func:`quantize_dynamic_scaled_float8`
-    (one E8M0 scale per key), :func:`store_k_cache_ragged` of the FP8 keys and
-    :func:`store_k_scale_cache_ragged` of the scales as float32, bit for bit.
+    Each key is the last 128 columns of a ``keys`` row. The op applies a
+    biased LayerNorm to the key and rounds it to BF16. It applies interleaved
+    RoPE to the first ``rope_dim`` columns. It quantizes the key to FP8 E4M3
+    with one power-of-two (E8M0) scale. Then it stores the FP8 key and its
+    scale, as float32, in ``kv_collection``.
+
+    A key row at offset ``j`` within request ``b`` uses RoPE position
+    ``start_pos[b] + j``. It is stored at cache position
+    ``cache_lengths[b] + j``. The op skips rows at or past
+    ``input_row_offsets[-1]``.
+
+    The op requires a GPU with 32-lane warps.
 
     Args:
-        kv_collection: The indexer's FP8 key cache, with float32 scales.
-        keys: BF16 channels as the projection left them: ``[rows,
-            key_col_offset + 128]``, whose last 128 columns are the key, or
-            ``[rows, 128]`` when ``key_col_offset`` is 0.
-        k_norm_weight: ``[128]`` LayerNorm scale weight.
-        k_norm_bias: ``[128]`` LayerNorm bias weight.
+        kv_collection: The indexer's paged key cache, with FP8 E4M3 blocks and
+            float32 scales. Its ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        keys: The BF16 projection output, ``[rows, key_col_offset + 128]``.
+            The key is the last 128 columns.
+        k_norm_weight: The LayerNorm scale weight, ``[128]``.
+        k_norm_bias: The LayerNorm bias weight, ``[128]``.
         k_norm_epsilon: The LayerNorm epsilon.
-        freqs_cis: The rotary table, ``[positions, rope_dim]``-wide at least.
-        input_row_offsets: ``[batch + 1]`` ragged row offsets.
-        start_pos: ``[batch]`` cached tokens per request, the rope start.
-        layer_idx: The layer's slot in the cache.
-        quantization_granularity: Channels per stored scale; the kernel stores
-            one E8M0 scale per key, so this must be 128.
-        rope_dim: Leading columns of the key the rope rotates; 0 rotates none.
-        key_col_offset: The column the key starts at: the width of the latent
-            columns the caller concatenated before it. The op reads the key
-            there rather than being handed a copy of it, and refuses a
-            projection whose width disagrees with the offset rather than
-            letting the offset stand for the width.
+        freqs_cis: The BF16 interleaved RoPE table,
+            ``[positions, rotary_width]``, where ``rotary_width`` is at least
+            ``rope_dim``.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``, with at least one entry per request.
+        layer_idx: The uint32 scalar that selects the cache layer.
+        quantization_granularity: The number of channels each stored scale
+            covers. It must be ``128``.
+        rope_dim: The number of leading key columns to rotate, a multiple of 4
+            and at most 128. ``0`` rotates none. Defaults to ``0``.
+        key_col_offset: The column of ``keys`` where the key starts, which is
+            the width of the columns before it in a merged projection.
+            Defaults to ``0``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``keys`` is not a rank-2 BF16 tensor.
+        ValueError: If ``k_norm_weight`` or ``k_norm_bias`` is not rank 1.
+        ValueError: If ``keys`` has a static width other than
+            ``key_col_offset + 128``.
+        ValueError: If ``kv_collection`` lacks ``kv_scales``,
+            ``scales_page_stride``, or ``scales_lookup_table``.
     """
-    _check_rank(2, keys=keys)
-    _check_dtype(DType.bfloat16, keys=keys)
-    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
-    if (
-        isinstance(keys.shape[1], StaticDim)
-        and int(keys.shape[1]) != key_col_offset + 128
-    ):
-        raise ValueError(
-            f"an index key is 128 channels at offset {key_col_offset}; got a"
-            f" {int(keys.shape[1])}-wide operand"
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_k_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
         )
-    if (
-        kv_collection.kv_scales is None
-        or kv_collection.scales_page_stride is None
-        or kv_collection.scales_lookup_table is None
-    ):
-        raise ValueError("indexer_k_quantize_store needs a cache with scales")
+    )
     ops.inplace_custom(
         "indexer.k.quantize_store.fp8.paged.ragged",
         device=keys.device,
@@ -1151,9 +1448,9 @@ def indexer_k_quantize_store(
             input_row_offsets,
             kv_collection.max_prompt_length,
             kv_collection.max_cache_length,
-            kv_collection.kv_scales,
-            kv_collection.scales_page_stride,
-            kv_collection.scales_lookup_table,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
             layer_idx,
             k_norm_weight,
             k_norm_bias,
@@ -1200,21 +1497,9 @@ def _indexer_q_quantize(
         ValueError: If a shared operand has the wrong rank or dtype, or if the
             RoPE table is not ``rope_dim`` wide.
     """
-    _check_rank(3, q=q)
-    _check_dtype(DType.bfloat16, q=q)
-    _check_dtype(
-        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
     )
-    if rope_dim:
-        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
-        if int(freqs_cis.shape[1]) != rope_dim:
-            raise ValueError(
-                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
-            )
-    # As in `rope_ragged`: a cross-device table must be materialized on the
-    # kernel's device rather than fused in as a view.
-    if freqs_cis.device != q.device:
-        freqs_cis = freqs_cis.to(q.device)
     result = ops.custom(
         op_name,
         device=q.device,
@@ -1239,31 +1524,50 @@ def indexer_q_ssmax_rope_quantize(
     *,
     rope_dim: int,
 ) -> tuple[TensorValue, TensorValue]:
-    """Applies SSMax and RoPE to an index query and FP8-quantizes it.
+    """Scales, rotates, and FP8-quantizes indexer queries.
 
-    One launch computes what this chain does, bit for bit: ``q`` times the
-    SSMax factor ``s * log(positions + 1) + b`` rounded to BF16 at each step,
-    then
-    :func:`rope_ragged` over the leading ``rope_dim`` columns of each head
-    (interleaved), then :func:`quantize_dynamic_scaled_float8` of each
-    128-wide head with an E8M0 scale.
+    Multiplies each head of ``q`` by its SSMax factor,
+    ``ssmax_s * log(positions + 1) + ssmax_b``. Then applies interleaved RoPE
+    to the first ``rope_dim`` columns of each head. Last, it quantizes each
+    128-wide head to FP8 E4M3 with one E8M0 scale. E8M0 is an 8-bit format
+    that holds only a power-of-two exponent.
+
+    A query row at offset ``j`` within request ``b`` uses RoPE position
+    ``start_pos[b] + j``. The op leaves rows at or past
+    ``input_row_offsets[-1]`` unwritten.
+
+    Like :func:`indexer_q_rope_quantize`, but with the SSMax scaling and with
+    E8M0 scales.
 
     Args:
-        q: ``[rows, heads, 128]`` BF16 query projection.
-        positions: ``[rows]`` uint32 absolute positions, for SSMax.
-        ssmax_s: ``[heads]`` BF16 SSMax scale.
-        ssmax_b: ``[heads]`` BF16 SSMax bias.
-        freqs_cis: ``[positions, rope_dim]`` BF16 interleaved RoPE table.
-        input_row_offsets: ``[batch + 1]`` uint32 ragged row offsets.
-        start_pos: ``[batch]`` uint32 RoPE start of each request.
-        rope_dim: Leading columns of each head to rotate; 0 for none.
+        q: The BF16 query projection, ``[rows, heads, 128]``.
+        positions: The uint32 absolute position of each row for SSMax,
+            ``[rows]``.
+        ssmax_s: The BF16 SSMax scale of each head, ``[heads]``.
+        ssmax_b: The BF16 SSMax bias of each head, ``[heads]``.
+        freqs_cis: The BF16 interleaved RoPE table, ``[positions, rope_dim]``.
+            The op copies it to the device of ``q`` when it is on another
+            device.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``, with at least one entry per request.
+        rope_dim: The number of leading columns of each head to rotate, at
+            most 128. ``0`` rotates none. It must be a multiple of 128 divided
+            by the GPU's warp size, for example 4 on a 32-lane warp.
 
     Returns:
-        The ``[rows, heads, 128]`` FP8 query and its ``[rows, heads]`` E8M0
-        scales.
+        A tuple of the FP8 E4M3 queries, ``[rows, heads, 128]``, and their
+        E8M0 scales, ``[rows, heads]``, both on the device of ``q``.
+
+    Raises:
+        ValueError: If ``q`` is not a rank-3 BF16 tensor.
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16.
+        ValueError: If ``positions``, ``input_row_offsets``, or ``start_pos``
+            is not uint32.
+        ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
+            or not ``rope_dim`` columns wide.
     """
-    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
-    _check_dtype(DType.uint32, positions=positions)
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
     return _indexer_q_quantize(
         "indexer.q.ssmax_rope_quantize.fp8",
         q,
@@ -1276,6 +1580,152 @@ def indexer_q_ssmax_rope_quantize(
     )
 
 
+@_rejects_split_head_dims
+def indexer_qk_ssmax_rope_quantize_store(
+    q: TensorValue,
+    positions: TensorValue,
+    ssmax_s: TensorValue,
+    ssmax_b: TensorValue,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    k_norm_epsilon: float,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    layer_idx: TensorValue,
+    quantization_granularity: int,
+    *,
+    rope_dim: int,
+    key_col_offset: int = 0,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs the query and key indexer epilogues on the same rows in one launch.
+
+    This is :func:`indexer_q_ssmax_rope_quantize` and
+    :func:`indexer_k_quantize_store` as one op, and it refuses every operand
+    either of them refuses.
+
+    The results are bit-identical to the two ops: the query and its scales
+    as :func:`indexer_q_ssmax_rope_quantize` returns them, and the keys and
+    their scales stored in ``kv_collection`` as
+    :func:`indexer_k_quantize_store` stores them. Both halves read the same
+    ``freqs_cis``, ``input_row_offsets`` and ``start_pos``, and rotate the
+    same ``rope_dim`` columns. A row at offset ``j`` within request ``b``
+    uses RoPE position ``start_pos[b] + j``, and its key is stored at cache
+    position ``cache_lengths[b] + j``. The op skips rows at or past
+    ``input_row_offsets[-1]``: it leaves their query and scales unwritten
+    and does not store their keys.
+
+    The op requires a GPU with 32-lane warps.
+
+    Args:
+        q: The BF16 query projection, ``[rows, heads, 128]``.
+        positions: The uint32 absolute position of each row for SSMax,
+            ``[rows]``.
+        ssmax_s: The BF16 SSMax scale of each head, ``[heads]``.
+        ssmax_b: The BF16 SSMax bias of each head, ``[heads]``.
+        kv_collection: The indexer's paged key cache, with FP8 E4M3 blocks and
+            float32 scales. Its ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        keys: The BF16 key projection, ``[rows, key_col_offset + 128]``. The
+            key is the last 128 columns.
+        k_norm_weight: The key LayerNorm scale weight, ``[128]``.
+        k_norm_bias: The key LayerNorm bias weight, ``[128]``.
+        k_norm_epsilon: The key LayerNorm epsilon.
+        freqs_cis: The BF16 interleaved RoPE table, ``[positions, rope_dim]``.
+            The op copies it to the device of ``q`` when it is on another
+            device.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``, with at least one entry per request.
+        layer_idx: The uint32 scalar that selects the cache layer.
+        quantization_granularity: The number of channels each stored key
+            scale covers. It must be ``128``.
+        rope_dim: The number of leading columns of each query head and each
+            key to rotate, at most 128. ``0`` rotates none. It must be a
+            multiple of 128 divided by the GPU's warp size, which is 4 on the
+            32-lane warp the op requires.
+        key_col_offset: The column of ``keys`` where the key starts, which is
+            the width of the columns before it in a merged projection.
+            Defaults to ``0``.
+
+    Returns:
+        A tuple of the FP8 E4M3 queries, ``[rows, heads, 128]``, and their
+        E8M0 scales, ``[rows, heads]``, both on the device of ``q``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, or ``keys`` is not
+            a rank-2 BF16 tensor.
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16.
+        ValueError: If ``positions``, ``input_row_offsets``, or ``start_pos``
+            is not uint32.
+        ValueError: If ``k_norm_weight`` or ``k_norm_bias`` is not rank 1.
+        ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
+            or not ``rope_dim`` columns wide.
+        ValueError: If ``keys`` has a static width other than
+            ``key_col_offset + 128``.
+        ValueError: If ``kv_collection`` lacks ``kv_scales``,
+            ``scales_page_stride``, or ``scales_lookup_table``.
+    """
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
+    # The key checks run before the query operands, which can stage a
+    # ``freqs_cis`` transfer, so a rejected call leaves the graph unchanged.
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_qk_ssmax_rope_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
+        )
+    )
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
+    )
+    result = ops.inplace_custom(
+        "indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged",
+        device=q.device,
+        values=[
+            q,
+            positions,
+            ssmax_s,
+            ssmax_b,
+            keys,
+            kv_collection.kv_blocks,
+            kv_collection.page_stride,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            input_row_offsets,
+            kv_collection.max_prompt_length,
+            kv_collection.max_cache_length,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
+            layer_idx,
+            k_norm_weight,
+            k_norm_bias,
+            ops.constant(k_norm_epsilon, DType.float32, device=DeviceRef.CPU()),
+            freqs_cis,
+            start_pos,
+        ],
+        out_types=[
+            TensorType(DType.float8_e4m3fn, q.shape, device=q.device),
+            TensorType(
+                DType.float8_e8m0fnu, [q.shape[0], q.shape[1]], device=q.device
+            ),
+        ],
+        parameters={
+            "quantization_granularity": quantization_granularity,
+            "rope_dim": rope_dim,
+            "key_col_offset": key_col_offset,
+        },
+    )
+    return result[0].tensor, result[1].tensor
+
+
 def indexer_q_rope_quantize(
     q: TensorValue,
     freqs_cis: TensorValue,
@@ -1284,24 +1734,38 @@ def indexer_q_rope_quantize(
     *,
     rope_dim: int,
 ) -> tuple[TensorValue, TensorValue]:
-    """Applies RoPE to an index query and FP8-quantizes it.
+    """Rotates and FP8-quantizes indexer queries.
 
-    :func:`indexer_q_ssmax_rope_quantize` for an indexer without SSMax. One
-    launch computes, bit for bit, :func:`rope_ragged` over the leading
-    ``rope_dim`` columns of each head (interleaved), then
-    :func:`quantize_dynamic_scaled_float8` of each 128-wide head with its
-    power-of-two scale written as float32.
+    Applies interleaved RoPE to the first ``rope_dim`` columns of each head,
+    then quantizes each 128-wide head to FP8 E4M3 with one power-of-two
+    scale. A query row at offset ``j`` within request ``b`` uses RoPE
+    position ``start_pos[b] + j``. The op leaves rows at or past
+    ``input_row_offsets[-1]`` unwritten.
+
+    Like :func:`indexer_q_ssmax_rope_quantize`, but without the SSMax
+    scaling, and with float32 scales.
 
     Args:
-        q: ``[rows, heads, 128]`` BF16 query projection.
-        freqs_cis: ``[positions, rope_dim]`` BF16 interleaved RoPE table.
-        input_row_offsets: ``[batch + 1]`` uint32 ragged row offsets.
-        start_pos: ``[batch]`` uint32 RoPE start of each request.
-        rope_dim: Leading columns of each head to rotate; 0 for none.
+        q: The BF16 query projection, ``[rows, heads, 128]``.
+        freqs_cis: The BF16 interleaved RoPE table, ``[positions, rope_dim]``.
+            The op copies it to the device of ``q`` when it is on another
+            device.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``.
+        rope_dim: The number of leading columns of each head to rotate, at
+            most 128. ``0`` rotates none. It must be a multiple of 128 divided
+            by the GPU's warp size, for example 4 on a 32-lane warp.
 
     Returns:
-        The ``[rows, heads, 128]`` FP8 query and its ``[rows, heads]`` float32
-        scales.
+        A tuple of the FP8 E4M3 queries, ``[rows, heads, 128]``, and their
+        float32 scales, ``[rows, heads]``, both on the device of ``q``.
+
+    Raises:
+        ValueError: If ``q`` is not a rank-3 BF16 tensor.
+        ValueError: If ``input_row_offsets`` or ``start_pos`` is not uint32.
+        ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
+            or not ``rope_dim`` columns wide.
     """
     return _indexer_q_quantize(
         "indexer.q.rope_quantize.fp8",
@@ -1313,6 +1777,99 @@ def indexer_q_rope_quantize(
         scales_dtype=DType.float32,
         rope_dim=rope_dim,
     )
+
+
+def indexer_q_rope_weights_quantize(
+    q: TensorValue,
+    head_weights: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    *,
+    weight_scale: float,
+    rope_dim: int,
+    rope_tail: bool,
+    scorer_heads: int,
+) -> tuple[TensorValue, TensorValue]:
+    """Applies RoPE to an index query, FP8-quantizes it and scales its weights.
+
+    One launch computes, bit for bit, what this chain does per head: rotate
+    ``rope_dim`` interleaved columns (the trailing ones with ``rope_tail``,
+    else the leading ones) in ``freqs_cis``'s dtype and round to BF16,
+    quantize the 128-wide head to FP8 with a power-of-two scale ``s``, and
+    write the weight ``float32(head_weights) * weight_scale * s``. The query
+    is repeated to ``scorer_heads`` heads, copy ``k`` of head ``h`` at head
+    ``h + k * heads``, and a copy's weight is zero, as a concatenation of
+    the query with itself and of the weights with zeroed weights would
+    give.
+
+    Args:
+        q: ``[rows, heads, 128]`` BF16 query projection.
+        head_weights: ``[rows, heads]`` BF16 head weights.
+        freqs_cis: ``[positions, rope_dim]`` BF16 or float32 interleaved RoPE
+            table.
+        input_row_offsets: ``[batch + 1]`` uint32 ragged row offsets.
+        start_pos: ``[batch]`` uint32 RoPE start of each request.
+        weight_scale: The factor each head weight takes, as float32.
+        rope_dim: Columns of each head to rotate; 0 for none.
+        rope_tail: Whether the rotated columns are the trailing ones.
+        scorer_heads: Heads of the FP8 query, a multiple of ``heads``.
+
+    Returns:
+        The ``[rows, scorer_heads, 128]`` FP8 query and its
+        ``[rows, scorer_heads]`` float32 weights.
+
+    Raises:
+        ValueError: If an operand has the wrong rank or dtype, if the RoPE
+            table is not ``rope_dim`` wide, or if ``scorer_heads`` is not a
+            multiple of the query's heads.
+    """
+    _check_rank(3, q=q)
+    _check_rank(2, head_weights=head_weights)
+    _check_dtype(DType.bfloat16, q=q, head_weights=head_weights)
+    _check_dtype(
+        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    )
+    heads = int(q.shape[1])
+    if int(q.shape[2]) != 128 or int(head_weights.shape[1]) != heads:
+        raise ValueError(
+            f"q {q.shape} and head_weights {head_weights.shape} do not"
+            " describe 128-wide heads"
+        )
+    if scorer_heads % heads:
+        raise ValueError(f"{scorer_heads} scorer heads for {heads} query heads")
+    if freqs_cis.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(f"freqs_cis is {freqs_cis.dtype}")
+    if rope_dim and int(freqs_cis.shape[1]) != rope_dim:
+        raise ValueError(
+            f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
+        )
+    if freqs_cis.device != q.device:
+        freqs_cis = freqs_cis.to(q.device)
+    result = ops.custom(
+        "indexer.q.rope_weights_quantize.fp8",
+        device=q.device,
+        values=[
+            q,
+            head_weights,
+            ops.constant(weight_scale, DType.float32, device=DeviceRef.CPU()),
+            freqs_cis,
+            input_row_offsets,
+            start_pos,
+        ],
+        out_types=[
+            TensorType(
+                DType.float8_e4m3fn,
+                [q.shape[0], scorer_heads, q.shape[2]],
+                device=q.device,
+            ),
+            TensorType(
+                DType.float32, [q.shape[0], scorer_heads], device=q.device
+            ),
+        ],
+        parameters={"rope_dim": rope_dim, "rope_tail": rope_tail},
+    )
+    return result[0].tensor, result[1].tensor
 
 
 @_rejects_split_head_dims
@@ -2655,36 +3212,57 @@ def fused_qk_ragged_rope(
     position_ids: TensorValue | None = None,
     mrope_section: list[int] | None = None,
 ) -> TensorValue:
-    """Computes fused query-key attention with rotary positional encodings and ragged inputs.
+    """Applies RoPE to ragged queries and to the keys in the paged KV cache.
+
+    Rotates ``input`` and returns the result, and rotates the layer's keys
+    for the new tokens in place in ``kv_collection``. ``input`` and
+    ``input_row_offsets`` together form the ragged tensor:
+    ``input_row_offsets`` indicates where each sequence starts and ends in
+    ``input``. If ``input`` has a dtype other than ``freqs_cis``'s, it is cast
+    to the dtype of ``freqs_cis`` for the computation and cast back after.
+
+    When ``freqs_cis`` is narrower than the head, only the last
+    ``rope_dim`` columns of each head are rotated.
+
+    With ``position_ids``, the op uses those explicit positions in place of
+    ``cache_length + token_idx``, as 3D RoPE in models like Qwen2.5-VL does.
+
+    For a cache whose key and value head dims differ, ``input`` is
+    ``head_dim`` wide and the keys rotated in the cache are the rows' first
+    ``head_dim`` columns.
 
     Args:
-        kv_params: KV cache parameters
-        input: [batch_size * seq_len, n_heads, head_dim]
-        input_row_offsets: Ragged tensor offsets indicating where each batch starts and ends
-        kv_collection: KV cache collection
-        freqs_cis: tensor of shape (max_seq_len * 2, head_dim)
-        layer_idx: Layer index for KV cache
-        interleaved: Whether to use interleaved RoPE pattern
-        position_ids: Optional ragged 2D array of position IDs. If None, defaults to
-                     cache_length + token_idx for each token. When `num_sections` > 1,
-                     `mrope_section` must be provided to indicate each section of the head_dim
-                     to apply RoPE to. Shape: [num_sections, total_seq_len]
-        mrope_section: Optional list of integers indicating the section of the head_dim to
-        apply RoPE to. Must be used in conjunction with `position_ids`.
+        kv_params: The KV cache parameters.
+        input: The queries, ``[total_seq_len, n_heads, head_dim]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        kv_collection: The paged KV cache collection whose keys the op
+            rotates.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, rope_dim]``, where
+            ``rope_dim`` is at most ``head_dim``.
+        layer_idx: The uint32 layer index of the cache to rotate.
+        interleaved: Whether ``freqs_cis`` uses the interleaved RoPE
+            pattern. Defaults to ``True``.
+        position_ids: The optional ragged 2D uint32 array of position IDs,
+            ``[num_sections, total_seq_len]``. If ``None``, each token's
+            position is ``cache_length + token_idx``. When
+            ``num_sections > 1``, ``mrope_section`` must be provided to
+            indicate each section of the ``head_dim`` to apply RoPE to.
+        mrope_section: The optional list of integers indicating the section
+            of the ``head_dim`` to apply RoPE to, one entry per row of
+            ``position_ids``. Must be used with ``position_ids``.
 
-    `input` and `input_row_offsets` are used together to implement the ragged tensor.
-    `input_row_offsets` indicates where each batch starts and ends in `input`. If `input`
-    is not of the same dtype as `freqs_cis`, it will be cast to the dtype of `freqs_cis`
-    for the computation, and cast back to the original dtype after the computation is
-    finished.
+    Returns:
+        The rotated queries, with the shape and dtype of ``input``.
 
-    When `position_ids` and `mrope_section` are provided, it replaces the default position
-    calculation (cache_length + token_idx) with explicit position values. This is useful for
-    3D RoPE in models like Qwen2.5-VL that need custom position encoding.
-
-    For a cache whose key and value head dims differ, `input` is `head_dim`
-    wide and the keys rotated in the cache are the rows' first `head_dim`
-    columns.
+    Raises:
+        ValueError: If ``kv_params`` and ``kv_collection`` disagree on whether
+            the key and value head dims differ, or an argument is
+            unsupported. This includes when ``input_row_offsets``,
+            ``layer_idx``, or ``position_ids`` is not uint32,
+            ``position_ids`` is not rank 2, ``position_ids`` comes with a
+            split cache, ``input`` is not ``kv_params.head_dim`` wide for a
+            split cache, or ``mrope_section``'s length differs from
+            ``position_ids.shape[0]``.
     """
     split = kv_collection.split_head_dims is not None
     if split != kv_params.has_split_head_dims:
@@ -3456,6 +4034,11 @@ def store_k_cache_ragged(
 ) -> None:
     """Stores the key tensor into the paged KV cache for ragged inputs.
 
+    Under decode context parallelism (``dcp_size > 1``) every rank of the
+    group receives the same lookup table and global ``cache_lengths``, and
+    stores a token only on the rank that owns its position, rank
+    ``(pos // dcp_interleave) % dcp_size``, at that rank's local slot.
+
     Args:
         kv_collection: The paged KV cache collection to write into.
         x_k: The key tensor of rank 3 containing the new key projections.
@@ -3464,12 +4047,24 @@ def store_k_cache_ragged(
             ``uint32``.
         layer_idx: The scalar layer index (dtype ``uint32``) identifying which
             transformer layer's cache to update.
-        v_head_dim: The value width of a split cache; see
-            :func:`kv_cache_store_paged_ragged`.
-        dcp_size: Ranks in the decode context-parallel group; see
-            :func:`kv_cache_store_paged_ragged`.
-        dcp_interleave: Consecutive positions a rank owns in turn.
-        dcp_rank: This device's rank in the group.
+        v_head_dim: The value width of a cache whose rows pack a key and a
+            value of different widths
+            (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`). Required for
+            those caches and only for them; ``x_k`` is then
+            ``row_width - v_head_dim`` wide.
+        dcp_size: The ranks in the decode context-parallel group. Defaults
+            to ``1``.
+        dcp_interleave: The consecutive positions a rank owns before the
+            next rank's turn: ``1`` stripes tokens, the page size stripes
+            pages. Defaults to ``1``.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host. Defaults to ``0``.
+
+    Raises:
+        ValueError: If a rank, dtype, or width does not match the cache. This
+            includes when ``v_head_dim`` is given for an unsplit cache or
+            omitted for a split one, ``dcp_size`` or ``dcp_interleave`` is
+            less than 1, or ``dcp_rank`` is outside the group.
     """
     kv_cache_store_paged_ragged(
         kv_collection,
@@ -3502,8 +4097,16 @@ def store_v_cache_ragged(
             ``uint32``.
         layer_idx: The scalar layer index (dtype ``uint32``) identifying which
             transformer layer's cache to update.
-        v_head_dim: The value width of a split cache; see
-            :func:`kv_cache_store_paged_ragged`.
+        v_head_dim: The value width of a cache whose rows pack a key and a
+            value of different widths
+            (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`). Required for
+            those caches and only for them; ``x_v`` is then ``v_head_dim``
+            wide.
+
+    Raises:
+        ValueError: If a rank, dtype, or width does not match the cache. This
+            includes when ``v_head_dim`` is given for an unsplit cache or
+            omitted for a split one.
     """
     kv_cache_store_paged_ragged(
         kv_collection,
@@ -3667,31 +4270,61 @@ def hisparse_resolve(
     group: TensorValue,
     params: HiSparseParams,
 ) -> TensorValue:
-    """Rewrites selections on host-only MLA pages to hot-buffer rows.
+    """Redirects sparse MLA selections on host-only pages to hot-buffer rows.
 
-    A selection whose page holds the null page 0 in ``mla_collection``'s
-    lookup table is read from the request's hot buffer. A miss takes the least
-    recently used slot no row of this step needs and is queued for
-    :func:`hisparse_gather_group`. Every other selection is copied through.
+    Use this op for sparse MLA over a cache with some pages only in host
+    memory. A selection is *host-only* when its logical page maps to the null
+    page ``0`` in the lookup table of ``mla_collection``. Each request
+    reserves a *hot buffer*: device cache pages that hold rows copied from
+    the host.
+
+    The op returns the selections with each host-only selection rewritten to
+    a hot-buffer row:
+
+    - A selection whose position a hot slot already holds reads that slot.
+    - A miss takes the least recently used slot that no selection of this
+      call hits.
+
+    The op numbers the misses by first reference in (row, top-k) order. It
+    queues them in the request's state page, and
+    :func:`hisparse_gather_group` copies them from the host. Every other
+    selection, including ``-1`` padding, is returned unchanged. A request
+    whose state page is ``0`` has no hot buffer, and its selections are
+    returned unchanged.
 
     Args:
-        physical: ``[tokens, top_k]`` int32 physical rows from the indexer.
-        logical: ``[tokens, top_k]`` int32 logical positions of the same
-            selections.
-        input_row_offsets: ``[batch + 1]`` uint32 ragged offsets.
-        mla_collection: The MLA cache the rows index.
-        host_table: ``[batch, pages]`` int32 host mirror page of each logical
-            page, ``-1`` where none, as wide as the lookup table.
-        hot_table: ``[batch, hot_pages + 1]`` uint32 hot pages, then the state
-            page; a zero state page means no hot region.
-        group: A uint32 CPU scalar, this indexer layer's index among the
-            indexer layers. A runtime input rather than a constant, so the
-            layers that share one subgraph body each pass their own; the op
-            raises at run time on a group outside ``[0, num_groups)``.
-        params: The static sizes.
+        physical: The int32 physical cache rows from the indexer,
+            ``[tokens, top_k]``.
+        logical: The int32 logical positions of the same selections,
+            ``[tokens, top_k]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch + 1]``.
+        mla_collection: The MLA paged cache that the rows index.
+        host_table: The int32 host mirror page of each logical page,
+            ``[batch, pages]``, as wide as the cache's lookup table. ``-1``
+            marks a page with no host copy.
+        hot_table: The uint32 hot pages of each request followed by its state
+            page, ``[batch, hot_pages + 1]``. A state page of ``0`` means the
+            request has no hot buffer.
+        group: The uint32 scalar on the CPU that gives this indexer layer's
+            index among the indexer layers. It selects the layer's LRU state.
+            Layers that share one subgraph body each pass their own value at
+            run time.
+        params: The static sizes: hot pages per request, indexer layer count,
+            most misses per request, and hash capacity.
 
     Returns:
-        ``[tokens, top_k]`` int32 rows for sparse MLA.
+        The int32 rows for sparse MLA, ``[tokens, top_k]``, on the device of
+        ``physical``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``physical``, ``logical``, ``host_table``, or
+            ``hot_table`` is not rank 2.
+        ValueError: If ``input_row_offsets`` is not rank 1.
+        ValueError: If ``physical``, ``logical``, or ``host_table`` is not
+            int32.
+        ValueError: If ``hot_table`` or ``input_row_offsets`` is not uint32.
+        ValueError: If ``group`` is not a uint32 tensor on the CPU.
     """
     _check_rank(2, physical=physical, logical=logical)
     _check_rank(1, input_row_offsets=input_row_offsets)
@@ -3731,21 +4364,40 @@ def hisparse_gather_group(
     layer_count: TensorValue,
     params: HiSparseParams,
 ) -> None:
-    """Copies one selection's misses for consecutive layers in one launch.
+    """Copies host-resident MLA cache rows into the hot buffer.
 
-    Run it after :func:`hisparse_resolve` and before the first layer's
-    attention. It fills the hot rows of ``layer_count`` layers starting at
-    ``first_layer_idx``: the indexer layer and the ``shared`` layers that
-    reuse its selections, which then skip their own gather.
+    Use this op with :func:`hisparse_resolve` for sparse MLA over a cache
+    with some pages only in host memory. The *host mirror* is the host
+    copy of those pages. The *hot buffer* is a set of device cache pages that
+    each request reserves for rows copied from the host.
+
+    :func:`hisparse_resolve` queues each miss as a ``(hot row, host row)``
+    pair in the request's state page. This op copies each queued host row
+    from ``host_mirror`` into its hot row, for ``layer_count`` consecutive
+    layers starting at ``first_layer_idx``. Call it after
+    :func:`hisparse_resolve` and before the attention of the first of those
+    layers. The indexer layer and the layers that reuse its selections then
+    read filled hot rows.
 
     Args:
-        mla_collection: The MLA cache that holds the hot rows.
-        hot_table: As passed to :func:`hisparse_resolve`.
-        host_mirror: ``[bytes]`` uint8 host mirror the device can read, its
-            pages laid out like the cache's.
-        first_layer_idx: uint32 scalar, the first layer to copy.
-        layer_count: uint32 scalar, how many consecutive layers to copy.
-        params: The static sizes, as passed to :func:`hisparse_resolve`.
+        mla_collection: The MLA paged cache that holds the hot rows, written
+            in place.
+        hot_table: The uint32 hot table passed to :func:`hisparse_resolve`,
+            ``[batch, hot_pages + 1]``.
+        host_mirror: The uint8 host mirror that the device can read,
+            ``[bytes]``, with its pages laid out like the cache's pages.
+        first_layer_idx: The uint32 scalar on the CPU that selects the first
+            layer to copy.
+        layer_count: The uint32 scalar on the CPU that sets how many
+            consecutive layers to copy.
+        params: The static sizes passed to :func:`hisparse_resolve`.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``host_mirror`` is not a rank-1 uint8 tensor.
+        ValueError: If ``hot_table`` is not uint32.
+        ValueError: If ``first_layer_idx`` or ``layer_count`` is not a uint32
+            tensor on the CPU.
     """
     _check_rank(1, host_mirror=host_mirror)
     _check_dtype(DType.uint8, host_mirror=host_mirror)
@@ -3851,12 +4503,34 @@ def rope_ragged(
     rope_first: bool = False,
     output_dtype: DType | None = None,
 ) -> TensorValue:
-    """Applies RoPE to ragged input using the standard rope kernel.
+    """Applies RoPE to a ragged tensor of attention heads.
 
     When ``freqs_cis`` is narrower than ``input``'s head dimension, only that
     many columns of each head are rotated and the rest pass through. Those
     rotated columns are the trailing ones by default; set ``rope_first`` to
-    rotate the leading ones instead.
+    rotate the leading ones instead. A ``freqs_cis`` on another device than
+    ``input`` is transferred to ``input``'s device first.
+
+    Args:
+        input: The heads to rotate, ``[total_seq_len, num_heads, head_dim]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``,
+            indicating where each sequence starts and ends in ``input``.
+        start_pos: The uint32 starting position of each sequence,
+            ``[batch_size]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, rope_dim]``.
+        interleaved: Whether ``freqs_cis`` uses interleaved (re, im) format.
+            Defaults to ``True``.
+        rope_first: Whether the rotated columns lead each head. Defaults to
+            ``False``.
+        output_dtype: The dtype of the result. Defaults to ``input.dtype``.
+
+    Returns:
+        The rotated heads, with the shape of ``input``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 3, ``freqs_cis`` is not rank 2,
+            or ``input_row_offsets`` or ``start_pos`` is not a rank-1 uint32
+            tensor.
     """
     _check_dtype(
         DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
@@ -4262,6 +4936,7 @@ def _mla_fp8_index_top_k(
     *,
     write_logical: bool,
     deterministic: bool,
+    own_group: bool,
 ) -> list[TensorValue]:
     _validate_mla_fp8_index_top_k(
         q,
@@ -4293,10 +4968,14 @@ def _mla_fp8_index_top_k(
         "quantization_granularity": quantization_granularity,
         "mask_str": mask_str,
     }
-    # Set only when asked for, so the graphs of the models that leave it off
-    # are unchanged.
-    if deterministic:
-        parameters["deterministic"] = True
+    # The kernels default it to True, so only an opt-out is named. That leaves
+    # the graphs of the models that take the default unchanged.
+    if not deterministic:
+        parameters["deterministic"] = False
+    if own_group:
+        if kpool < 2:
+            raise ValueError("own_group needs a pooled (kpool > 1) selection.")
+        parameters["own_group"] = True
     values: list[Value[Any]] = [
         q,
         q_s,
@@ -4359,45 +5038,68 @@ def mla_fp8_index_top_k(
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     kpool: int = 1,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
+    own_group: bool = False,
 ) -> TensorValue:
-    """Computes top-k indices for MLA FP8 indexed attention scores.
+    """Selects each token's top-k cached keys from an FP8 indexer cache.
 
-    This function computes FP8 matmul between queries and cached keys (with scales),
-    applies masking, and returns the indices of the top-k highest-scoring keys per token.
-    Scores are aggregated (summed) across all attention heads.
+    The sparse attention indexer scores every candidate key in a token's
+    request and keeps the ``top_k`` highest. A key's score is the sum over
+    heads of ``relu(q . k)`` times that head's ``q_s``, multiplied by the
+    key's scale. ``mask_variant`` limits which keys are candidates.
 
     Args:
-        q: Query tensor of shape [total_seq_len, num_heads, head_dim] in FP8.
-        q_s: Query scales tensor of shape [total_seq_len, num_heads] in float32.
-        input_row_offsets: Input row offsets tensor of shape [batch_size + 1].
-        k_collection: Paged KV cache collection. Must be FP8 quantized with scales.
-        layer_idx: Layer index for cache lookup.
-        top_k: Requested number of top indices per token, at most 2048.
-        quantization_granularity: Quantization granularity for the K cache.
-        mask_variant: The mask variant to use (NULL or CAUSAL_MASK).
-        kpool: Tokens per row of ``k_collection``. ``1`` scores one row per
-            cached token. ``k > 1`` means the cache holds one pooled key per
-            ``k`` consecutive tokens, so ``top_k`` counts pools and the
-            returned indices are pool ids that the caller expands back to
-            token positions.
-        deterministic: Whether one input must always give the same keys in
-            the same output columns. By default the column order follows the
-            order the kernel's threads finish in, and so does which of
-            several keys tied at the threshold survives. That changes the
-            fp32 sum order of a consumer that reduces over the columns in
-            order, such as the sparse MLA ops, from launch to launch.
-            ``True`` makes both reproducible, at some cost on decode shapes.
+        q: The FP8 E4M3 queries on a GPU,
+            ``[total_seq_len, num_heads, head_dim]``.
+        q_s: The float32 per-head query weights,
+            ``[total_seq_len, num_heads]``, on the device of ``q``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``, on the device of ``q``.
+        k_collection: The indexer's paged key cache, with rank-6 FP8 E4M3
+            blocks and rank-6 float32 scales, on the device of ``q``.
+        layer_idx: The uint32 scalar on the CPU that selects the cache
+            layer.
+        top_k: The number of indices to return for each token, in
+            ``[1, 2048]``.
+        quantization_granularity: The number of cache elements per scale, at
+            least ``head_dim`` so each key has one scale.
+        mask_variant: The mask, ``MHAMaskVariant.CAUSAL_MASK`` or
+            ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
+        kpool: The number of tokens each cache row covers. ``1`` scores one
+            row per token. A larger value means each row holds one pooled key
+            for ``kpool`` consecutive tokens. ``top_k`` then counts pools, and
+            :func:`mla_kpool_expand_topk` expands the returned pool ids to
+            token positions. Defaults to ``1``.
+        deterministic: Whether the same input always returns the same keys in
+            the same columns. With ``False``, the column order can change from
+            run to run, and so can which of several keys tied at the threshold
+            the op keeps. The column order changes the float32 summation order
+            of ops that reduce over the columns, such as the sparse MLA ops.
+            ``False`` also lets a few-row, long-context selection take a
+            faster kernel that gives up this guarantee. Defaults to ``True``.
+        own_group: Whether to leave out the pool that the query's last visible
+            token falls in, so the candidates are the pools strictly before
+            the query's own group. Requires ``kpool`` greater than 1. For a
+            caller that appends the query's own group itself, as
+            :func:`mla_kpool_expand_topk` does with ``own_group=True``.
+            Defaults to ``False``.
 
     Returns:
-        Output tensor of shape [total_seq_len, top_k] containing top-k key
-        indices per token. Positions past a token's candidate keys are filled
-        with -1. With ``kpool > 1`` the entries are
-        pool ids rather than token positions.
+        The int32 key positions, ``[total_seq_len, top_k]``, ``-1`` past a
+        token's candidate keys. With ``kpool`` greater than 1, the entries are
+        pool ids.
 
     Raises:
-        ValueError: If ``top_k`` is not in ``[1, 2048]``, ``kpool`` is not
-            positive, or ``mask_variant`` is neither NULL nor CAUSAL.
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 FP8 E4M3 tensor on a GPU.
+        ValueError: If ``q_s``, ``input_row_offsets``, or the cache blocks or
+            scales have the wrong dtype or rank, or are not on the device of
+            ``q``.
+        ValueError: If ``layer_idx`` is not a uint32 tensor on the CPU.
+        ValueError: If ``top_k`` is outside ``[1, 2048]``.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``mask_variant`` is neither ``NULL_MASK`` nor
+            ``CAUSAL_MASK``.
     """
     return _mla_fp8_index_top_k(
         q,
@@ -4412,6 +5114,7 @@ def mla_fp8_index_top_k(
         mla_collection=None,
         write_logical=True,
         deterministic=deterministic,
+        own_group=own_group,
     )[0]
 
 
@@ -4421,24 +5124,33 @@ def mla_sparse_selection_rows(
     input_row_offsets: TensorValue,
     mla_collection: PagedCacheValues,
 ) -> TensorValue:
-    """Maps a top-k selection's token positions to MLA cache rows.
+    """Converts selected token positions to MLA cache rows.
 
-    Returns the rows :func:`mla_fp8_index_top_k_with_physical` writes beside
-    the positions it selects, resolved against ``mla_collection``. A row names
-    a page of the cache it was resolved against, so a pipeline stage resolves
-    the positions the previous stage selected against its own cache.
+    Returns each position's physical row in ``mla_collection``,
+    ``block_id * page_size + offset``. These are the rows
+    :func:`mla_fp8_index_top_k_with_physical` returns beside the positions
+    it selects. A row is valid only for the cache it was computed from. In a
+    pipeline-parallel model, each stage converts the previous stage's
+    positions against its own cache.
 
     Args:
-        positions: ``[rows, top_k]`` logical token positions, ``-1`` past a
-            token's selection.
-        input_row_offsets: Ragged row offsets ``[batch_size + 1]``.
-        mla_collection: The MLA cache the rows index.
+        positions: The int32 logical token positions, ``[rows, top_k]``,
+            ``-1`` past a token's selection.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``.
+        mla_collection: The MLA cache that the returned rows index. An NVFP4
+            (uint8) cache must have ``kv_scales``, ``scales_page_stride``,
+            and ``scales_lookup_table`` set.
 
     Returns:
-        Each position's physical row, ``block_id * page_size + offset``,
-        ``[rows, top_k]``. For an NVFP4 ``mla_collection`` the rows are twice
-        as wide: the physical rows, then each position's row in the scale
-        pool. ``-1`` where the position is ``-1`` or its page is unmapped.
+        The int32 physical rows, ``[rows, top_k]``, ``-1`` where the position
+        is ``-1`` or its page is unmapped. For an NVFP4 ``mla_collection``,
+        the tensor is ``[rows, 2 * top_k]``: the value rows, then each
+        position's row in the scale pool.
+
+    Raises:
+        ValueError: If ``mla_collection`` has different key and value head
+            dims.
     """
     top_k = int(positions.shape[1])
     values: list[Value[Any]] = [
@@ -4489,39 +5201,58 @@ def mla_fp8_index_top_k_with_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> tuple[TensorValue, TensorValue]:
-    """Computes :func:`mla_fp8_index_top_k` and the selections' MLA cache rows.
+    """Selects each token's top-k keys as positions and MLA cache rows.
 
-    The second output is each selected position's physical row in
-    ``mla_collection``, ``block_id * page_size + offset``, written by the
-    indexer's top-k as it selects. Pass it to the sparse MLA ops as
-    ``sparse_indices`` with ``physical_indices=True`` so they skip remapping
-    the logical indices.
+    Scores keys as :func:`mla_fp8_index_top_k` does. Returns each selected
+    key's logical token position and its physical row in
+    ``mla_collection``, ``block_id * page_size + offset``. Pass the physical
+    rows to the sparse MLA ops as ``sparse_indices`` with
+    ``physical_indices=True``.
 
     Args:
-        q: Query tensor of shape [total_seq_len, num_heads, head_dim] in FP8.
-        q_s: Query scales tensor of shape [total_seq_len, num_heads] in float32.
-        input_row_offsets: Input row offsets tensor of shape [batch_size + 1].
-        k_collection: The indexer's paged K cache. Must be FP8 with scales.
-        mla_collection: The MLA cache the physical rows index.
-        layer_idx: Layer index for cache lookup.
-        top_k: Requested number of top indices per token, at most 2048.
-        quantization_granularity: Quantization granularity for the K cache.
-        mask_variant: The mask variant to use (NULL or CAUSAL_MASK).
-        deterministic: As for :func:`mla_fp8_index_top_k`.
+        q: The FP8 E4M3 queries on a GPU,
+            ``[total_seq_len, num_heads, head_dim]``.
+        q_s: The float32 per-head query weights,
+            ``[total_seq_len, num_heads]``, on the device of ``q``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``, on the device of ``q``.
+        k_collection: The indexer's paged key cache, with rank-6 FP8 E4M3
+            blocks and rank-6 float32 scales, on the device of ``q``.
+        mla_collection: The MLA cache that the physical rows index. An NVFP4
+            (uint8) cache must have ``kv_scales``, ``scales_page_stride``,
+            and ``scales_lookup_table`` set.
+        layer_idx: The uint32 scalar on the CPU that selects the cache
+            layer.
+        top_k: The number of selections for each token, in ``[1, 2048]``.
+        quantization_granularity: The number of cache elements per scale, at
+            least ``head_dim`` so each key has one scale.
+        mask_variant: The mask, ``MHAMaskVariant.CAUSAL_MASK`` or
+            ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
+        deterministic: Whether the same input always returns the same keys in
+            the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
+            ``True``.
 
     Returns:
-        The logical indices, as :func:`mla_fp8_index_top_k` returns them, and
-        a tensor of the same shape holding their physical rows, ``-1`` where
-        the logical index is ``-1`` or its page is unmapped. For an NVFP4
-        ``mla_collection`` the rows are twice as wide: the physical rows, then
-        each selection's row in the scale pool, which its scales lookup table
-        pages apart from the values.
+        A tuple of the logical positions and the physical rows. The
+        positions are int32, ``[total_seq_len, top_k]``, as
+        :func:`mla_fp8_index_top_k` returns them. The physical rows are
+        int32, ``[total_seq_len, top_k]``, ``-1`` where the position is
+        ``-1`` or its page is unmapped. For an NVFP4 ``mla_collection``, the
+        physical rows are ``[total_seq_len, 2 * top_k]``: the value rows,
+        then each selection's row in the scale pool.
 
     Raises:
-        ValueError: If ``top_k`` is not in ``[1, 2048]`` or ``mask_variant``
-            is neither NULL nor CAUSAL.
+        ValueError: If either cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 FP8 E4M3 tensor on a GPU.
+        ValueError: If ``q_s``, ``input_row_offsets``, or the key cache
+            blocks or scales have the wrong dtype or rank, or are not on the
+            device of ``q``.
+        ValueError: If ``layer_idx`` is not a uint32 tensor on the CPU.
+        ValueError: If ``top_k`` is outside ``[1, 2048]``.
+        ValueError: If ``mask_variant`` is neither ``NULL_MASK`` nor
+            ``CAUSAL_MASK``.
     """
     logical, physical = _mla_fp8_index_top_k(
         q,
@@ -4536,6 +5267,7 @@ def mla_fp8_index_top_k_with_physical(
         mla_collection=mla_collection,
         write_logical=True,
         deterministic=deterministic,
+        own_group=False,
     )
     return logical, physical
 
@@ -4552,35 +5284,56 @@ def mla_fp8_index_top_k_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> TensorValue:
-    """Computes only the physical rows of :func:`mla_fp8_index_top_k_with_physical`.
+    """Selects each token's top-k keys and returns their MLA cache rows.
 
-    The top-k skips writing the logical indices, which the sparse MLA ops do
-    not read once they have the physical rows.
+    Scores keys as :func:`mla_fp8_index_top_k` does. Returns each selected
+    position as its physical row in ``mla_collection``,
+    ``block_id * page_size + offset``, and doesn't return the logical
+    positions. Pass the result to the sparse MLA ops as ``sparse_indices``
+    with ``physical_indices=True``.
 
     Args:
-        q: Query tensor of shape [total_seq_len, num_heads, head_dim] in FP8.
-        q_s: Query scales tensor of shape [total_seq_len, num_heads] in float32.
-        input_row_offsets: Input row offsets tensor of shape [batch_size + 1].
-        k_collection: The indexer's paged K cache. Must be FP8 with scales.
-        mla_collection: The MLA cache the physical rows index.
-        layer_idx: Layer index for cache lookup.
-        top_k: Requested number of top indices per token, at most 2048.
-        quantization_granularity: Quantization granularity for the K cache.
-        mask_variant: The mask variant to use (NULL or CAUSAL_MASK).
-        deterministic: As for :func:`mla_fp8_index_top_k`.
+        q: The FP8 E4M3 queries on a GPU,
+            ``[total_seq_len, num_heads, head_dim]``.
+        q_s: The float32 per-head query weights,
+            ``[total_seq_len, num_heads]``, on the device of ``q``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``, on the device of ``q``.
+        k_collection: The indexer's paged key cache, with rank-6 FP8 E4M3
+            blocks and rank-6 float32 scales, on the device of ``q``.
+        mla_collection: The MLA cache that the returned rows index. An NVFP4
+            (uint8) cache must have ``kv_scales``, ``scales_page_stride``,
+            and ``scales_lookup_table`` set.
+        layer_idx: The uint32 scalar on the CPU that selects the cache
+            layer.
+        top_k: The number of rows to return for each token, in
+            ``[1, 2048]``.
+        quantization_granularity: The number of cache elements per scale, at
+            least ``head_dim`` so each key has one scale.
+        mask_variant: The mask, ``MHAMaskVariant.CAUSAL_MASK`` or
+            ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
+        deterministic: Whether the same input always returns the same rows in
+            the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
+            ``True``.
 
     Returns:
-        A ``[total_seq_len, top_k]`` tensor of the selected positions'
-        physical rows in ``mla_collection``, ``-1`` past a token's candidates
-        or where a page is unmapped. For an NVFP4 ``mla_collection`` the
-        tensor is ``[total_seq_len, 2 * top_k]``: the physical rows, then each
-        selection's row in the scale pool.
+        The int32 physical rows, ``[total_seq_len, top_k]``, ``-1`` past a
+        token's candidates or where a page is unmapped. For an NVFP4
+        ``mla_collection``, the tensor is ``[total_seq_len, 2 * top_k]``: the
+        physical rows, then each selection's row in the scale pool.
 
     Raises:
-        ValueError: If ``top_k`` is not in ``[1, 2048]`` or ``mask_variant``
-            is neither NULL nor CAUSAL.
+        ValueError: If either cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 FP8 E4M3 tensor on a GPU.
+        ValueError: If ``q_s``, ``input_row_offsets``, or the key cache
+            blocks or scales have the wrong dtype or rank, or are not on the
+            device of ``q``.
+        ValueError: If ``layer_idx`` is not a uint32 tensor on the CPU.
+        ValueError: If ``top_k`` is outside ``[1, 2048]``.
+        ValueError: If ``mask_variant`` is neither ``NULL_MASK`` nor
+            ``CAUSAL_MASK``.
     """
     return _mla_fp8_index_top_k(
         q,
@@ -4595,6 +5348,7 @@ def mla_fp8_index_top_k_physical(
         mla_collection=mla_collection,
         write_logical=False,
         deterministic=deterministic,
+        own_group=False,
     )[1]
 
 
@@ -4613,50 +5367,70 @@ def mla_fp8_index_top_k_physical_cp(
     dcp_interleave: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
 ) -> tuple[TensorValue, TensorValue]:
-    """Selects one decode context-parallel rank's local top-k, with scores.
+    """Selects one context-parallel rank's top-k cache rows and scores.
 
-    Under decode context parallelism (DCP) a rank's caches hold only the
-    positions it owns, at their local slots, behind the group's shared lookup
-    tables and global cache lengths. This is
-    :func:`mla_fp8_index_top_k_physical` over those local slots: it scores
-    only them, bounds each query by the slots below its global causal bound,
-    and also returns each selection's score. All-gather the scores over the
-    group (rank-major) and pass them to :func:`cp_merge_topk`.
+    Under *decode context parallelism*, each rank's caches hold only the
+    positions it owns, at local slots. The group shares one lookup table
+    and global cache lengths. This op scores only this rank's slots, as
+    :func:`mla_fp8_index_top_k_physical` does, and returns the selected
+    rows and their scores. A query sees only the slots below its global
+    causal bound.
 
-    Over an NVFP4 ``mla_collection``, whose scales are paged apart from its
-    values, each row of ``rows`` is ``2 * top_k`` wide: the selections'
-    value rows, then their scale-pool rows, as
-    :func:`mla_fp8_index_top_k_physical` writes them. Merge them with
-    ``cp_merge_topk(..., halves=2)``.
+    To merge the ranks' selections, all-gather the scores over the group in
+    rank order and pass them to :func:`cp_merge_topk`. Over an NVFP4
+    ``mla_collection``, pass ``halves=2`` to :func:`cp_merge_topk`.
 
     Args:
-        q: Query tensor of shape [total_seq_len, num_heads, head_dim] in FP8.
-        q_s: Query scales tensor of shape [total_seq_len, num_heads] in float32.
-        input_row_offsets: Input row offsets tensor of shape [batch_size + 1].
-        k_collection: This rank's paged indexer K cache. Must be FP8 with
-            scales.
-        mla_collection: This rank's MLA cache the physical rows index. An
-            NVFP4 cache must carry its scale operands.
-        layer_idx: Layer index for cache lookup.
-        dcp_rank: This rank in ``[0, dcp_size)``, int32 ``[1]`` on the
-            device of ``q``.
-        top_k: Local selections per token, at most 2048.
-        quantization_granularity: Quantization granularity for the K cache.
-        dcp_size: Ranks in the decode context-parallel group.
-        dcp_interleave: Consecutive positions a rank owns in turn.
-        mask_variant: The mask variant to use (NULL or CAUSAL_MASK).
+        q: The FP8 E4M3 queries on a GPU,
+            ``[total_seq_len, num_heads, head_dim]``.
+        q_s: The float32 per-head query weights,
+            ``[total_seq_len, num_heads]``, on the device of ``q``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``, on the device of ``q``.
+        k_collection: This rank's paged indexer key cache, with rank-6 FP8
+            E4M3 blocks and rank-6 float32 scales, on the device of ``q``.
+        mla_collection: This rank's MLA cache, which the returned rows
+            index. An NVFP4 (uint8) cache must have ``kv_scales``,
+            ``scales_page_stride``, and ``scales_lookup_table`` set.
+        layer_idx: The uint32 scalar on the CPU that selects the cache
+            layer.
+        dcp_rank: The int32 ``[1]`` rank of this device, in
+            ``[0, dcp_size)``, on the device of ``q``.
+        top_k: The number of local selections for each token, in
+            ``[1, 2048]``.
+        quantization_granularity: The number of cache elements per scale, at
+            least ``head_dim`` so each key has one scale.
+        dcp_size: The number of ranks in the group, at least 1.
+        dcp_interleave: The number of consecutive positions a rank owns
+            before the next rank's turn, at least 1.
+        mask_variant: The mask, ``MHAMaskVariant.CAUSAL_MASK`` or
+            ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
 
     Returns:
-        ``(rows, scores)``: ``[total_seq_len, top_k]`` int32 physical rows in
-        ``mla_collection`` (``[total_seq_len, 2 * top_k]``, value rows then
-        scale-pool rows, over an NVFP4 cache), ``-1`` past a token's local
-        candidates or where a page is unmapped, and ``[total_seq_len,
-        top_k]`` bfloat16 scores, ``-inf`` past a token's local candidates.
+        A tuple of the selected rows and their scores. The rows are int32
+        physical rows in ``mla_collection``, ``[total_seq_len, top_k]``,
+        ``-1`` past a token's local candidates or where a page is unmapped.
+        Over an NVFP4 cache, the rows are ``[total_seq_len, 2 * top_k]``:
+        the value rows, then their scale-pool rows. The scores are bfloat16,
+        ``[total_seq_len, top_k]``, ``-inf`` past a token's local
+        candidates.
 
     Raises:
-        ValueError: If an argument is out of range, an NVFP4
-            ``mla_collection`` lacks its scale operands, or ``mask_variant``
-            is neither NULL nor CAUSAL.
+        ValueError: If either cache's key and value head dims differ.
+        ValueError: If ``dcp_size`` or ``dcp_interleave`` is less than 1.
+        ValueError: If ``mla_collection`` is NVFP4 and lacks
+            ``kv_scales``, ``scales_page_stride``, or
+            ``scales_lookup_table``.
+        ValueError: If ``dcp_rank`` is not a rank-1 int32 tensor on the
+            device of ``q``.
+        ValueError: If ``q`` is not a rank-3 FP8 E4M3 tensor on a GPU.
+        ValueError: If ``q_s``, ``input_row_offsets``, or the key cache
+            blocks or scales have the wrong dtype or rank, or are not on the
+            device of ``q``.
+        ValueError: If ``layer_idx`` is not a uint32 tensor on the CPU.
+        ValueError: If ``top_k`` is outside ``[1, 2048]``.
+        ValueError: If ``mask_variant`` is neither ``NULL_MASK`` nor
+            ``CAUSAL_MASK``.
     """
     if dcp_size < 1 or dcp_interleave < 1:
         raise ValueError(
@@ -4748,41 +5522,60 @@ def cp_merge_topk(
     dcp_rank: TensorValue,
     dcp_size: int,
     halves: int = 1,
-) -> tuple[TensorValue, TensorValue]:
+) -> TensorValue:
     """Keeps this rank's indexer selections that are in its group's top-k.
 
-    Each rank of a decode context-parallel group selected the top-k of its
-    own key slots (:func:`mla_fp8_index_top_k_physical_cp`). Given every
-    rank's selection scores, this picks the ``min(k, candidates)`` highest of
-    the ``dcp_size * k`` -- ties at the threshold go to the lowest columns, so
-    every rank makes the same choice -- and returns this rank's rows among
-    them. The result is exact up to ties: a token in the group's top-k is in
-    its owner's local top-k.
+    Under decode context parallelism (DCP), each rank of a group stores a
+    slice of every request's cache and selects the top-k of its own key slots
+    with :func:`mla_fp8_index_top_k_physical_cp`. This op takes every rank's
+    selection scores and keeps the ``min(k, candidates)`` highest of the
+    ``dcp_size * k`` candidates. It returns the rows of this rank that are
+    among them, so the group as a whole keeps its top-k up to ties.
+
+    The result is the packed selection the sparse attention layers consume
+    (:func:`split_selection`): one ``[T, halves * k + 1]`` matrix whose first
+    ``halves * k`` columns hold this rank's selected rows, compacted to the
+    front of each half and then ``-1``, and whose last column holds the count.
+    Writing it directly from the kernel avoids the concat (and its copies) of
+    packing the rows and the count separately.
+
+    Ties at the threshold go to the lowest columns, so every rank makes the
+    same choice. A score of ``-inf`` marks padding and is never selected. A
+    selected candidate whose row is ``-1`` is dropped.
 
     Over an NVFP4 MLA cache each selection is a value row and its scale-pool
     row ``k`` columns later (``halves=2``); the scale rows move with their
     value rows, so both halves of the result are compacted the same way.
 
     Args:
-        local_rows: ``[T, halves * k]`` int32 this rank's local selections,
-            then (with ``halves=2``) their scale-pool rows.
-        scores: ``[T, dcp_size * k]`` bfloat16 every rank's selection scores,
-            rank-major (rank ``r``'s at columns ``[r * k, (r + 1) * k)``), as
-            an all-gather over the group's ranks produces them.
-        dcp_rank: This rank in ``[0, dcp_size)``, int32 ``[1]`` on the
-            device of ``local_rows``.
-        dcp_size: Ranks in the decode context-parallel group.
-        halves: Rows per selection: 1, or 2 for a value row and its scale
-            row (an NVFP4 MLA cache).
+        local_rows: The int32 selections of this rank on a GPU,
+            ``[T, halves * k]``: the value rows, then, with ``halves=2``, their
+            scale-pool rows.
+        scores: The bfloat16 selection scores of every rank,
+            ``[T, dcp_size * k]``, on the device of ``local_rows``. Rank ``r``
+            owns columns ``[r * k, (r + 1) * k)``.
+        dcp_rank: The int32 ``[1]`` tensor holding this rank, in
+            ``[0, dcp_size)``, on the device of ``local_rows``.
+        dcp_size: The number of ranks in the DCP group.
+        halves: The number of rows per selection: ``1``, or ``2`` for a value
+            row and its scale-pool row. Defaults to ``1``.
 
     Returns:
-        ``(rows, lengths)``: ``[T, halves * k]`` int32 this rank's selected
-        rows, compacted to the front of each half, then ``-1``; and ``[T]``
-        int32 how many of each half are selected.
+        ``[T, halves * k + 1]`` int32 this rank's packed selection: the
+        selected rows, compacted to the front of each half and then ``-1``,
+        with the count in the last column.
 
     Raises:
-        ValueError: If a shape, dtype or device disagrees, ``halves`` is
-            not 1 or 2, or ``dcp_size * k`` exceeds 16384.
+        ValueError: If ``local_rows`` is not a rank-2 int32 tensor on a GPU.
+        ValueError: If ``scores`` is not a rank-2 bfloat16 tensor on the
+            device of ``local_rows``.
+        ValueError: If ``dcp_rank`` is not a rank-1 int32 tensor on the device
+            of ``local_rows``.
+        ValueError: If ``halves`` is not 1 or 2.
+        ValueError: If ``halves`` does not divide the width of ``local_rows``.
+        ValueError: If ``dcp_size`` is less than 1.
+        ValueError: If ``dcp_size * k`` is greater than 16384.
+        ValueError: If ``scores`` is not ``dcp_size * k`` columns wide.
     """
     _validate_argument_tensor(
         "local_rows",
@@ -4831,25 +5624,308 @@ def cp_merge_topk(
     # Emitted only when set, so the plain op is unchanged.
     if halves != 1:
         parameters["halves"] = halves
-    rows, lengths = ops.custom(
+    selection = ops.custom(
         "attention.mla.cp_merge_topk",
         device=local_rows.device,
         values=[local_rows, scores, dcp_rank],
         out_types=[
             TensorType(
                 dtype=DType.int32,
-                shape=local_rows.shape,
-                device=local_rows.device,
-            ),
-            TensorType(
-                dtype=DType.int32,
-                shape=(local_rows.shape[0],),
+                shape=(*local_rows.shape[:-1], halves * k + 1),
                 device=local_rows.device,
             ),
         ],
         parameters=parameters,
     )
-    return rows.tensor, lengths.tensor
+    return selection[0].tensor
+
+
+_CP_LSE_FLOOR = -1e30
+"""A finite stand-in for the ``-inf`` LSE of a rank with no keys, so the
+packed lanes stay finite and the rank's merge weight is exactly 0."""
+
+_CP_LN2 = math.log(2.0)
+"""The LSE is base 2; ``exp`` is not."""
+
+
+def _cp_pack_partials_unfused(
+    out: TensorValue, lse: TensorValue, dcp_size: int, lanes: int
+) -> TensorValue:
+    """The packing as graph ops, the CPU arm of :func:`cp_pack_partials`.
+
+    The reference the GPU kernel must match byte for byte: the LSE clamp,
+    the lane split, the head-minor row permute and the concat.
+    """
+    lse = ops.cast(lse, DType.float32)
+    lse = ops.max(
+        lse, ops.constant(_CP_LSE_FLOOR, DType.float32, device=lse.device)
+    )
+    tokens = out.shape[0]
+    heads, depth = int(out.shape[1]), int(out.shape[2])
+    h = heads // dcp_size
+    rows = ops.permute(
+        ops.reshape(out, [tokens, dcp_size, h, depth]), [0, 1, 3, 2]
+    )
+    if lanes == 1:
+        lane_tensors = [lse]
+    else:
+        lane_tensors = []
+        rest = lse
+        for _ in range(lanes):
+            lane = ops.cast(rest, out.dtype)
+            lane_tensors.append(lane)
+            rest = rest - ops.cast(lane, DType.float32)
+    packed = ops.concat(
+        [
+            rows,
+            *[
+                ops.reshape(lane, [tokens, dcp_size, 1, h])
+                for lane in lane_tensors
+            ],
+        ],
+        axis=2,
+    )
+    return ops.reshape(packed, [tokens, dcp_size, (depth + lanes) * h])
+
+
+def _cp_merge_partials_unfused(
+    received: TensorValue, heads: int, depth: int, dcp_size: int, lanes: int
+) -> TensorValue:
+    """The merge as graph ops, the CPU arm of :func:`cp_merge_partials`.
+
+    The reference the GPU kernel must match byte for byte: the lane sum,
+    the max-shift, the exp2 weights over their sum and the weighted output
+    sum, all in float32.
+    """
+    tokens = received.shape[0]
+    width = depth + lanes
+    split = ops.reshape(received, [tokens, dcp_size, width, heads])
+    outs = ops.cast(split[:, :, :depth, :], DType.float32)
+    lane_tensors = ops.cast(split[:, :, depth:, :], DType.float32)
+    lse = ops.sum(lane_tensors, axis=2)  # [T, dcp, 1, h]
+    # Max-shift before exponentiating.
+    peak = ops.max(lse, axis=1)  # [T, 1, 1, h]
+    weight = ops.exp((lse - peak) * _CP_LN2)
+    weight = weight / ops.sum(weight, axis=1)
+    merged = ops.squeeze(ops.sum(outs * weight, axis=1), 1)  # [T, D, h]
+    return ops.cast(ops.permute(merged, [0, 2, 1]), received.dtype)
+
+
+def cp_pack_partials(
+    out: TensorValue,
+    lse: TensorValue,
+    dcp_size: int,
+    lanes: int,
+) -> TensorValue:
+    """Packs one rank's partial attention and LSE per destination rank.
+
+    Under decode context parallelism every rank of a group attends all the
+    group's heads over its own keys; the group merges the ranks' partial
+    outputs by their log-sum-exp through one packed all-to-all. This packs
+    this rank's ``out`` ``[T, H, D]`` and per-head base-2 LSE ``lse``
+    ``[T, H]`` (float32) into ``[T, dcp_size, (D + lanes) * h]``, ``h = H /
+    dcp_size``: chunk ``r`` holds destination ``r``'s heads as ``[D +
+    lanes, h]`` rows, the output's ``D`` features and then the LSE lanes,
+    each row one value per head. A bfloat16 output carries each float32 LSE
+    as three bfloat16 lanes (``lanes = 3``), a float32 output as itself
+    (``lanes = 1``). An LSE of ``-inf`` (a rank with no keys) is clamped to
+    ``-1e30`` first, so the lanes stay finite and the rank's merge weight
+    is 0.
+
+    On the GPU this is one fused kernel; on the CPU it is the graph-op
+    chain above, which the kernel matches byte for byte.
+
+    Args:
+        out: The partial attention output, ``[T, H, D]``, bfloat16 or
+            float32.
+        lse: The per-head base-2 LSE, ``[T, H]``, float32, on ``out``'s
+            device.
+        dcp_size: Ranks in the decode context-parallel group.
+        lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside a
+            float32 one.
+
+    Returns:
+        The packed partials, ``[T, dcp_size, (D + lanes) * h]`` in
+        ``out``'s dtype.
+
+    Raises:
+        ValueError: If a shape, dtype or device disagrees, ``dcp_size``
+            does not divide the heads, or ``lanes`` is not 1 or 3.
+    """
+    _validate_argument_tensor("out", out, rank=3)
+    _validate_argument_tensor(
+        "lse", lse, dtype=DType.float32, rank=2, device=out.device
+    )
+    # The rows are a served graph's symbolic `total_seq_len` and the heads are
+    # static, so the two leading extents are compared as dims.
+    if lse.shape[0] != out.shape[0] or lse.shape[1] != out.shape[1]:
+        raise ValueError(
+            "lse must hold one value a head for out's rows and heads:"
+            f" out is {out.shape[0]}x{out.shape[1]}, lse is"
+            f" {lse.shape[0]}x{lse.shape[1]}"
+        )
+    if out.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(
+            f"the packed partials are bfloat16 or float32, got {out.dtype}"
+        )
+    if dcp_size < 1:
+        raise ValueError(f"dcp_size must be positive, got {dcp_size}")
+    if lanes not in (1, 3):
+        raise ValueError(f"lanes must be 1 or 3, got {lanes}")
+    heads, depth = int(out.shape[1]), int(out.shape[2])
+    if heads % dcp_size:
+        raise ValueError(
+            f"dcp_size must divide out's {heads} heads, got {dcp_size}"
+        )
+    if out.device == DeviceRef.CPU():
+        return _cp_pack_partials_unfused(out, lse, dcp_size, lanes)
+    h = heads // dcp_size
+    results = ops.custom(
+        "attention.mla.cp_pack_partials",
+        device=out.device,
+        values=[out, lse],
+        out_types=[
+            TensorType(
+                dtype=out.dtype,
+                shape=(out.shape[0], dcp_size, (depth + lanes) * h),
+                device=out.device,
+            )
+        ],
+        parameters={
+            "dcp_size": dcp_size,
+            "lanes": lanes,
+            "dtype": out.dtype,
+        },
+    )
+    return results[0].tensor
+
+
+def cp_merge_partials(
+    received: TensorValue,
+    heads: int,
+    depth: int,
+    dcp_size: int,
+    lanes: int,
+    output_gate: TensorValue | None = None,
+) -> TensorValue:
+    """Merges the packed partials a rank received for its own heads.
+
+    ``received`` is ``[T, dcp_size, (D + lanes) * h]``: chunk ``s`` holds
+    source rank ``s``'s ``[D + lanes, h]`` partials for this rank's ``h``
+    heads, as :func:`cp_pack_partials` packed them. Returns ``[T, h, D]``:
+    the log-sum-exp weighted sum of the chunks -- sum each chunk's LSE
+    lanes in float32, take the peak LSE over the ranks, weight each rank by
+    ``exp2(lse - peak)`` over their sum, and sum the weighted outputs in
+    float32 before the one cast to the output dtype.
+
+    On the GPU this is one fused kernel; on the CPU it is the graph-op
+    chain above, which the kernel matches byte for byte.
+
+    Args:
+        received: The received packed partials, ``[T, dcp_size, (D +
+            lanes) * h]``, bfloat16 or float32.
+        heads: This rank's heads ``h``, the merged output's head count.
+        depth: The output's feature width ``D``.
+        dcp_size: Ranks in the decode context-parallel group.
+        lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside a
+            float32 one.
+        output_gate: The per-token output gate, `[T, h * D]` in
+            ``received``'s dtype, in any row stride -- or the wider row it is
+            the last ``h * D`` columns of, which is the contiguous form the
+            layer's fused input projection already has, so no copy of a
+            column slice has to run ahead of this op. Beside it the merge
+            also scales its output by ``sigmoid(output_gate)``, as
+            ``merged * sigmoid(output_gate)`` would, so the caller needs no
+            second pass over the ``[T, h, D]`` output. The arithmetic is the
+            same one, so the gated merge is byte-identical to the product.
+
+    Returns:
+        The merged output, ``[T, heads, depth]`` in ``received``'s dtype.
+
+    Raises:
+        ValueError: If a shape, dtype or device disagrees, or ``lanes`` is
+            not 1 or 3.
+    """
+    _validate_argument_tensor("received", received, rank=3)
+    if received.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(
+            f"the packed partials are bfloat16 or float32, got {received.dtype}"
+        )
+    if dcp_size < 1:
+        raise ValueError(f"dcp_size must be positive, got {dcp_size}")
+    if lanes not in (1, 3):
+        raise ValueError(f"lanes must be 1 or 3, got {lanes}")
+    if heads < 1 or depth < 1:
+        raise ValueError(
+            f"heads and depth must be positive, got {heads} and {depth}"
+        )
+    if (
+        int(received.shape[1]) != dcp_size
+        or int(received.shape[2]) != (depth + lanes) * heads
+    ):
+        raise ValueError(
+            f"received must be [T, {dcp_size}, {(depth + lanes) * heads}],"
+            f" got {received.shape}"
+        )
+    if output_gate is not None:
+        _validate_argument_tensor("output_gate", output_gate, rank=2)
+        # A served ragged decode graph's row extent is the symbolic
+        # `total_seq_len`, so the two rows are compared as dims: reading
+        # either as an int fails the graph build.
+        if (
+            output_gate.shape[0] != received.shape[0]
+            or int(output_gate.shape[1]) < heads * depth
+        ):
+            raise ValueError(
+                f"output_gate must be [T, {heads * depth}] or a wider row it"
+                f" ends, got {output_gate.shape}"
+            )
+        if output_gate.dtype != received.dtype:
+            raise ValueError(
+                "output_gate must share the output dtype, got"
+                f" {output_gate.dtype} and {received.dtype}"
+            )
+        if output_gate.device != received.device:
+            raise ValueError(
+                "output_gate must be on the output's device, got"
+                f" {output_gate.device} and {received.device}"
+            )
+    if received.device == DeviceRef.CPU():
+        merged = _cp_merge_partials_unfused(
+            received, heads, depth, dcp_size, lanes
+        )
+        if output_gate is None:
+            return merged
+        # The chain's arithmetic, in the chain's order: the merged output in
+        # its own dtype, times the gate's sigmoid. The gate is the operand's
+        # row suffix when it is wider than the gate.
+        gate = output_gate[:, int(output_gate.shape[1]) - heads * depth :]
+        flat = ops.reshape(merged, [merged.shape[0], heads * depth])
+        return ops.reshape(flat * ops.sigmoid(gate), merged.shape)
+    results = ops.custom(
+        "attention.mla.cp_merge_partials",
+        device=received.device,
+        # The kernel reads the gate only beside `has_output_gate`; the merge's
+        # own input stands in for it otherwise, and costs nothing.
+        values=[
+            received,
+            received if output_gate is None else output_gate,
+        ],
+        out_types=[
+            TensorType(
+                dtype=received.dtype,
+                shape=(received.shape[0], heads, depth),
+                device=received.device,
+            )
+        ],
+        parameters={
+            "dcp_size": dcp_size,
+            "lanes": lanes,
+            "dtype": received.dtype,
+            "has_output_gate": output_gate is not None,
+        },
+    )
+    return results[0].tensor
 
 
 def mla_kpool_compress(
@@ -4861,42 +5937,46 @@ def mla_kpool_compress(
     cache_lengths: TensorValue,
     kpool: int,
 ) -> TensorValue:
-    """Compresses each complete k-pool into one candidate key.
+    """Compresses each complete k-pool of this call's tokens into one key.
 
-    A pool covers ``kpool`` consecutive tokens of one request and collapses to
-    a single key: a per-channel softmax over ``gate + ape`` across the pool's
-    members, weighting their keys. Pooling is what lets the DSA indexer score
-    ``kv_len / kpool`` candidates instead of ``kv_len``; a pooled key is
-    immutable once its members exist, which is what makes it cacheable.
+    A *k-pool* is ``kpool`` consecutive tokens of one request that the
+    sparse attention indexer scores as one pooled key. Pool ``p`` covers
+    absolute positions ``[p * kpool, (p + 1) * kpool)``. For each channel,
+    the op takes a float32 softmax of ``gate + ape`` across the pool's
+    tokens and uses it to weight their keys.
 
-    Only complete pools are emitted. The tokens after the last complete pool
-    are the caller's tail to handle.
+    The op builds only pools whose tokens all arrive in this call. When a
+    request's cached prefix ends partway through a pool, the op skips the
+    call's tokens up to the next pool boundary. :func:`mla_kpool_ring_close`
+    closes that pool. :func:`mla_kpool_seed_tail` saves the tokens after the
+    last complete pool.
 
     Args:
-        k: Layer-normed indexer keys, ``[total_tokens, head_dim]``.
-        gate: Per-token gate scores, ``[total_tokens, head_dim]``, same dtype
-            as ``k``.
-        ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
-        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
-        pool_row_offsets: Pool row offsets per request, ``[batch + 1]``.
-        cache_lengths: Cached-prefix length per request, ``[batch]``. A pool
-            covers absolute positions, so this is what places the call's
-            tokens on the pool grid.
-        kpool: Tokens per pool.
+        k: The layer-normed indexer keys, ``[total_tokens, head_dim]``.
+        gate: The gate score of each token, ``[total_tokens, head_dim]``, in
+            the dtype of ``k``.
+        ape: The float32 within-pool position embedding,
+            ``[kpool, head_dim]``.
+        input_row_offsets: The uint32 token row offsets of each request,
+            ``[batch + 1]``.
+        pool_row_offsets: The uint32 pool row offsets of each request,
+            ``[batch + 1]``. Request ``b`` owns output rows
+            ``[pool_row_offsets[b], pool_row_offsets[b + 1])``. The last entry
+            is the total pool count.
+        cache_lengths: The uint32 cached-prefix length of each request,
+            ``[batch]``, which places the call's tokens on the pool grid.
+        kpool: The number of tokens per pool.
 
     Returns:
-        ``[total_tokens // kpool, head_dim]`` pooled keys, dtype of ``k``.
-
-        The row count is an upper bound, not the exact pool count: the
-        exact count is data-dependent -- a sum of per-request floors --
-        and the graph compiler needs an output shape derivable from the
-        inputs. The kernel grids on the true pool count it reads from
-        ``pool_row_offsets``, so trailing rows are never written and never
-        read; ``pool_row_offsets`` is what locates each request's pools.
+        The pooled keys, ``[total_tokens // kpool, head_dim]``, in the dtype
+        of ``k``. The op writes rows ``[0, pool_row_offsets[-1])`` and leaves
+        the rest unwritten.
 
     Raises:
-        ValueError: If ``kpool`` is not positive, if the operand ranks or head
-            dims disagree, or if ``ape`` is not ``[kpool, head_dim]``.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``k`` or ``gate`` is not rank 2.
+        ValueError: If ``k`` and ``gate`` differ in ``head_dim`` or dtype.
+        ValueError: If ``ape`` is not ``[kpool, head_dim]``.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -4947,46 +6027,62 @@ def mla_kpool_expand_topk(
     cache_lengths: TensorValue,
     kpool: int,
     always_select_tail: bool = True,
+    own_group: bool = False,
 ) -> TensorValue:
-    """Expands selected k-pool ids back into the token positions they cover.
+    """Expands selected k-pool ids into the token positions they cover.
 
-    The indexer selects pools; attention reads tokens. Pool ``p`` covers
-    positions ``[p * kpool, (p + 1) * kpool)``, so the selection widens from
-    ``pool_topk`` to ``pool_topk * kpool``.
+    Pool ``p`` covers token positions ``[p * kpool, (p + 1) * kpool)``, so
+    each row of ``pool_topk`` pool ids becomes ``pool_topk * kpool``
+    positions. With ``always_select_tail``, each row also gets the query's
+    most recent ``visible % kpool`` positions, which no complete pool covers
+    yet. ``visible`` is the request's cache length plus the query's index in
+    the request plus 1.
 
-    With ``always_select_tail`` the row also carries up to ``kpool - 1`` of
-    the query's most recent positions, the ones no complete pool covers yet,
-    so the result is ``kpool - 1`` columns wider. The tail is located from
-    the query's visible count, so it tracks the pool currently filling.
+    Each output row holds the selected pools' positions in selection order,
+    then the tail positions, then ``-1`` in the remaining columns. The op
+    skips negative pool ids, so every valid entry comes before the padding.
 
-    Each row is packed: the selected pools in selection order, then the tail,
-    then ``-1`` in every remaining column, never a clamped valid position,
-    which would point attention at a token the indexer did not choose. Packing
-    keeps every valid entry ahead of the padding, which the sparse decode
-    relies on when it bounds its scan by the context length.
+    With ``own_group`` the tail is the query's own group instead: the positions
+    from the group's first token through the query itself, ``1`` to ``kpool``
+    of them. It pairs with ``mla_fp8_index_top_k(..., own_group=True)``, which
+    scores only the pools strictly before the query's group.
 
     Args:
-        pool_ids: Selected pool ids, ``[total_seq_len, pool_topk]`` int32.
-        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
-        cache_lengths: Cached tokens per request, ``[batch]``.
-        kpool: Tokens per pool.
-        always_select_tail: Whether to append the trailing partial pool.
+        pool_ids: The int32 selected pool ids,
+            ``[total_seq_len, pool_topk]``, ``-1`` where the indexer selected
+            no pool.
+        input_row_offsets: The uint32 token row offsets of each request,
+            ``[batch + 1]``.
+        cache_lengths: The uint32 number of cached tokens of each request,
+            ``[batch]``.
+        kpool: The number of tokens per pool.
+        always_select_tail: Whether to append the positions of the
+            incomplete trailing pool. Defaults to ``True``.
+        own_group: Whether the appended tail is the query's own group, query
+            included. Requires ``always_select_tail``. Defaults to ``False``.
 
     Returns:
-        ``[total_seq_len, pool_topk * kpool + tail]`` int32 token positions,
-        ``-1`` where unused, where ``tail`` is ``kpool - 1`` when
-        ``always_select_tail`` and ``0`` otherwise.
+        The int32 token positions,
+        ``[total_seq_len, pool_topk * kpool + tail]``, ``-1`` where unused.
+        ``tail`` is ``kpool`` with ``own_group``, ``kpool - 1`` with
+        ``always_select_tail``, and ``0`` otherwise.
 
     Raises:
-        ValueError: If ``kpool`` is not positive or ``pool_ids`` is not rank 2.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``pool_ids`` is not rank 2.
+        ValueError: If ``own_group`` is set without ``always_select_tail``.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
     if pool_ids.rank != 2:
         raise ValueError(f"pool_ids must be rank 2, got {pool_ids.rank}")
+    if own_group and not always_select_tail:
+        raise ValueError("own_group appends the tail, so it needs it enabled.")
 
     pool_topk = int(pool_ids.shape[1])
-    tail_width = (kpool - 1) if always_select_tail else 0
+    tail_width = (
+        kpool if own_group else (kpool - 1 if always_select_tail else 0)
+    )
 
     return ops.custom(
         "attention.mla.kpool.expand_topk",
@@ -5003,6 +6099,7 @@ def mla_kpool_expand_topk(
             "kpool": kpool,
             "pool_topk": pool_topk,
             "always_select_tail": always_select_tail,
+            **({"own_group": True} if own_group else {}),
         },
     )[0].tensor
 
@@ -5019,39 +6116,50 @@ def mla_kpool_seed_tail(
     k_norm_bias: TensorValue | None = None,
     k_norm_epsilon: float | None = None,
 ) -> None:
-    """Stashes a prefill chunk's trailing tokens into the tail ring.
+    """Saves each request's incomplete trailing k-pool to the tail ring.
 
-    Whole pools compress directly from ``k``/``gate`` via
-    :func:`mla_kpool_compress`; the tokens after the last complete pool are
-    that request's in-progress pool and have nowhere else to go until later
-    tokens complete it, so they seed this per-request ring.
-    :func:`mla_kpool_ring_close` reads them back and closes the pool once it
-    fills.
+    :func:`mla_kpool_compress` builds only complete k-pools. For each
+    request, this op copies the keys and gate scores of the tokens after its
+    last complete pool into the request's ring slot. Those are the positions
+    from ``max(cache_length, (end // kpool) * kpool)`` up to ``end``, where
+    ``end`` is the cache length plus the request's new tokens. A token at
+    ``position`` goes to index ``position % kpool`` of the slot.
+    :func:`mla_kpool_ring_close` and :func:`mla_kpool_append` read them once
+    later tokens complete the pool.
 
     Args:
-        tail: Persistent slot-indexed ring, mutated in place, dtype of
-            ``k``, ``[max_slots, 2, kpool, head_dim]``. Index 0 holds keys,
+        tail: The persistent ring of incomplete pools, one slot per request,
+            ``[max_slots, 2, kpool, head_dim]`` in the dtype of ``k``,
+            updated in place. Index 0 of the second axis holds keys, and
             index 1 holds gate scores.
-        k: Indexer keys, ``[total_tokens, head_dim]``: layer-normed, or
-            raw with the key norm given.
-        gate: Per-token gate scores, ``[total_tokens, head_dim]``, same dtype
-            as ``k``.
-        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
-        cache_lengths: Cached-prefix length per request, ``[batch]``.
-        slot_idx: Ring slot per request, ``[batch]`` uint32.
-        kpool: Tokens per pool.
-        k_norm_weight: The key norm's scale, ``[head_dim]`` in ``k``'s dtype,
-            given with ``k_norm_bias`` and ``k_norm_epsilon`` for raw keys.
-            The kernel then layer-norms each key itself and stores the bits
-            :func:`~max.graph.ops.layer_norm` gives in ``k``'s dtype; it
-            does so for 128-channel keys. ``None`` takes ``k`` as normed.
-        k_norm_bias: The key norm's shift, ``[head_dim]``.
-        k_norm_epsilon: The key norm's epsilon.
+        k: The indexer keys, ``[total_tokens, head_dim]``, layer-normed or
+            raw when the key norm arguments are set.
+        gate: The gate score of each token, ``[total_tokens, head_dim]``, in
+            the dtype of ``k``.
+        input_row_offsets: The uint32 token row offsets of each request,
+            ``[batch + 1]``.
+        cache_lengths: The uint32 cached-prefix length of each request,
+            ``[batch]``.
+        slot_idx: The uint32 ring slot of each request, ``[batch]``.
+        kpool: The number of tokens per pool.
+        k_norm_weight: The key LayerNorm scale, ``[head_dim]`` in the dtype
+            of ``k``. Set it with ``k_norm_bias`` and ``k_norm_epsilon`` to
+            pass raw keys. The op then layer-normalizes each key to the same
+            values :func:`~max.graph.ops.layer_norm` gives in the dtype of
+            ``k``. Defaults to ``None``, which takes ``k`` as normalized.
+        k_norm_bias: The key LayerNorm bias, ``[head_dim]`` in the dtype of
+            ``k``. Defaults to ``None``.
+        k_norm_epsilon: The key LayerNorm epsilon. Defaults to ``None``.
 
     Raises:
-        ValueError: If ``kpool`` is not positive, if the operand ranks or
-            head dims disagree, or if the key norm is given in part, in the
-            wrong shape or dtype, or for keys other than 128 channels wide.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``k`` or ``gate`` is not rank 2.
+        ValueError: If ``k`` and ``gate`` differ in ``head_dim`` or dtype.
+        ValueError: If only some of ``k_norm_weight``, ``k_norm_bias``, and
+            ``k_norm_epsilon`` are set.
+        ValueError: If the key norm weights are not rank-1 ``[head_dim]``
+            tensors in the dtype of ``k``.
+        ValueError: If the key norm is set and ``head_dim`` is not 128.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -5136,48 +6244,46 @@ def mla_kpool_ring_close(
     slot_idx: TensorValue,
     kpool: int,
 ) -> tuple[TensorValue, TensorValue]:
-    """Closes each request's pending tail-ring pool, ragged and unconditional.
+    """Closes each request's pending k-pool with this call's first tokens.
 
-    A cached prefix ending mid-pool leaves that pool's earlier members in
-    ``tail``; neither :func:`mla_kpool_compress` nor :func:`mla_kpool_seed_tail`
-    reads them back -- ``compress`` only ever builds pools entirely from its
-    own call's tokens, skipping the leading remainder the ring already holds.
-    This op is the one that reads that remainder, closing the pool once a
-    call brings enough new tokens to finish it.
-
-    This takes a ragged, arbitrary-width
-    chunk per request rather than a fixed ``next_n``, and closes at most one
-    pool per request per call: the ring never holds more than ``kpool - 1``
-    members between calls, so there is never a second one pending to close.
-    Any further pools a call completes are entirely new tokens and are
-    :func:`mla_kpool_compress`'s job, which already skips exactly the tokens
-    this op consumes.
+    When a request's cached prefix ends partway through a k-pool, the tail
+    ring holds that pool's first ``cache_length % kpool`` tokens, written by
+    :func:`mla_kpool_seed_tail`. The op pools them with the call's first
+    ``kpool - cache_length % kpool`` tokens, using the same per-channel
+    softmax as :func:`mla_kpool_compress`. It closes at most one pool per
+    request. :func:`mla_kpool_compress` builds the call's later complete
+    pools.
 
     Args:
-        tail: Persistent slot-indexed ring, dtype of ``k``, ``[max_slots, 2,
-            kpool, head_dim]``. Read only here -- :func:`mla_kpool_seed_tail`
-            is what mutates it.
+        tail: The persistent ring of incomplete pools, one slot per request,
+            ``[max_slots, 2, kpool, head_dim]`` in the dtype of ``k``. The op
+            reads it and doesn't update it.
         k: This call's layer-normed keys, ``[total_tokens, head_dim]``.
-        gate: This call's gate scores, ``[total_tokens, head_dim]``, same
-            dtype as ``k``.
-        ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
-        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
-        cache_lengths: Cached-prefix length per request, ``[batch]``.
-        slot_idx: Ring slot per request, ``[batch]`` uint32.
-        kpool: Tokens per pool.
+        gate: This call's gate scores, ``[total_tokens, head_dim]``, in the
+            dtype of ``k``.
+        ape: The float32 within-pool position embedding,
+            ``[kpool, head_dim]``.
+        input_row_offsets: The uint32 token row offsets of each request,
+            ``[batch + 1]``.
+        cache_lengths: The uint32 cached-prefix length of each request,
+            ``[batch]``.
+        slot_idx: The uint32 ring slot of each request, ``[batch]``.
+        kpool: The number of tokens per pool.
 
     Returns:
-        A ``(pooled, closed_pool)`` pair:
-
-        - ``pooled``: ``[batch, head_dim]`` pooled keys, dtype of ``k``,
-          meaningful only where ``closed_pool`` is non-negative.
-        - ``closed_pool``: ``[batch]`` int32 pool id closed this call, or
-          ``-1`` where that request had nothing pending, or not yet enough
-          new tokens to finish it.
+        A tuple of the pooled keys and the closed pool ids. The pooled keys
+        are ``[batch, head_dim]`` in the dtype of ``k``, where ``batch`` is
+        ``cache_lengths.shape[0]``. The op writes only the rows whose pool id
+        is non-negative. The pool ids are int32, ``[batch]``: the id
+        ``cache_length // kpool`` of the pool each request closed, or ``-1``
+        when the request had no pending pool or too few new tokens to finish
+        it.
 
     Raises:
-        ValueError: If ``kpool`` is not positive or the operand ranks or
-            head dims disagree.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``k`` or ``gate`` is not rank 2.
+        ValueError: If ``k`` and ``gate`` differ in ``head_dim`` or dtype.
+        ValueError: If ``ape`` is not ``[kpool, head_dim]``.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -5273,46 +6379,65 @@ def mla_kpool_append(
     k_norm_bias: TensorValue | None = None,
     k_norm_epsilon: float | None = None,
 ) -> None:
-    """Pools, FP8-quantizes and caches every k-pool this call completes.
+    """Pools, FP8-quantizes, and caches every k-pool this call completes.
 
-    One launch with the same bytes as :func:`mla_kpool_ring_close` and
-    :func:`mla_kpool_compress`, each pooled key then quantized as one
-    ``float8_e4m3fn`` group with a ``float32`` scale
-    (:func:`quantize_dynamic_scaled_float8`, ``group_size_or_per_token`` the
-    key width) and stored with :func:`store_k_cache_ragged` and
-    :func:`store_k_scale_cache_ragged`. Pool ``P`` lands at cache positions
-    ``[P * kpool, (P + 1) * kpool)``, ``head_dim // kpool`` values each, with
-    the pool's scale in every one of them.
+    A *k-pool* is ``kpool`` consecutive tokens of one request that the
+    sparse attention indexer scores as one pooled key. The op pools each
+    k-pool that this call's tokens complete, including a pool it closes
+    from the tail ring, as :func:`mla_kpool_ring_close` and
+    :func:`mla_kpool_compress` do. It quantizes each pooled key to FP8 E4M3
+    with one float32 scale and writes it to ``kv_collection``.
 
-    The tail ring is only read; run :func:`mla_kpool_seed_tail` after this.
+    The cache length of each request places its pools. Pool ``P`` fills
+    cache positions ``[P * kpool, (P + 1) * kpool)``, with
+    ``head_dim // kpool`` values at each position. Each of those positions
+    stores the pool's scale.
+
+    The op reads the tail ring and doesn't update it. Call
+    :func:`mla_kpool_seed_tail` after this op.
 
     Args:
-        tail: Persistent slot-indexed ring, dtype of ``k``, ``[max_slots, 2,
-            kpool, head_dim]``.
-        k: This call's keys, ``[total_tokens, head_dim]``: layer-normed, or
-            raw with the key norm given.
-        gate: This call's gate scores, ``[total_tokens, head_dim]``, same
-            dtype as ``k``.
-        ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
-        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
-        slot_idx: Ring slot per request, ``[batch]`` uint32.
-        kv_collection: The pooled key cache, FP8 with float32 scales.
-        layer_idx: uint32 scalar, the layer to write.
-        kpool: Tokens per pool.
-        quantization_granularity: Cache values per scale.
-        scale_ub: Upper bound on a pool's max-abs before its scale derives.
-        k_norm_weight: The key norm's scale, given with ``k_norm_bias`` and
-            ``k_norm_epsilon`` for raw keys, which the kernel layer-norms
-            itself; see :func:`mla_kpool_seed_tail`. The ring holds normed
-            keys either way.
-        k_norm_bias: The key norm's shift, ``[head_dim]``.
-        k_norm_epsilon: The key norm's epsilon.
+        tail: The persistent ring of incomplete pools, one slot per request,
+            ``[max_slots, 2, kpool, head_dim]`` in the dtype of ``k``.
+        k: This call's keys, ``[total_tokens, head_dim]``, layer-normed or
+            raw when the key norm arguments are set. ``head_dim`` must be a
+            multiple of ``kpool``.
+        gate: This call's gate scores, ``[total_tokens, head_dim]``, in the
+            dtype of ``k``.
+        ape: The float32 within-pool position embedding,
+            ``[kpool, head_dim]``.
+        input_row_offsets: The uint32 token row offsets of each request,
+            ``[batch + 1]``.
+        slot_idx: The uint32 ring slot of each request, ``[batch]``.
+        kv_collection: The pooled key cache, ``head_dim // kpool`` values
+            wide at each position. It must have ``kv_scales``,
+            ``scales_page_stride``, and ``scales_lookup_table`` set.
+        layer_idx: The uint32 scalar that selects the cache layer.
+        kpool: The number of tokens per pool.
+        quantization_granularity: The number of cache values per scale.
+        scale_ub: The upper bound on a pool's maximum absolute value when the
+            op computes its scale. Defaults to ``1200.0``.
+        k_norm_weight: The key LayerNorm scale, ``[head_dim]`` in the dtype
+            of ``k``. Set it with ``k_norm_bias`` and ``k_norm_epsilon`` to
+            pass raw keys, which the op normalizes as
+            :func:`mla_kpool_seed_tail` does. Defaults to ``None``.
+        k_norm_bias: The key LayerNorm bias, ``[head_dim]`` in the dtype of
+            ``k``. Defaults to ``None``.
+        k_norm_epsilon: The key LayerNorm epsilon. Defaults to ``None``.
 
     Raises:
-        ValueError: If ``kpool`` is not positive, if the operand shapes or
-            dtypes disagree, if the cache carries no scales, or if the key
-            norm is given in part or does not fit the keys; see
-            :func:`mla_kpool_seed_tail`.
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``kpool`` is less than 1.
+        ValueError: If ``k`` or ``gate`` is not rank 2.
+        ValueError: If ``k`` and ``gate`` differ in ``head_dim`` or dtype.
+        ValueError: If ``ape`` is not ``[kpool, head_dim]``.
+        ValueError: If ``kv_collection`` lacks ``kv_scales``,
+            ``scales_page_stride``, or ``scales_lookup_table``.
+        ValueError: If only some of ``k_norm_weight``, ``k_norm_bias``, and
+            ``k_norm_epsilon`` are set.
+        ValueError: If the key norm weights are not rank-1 ``[head_dim]``
+            tensors in the dtype of ``k``.
+        ValueError: If the key norm is set and ``head_dim`` is not 128.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -5369,6 +6494,172 @@ def mla_kpool_append(
         parameters={
             "head_dim": int(k.shape[1]),
             "kpool": kpool,
+            "quantization_granularity": quantization_granularity,
+        },
+    )
+
+
+@_rejects_split_head_dims
+def mla_kpool_pool_store(
+    k: TensorValue,
+    w_value: TensorValue,
+    w_gate: TensorValue,
+    ape: TensorValue,
+    norm_gamma: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    key_collection: PagedCacheValues,
+    key_layer_idx: TensorValue,
+    kv_collection: PagedCacheValues,
+    layer_idx: TensorValue,
+    kpool: int,
+    quantization_granularity: int,
+    norm_eps: float,
+    scale_ub: float = 1200.0,
+) -> None:
+    """Pools, norms, ropes and FP8-caches every k-pool this call completes.
+
+    The Hy4-flash indexer's pooling in one launch. Per group of ``kpool``
+    token keys ``k_m`` and per channel ``c``::
+
+        v[m, c]  = sum_j w_value[c, j] * k_m[j]
+        g[m, c]  = sum_j w_gate[c, j] * k_m[j] + ape[m, c]
+        pooled   = sum_m v[m, c] * softmax_m(g[m, c])
+        y        = bf16(norm_gamma * pooled * rsqrt(mean(pooled**2) + eps))
+        pool key = bf16(interleaved rope of y's trailing rope_dim channels
+                        at the group's first token position)
+
+    The projections stay float32 inside the kernel, since a float32 matmul on
+    SM100 runs as TF32. The pool key is then quantized as one
+    ``float8_e4m3fn`` group with a ``float32`` scale. Pool ``P`` lands at
+    ``kv_collection`` positions ``[P * kpool, (P + 1) * kpool)``,
+    ``head_dim // kpool`` values each, with the pool's scale in every one of
+    them, as :func:`mla_kpool_append` stores it.
+
+    The members of a pool that began in an earlier call are read from
+    ``key_collection``, a per-token leaf of ``head_dim``-wide ``k`` rows. This
+    op writes the trailing, still incomplete group of each request back to it,
+    so the leaf needs no other writer.
+
+    Args:
+        k: This call's normalized token keys, ``[total_tokens, head_dim]``,
+            the dtype of ``key_collection``.
+        w_value: Value projection ``[head_dim, head_dim]`` (output, input),
+            float32.
+        w_gate: Gate projection ``[head_dim, head_dim]`` (output, input),
+            float32.
+        ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
+        norm_gamma: RMSNorm scale of the pooled key, ``[head_dim]``, float32.
+        freqs_cis: Rotary table ``[max_position, rope_dim]`` with the cosine
+            and sine of pair ``i`` at columns ``2 * i`` and ``2 * i + 1``.
+            ``rope_dim`` is the number of trailing channels rotated. Round the
+            table to bfloat16 to match the reference, which multiplies by
+            bfloat16 cosines and sines.
+        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
+        key_collection: The per-token key leaf, bf16 ``head_dim`` wide, no
+            scales.
+        key_layer_idx: uint32 scalar, the layer to use in ``key_collection``.
+        kv_collection: The pooled key cache, FP8 with float32 scales, one
+            ``head_dim // kpool``-wide row per token.
+        layer_idx: uint32 scalar, the layer to write in ``kv_collection``.
+        kpool: Tokens per pool.
+        quantization_granularity: Cache values per scale; ``head_dim``.
+        norm_eps: Epsilon of the RMSNorm.
+        scale_ub: Upper bound on a pool's max-abs before its scale derives.
+
+    Raises:
+        ValueError: If ``kpool`` is not positive, if the operand shapes or
+            dtypes disagree, or if the pooled cache carries no scales.
+    """
+    if kpool < 1:
+        raise ValueError(f"kpool must be at least 1, got {kpool}")
+    if k.rank != 2:
+        raise ValueError(f"k must be rank 2, got {k.rank}")
+    head_dim = int(k.shape[1])
+    for name, w in (("w_value", w_value), ("w_gate", w_gate)):
+        if w.rank != 2 or w.dtype != DType.float32:
+            raise ValueError(f"{name} must be a rank 2 float32 tensor")
+        if int(w.shape[0]) != head_dim or int(w.shape[1]) != head_dim:
+            raise ValueError(
+                f"{name} must be [head_dim, head_dim] = [{head_dim},"
+                f" {head_dim}], got {w.shape}"
+            )
+    if (
+        ape.rank != 2
+        or ape.dtype != DType.float32
+        or int(ape.shape[0]) != kpool
+        or int(ape.shape[1]) != head_dim
+    ):
+        raise ValueError(
+            f"ape must be float32 [kpool, head_dim] = [{kpool}, {head_dim}],"
+            f" got {ape.dtype} {ape.shape}"
+        )
+    if (
+        norm_gamma.rank != 1
+        or norm_gamma.dtype != DType.float32
+        or int(norm_gamma.shape[0]) != head_dim
+    ):
+        raise ValueError(
+            f"norm_gamma must be float32 [head_dim] = [{head_dim}], got"
+            f" {norm_gamma.dtype} {norm_gamma.shape}"
+        )
+    if freqs_cis.rank != 2:
+        raise ValueError(f"freqs_cis must be rank 2, got {freqs_cis.rank}")
+    rope_dim = int(freqs_cis.shape[1])
+    if rope_dim < 2 or rope_dim % 2 or rope_dim > head_dim:
+        raise ValueError(
+            f"rope_dim ({rope_dim}) must be a positive even number of at most"
+            f" head_dim ({head_dim})"
+        )
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError(
+            "mla_kpool_pool_store needs a pooled cache with scales"
+        )
+    if key_collection.kv_blocks.dtype != k.dtype:
+        raise ValueError(
+            "the key leaf and k must share a dtype, got"
+            f" {key_collection.kv_blocks.dtype} and {k.dtype}"
+        )
+
+    ops.inplace_custom(
+        "attention.mla.kpool.pool_store.paged",
+        device=k.device,
+        values=[
+            k,
+            w_value,
+            w_gate,
+            ape,
+            norm_gamma,
+            freqs_cis,
+            input_row_offsets,
+            ops.constant(norm_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(scale_ub, DType.float32, device=DeviceRef.CPU()),
+            key_collection.kv_blocks,
+            key_collection.page_stride,
+            key_collection.cache_lengths,
+            key_collection.lookup_table,
+            key_collection.max_prompt_length,
+            key_collection.max_cache_length,
+            key_layer_idx,
+            kv_collection.kv_blocks,
+            kv_collection.page_stride,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            kv_collection.max_prompt_length,
+            kv_collection.max_cache_length,
+            kv_collection.kv_scales,
+            kv_collection.scales_page_stride,
+            kv_collection.scales_lookup_table,
+            layer_idx,
+        ],
+        parameters={
+            "head_dim": head_dim,
+            "kpool": kpool,
+            "rope_dim": rope_dim,
             "quantization_granularity": quantization_granularity,
         },
     )
@@ -5996,32 +7287,40 @@ def flash_attention_gpu(
     local_window_size: int = -1,
     valid_length: TensorValue | None = None,
 ) -> TensorValue:
-    """Computes flash attention using a GPU-optimized kernel.
+    """Computes flash attention over dense batches of attention heads.
+
+    The op runs the attention kernel for the device of ``q``, which can be
+    the CPU.
 
     Args:
         q: The query tensor, of shape ``[batch, seq_len, num_heads,
             head_dim]``.
         k: The key tensor, of shape ``[batch, seq_len, num_heads,
-            head_dim]``.
+            head_dim]``, in the dtype of ``q``.
         v: The value tensor, of shape ``[batch, seq_len, num_heads,
-            head_dim]``.
+            head_dim]``, in the dtype of ``q``.
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention.
+            attention. Defaults to ``-1``.
         valid_length: The optional tensor of shape ``[batch]`` with dtype
-            uint32. When provided, uses the padded kernel variant that
-            respects the valid sequence lengths for each batch element.
+            uint32. When provided, the op runs the padded kernel variant,
+            which respects the valid sequence length of each batch element
+            and runs only on a GPU.
 
     Returns:
-        The output tensor, of shape ``[batch, seq_len, num_heads,
-        head_dim]``.
+        The output tensor, with the shape and dtype of ``q``.
+
+    Raises:
+        ValueError: If ``q``, ``k``, and ``v`` differ in dtype or head
+            dimension or are not rank 4, or ``valid_length`` is not a rank-1
+            uint32 tensor with one entry per batch element.
 
     The following example applies causal attention to a batch of
     queries on a GPU:
 
-    .. Skipped without an NVIDIA or AMD GPU: the kernel has no CPU
-       implementation, and Apple GPUs are untested. The ``start``/``end``
+    .. Skipped without an NVIDIA or AMD GPU: the example builds its graph
+       for a GPU, and Apple GPUs are untested. The ``start``/``end``
        pair also covers the invisible check, which reads this block's
        results.
     .. skip: start if(__import__("max.driver").driver.accelerator_count() == 0 or __import__("sys").platform == "darwin", reason="requires an NVIDIA or AMD GPU")
@@ -6201,22 +7500,32 @@ def flash_attention(
 ) -> TensorValue:
     """Computes flash attention over dense tensors on the device of ``q``.
 
-    Picks the CPU or GPU kernel for the device. The mask, when given, is cast
-    to the dtype of ``q``. On GPU, a head dim other than 64 or 128 runs as
-    separate matmul and softmax ops, unless the heads are grouped.
+    Runs the attention kernel for the device of ``q``. The mask, when given,
+    is cast to the dtype of ``q``. On GPU, a head dim other than 64 or 128
+    runs as separate matmul and softmax ops, unless the heads are grouped.
 
     Args:
-        q: Query tensor of shape [batch, q_seq_len, num_heads, head_dim]
-        k: Key tensor of shape [batch, kv_seq_len, num_heads, head_dim]
-        v: Value tensor of shape [batch, kv_seq_len, num_heads, head_dim]
-        scale: Scaling factor for attention scores.
-        mask: Optional additive mask tensor. Rank 3 of shape
-            [batch, q_seq_len, kv_seq_len] broadcasts across attention
-            heads. Rank 4 of shape [batch, num_heads, q_seq_len,
-            kv_seq_len] applies a per-head bias.
+        q: The query tensor, ``[batch, q_seq_len, num_heads, head_dim]``.
+        k: The key tensor, ``[batch, kv_seq_len, num_kv_heads, head_dim]``,
+            in the dtype of ``q``. ``num_kv_heads`` is ``num_heads`` or, for
+            grouped heads, a smaller head count.
+        v: The value tensor, ``[batch, kv_seq_len, num_kv_heads,
+            head_dim]``, in the dtype of ``q``.
+        scale: The scaling factor for attention scores.
+        mask: The optional additive mask tensor. Rank 3 of shape
+            ``[batch, q_seq_len, kv_seq_len]`` broadcasts across attention
+            heads. Rank 4 of shape ``[batch, num_heads, q_seq_len,
+            kv_seq_len]`` applies a per-head bias.
 
     Returns:
-        Output tensor of shape [batch, q_seq_len, num_heads, head_dim]
+        The output tensor, with the shape and dtype of ``q``.
+
+    Raises:
+        ValueError: If ``q``, ``k``, and ``v`` differ in dtype, batch size,
+            or head dimension, or are not rank 4. This includes when a
+            tensor is on another device than ``q``, or ``mask`` is not rank 3
+            or 4 or its batch, head, or sequence extents differ from the
+            inputs'.
     """
     if mask is not None:
         mask = TensorValue(mask).cast(q.dtype)
@@ -6371,63 +7680,92 @@ def flash_attention_ragged(
     output_dtype: DType | None = None,
     token_sink: TensorValue | None = None,
 ) -> TensorValue:
-    """Computes flash (self) attention provided the ``!mo.opaque`` KV Cache.
+    """Computes flash self-attention over ragged inputs and a paged KV cache.
 
-    Notably, this materializes the attention mask (dependent on
-    :class:`MHAMaskVariant`) within the kernel. ``input`` and
-    ``input_row_offsets`` are used together to implement the ragged tensor.
-    ``input_row_offsets`` indicates where each batch starts and ends in
-    ``input``.
+    The kernel materializes the attention mask, which ``mask_variant``
+    selects. ``input`` and ``input_row_offsets`` together form the ragged
+    tensor: ``input_row_offsets`` indicates where each sequence starts and
+    ends in ``input``.
 
-    Note that this is self attention and the KV sequence length is assumed to
-    be equal to the Q sequence length. For KV sequence length != Q sequence
-    length, use :func:`cross_attention_ragged`.
+    This is self-attention over the cache: each sequence's queries attend
+    to the keys and values the cache holds for that sequence, its cached
+    tokens followed by its new tokens, so a sequence's key length is its
+    cache length plus its query length.
 
     When ``rel_logits`` is set, the kernel gathers an additive
     relative-position bias by ``rel_dist = q_pos - k_pos`` from a
     ``(total_q_tokens, heads, extent)`` table and adds it on every visible
-    position, with ``mask_str = "relative_logits"``. This path only
-    supports ``mask_variant`` values ``CAUSAL_MASK`` (with
-    ``local_window_size == -1``) and ``SLIDING_WINDOW_CAUSAL_MASK`` (with a
-    positive ``local_window_size``); ``sink_weights`` and ``rel_logits`` are
-    mutually exclusive. ``token_sink`` adds a per-token, per-head sink logit
-    to the ``rel_logits`` path instead.
+    position. This path supports only the ``mask_variant`` values
+    ``CAUSAL_MASK`` (with ``local_window_size == -1``) and
+    ``SLIDING_WINDOW_CAUSAL_MASK`` (with a positive ``local_window_size``);
+    ``sink_weights`` and ``rel_logits`` are mutually exclusive.
+    ``token_sink`` adds a per-token, per-head sink logit to the
+    ``rel_logits`` path.
 
     For a cache whose key and value head dims differ, ``input`` is
     ``head_dim`` wide and the output is ``v_head_dim`` wide.
 
-    ``attention.mha.ragged.paged`` and its sink variant take the KV collection's
-    mixed-step split record (zeros when it has none) as their last own operand
-    and split a mixed batch with it; the relative-logit calls do not split.
+    On NVIDIA GPUs, the op splits a mixed batch at the KV collection's
+    mixed-step split record and runs its decode rows and prefill rows on
+    separate routes into one output, with ``rel_logits`` and ``token_sink``
+    too.
+
+    A scaled quantized cache takes ``attention.mha.ragged.paged.scaled``,
+    which reads the per-block scales after the cache's own operands and
+    dequantizes K and V on read. Its queries stay in the activation dtype
+    instead of the cache dtype. Only a target that registers that op runs it,
+    and it takes no sink weights, relative logits, or split head dims.
 
     Args:
-        kv_params: KVCacheParams object containing key-value cache parameters.
-        input: TensorValue representing the input tensor with shape
-            ``[total_seq_len, num_heads, head_dim]``.
-        input_row_offsets: TensorValue indicating the start and end of each
-            batch in the input tensor with shape ``[batch_size + 1]``.
-        kv_collection: PagedCacheValues object for managing key-value cache.
-        layer_idx: TensorValue representing the layer index, expected to have
-            dtype uint32.
-        mask_variant: MHAMaskVariant specifying the type of attention mask to
-            use. With ``rel_logits``, only ``CAUSAL_MASK`` and
+        kv_params: The KV cache parameters.
+        input: The queries, ``[total_seq_len, num_heads, head_dim]``, in the
+            cache's dtype, or in the activation dtype over a scaled quantized
+            cache.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        kv_collection: The paged KV cache. Its
+            ``attention_dispatch_metadata`` must be set.
+        layer_idx: The uint32 layer index.
+        mask_variant: The type of attention mask to use. With
+            ``rel_logits``, only ``CAUSAL_MASK`` and
             ``SLIDING_WINDOW_CAUSAL_MASK`` are supported.
-        scale: float value used to scale the attention scores.
-        local_window_size: int specifying the size of the local attention
-            window, default is -1 for no local window.
-        sink_weights: Optional tensor of shape ``[num_heads]`` containing
-            learnable sink weights for each attention head.
-        rel_logits: Optional relative-position bias table with shape
-            ``[total_seq_len, num_heads, extent]``; row ``r`` matches
-            ``input``'s own ragged-flat row convention.
-        output_dtype: Dtype for the attention output. Defaults to
+        scale: The value that scales the attention scores.
+        local_window_size: The size of the local attention window. Defaults
+            to ``-1``, for no local window.
+        sink_weights: The optional learnable sink weight of each attention
+            head, ``[num_heads]``.
+        rel_logits: The optional relative-position bias table,
+            ``[total_seq_len, num_heads, extent]``, in the dtype of
+            ``input``; row ``r`` matches ``input``'s own ragged-flat row
+            convention.
+        output_dtype: The dtype of the attention output. Defaults to
             ``input.dtype``.
-        token_sink: Optional attention sink logits with shape
+        token_sink: The optional attention sink logits,
             ``[total_seq_len, num_heads]``, in ``input``'s ragged-flat row
-            convention and dtype. Requires ``rel_logits`` and the SM100
-            kernel. Each logit is an extra softmax key, scaled by neither
-            ``scale`` nor ``rel_logits``, with a zero value, so the output is
-            ``softmax([scores, sink]) @ [V, 0]``.
+            convention and dtype. Requires ``rel_logits`` and either the
+            NVIDIA FlashAttention 4 (FA4) route at a head width other than
+            256 or 512, or the FlashAttention 2 (FA2) route. AMD and SM90
+            routes are unsupported. Each logit is an extra softmax key,
+            scaled by neither ``scale`` nor ``rel_logits``, with a zero
+            value, so the
+            output is ``softmax([scores, sink]) @ [V, 0]``.
+
+    Returns:
+        The attention output, ``[total_seq_len, num_heads, out_dim]``, where
+        ``out_dim`` is ``head_dim``, or ``v_head_dim`` for a cache whose key
+        and value head dims differ.
+
+    Raises:
+        ValueError: If an argument's rank, dtype, or shape is unsupported.
+            This includes when ``input`` is not rank 3 or not the cache's
+            dtype, ``layer_idx`` or ``input_row_offsets`` is not uint32,
+            ``kv_params`` and ``kv_collection`` disagree on split head dims,
+            ``kv_collection`` has no attention dispatch metadata,
+            ``sink_weights`` and ``rel_logits`` are both given, ``token_sink``
+            comes without ``rel_logits`` or on a CPU, or ``rel_logits`` comes
+            with an unsupported mask, window, or split cache.
+            A scaled quantized cache takes ``input`` in any dtype, and raises
+            when it has split head dims or no scale operands, or comes with
+            ``sink_weights`` or ``rel_logits``.
     """
     input_rank_expected = 3
     if input.rank != input_rank_expected:
@@ -6435,7 +7773,20 @@ def flash_attention_ragged(
             f"expected input of rank {input_rank_expected} but got {input.rank}"
         )
 
-    if input.dtype != kv_params.dtype:
+    scaled = kv_params.quantized_kv_cache
+    if scaled:
+        if sink_weights is not None or rel_logits is not None:
+            raise ValueError(
+                "flash_attention_ragged over a scaled quantized KV cache takes"
+                " no sink_weights or rel_logits"
+            )
+        if kv_params.has_split_head_dims:
+            raise ValueError(
+                "flash_attention_ragged over a scaled quantized KV cache does"
+                " not read split key and value head dims"
+            )
+        _check_scale_operands("flash_attention_ragged", kv_collection)
+    elif input.dtype != kv_params.dtype:
         raise ValueError(
             f"expected input to be dtype: {kv_params.dtype}, got {input.dtype}"
         )
@@ -6481,8 +7832,8 @@ def flash_attention_ragged(
         raise ValueError("token_sink requires rel_logits")
     if token_sink is not None and input.device.is_cpu():
         raise ValueError(
-            "token_sink is read only by the SM100 GPU kernel; the CPU kernel"
-            " would drop it"
+            "token_sink is read only by the GPU attention kernels; the CPU"
+            " kernel would drop it"
         )
 
     dispatch_metadata = kv_collection.attention_dispatch_metadata
@@ -6553,6 +7904,8 @@ def flash_attention_ragged(
         op_name = "attention.mha.ragged.paged"
         if sink_weights is not None:
             op_name = "attention.mha.ragged.paged.sink_weights"
+        if scaled:
+            op_name = "attention.mha.ragged.paged.scaled"
         if v_head_dim is not None:
             parameters["v_head_dim"] = v_head_dim
 
@@ -6599,10 +7952,11 @@ def flash_attention_ragged_gpu(
     scale: float,
     local_window_size: int = -1,
     segment_ids: TensorValueLike | None = None,
+    sink_weights: TensorValueLike | None = None,
 ) -> TensorValue:
     """Computes flash attention for ragged inputs without a KV cache.
 
-    Uses a GPU-optimized kernel.
+    Runs a GPU-optimized kernel.
 
     Args:
         q: The query tensor, of shape ``[total_seq_len, num_heads,
@@ -6621,17 +7975,23 @@ def flash_attention_ragged_gpu(
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention.
-        segment_ids: Each token's int32 segment id, of shape
-            ``[total_seq_len]``, to attend under a segment mask instead of
-            ``mask_variant``, which must be ``NULL_MASK``. A query sees a
-            key iff either token's id is -1 or the ids are equal. Within
-            each sequence the ids must be nondecreasing, with -1 the only
-            negative id.
+            attention. With ``SLIDING_WINDOW_BAND_MASK``, a query sees the
+            keys of its own sequence less than this many positions away on
+            either side. Defaults to ``-1``.
+        segment_ids: The optional int32 segment id of each token, of shape
+            ``[total_seq_len]``. With it, a segment mask applies, and
+            ``mask_variant`` must be ``NULL_MASK`` with no window. A query
+            sees a key if and only if either token's id is -1 or the ids are
+            equal. Within each sequence the ids must be nondecreasing, with
+            -1 the only negative id.
+        sink_weights: The optional attention sink logit of each head, of shape
+            ``[num_heads]`` and ``q``'s dtype. It acts as one extra key per
+            head with no value: ``exp(sink)`` joins every query's softmax
+            denominator and adds nothing to the output. It works with every
+            mask variant but not with ``segment_ids``.
 
     Returns:
-        The output tensor, of shape ``[total_seq_len, num_heads,
-        head_dim]``.
+        The output tensor, with the shape and dtype of ``q``.
 
     Raises:
         ValueError: If the inputs' dtypes, ranks or shapes disagree, or if
@@ -6813,6 +8173,23 @@ def flash_attention_ragged_gpu(
         max_seq_len,
         ops.constant(scale, dtype=DType.float32, device=DeviceRef.CPU()),
     ]
+    op_name = "attention.mha.ragged.no_cache"
+    if sink_weights is not None:
+        if segment_ids is not None:
+            raise ValueError(
+                "sink_weights is not supported together with segment_ids"
+            )
+        sink_weights = TensorValue(sink_weights)
+        _check_rank(1, sink_weights=sink_weights)
+        _check_same_dtype(q=q, sink_weights=sink_weights)
+        if sink_weights.shape[0] != num_heads:
+            raise ValueError(
+                f"expected sink_weights to have shape [{num_heads}], "
+                f"got {sink_weights.shape}"
+            )
+        op_name = "attention.mha.ragged.no_cache.sink_weights"
+        # The mask's operands, if any, trail the sink.
+        values.append(sink_weights)
     parameters: dict[str, int | str | DType]
     if segment_ids is None:
         parameters = _mha_parameters(
@@ -6847,7 +8224,7 @@ def flash_attention_ragged_gpu(
         values += [segment_ids, input_row_offsets]
 
     return ops.custom(
-        "attention.mha.ragged.no_cache",
+        op_name,
         values=values,
         out_types=[
             TensorType(
@@ -6874,7 +8251,7 @@ def flare_mla_decode_ragged(
     *,
     qk_rope_dim: int = 64,
 ) -> TensorValue:
-    """Computes flash (self) attention provided the `!mo.opaque` KV Cache.
+    """Computes flash (self) attention provided the paged KV cache.
 
     Notably, this materializes the attention mask (dependent on MHAMaskVariant)
     within the kernel.
@@ -7171,17 +8548,45 @@ def flare_mla_prefill_plan(
     buffer_size: int,
     max_chunks: int = 16,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
-    """Plans how to process a batch of varying-length sequences.
+    """Plans the chunks for MLA prefill through a fixed-size buffer.
 
-    Sizes each chunk against a fixed-size buffer.
+    MLA prefill streams each sequence's cached and new tokens through a
+    buffer of ``buffer_size`` token rows. A sequence's length is its
+    cached tokens plus its new tokens, rounded up to the page size. The op
+    lays the sequences end to end and cuts the total into chunks of
+    ``buffer_size`` rows.
 
-    Each sequence in the batch has some existing cached tokens and new input
-    tokens. The kernel divides the total tokens into chunks of buffer_size.
+    For each chunk, the plan records where each sequence starts in the
+    buffer, where it starts in its cache, and how many buffer rows the chunk
+    fills. The batch's padded lengths must fit in
+    ``max_chunks * buffer_size`` rows.
 
-    For each chunk (iteration), it calculates:
-        1. Buffer offsets for each sequence in each chunk
-        2. Cache offsets for each sequence in each chunk
-        3. Total buffer lengths for each processing iteration
+    Args:
+        kv_params: The KV cache parameters. ``page_size`` must be set.
+        input_row_offsets: The uint32 ragged offsets of the new tokens,
+            ``[batch_size + 1]``.
+        kv_collection: The MLA paged cache whose cache lengths the plan reads.
+        layer_idx: The uint32 layer index.
+        buffer_size: The number of token rows in the buffer.
+        max_chunks: The number of chunks in the plan. Defaults to ``16``.
+
+    Returns:
+        A tuple of three tensors, in the order listed, on the device of
+        ``input_row_offsets``:
+
+        - The uint32 buffer row offsets, ``[max_chunks, batch_size + 1]``.
+          Entry ``[c, b]`` is the buffer row where sequence ``b`` starts in
+          chunk ``c``, and column ``batch_size`` is the chunk's end.
+        - The uint32 cache offsets, ``[max_chunks, batch_size + 1]``. In the
+          first ``batch_size`` columns, entry ``[c, b]`` is the token of
+          sequence ``b`` where chunk ``c`` starts.
+        - The int32 buffer lengths, ``[max_chunks]``: the rows chunk ``c``
+          fills, or ``-1`` for an unused chunk.
+
+    Raises:
+        ValueError: If ``layer_idx`` is not uint32.
+        ValueError: If ``input_row_offsets`` is not uint32.
+        ValueError: If the cache's key and value head dims differ.
     """
     if layer_idx.dtype != DType.uint32:
         raise ValueError(f"expected uint32 layer_idx but got {layer_idx.dtype}")
@@ -7459,55 +8864,65 @@ def mla_prefill_graph(
     quant_config: QuantConfig | None = None,
     scale_granularity_override: int | None = None,
 ) -> TensorValue:
-    """A manually fused kernel that performs the following operations.
+    """Computes dense MLA prefill attention over a paged latent cache.
 
-    - Apply RoPE to the query and the key cache (in-place).
-    - Apply RMSNorm to the non-rope portion of the key cache (in-place).
-    - Copy the KV latent values from PagedKVCache to a contiguous buffer.
-    - Quantize the KV latent values to fp8.
-    - Up-project the latent KV values to full K and V through two matmuls.
-    - Perform MLA prefill.
+    Normalizes the latent columns of ``kv`` with ``kv_norm_gamma``, applies
+    RoPE to the rope columns of ``q`` and ``kv``, and writes the ``kv`` rows
+    to the cache. Then it reads each request's latent rows from the cache,
+    projects them to keys with ``w_k`` and to values with ``w_uv``, and
+    runs prefill attention. With ``quant_config``, the op takes FP8 weights
+    and their scales.
 
     Args:
-        q: Combined query tensor containing both nope and rope parts. Shape:
-            [tot_seq_len, num_heads, qk_nope_head_dim + qk_rope_head_dim].
-        kv: KV latent tensor from the first projection. Shape:
-            [num_tokens, cache_head_dim] where cache_head_dim = kv_lora_rank +
-            qk_rope_head_dim.
-        input_row_offsets: Indicates where each request starts and ends in
-            `input`. This is a 1D tensor of shape [num_batches + 1].
-        freqs_cis: Precomputed RoPE frequency values for rotary position
-            embeddings. Shape: [max_seq_len, qk_rope_head_dim].
-        kv_a_proj_layernorm: RMSNorm gamma weights for normalizing the KV cache.
-            Shape: [kv_lora_rank].
-        kv_norm_gamma: RMSNorm gamma applied to the KV tensor before it is
-            cached.
-        buffer_row_offsets: Indicates where each request's KV latent values
-            should be stored in the contiguous buffer. This is a 1D tensor of
-            shape [num_batches + 1].
-        cache_offsets: Indicates the starting token position in the KV cache
-            from which to copy KV latent values for each request. This is a 1D
-            tensor of shape [num_batches + 1].
-        buffer_length: The total number of tokens in the KV cache. Scalar.
-        w_k: Weight matrix for up-projecting latent KV values to full K.
-            Shape: [num_heads * qk_nope_head_dim, kv_latent_dim].
-        w_uv: Weight tensor for up-projecting latent KV values to full V.
-            Shape: [num_heads, v_head_dim, kv_latent_dim].
-        kv_params: KVCacheParams
-        kv_collection: Paged KV Cache object.
-        layer_idx: Layer index.
-        mask_variant: The attention mask variant controlling masking behavior.
-        scale: Scale for the attention calculation.
-        epsilon: Small constant for numerical stability in RMSNorm.
-        v_head_dim: Dimension of the V heads.
-        w_k_scale: Optional FP8 scale tensor for `w_k`.
-        w_uv_scale: Optional FP8 scale tensor for `w_uv`.
-        quant_config: Optional quantization config. When set, scales are required.
-        scale_granularity_override: Overrides the FP8 scale granularity from
-            ``quant_config``.
+        q: The queries,
+            ``[total_seq_len, num_heads, qk_nope_head_dim + qk_rope_head_dim]``.
+        kv: The bfloat16 latent rows from the first projection,
+            ``[total_seq_len, kv_lora_rank + qk_rope_head_dim]``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, qk_rope_head_dim]``.
+        kv_norm_gamma: The RMSNorm gamma for the latent columns,
+            ``[kv_lora_rank]``.
+        buffer_row_offsets: The uint32 buffer row offsets,
+            ``[chunks, batch_size + 1]``, as :func:`flare_mla_prefill_plan`
+            returns them. The op reads the first chunk.
+        cache_offsets: The uint32 cache start position of each request,
+            ``[chunks, batch_size + 1]``, as :func:`flare_mla_prefill_plan`
+            returns them. The op reads the first chunk.
+        buffer_length: The int32 latent rows of each chunk, ``[chunks]``, as
+            :func:`flare_mla_prefill_plan` returns them. The op reads the
+            first entry.
+        w_k: The weight that projects latent rows to keys,
+            ``[num_heads * qk_nope_head_dim, kv_lora_rank]``.
+        w_uv: The weight that projects latent rows to values,
+            ``[num_heads, v_head_dim, kv_lora_rank]``.
+        kv_params: The KV cache parameters.
+        kv_collection: The paged latent cache.
+        layer_idx: The uint32 layer index.
+        mask_variant: The attention mask variant.
+        scale: The attention scale.
+        epsilon: The RMSNorm epsilon.
+        v_head_dim: The width of each output head.
+        w_k_scale: The FP8 scale of ``w_k``. Required with ``quant_config``.
+            Defaults to ``None``.
+        w_uv_scale: The FP8 scale of ``w_uv``. Required with
+            ``quant_config``. Defaults to ``None``.
+        quant_config: The FP8 quantization config. Its input and weight scale
+            block sizes set the matmul scale granularities. Defaults to
+            ``None``, which takes BF16 weights.
+        scale_granularity_override: The weight scale granularity to use in
+            place of ``quant_config.weight_scale.block_size[0]``. Defaults to
+            ``None``.
 
     Returns:
-        Tensor of shape [total_seq_len, num_heads, v_head_dim].
+        The attention output, ``[total_seq_len, num_heads, v_head_dim]``, in
+        the dtype of ``q``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not rank 3 or ``kv`` is not rank 2.
+        ValueError: If ``layer_idx`` or ``input_row_offsets`` is not uint32.
+        ValueError: If the cache is NVFP4.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -7621,6 +9036,7 @@ def _set_sparse_row_layout(
     index_kpool_select_tail: bool,
     selection_lag: int,
     physical_indices: bool | None,
+    index_kpool_own_group: bool = False,
 ) -> None:
     """Validates a sparse row layout and records it as op parameters.
 
@@ -7634,12 +9050,16 @@ def _set_sparse_row_layout(
     if not has_sparse_indices and physical_indices is not None:
         raise ValueError("physical_indices requires sparse_indices.")
     sparse_row_set = (
-        index_kpool != 1 or index_pool_topk != 0 or not index_kpool_select_tail
+        index_kpool != 1
+        or index_pool_topk != 0
+        or not index_kpool_select_tail
+        or index_kpool_own_group
     )
     if not has_sparse_indices and (sparse_row_set or selection_lag != 0):
         raise ValueError(
-            "index_kpool, index_pool_topk, index_kpool_select_tail and"
-            " selection_lag describe sparse_indices, which is not set."
+            "index_kpool, index_pool_topk, index_kpool_select_tail,"
+            " index_kpool_own_group and selection_lag describe"
+            " sparse_indices, which is not set."
         )
     if index_kpool < 1 or index_pool_topk < 0 or selection_lag < 0:
         raise ValueError(
@@ -7647,10 +9067,19 @@ def _set_sparse_row_layout(
             f" at least 1, index_pool_topk={index_pool_topk} and"
             f" selection_lag={selection_lag} must be non-negative."
         )
+    if index_kpool_own_group and (
+        index_kpool < 2 or not index_kpool_select_tail
+    ):
+        raise ValueError(
+            "index_kpool_own_group needs index_kpool > 1 and"
+            " index_kpool_select_tail."
+        )
     if sparse_row_set:
         parameters["index_kpool"] = index_kpool
         parameters["index_pool_topk"] = index_pool_topk
         parameters["index_kpool_select_tail"] = index_kpool_select_tail
+        if index_kpool_own_group:
+            parameters["index_kpool_own_group"] = True
 
 
 def _set_kv_norm_multiply_before_cast(
@@ -7703,6 +9132,7 @@ def mla_decode_graph(
     index_kpool: int = 1,
     index_pool_topk: int = 0,
     index_kpool_select_tail: bool = True,
+    index_kpool_own_group: bool = False,
     selection_lag: int = 0,
     dcp_size: int = 1,
     dcp_interleave: int = 1,
@@ -7710,113 +9140,155 @@ def mla_decode_graph(
     nope_inputs: bool = False,
     kv_norm_multiply_before_cast: bool = False,
 ) -> TensorValue:
-    """A manually fused kernel that performs the following operations.
+    """Computes MLA decode attention over a paged latent cache.
 
-    - Apply RoPE to the query and the key cache (in-place).
-    - Apply RMSNorm to the non-rope portion of the key cache (in-place).
-    - Project q_nope to kv_latent_dim through a fp8 batched matmul:
-      q_nope_proj = q_nope_t @ w_uk
-    - Concatenate q_nope_proj and q_rope:
-      q_full = concat(q_nope_proj, q_rope, axis=2)
-    - Perform MLA decode
-    - Project raw_output to v_head_dim through another fp8 batched matmul:
-      output = raw_output_t @ w_uv
+    Multi-head latent attention (MLA) caches one compressed *latent* row per
+    token in place of per-head keys and values. Each row of ``q`` and ``kv``
+    splits into *nope* columns, which carry no position, and *rope* columns,
+    which take rotary position embeddings.
+
+    The op normalizes and rotates the new ``kv`` rows and writes them to the
+    cache. It projects each head's nope query into the latent space with
+    ``w_uk`` and attends over the cache. It then projects the result to
+    ``v_head_dim`` columns per head with ``w_uv``.
+
+    With ``sparse_indices``, each token attends only to the cache rows its
+    row of ``sparse_indices`` names. With ``quant_config``, the op takes FP8
+    weights and their scales.
 
     Args:
-        q: Combined query tensor containing both nope and rope parts. Shape:
-            [tot_seq_len, num_heads, qk_nope_head_dim + qk_rope_head_dim].
-        kv: KV latent tensor from the first projection. Shape:
-            [num_tokens, cache_head_dim] where cache_head_dim = kv_lora_rank +
-            qk_rope_head_dim.
-        input_row_offsets: Indicates where each request starts and ends in
-            `input`. This is a 1D tensor of shape [num_batches + 1].
-        freqs_cis: Precomputed RoPE frequency values for rotary position
-            embeddings. Shape: [max_seq_len, qk_rope_head_dim].
-        kv_a_proj_layernorm: RMSNorm gamma weights for normalizing the KV cache.
-            Shape: [kv_lora_rank].
-        kv_norm_gamma: RMSNorm gamma applied to the KV tensor before it is
-            cached.
-        w_uk: Weight matrix for projecting q_nope to kv_latent_dim. Shape:
-            [num_heads, kv_latent_dim, qk_nope_head_dim].
-        w_uv: Weight matrix for projecting MLA decode output to v_head_dim.
-            Shape: [num_heads, v_head_dim, kv_latent_dim].
-        kv_params: KVCacheParams
-        kv_collection: Paged KV Cache object.
-        layer_idx: Layer index.
-        mask_variant: The attention mask variant controlling masking behavior.
-        scale: Scale for the attention calculation.
-        epsilon: Small constant for numerical stability in RMSNorm.
-        v_head_dim: Dimension of the V heads.
-        scalar_args: Pre-computed dispatch scalar args (GPU buffer) for CUDA graph capture.
-        num_partitions_scalar: Number of split-K partitions, passed as a
-            runtime scalar input.
-        w_uk_scale: Optional FP8 scale tensor for `w_uk`.
-        w_uv_scale: Optional FP8 scale tensor for `w_uv`.
-        quant_config: Optional quantization config. When set, scales are required.
-        scale_granularity_override: Overrides the FP8 scale granularity from
+        q: The queries, ``[total_seq_len, num_heads, qk_nope_head_dim +
+            qk_rope_head_dim]``, nope columns first.
+        kv: The latent rows from the first projection,
+            ``[num_tokens, kv_lora_rank + qk_rope_head_dim]``.
+        input_row_offsets: The uint32 ragged offsets of each request in
+            ``q``, ``[num_batches + 1]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, qk_rope_head_dim]``.
+        kv_norm_gamma: The RMSNorm gamma for the latent columns of ``kv``,
+            ``[kv_lora_rank]``.
+        w_uk: The weight that projects the nope query into the latent space,
+            ``[num_heads, kv_lora_rank, qk_nope_head_dim]``.
+        w_uv: The weight that projects the latent attention output,
+            ``[num_heads, v_head_dim, kv_lora_rank]``.
+        kv_params: The KV cache parameters, with ``page_size`` set.
+        kv_collection: The paged latent cache, written in place.
+        layer_idx: The uint32 layer index.
+        mask_variant: The attention mask variant.
+        scale: The attention scale.
+        epsilon: The RMSNorm epsilon.
+        v_head_dim: The width of each output head.
+        scalar_args: The GPU buffer of precomputed scalar arguments, used for
+            CUDA graph capture.
+        num_partitions_scalar: The runtime scalar that sets the number of
+            split-K partitions.
+        w_uk_scale: The FP8 scales of ``w_uk``. Required with
             ``quant_config``.
-        sparse_indices: Optional ``int32`` tensor of shape
-            ``[total_seq_len, max_topk]`` selecting each token's keys, ``-1``
-            for an unused slot. ``physical_indices`` says which kind they are.
-        sparse_topk_lengths: Per-batch valid top-k counts, ``int32`` rank-1.
-            ``None`` means every row uses the full ``sparse_indices_stride``.
-        sparse_attn_sink: Per-batch attention sink weights, ``float32`` rank-1.
+        w_uv_scale: The FP8 scales of ``w_uv``. Required with
+            ``quant_config``.
+        quant_config: The FP8 quantization config. Defaults to ``None``,
+            which takes BF16 weights.
+        scale_granularity_override: The FP8 weight scale granularity to use
+            in place of the block size in ``quant_config``.
+        sparse_indices: The int32 cache entries each token attends to,
+            ``[total_seq_len, sparse_indices_stride]``, ``-1`` for an unused
+            slot.
+        sparse_topk_lengths: The int32 count of valid entries in each row of
+            ``sparse_indices``, rank 1. ``None`` uses the full row.
+        sparse_attn_sink: The float32 attention sink logits, one per head.
             ``None`` means no sink.
-        sparse_indices_stride: Row stride in ``sparse_indices`` (max top-k across
-            the batch). Required when ``sparse_indices`` is set. Over an NVFP4
-            cache, whose scales are paged apart from its values, a row is the
-            top-k physical rows followed by as many scale-pool rows, as
-            :func:`mla_fp8_index_top_k_physical` returns them, so the stride is
-            twice the top-k.
-        sparse_attn_sink_inert: Marks the sparse attention sink as inert, which
-            the AMD sparse arms require to accept one.
-        index_share: Whether the folded MTP query positions share one top-k
-            list, so the FP8 sparse decode gathers it once. The fold masks
-            each position by logical key position, so it requires logical
-            ``sparse_indices``.
-        physical_indices: Whether ``sparse_indices`` holds physical MLA
-            cache rows, ``block_id * page_size + offset``, as
-            :func:`mla_fp8_index_top_k_physical` returns them, rather than
-            logical token positions, which the kernel looks up in the cache's
-            page table. Required with ``sparse_indices``.
-        index_kpool: Keys per pool in the k-pool indexer that produced
-            ``sparse_indices``; 1 for a plain top-k list. With
-            ``index_pool_topk``, the kernel derives each row's valid length
-            from the token's visible key count and masks the ``-1`` padding
-            past it without reading the indices.
-        index_pool_topk: Maximum number of pools the indexer selects; 0 for
-            no bound beyond the row width.
+        sparse_indices_stride: The row width of ``sparse_indices``, the
+            largest top-k in the batch. Required with ``sparse_indices``. Over
+            an NVFP4 cache, it's twice the top-k.
+        sparse_attn_sink_inert: Whether the attention sink is inert. The op
+            reads it only with ``quant_config``. On AMD GPUs, the FP8 sparse
+            op accepts a sink only when this is ``True``. Defaults to
+            ``False``.
+        index_share: Whether the folded multi-token-prediction (MTP) query
+            positions share one top-k list, so the op reads it once. Requires
+            ``quant_config``, ``sparse_indices``, and
+            ``physical_indices=False``. Defaults to ``False``.
+        physical_indices: Whether ``sparse_indices`` holds physical cache
+            rows, ``block_id * page_size + offset``, as
+            :func:`mla_fp8_index_top_k_physical` returns them. ``False``
+            means logical token positions, which the op looks up in the
+            cache's page table. Required with ``sparse_indices``.
+        index_kpool: The tokens per pooled key in the indexer that produced
+            ``sparse_indices``, or ``1`` for a plain top-k list. With
+            ``index_pool_topk`` set, the op computes each row's valid length
+            from the token's visible key count. Defaults to ``1``.
+        index_pool_topk: The most pools the indexer selects, or ``0`` for no
+            bound beyond the row width. Defaults to ``0``.
         index_kpool_select_tail: Whether the indexer appends the incomplete
-            trailing pool to each row.
-        selection_lag: Positions between the token each row of
-            ``sparse_indices`` was computed for and the token that reads it,
-            for a selection reused at a later position.
-        dcp_size: Ranks in the decode context-parallel group sharing each
-            request's latent cache. Every rank receives the same lookup table
-            and global ``cache_lengths``; the fused store writes a new latent
-            row only on the rank that owns its position, at that rank's local
-            slot, while RoPE uses the global position. Requires
-            ``sparse_indices``. This changes only the store: the attention
-            still reads the rows ``sparse_indices`` names.
-        dcp_interleave: Consecutive positions a rank owns before the next
-            rank's turn: 1 stripes tokens, the page size stripes pages.
+            trailing pool to each row. Defaults to ``True``.
+        index_kpool_own_group: Whether each row selects the pools before the
+            query's own group and appends that group, query included, as
+            :func:`mla_kpool_expand_topk` does with ``own_group``. The valid
+            length is then ``kpool * min((visible - 1) // kpool,
+            index_pool_topk) + (visible - 1) % kpool + 1``. Defaults to
+            ``False``.
+        selection_lag: The number of positions between the token a row of
+            ``sparse_indices`` was selected for and the token that reads it.
+            Defaults to ``0``.
+        dcp_size: The number of ranks in the decode context-parallel group.
+            Under *decode context parallelism*, each rank stores only the
+            positions it owns: rank ``(pos // dcp_interleave) % dcp_size``
+            owns position ``pos``. Every rank receives the same lookup table
+            and global cache lengths. Requires ``sparse_indices`` when greater
+            than 1. Defaults to ``1``.
+        dcp_interleave: The number of consecutive positions a rank owns
+            before the next rank's turn. ``1`` stripes tokens, and the page
+            size stripes pages. Defaults to ``1``.
         dcp_rank: This device's rank in the group, as a Python int or an
-            ``int32`` scalar on the host.
-        nope_inputs: Whether ``q`` and ``kv`` come without rope columns, for
-            a model without rope whose latent cache keeps the kernel's
-            ``kv_lora_rank + qk_rope_head_dim`` geometry: ``q`` is
+            int32 scalar on the host. Defaults to ``0``.
+        nope_inputs: Whether ``q`` and ``kv`` have no rope columns, for a
+            model without RoPE. ``q`` is then
             ``[total_seq_len, num_heads, qk_nope_head_dim]`` and ``kv`` is
-            ``[num_tokens, kv_lora_rank]``. The kernel takes both rope parts
-            as the zeros that zero-padding the inputs would put there, so
-            the caller pads neither. Requires the BF16 sparse op: no
-            ``quant_config``, ``sparse_indices`` set and no NVFP4 cache.
-        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
-            ``kv_norm_gamma`` in float32 and rounds once to bfloat16, instead
-            of rounding the normalized latent before ``kv_norm_gamma``. Only
-            the BF16-weight sparse op over a BF16 or FP8 cache takes it.
+            ``[num_tokens, kv_lora_rank]``. The op treats the rope columns as
+            zeros. Requires BF16 weights, ``sparse_indices``, and a cache that
+            isn't NVFP4. Defaults to ``False``.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm multiplies
+            by ``kv_norm_gamma`` in float32 and rounds to BF16 once. ``False``
+            rounds the normalized latent to BF16 before multiplying. Requires
+            BF16 weights, ``sparse_indices``, and a BF16 or FP8 cache.
+            Defaults to ``False``.
 
     Returns:
-        Tensor of shape [total_seq_len, num_heads, v_head_dim].
+        The attention output in the dtype of ``q``,
+        ``[total_seq_len, num_heads, v_head_dim]``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not rank 3 or ``kv`` is not rank 2.
+        ValueError: If ``layer_idx`` or ``input_row_offsets`` is not uint32.
+        ValueError: If ``physical_indices``, a non-default ``index_kpool``,
+            ``index_pool_topk``, ``index_kpool_select_tail``, or
+            ``selection_lag`` is set without ``sparse_indices``.
+        ValueError: If ``index_kpool`` is less than 1, or ``index_pool_topk``
+            or ``selection_lag`` is negative.
+        ValueError: If ``sparse_indices`` is set without
+            ``sparse_indices_stride`` or ``physical_indices``.
+        ValueError: If ``sparse_indices`` or ``sparse_topk_lengths`` is not
+            int32, or ``sparse_attn_sink`` is not float32.
+        ValueError: If ``index_share`` is set without ``quant_config``, or
+            with ``physical_indices`` other than ``False``.
+        ValueError: If ``nope_inputs`` is set with ``quant_config``, without
+            ``sparse_indices``, or over an NVFP4 cache.
+        ValueError: If ``nope_inputs`` is set and ``kv`` is not
+            ``kv_lora_rank`` wide or ``q`` is not ``qk_nope_head_dim`` wide.
+        ValueError: If ``kv_norm_multiply_before_cast`` is set with
+            ``quant_config``, without ``sparse_indices``, or over an NVFP4
+            cache.
+        ValueError: If the cache is NVFP4 and ``sparse_indices`` is unset or
+            ``quant_config`` is set.
+        ValueError: If the cache is NVFP4 and ``physical_indices`` is not
+            ``True`` or ``sparse_indices_stride`` is odd.
+        ValueError: If ``dcp_size`` is not 1 and ``sparse_indices`` is
+            unset.
+        ValueError: If ``dcp_size`` or ``dcp_interleave`` is less than 1.
+        ValueError: If ``dcp_rank`` is outside ``[0, dcp_size)``, or is a
+            tensor other than an int32 scalar on the host.
+        ValueError: If ``dcp_size`` is 1 and ``dcp_rank`` is not the int
+            ``0``.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -7887,6 +9359,7 @@ def mla_decode_graph(
         index_kpool_select_tail,
         selection_lag,
         physical_indices,
+        index_kpool_own_group,
     )
     if sparse_indices is not None:
         op_name += ".sparse"
@@ -7930,6 +9403,11 @@ def mla_decode_graph(
     # tensors so the input order matches the MoGG op signature
     # (see graph_compiler/builtin_kernels/attention.mojo).
     input_values += [num_partitions_scalar]
+    if op_name == "attention.mla.graph.decode.paged.sparse":
+        # This arm runs a mixed step's decode and prompt rows as two views.
+        input_values.append(
+            _mixed_step_split_value(kv_collection.mixed_step_split)
+        )
     if sparse:
         # A runtime input rather than an op parameter, so draft steps that
         # differ only in their lag share one compiled kernel.
@@ -7992,95 +9470,113 @@ def mla_decode_graph_cp(
     q_absorbed: bool = False,
     latent_output: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
-    """Sparse MLA decode for decode context parallelism, returning O and LSE.
+    """Runs sparse MLA decode for decode context parallelism.
 
-    The fused op of :func:`mla_decode_graph` with ``sparse_indices``, for a
-    rank that holds a slice of the latent cache. Each query token ``t`` attends
-    over the first ``sparse_lengths[t]`` entries of its ``sparse_indices`` row,
-    the selected rows this rank owns compacted to the front; entries past that
-    are never read and may hold anything. A length of 0 is allowed. Every
-    token of a ragged row, including the rows of a multi-token prefill chunk
-    run through this decode op, has its own length.
+    Runs the fused op of :func:`mla_decode_graph` with ``sparse_indices``,
+    for a rank that holds a slice of the latent cache, and returns the
+    attention output and its log-sum-exp (LSE). Each query token ``t``
+    attends over the first ``sparse_lengths[t]`` entries of its
+    ``sparse_indices`` row; the op never reads the entries past that. A
+    length of ``0`` is allowed, and each token of a ragged row has its own
+    length. The op takes no attention sink and runs the SM100 MLA kernels.
 
-    The second output is the attention log-sum-exp per (token, head) in base
-    2, ``log2(sum_k exp2(q.k * scale * log2(e)))``, which ``W_UV`` leaves
-    unchanged. A token with no keys gets ``-inf`` and an output of zero. Ranks
-    merge exactly with ``w_r = exp2(lse_r - max_r lse_r)`` and ``O = sum_r w_r
-    O_r / sum_r w_r``. The op takes no attention sink: GLM's sink is inert,
-    and a live one would have to be folded into the merge on one rank only.
+    The LSE is per (token, head) in base 2,
+    ``log2(sum_k exp2(q.k * scale * log2(e)))``, which ``w_uv`` leaves
+    unchanged. A token with no keys gets an LSE of ``-inf`` and an output of
+    zero. Ranks merge their outputs with ``w_r = exp2(lse_r - max_r lse_r)``
+    and ``O = sum_r w_r O_r / sum_r w_r``. When every rank's LSE for a token
+    is ``-inf``, that formula gives NaN, so set the token's output to zero.
 
-    The fused latent store is context-parallel as in :func:`mla_decode_graph`:
-    rank ``dcp_rank`` of a group of ``dcp_size`` stores a new token only if it
+    The fused latent store follows :func:`mla_decode_graph`: rank
+    ``dcp_rank`` of a group of ``dcp_size`` stores a new token only if it
     owns the token's position, rank ``(pos // dcp_interleave) % dcp_size``,
-    at its local slot. With the defaults it stores every position, so the op
-    is the single one a decode context-parallel rank needs.
+    at its local slot. With the defaults it stores every position.
 
     Args:
-        q: Combined query tensor containing both nope and rope parts. Shape:
-            [tot_seq_len, num_heads, qk_nope_head_dim + qk_rope_head_dim].
-        kv: KV latent tensor from the first projection. Shape:
-            [num_tokens, cache_head_dim].
-        input_row_offsets: Where each request starts and ends in ``q``,
-            [num_batches + 1].
-        freqs_cis: RoPE frequency values, [max_seq_len, qk_rope_head_dim].
-        kv_norm_gamma: RMSNorm gamma applied to the KV tensor before it is
-            cached.
-        w_uk: Weight projecting q_nope to kv_latent_dim,
-            [num_heads, kv_latent_dim, qk_nope_head_dim].
-        w_uv: Weight projecting the attention output to v_head_dim,
-            [num_heads, v_head_dim, kv_latent_dim].
-        kv_params: KVCacheParams.
-        kv_collection: Paged KV Cache object.
-        layer_idx: Layer index.
+        q: The query, ``[total_seq_len, num_heads, qk_nope_head_dim +
+            qk_rope_head_dim]``, nope columns first, or the absorbed query
+            with ``q_absorbed``.
+        kv: The latent from the first projection,
+            ``[num_tokens, kv_lora_rank + qk_rope_head_dim]``.
+        input_row_offsets: The uint32 ragged offsets of each request in
+            ``q``, ``[num_batches + 1]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, qk_rope_head_dim]``.
+        kv_norm_gamma: The RMSNorm gamma applied to the latent columns of
+            ``kv`` before they are cached, ``[kv_lora_rank]``.
+        w_uk: The weight that projects the nope query into the latent space,
+            ``[num_heads, kv_lora_rank, qk_nope_head_dim]``.
+        w_uv: The weight that projects the latent attention output,
+            ``[num_heads, v_head_dim, kv_lora_rank]``.
+        kv_params: The KV cache parameters, whose ``page_size`` must be set.
+        kv_collection: The paged latent cache of this rank, written in
+            place. Its ``mla_num_partitions`` must be set.
+        layer_idx: The uint32 layer index.
         mask_variant: The attention mask variant.
-        scale: Scale for the attention calculation.
-        epsilon: Small constant for numerical stability in RMSNorm.
-        v_head_dim: Dimension of the V heads.
-        scalar_args: Pre-computed dispatch scalar args (GPU buffer).
-        sparse_indices: ``int32`` [tot_seq_len, sparse_indices_stride] rows of
-            the selected cache rows, valid entries first. Over an NVFP4 cache
-            a row is the value rows then the scale-pool rows, each half
-            compacted the same way, so ``sparse_indices_stride`` is twice the
-            top-k.
-        sparse_lengths: ``int32`` [tot_seq_len] valid entries per token (per
-            half of the row over an NVFP4 cache), each at most the top-k.
-        sparse_indices_stride: Row stride in ``sparse_indices``.
-        split_len_bound: Host-side upper bound on ``sparse_lengths`` that
-            sizes the split-K partitions in place of the top-k, for example
-            ``ceil(top_k / dcp)`` plus slack. Lengths above it stay correct;
-            only the partition count, so performance, depends on it. 0 or
-            less sizes from the top-k.
-        physical_indices: Whether ``sparse_indices`` holds physical MLA cache
-            rows rather than logical token positions. Must be true when
-            ``dcp_size > 1``: a rank stores a position at its local slot, so
-            a logical position would read another position's row.
-        w_uk_scale: Optional FP8 scale tensor for ``w_uk``.
-        w_uv_scale: Optional FP8 scale tensor for ``w_uv``.
-        quant_config: Optional quantization config. When set, scales are
-            required.
-        scale_granularity_override: Overrides the FP8 scale granularity from
+        scale: The attention scale.
+        epsilon: The RMSNorm epsilon.
+        v_head_dim: The width of each output head.
+        scalar_args: The precomputed dispatch scalars, a GPU buffer.
+        sparse_indices: The int32 selected cache rows of each token,
+            ``[total_seq_len, sparse_indices_stride]``, valid entries first.
+            Over an NVFP4 cache a row is the value rows then the scale-pool
+            rows, each half compacted the same way, so
+            ``sparse_indices_stride`` is twice the top-k.
+        sparse_lengths: The int32 count of valid entries per token,
+            ``[total_seq_len]`` (per half of the row over an NVFP4 cache),
+            each at most the top-k.
+        sparse_indices_stride: The row stride of ``sparse_indices``.
+        split_len_bound: The host-side upper bound on ``sparse_lengths``
+            that sizes the split-K partitions in place of the top-k, for
+            example ``ceil(top_k / dcp_size)`` plus slack. ``0`` or less sizes
+            from the top-k.
+        physical_indices: Whether ``sparse_indices`` holds physical MLA
+            cache rows. When ``False``, it holds logical token positions.
+            Must be ``True`` when ``dcp_size > 1``, because a rank stores a
+            position at its local slot. Defaults to ``True``.
+        w_uk_scale: The FP8 scales of ``w_uk``, read only with
             ``quant_config``.
-        dcp_size: Ranks in the decode context-parallel group.
-        dcp_interleave: Consecutive positions a rank owns before the next
-            rank's turn: 1 stripes tokens, the page size stripes pages.
+        w_uv_scale: The FP8 scales of ``w_uv``, read only with
+            ``quant_config``.
+        quant_config: The FP8 quantization config. When set, ``w_uk_scale``
+            and ``w_uv_scale`` are required.
+        scale_granularity_override: The FP8 scale granularity that replaces
+            the weight scale block size from ``quant_config``.
+        dcp_size: The number of ranks in the decode context-parallel group.
+            Defaults to ``1``.
+        dcp_interleave: The consecutive positions a rank owns before the
+            next rank's turn: ``1`` stripes tokens, the page size stripes
+            pages. Defaults to ``1``.
         dcp_rank: This device's rank in the group, as a Python int or an
-            ``int32`` scalar on the host.
+            int32 scalar on the host. Defaults to ``0``.
         q_absorbed: Whether ``q`` is already in the latent space,
-            ``[tot_seq_len, num_heads, kv_lora_rank + qk_rope_head_dim]``:
+            ``[total_seq_len, num_heads, kv_lora_rank + qk_rope_head_dim]``:
             each head's ``q_nope @ w_uk`` followed by its unrotated rope
-            part. The op then does not read ``w_uk``. A decode
-            context-parallel rank with a gathered query absorbs its own heads
-            before the all-gather. BF16 weights only.
+            part. The op then does not read ``w_uk``. Requires BF16 weights.
+            Defaults to ``False``.
         latent_output: Whether to return the latent attention output,
-            ``[tot_seq_len, num_heads, kv_lora_rank]``, without applying
-            ``w_uv``, which the LSE merge leaves unchanged: decode
-            context-parallel ranks merge latents and each applies ``w_uv``
-            to its own heads. BF16 weights only.
+            ``[total_seq_len, num_heads, kv_lora_rank]``, without applying
+            ``w_uv``. The LSE merge leaves a latent output valid, so decode
+            context-parallel ranks can merge latents and each apply ``w_uv``
+            to its own heads. Requires BF16 weights. Defaults to ``False``.
 
     Returns:
-        ``(output, lse)``: output of shape [tot_seq_len, num_heads,
-        v_head_dim] (``kv_lora_rank`` with ``latent_output``) and ``float32``
-        lse of shape [tot_seq_len, num_heads].
+        A tuple ``(output, lse)``. ``output`` is in the dtype of ``q``,
+        ``[total_seq_len, num_heads, v_head_dim]``, or
+        ``[total_seq_len, num_heads, kv_lora_rank]`` with ``latent_output``.
+        ``lse`` is float32, ``[total_seq_len, num_heads]``.
+
+    Raises:
+        ValueError: If an operand, the cache, or an option combination is
+            unsupported. This includes when the cache's key and value head
+            dims differ, ``q`` is not rank 3 or ``kv`` not rank 2,
+            ``layer_idx`` or ``input_row_offsets`` is not uint32,
+            ``sparse_indices`` is not int32, ``sparse_lengths`` is not a
+            rank-1 int32 tensor, ``dcp_size > 1`` comes with logical
+            indices, ``q_absorbed`` or ``latent_output`` comes with
+            ``quant_config``, an absorbed ``q`` is not
+            ``kv_lora_rank + qk_rope_head_dim`` wide, an NVFP4 cache comes
+            with ``quant_config``, logical indices, or an odd stride, or the
+            decode context-parallel arguments are invalid.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -8243,89 +9739,178 @@ def mla_prefill_decode_graph(
     sparse_split_rows_per_request: int = 0,
     output_gate: TensorValue | None = None,
     kv_norm_multiply_before_cast: bool = False,
+    index_kpool_own_group: bool = False,
+    sparse_indices_window: bool = False,
+    ssmax_log: TensorValue | None = None,
+    ssmax_s: TensorValue | None = None,
+    ssmax_b: TensorValue | None = None,
 ) -> TensorValue:
-    """Fused MLA prefill/decode kernel for FP8.
+    """Computes MLA prefill or decode attention over a paged latent cache.
 
-    Switches between prefill and decode based on the maximum sequence length in
-    the batch. See `mla_prefill_graph` and `mla_decode_graph` for the dedicated
-    paths.
+    Normalizes and rotates the ``kv`` rows and writes them to the cache, as
+    :func:`mla_prefill_graph` does. Then it runs prefill or decode attention
+    for the whole batch, chosen from the batch's longest query. Use
+    :func:`mla_prefill_graph` or :func:`mla_decode_graph` to run one path
+    only.
+
+    With ``quant_config``, the op takes FP8 weights. With ``sparse_indices``,
+    each token attends only to the cache entries its row names. An NVFP4
+    cache requires ``sparse_indices`` and BF16 weights.
 
     Args:
-        q: Combined query tensor with nope+rope parts.
-        kv: KV latent tensor for current sequence.
-        input_row_offsets: Row offsets for the batch.
-        freqs_cis: RoPE frequencies tensor.
-        kv_norm_gamma: RMSNorm gamma for KV cache.
-        buffer_row_offsets: One-shot prefill buffer row offsets.
-        cache_offsets: One-shot prefill cache offsets.
-        buffer_length: One-shot prefill buffer length tensor.
-        w_k: Prefill K up-projection weights.
-        w_uk: Decode query-projection weights.
-        w_uv: Decode output-projection / prefill V-projection weights.
-        kv_params: KV cache parameters.
-        kv_collection: Paged KV cache values.
-        layer_idx: Layer index (uint32).
-        mask_variant: Attention mask variant.
-        scale: Attention scale.
-        epsilon: RMSNorm epsilon.
-        v_head_dim: Value head dimension for output tensor shape.
-        scalar_args: Pre-computed dispatch scalar args (GPU buffer) for CUDA graph capture.
-        num_partitions_scalar: Number of split-K partitions, passed as a
-            runtime scalar input.
-        w_k_scale: Optional FP8 scale tensor for `w_k`.
-        w_uk_scale: Optional FP8 scale tensor for `w_uk`.
-        w_uv_scale: Optional FP8 scale tensor for `w_uv`.
-        quant_config: Optional quantization config. When set, scales are required.
-        scale_granularity_override: Overrides the FP8 scale granularity from
-            ``quant_config``.
-        sparse_indices: Optional ``int32`` tensor selecting each token's keys
-            (same semantics as :func:`mla_decode_graph`).
-        sparse_topk_lengths: Per-batch valid top-k counts for sparse decode.
-            ``None`` means every row uses the full ``sparse_indices_stride``.
-        sparse_attn_sink: Per-batch attention sink weights for sparse decode.
-            ``None`` means no sink.
-        sparse_indices_stride: Row stride in ``sparse_indices``. Required when
-            ``sparse_indices`` is set.
-        physical_indices: Whether ``sparse_indices`` holds physical MLA
-            cache rows rather than logical token positions, which a decode
-            call looks up in the page table and a prefill call remaps first.
-            Required with ``sparse_indices``.
-        index_kpool: Keys per pool in the indexer that produced
-            ``sparse_indices`` (same semantics as :func:`mla_decode_graph`).
-        index_pool_topk: Maximum number of pools the indexer selects.
+        q: The queries,
+            ``[total_seq_len, num_heads, qk_nope_head_dim + qk_rope_head_dim]``.
+        kv: The bfloat16 latent rows from the first projection,
+            ``[total_seq_len, kv_lora_rank + qk_rope_head_dim]``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, qk_rope_head_dim]``.
+        kv_norm_gamma: The RMSNorm gamma for the latent columns,
+            ``[kv_lora_rank]``.
+        buffer_row_offsets: The uint32 prefill buffer row offsets,
+            ``[chunks, batch_size + 1]``, as :func:`flare_mla_prefill_plan`
+            returns them. The op reads the first chunk.
+        cache_offsets: The uint32 prefill cache start positions,
+            ``[chunks, batch_size + 1]``, as :func:`flare_mla_prefill_plan`
+            returns them. The op reads the first chunk.
+        buffer_length: The int32 prefill latent rows of each chunk,
+            ``[chunks]``, as :func:`flare_mla_prefill_plan` returns them. The
+            op reads the first entry.
+        w_k: The prefill weight that projects latent rows to keys.
+        w_uk: The decode weight that projects queries into the latent space.
+        w_uv: The weight that projects latent rows to values in prefill and
+            the latent output in decode.
+        kv_params: The KV cache parameters.
+        kv_collection: The paged latent cache.
+        layer_idx: The uint32 layer index.
+        mask_variant: The attention mask variant.
+        scale: The attention scale.
+        epsilon: The RMSNorm epsilon.
+        v_head_dim: The width of each output head.
+        scalar_args: The GPU buffer of precomputed scalar arguments, used for
+            CUDA graph capture.
+        num_partitions_scalar: The runtime scalar that sets the number of
+            split-K partitions.
+        w_k_scale: The FP8 scale of ``w_k``. Required with ``quant_config``.
+            Defaults to ``None``.
+        w_uk_scale: The FP8 scale of ``w_uk``. Required with
+            ``quant_config``. Defaults to ``None``.
+        w_uv_scale: The FP8 scale of ``w_uv``. Required with
+            ``quant_config``. Defaults to ``None``.
+        quant_config: The FP8 quantization config. Its input and weight scale
+            block sizes set the matmul scale granularities. Defaults to
+            ``None``, which takes BF16 weights.
+        scale_granularity_override: The weight scale granularity to use in
+            place of ``quant_config.weight_scale.block_size[0]``. Defaults to
+            ``None``.
+        sparse_indices: The int32 cache entries each token attends to, as
+            for :func:`mla_decode_graph`. Defaults to ``None``, which runs
+            dense attention.
+        sparse_topk_lengths: The int32 count of valid entries in each row.
+            Defaults to ``None``, which uses the full
+            ``sparse_indices_stride``.
+        sparse_attn_sink: The float32 attention sink weights. Defaults to
+            ``None``, which means no sink.
+        sparse_indices_stride: The row width of ``sparse_indices``. Required
+            with ``sparse_indices``. Over an NVFP4 cache, it's twice the
+            top-k. Defaults to ``None``.
+        physical_indices: Whether ``sparse_indices`` holds physical cache
+            rows (``True``) or logical token positions (``False``). Required
+            with ``sparse_indices``, and ``True`` over an NVFP4 cache.
+            Defaults to ``None``.
+        index_kpool: The tokens per pooled key in the indexer that produced
+            ``sparse_indices``, as for :func:`mla_decode_graph`. At least 1.
+            Defaults to ``1``.
+        index_pool_topk: The most pools the indexer selects. Non-negative.
+            Defaults to ``0``.
         index_kpool_select_tail: Whether the indexer appends the incomplete
-            trailing pool to each row.
-        selection_lag: Positions between the token each row of
-            ``sparse_indices`` was computed for and the token that reads it.
-            Only the decode branch reads it.
-        sparse_attn_sink_inert: Marks the sparse attention sink as inert, which
-            the AMD sparse arms require to accept one.
-        sparse_split_rows_per_request: Sizes every sparse decode launch's
-            split-K count for a verify of this many rows per request, so a
-            one-row decode step reduces each row in the verify's order and
-            matches its row bit for bit. Zero leaves the split to the
-            dispatcher. Only the sparse op with BF16 weights and an SM100 FP8
-            cache supports it.
-        output_gate: Optional ``[total_seq_len, num_heads * v_head_dim]``
-            bfloat16 per-token gate, which the dense BF16-weight op multiplies
-            into its output. The decode branch folds it into the ``w_uv``
-            projection's store, so the caller skips its own elementwise pass;
-            the prefill branch has no such store and applies it in one pass of
-            its own, which is exactly the operation the caller would have run.
-            Every other arm refuses a gate.
-        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
-            ``kv_norm_gamma`` in float32 and rounds once to bfloat16, instead
-            of rounding the normalized latent before ``kv_norm_gamma``. Only
-            the BF16-weight sparse op over a BF16 or FP8 cache takes it.
+            trailing pool to each row. Defaults to ``True``.
+        index_kpool_own_group: Whether each row selects the pools before the
+            query's own group and appends that group, query included, as
+            :func:`mla_kpool_expand_topk` does with ``own_group``. The valid
+            length is then ``kpool * min((visible - 1) // kpool,
+            index_pool_topk) + (visible - 1) % kpool + 1``. Defaults to
+            ``False``.
+        selection_lag: The number of positions between the token a row of
+            ``sparse_indices`` was selected for and the token that reads it.
+            Non-negative, and read only by decode. Defaults to ``0``.
+        sparse_attn_sink_inert: Whether the attention sink is inert. The op
+            reads it only with ``sparse_indices`` and ``quant_config``. On
+            AMD GPUs, the FP8 sparse op accepts a sink only when this is
+            ``True``. Defaults to ``False``.
+        sparse_split_rows_per_request: The rows per request of a speculative
+            decoding verify step. When nonzero, every sparse decode step
+            splits its reduction as that verify step does, so a one-row
+            decode step reduces each row in the verify step's order. ``0``
+            leaves the split to the op. Requires BF16 weights,
+            ``sparse_indices``, and a cache that isn't NVFP4. Defaults to
+            ``0``.
+        output_gate: The bfloat16 gate for each token,
+            ``[total_seq_len, num_heads * v_head_dim]``, which the op
+            multiplies into its output. Requires BF16 weights and no
+            ``sparse_indices``. Defaults to ``None``.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm multiplies
+            by ``kv_norm_gamma`` in float32 and rounds to BF16 once. ``False``
+            rounds the normalized latent to BF16 before multiplying. Requires
+            BF16 weights, ``sparse_indices``, and a cache that isn't NVFP4.
+            Defaults to ``False``.
+        sparse_indices_window: Whether row ``t`` of ``sparse_indices`` is
+            the causal window of token ``t``: the positions
+            ``max(t - stride + 1, 0) .. t`` in order, valid entries first and
+            ``-1`` after them, the layout decode also reads. The SM100 prefill
+            then packs consecutive tokens of one sequence into one MMA tile
+            and gathers their shared keys once, which is several times faster
+            for a sliding-window layer with 16 heads. Any other target or head
+            count, and an FP8 cache, runs the plain sparse prefill, whose
+            result is the same. Requires ``sparse_indices``, BF16 weights, a
+            plain top-k row layout, a stride that is a multiple of 128, and a
+            cache that isn't NVFP4. Defaults to ``False``.
+        ssmax_log: Each row's ``log(pos + 1)`` for SSMax, bfloat16,
+            ``[total_seq_len]``. Set it with ``ssmax_s`` and ``ssmax_b`` and
+            pass ``q`` unscaled: the op multiplies each head of ``q`` by
+            ``bf16(ssmax_log * ssmax_s + ssmax_b)`` (one fused multiply-add,
+            as the graph compiler fuses ``scale_by_log``), which a decode step
+            does inside its absorbed-query launch. Requires the sparse op with
+            BF16 weights and an FP8 cache. Defaults to ``None``.
+        ssmax_s: Each head's SSMax scale, bfloat16, ``[num_heads]``.
+        ssmax_b: Each head's SSMax bias, bfloat16, ``[num_heads]``.
 
     Returns:
-        Tensor of shape [total_seq_len, num_heads, v_head_dim].
+        The attention output, ``[total_seq_len, num_heads, v_head_dim]``, in
+        the dtype of ``q``.
 
     Raises:
-        ValueError: If ``output_gate`` is supplied to an op that cannot fold
-            it, or if ``sparse_split_rows_per_request`` or
-            ``kv_norm_multiply_before_cast`` is set on a call whose op cannot
-            take it.
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not rank 3 or ``kv`` is not rank 2.
+        ValueError: If ``layer_idx`` or ``input_row_offsets`` is not uint32.
+        ValueError: If ``output_gate`` is set with ``quant_config`` or
+            ``sparse_indices``.
+        ValueError: If ``output_gate`` is not a bfloat16
+            ``[total_seq_len, num_heads * v_head_dim]`` tensor.
+        ValueError: If ``physical_indices``, a non-default ``index_kpool``,
+            ``index_pool_topk``, ``index_kpool_select_tail``, or
+            ``selection_lag`` is set without ``sparse_indices``.
+        ValueError: If ``index_kpool`` is less than 1, or ``index_pool_topk``
+            or ``selection_lag`` is negative.
+        ValueError: If ``sparse_indices`` is set without
+            ``sparse_indices_stride`` or ``physical_indices``.
+        ValueError: If ``sparse_indices`` or ``sparse_topk_lengths`` is not
+            int32, or ``sparse_attn_sink`` is not float32.
+        ValueError: If the cache is NVFP4 and ``sparse_indices`` is unset or
+            ``quant_config`` is set.
+        ValueError: If the cache is NVFP4 and ``physical_indices`` is not
+            ``True`` or ``sparse_indices_stride`` is odd.
+        ValueError: If ``sparse_split_rows_per_request`` is nonzero with
+            ``quant_config``, without ``sparse_indices``, or over an NVFP4
+            cache.
+        ValueError: If ``kv_norm_multiply_before_cast`` is set with
+            ``quant_config``, without ``sparse_indices``, or over an NVFP4
+            cache.
+        ValueError: If ``sparse_indices_window`` is set on a call that does
+            not meet its requirements.
+        ValueError: If only some of ``ssmax_log``, ``ssmax_s`` and ``ssmax_b``
+            are set, one is not a bfloat16 vector, or the call does not
+            resolve to the sparse op with BF16 weights and an FP8 cache.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -8367,6 +9952,27 @@ def mla_prefill_decode_graph(
                 f" {output_gate.shape[1]}"
             )
         parameters["has_output_gate"] = True
+
+    ssmax_operands = (ssmax_log, ssmax_s, ssmax_b)
+    has_ssmax = ssmax_log is not None
+    if any(v is not None for v in ssmax_operands) and not all(
+        v is not None for v in ssmax_operands
+    ):
+        raise ValueError(
+            "ssmax_log, ssmax_s and ssmax_b are set together or not at all"
+        )
+    if has_ssmax:
+        for name, operand in zip(
+            ("ssmax_log", "ssmax_s", "ssmax_b"), ssmax_operands, strict=True
+        ):
+            assert operand is not None
+            if operand.dtype != DType.bfloat16 or operand.rank != 1:
+                raise ValueError(
+                    f"{name} must be a bfloat16 vector, got {operand.dtype}"
+                    f" of rank {operand.rank}"
+                )
+        # Emitted only when set, so every other caller's op is unchanged.
+        parameters["has_ssmax"] = True
 
     input_values: MutableSequence[Value[Any]] = [q]
     if folds_output_gate:
@@ -8414,7 +10020,33 @@ def mla_prefill_decode_graph(
         index_kpool_select_tail,
         selection_lag,
         physical_indices,
+        index_kpool_own_group,
     )
+    if sparse_indices_window:
+        if sparse_indices is None:
+            raise ValueError("sparse_indices_window requires sparse_indices.")
+        if quant_config is not None:
+            raise ValueError(
+                "sparse_indices_window needs the BF16-weight sparse op."
+            )
+        if index_kpool != 1 or index_pool_topk != 0:
+            raise ValueError(
+                "sparse_indices_window needs plain top-k rows (index_kpool=1)."
+            )
+        if kv_params.dtype == DType.uint8:
+            raise ValueError(
+                "sparse_indices_window does not support a packed NVFP4 cache."
+            )
+        if (
+            sparse_indices_stride is None
+            or sparse_indices_stride < 128
+            or sparse_indices_stride % 128
+        ):
+            raise ValueError(
+                "sparse_indices_window needs a sparse_indices_stride that is a"
+                f" multiple of 128 but got {sparse_indices_stride}."
+            )
+        parameters["index_is_window"] = True
     if sparse_indices is not None:
         op_name += ".sparse"
         input_values += _sparse_mla_operands(
@@ -8444,6 +10076,14 @@ def mla_prefill_decode_graph(
         parameters["nvfp4_convert_ratio"] = nvfp4_mla_prefill_convert_ratio()
         parameters["nvfp4_convert_max_rows"] = (
             nvfp4_mla_prefill_convert_max_rows()
+        )
+    if has_ssmax and (
+        op_name != "attention.mla.graph.prefill.decode.paged.sparse"
+        or kv_params.dtype != DType.float8_e4m3fn
+    ):
+        raise ValueError(
+            "ssmax_log needs the sparse op with BF16 weights and an FP8"
+            f" cache; {op_name} over a {kv_params.dtype} cache cannot take it"
         )
     if sparse_split_rows_per_request:
         if op_name != "attention.mla.graph.prefill.decode.paged.sparse":
@@ -8477,6 +10117,12 @@ def mla_prefill_decode_graph(
         input_values.append(
             _mixed_step_split_value(kv_collection.mixed_step_split)
         )
+    if op_name == "attention.mla.graph.prefill.decode.paged.sparse":
+        # The sparse op always takes the three SSMax operands. Absent ones
+        # reuse `kv`, a bf16 operand the op never reads for them, so a call
+        # without SSMax stages no extra ops.
+        for operand in ssmax_operands:
+            input_values.append(operand if operand is not None else kv)
 
     return ops.inplace_custom(
         op_name,
@@ -8568,35 +10214,59 @@ def store_mla_latent_ragged(
     dcp_interleave: int = 1,
     dcp_rank: TensorValue | int = 0,
 ) -> None:
-    """Stores raw MLA latent rows into the paged cache, normed and roped.
+    """Stores normalized, rotated MLA latent rows in the paged cache.
 
-    The store half of :func:`mla_prefill_decode_graph` without the attention:
-    each row of ``kv`` -- a request's ``token_idx``-th row, found via
-    ``input_row_offsets`` -- is RMSNormed on its first ``kv_norm_gamma``-wide
-    latent slice, roped on its trailing rope slice at its absolute position
-    ``cache_length + token_idx``, cast to the cache dtype, and written to
-    layer ``layer_idx`` of the cache. A speculative drafter's context rows
-    are stored but never queried, and the attention op always attends every
-    query row, so they need this op.
+    Writes the same cache rows as :func:`mla_prefill_decode_graph`. Use it
+    for rows that no query reads, such as a speculative drafter's context
+    rows. The MLA attention ops store only rows they also attend as queries.
+
+    For each row of ``kv``, at index ``token_idx`` within its request, the
+    op RMS-normalizes the first ``kv_lora_rank`` columns with
+    ``kv_norm_gamma``. It applies RoPE to the last ``qk_rope_head_dim``
+    columns at position ``cache_length + token_idx``. Then it casts the row
+    to the cache dtype and writes it to layer ``layer_idx``.
 
     Args:
-        kv: Raw (un-normalized) latent rows, ``[total_seq_len, kv_lora_rank +
-            qk_rope_head_dim]``, bfloat16.
-        input_row_offsets: Row offsets for the batch.
-        freqs_cis: Interleaved RoPE table, ``[max_position,
-            qk_rope_head_dim]``; row ``cache_length + token_idx`` ropes a row.
-        kv_norm_gamma: RMSNorm gamma, ``[kv_lora_rank]``.
-        kv_params: KV cache parameters.
-        kv_collection: Paged KV cache values.
-        layer_idx: Layer index (uint32).
-        epsilon: RMSNorm epsilon.
-        dcp_size: Ranks of the context-parallel group sharing each request's
-            KV positions. At 1 every row is stored, which is the default and
-            today's behavior.
-        dcp_interleave: Consecutive positions a rank owns before the next
-            rank's turn.
-        dcp_rank: This device's rank in the group, a Python int or an int32
-            host scalar.
+        kv: The bfloat16 raw latent rows,
+            ``[total_seq_len, kv_lora_rank + qk_rope_head_dim]``, where the
+            width is ``kv_params.head_dim``.
+        input_row_offsets: The uint32 ragged row offsets,
+            ``[batch_size + 1]``.
+        freqs_cis: The interleaved RoPE table,
+            ``[max_position, qk_rope_head_dim]``.
+        kv_norm_gamma: The RMSNorm gamma, ``[kv_lora_rank]``. Its width plus
+            the width of ``freqs_cis`` must equal ``kv_params.head_dim``.
+        kv_params: The KV cache parameters. ``head_dim`` sets the row width.
+        kv_collection: The paged latent cache, either unscaled or NVFP4 with
+            ``kv_scales`` set.
+        layer_idx: The uint32 layer index.
+        epsilon: The RMSNorm epsilon.
+        dcp_size: The number of ranks in the decode context-parallel group
+            that shares each request's positions. With more than 1, a rank
+            stores a row only if it owns the row's position, rank
+            ``(position // dcp_interleave) % dcp_size``, at its local slot.
+            Defaults to ``1``, which stores every row.
+        dcp_interleave: The number of consecutive positions a rank owns
+            before the next rank's turn. Defaults to ``1``.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            int32 scalar on the host. Defaults to ``0``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``kv`` is not a rank-2 bfloat16 tensor
+            ``kv_params.head_dim`` wide.
+        ValueError: If ``layer_idx`` or ``input_row_offsets`` is not uint32.
+        ValueError: If ``kv_norm_gamma`` is not rank 1 or ``freqs_cis`` is
+            not rank 2.
+        ValueError: If the widths of ``kv_norm_gamma`` and ``freqs_cis`` don't
+            sum to ``kv_params.head_dim``.
+        ValueError: If the cache is NVFP4 and ``kv_scales`` is unset.
+        ValueError: If the cache has scales and isn't NVFP4.
+        ValueError: If ``dcp_size`` or ``dcp_interleave`` is less than 1.
+        ValueError: If ``dcp_rank`` is outside ``[0, dcp_size)``, or is a
+            tensor other than an int32 scalar on the host.
+        ValueError: If ``dcp_size`` is 1 and ``dcp_rank`` is not the int
+            ``0``.
     """
     if kv.rank != 2:
         raise ValueError(f"expected kv of rank 2 but got {kv.rank}")
@@ -8720,28 +10390,49 @@ def kv_cache_pack_owned_rows(
     dcp_interleave: int,
     dcp_rank: TensorValue | int,
 ) -> None:
-    """Packs the cache rows a context-parallel rank owns into ``output``.
+    """Packs the cache rows this context-parallel rank stores into a buffer.
 
-    Under prefill context parallelism every rank of a group needs every
-    cached position of the batch's requests, which the group's caches split
-    by ownership. Each rank packs its own: request ``b`` takes rows
-    ``[row_offsets[b], row_offsets[b + 1])`` of ``output``, at least
-    ``ceil(cache_length / (dcp_size * dcp_interleave)) * dcp_interleave``,
-    and row ``row_offsets[b] + j`` holds its local slot ``j`` as raw bytes:
-    the value row, then its scales if the cache has them, starting at byte
-    ``col_offset``. All-gather the rows over the group, rank-major, and
-    unpack them with :func:`kv_cache_unpack_prefix_rows`.
+    Under decode context parallelism (DCP), the ranks of a group split each
+    request's cached positions: rank ``(pos // dcp_interleave) % dcp_size``
+    stores position ``pos``. To rebuild a whole-context cache, each rank
+    packs the rows it stores with this op. All-gather the packed rows over
+    the group, rank-major, and write them to the whole-context cache with
+    :func:`kv_cache_unpack_prefix_rows`.
+
+    Request ``b`` takes rows ``[row_offsets[b], row_offsets[b + 1])`` of
+    ``output``. Row ``row_offsets[b] + j`` holds the request's local slot
+    ``j`` as raw bytes, starting at byte ``col_offset``: the value row, then
+    its scales if the cache has them. :func:`kv_cache_row_bytes` returns the
+    byte width of a packed row.
+
+    A request needs at least
+    ``ceil(cache_length / (dcp_size * dcp_interleave)) * dcp_interleave``
+    rows for its global ``cache_length``. The op leaves rows past a rank's
+    stored slots, and rows at or past ``row_offsets[-1]``, unchanged.
 
     Args:
-        output: ``[N, width]`` uint8 rows, written in place.
-        row_offsets: ``[B + 1]`` uint32 row offsets of each request.
-        kv_collection: This rank's context-parallel cache, with global
-            cache lengths.
-        layer_idx: The layer to read, a uint32 host scalar.
-        col_offset: First byte column, a multiple of 4.
-        dcp_size: Ranks in the group.
-        dcp_interleave: Consecutive positions a rank owns in turn.
-        dcp_rank: This rank, a Python int or an int32 host scalar.
+        output: The uint8 packed rows, ``[N, width]``, written in place. Each
+            row must have room for a packed row after ``col_offset``.
+        row_offsets: The uint32 first row of each request, ``[batch + 1]``.
+        kv_collection: This rank's paged cache, with one head per row and
+            global cache lengths.
+        layer_idx: The uint32 scalar on the host that selects the layer to
+            read.
+        col_offset: The first byte column of each packed row, a multiple of 4.
+        dcp_size: The number of ranks in the DCP group.
+        dcp_interleave: The number of consecutive positions a rank stores
+            before the next rank's turn.
+        dcp_rank: This rank, as a Python int or an int32 scalar on the host.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``col_offset`` is not a multiple of 4.
+        ValueError: If ``dcp_size`` or ``dcp_interleave`` is less than 1.
+        ValueError: If ``dcp_size`` is 1 and ``dcp_rank`` is not the int
+            ``0``.
+        ValueError: If ``dcp_rank`` is an int outside ``[0, dcp_size)``.
+        ValueError: If ``dcp_rank`` is a tensor other than an int32 scalar on
+            the host.
     """
     if col_offset % 4:
         raise ValueError(f"col_offset {col_offset} is not a multiple of 4")
@@ -8784,22 +10475,37 @@ def kv_cache_unpack_prefix_rows(
     dcp_size: int,
     dcp_interleave: int,
 ) -> None:
-    """Writes a group's gathered prefix rows into a whole-context cache.
+    """Writes a context-parallel group's gathered rows to a whole-context cache.
 
-    ``gathered`` is the rank-major all-gather of every rank's
-    :func:`kv_cache_pack_owned_rows` output, ``[dcp_size * N, width]``. The
-    row of global position ``p`` of request ``b`` lands at position ``p`` of
-    ``kv_collection``, a cache outside any context-parallel group, for every
-    ``p`` below the request's cache length there.
+    Use it after each rank of a decode context-parallel (DCP) group packs its
+    rows with :func:`kv_cache_pack_owned_rows` and the group all-gathers them,
+    rank-major. The op writes each request's cached positions to
+    ``kv_collection``, a cache outside any DCP group, so that one device holds
+    every position.
+
+    Row ``s * N + row_offsets[b] + j`` of ``gathered`` holds local slot ``j``
+    of request ``b`` on rank ``s``, which is global position ``p`` of that
+    request. The op writes the row, and its scales if the cache has them, to
+    position ``p`` of request ``b``. It writes every ``p`` below the
+    request's cache length in ``kv_collection``.
 
     Args:
-        gathered: ``[dcp_size * N, width]`` uint8 rows.
-        row_offsets: The ``[B + 1]`` row offsets the ranks packed with.
-        kv_collection: The whole-context cache, written in place.
-        layer_idx: The layer to write, a uint32 host scalar.
-        col_offset: First byte column, a multiple of 4.
-        dcp_size: Ranks in the group.
-        dcp_interleave: Consecutive positions a rank owns in turn.
+        gathered: The uint8 gathered rows, ``[dcp_size * N, width]``. The row
+            count must divide evenly by ``dcp_size``.
+        row_offsets: The uint32 row offsets the ranks packed with,
+            ``[batch + 1]``.
+        kv_collection: The whole-context paged cache, with one head per row,
+            written in place.
+        layer_idx: The uint32 scalar on the host that selects the layer to
+            write.
+        col_offset: The first byte column of each packed row, a multiple of 4.
+        dcp_size: The number of ranks in the DCP group.
+        dcp_interleave: The number of consecutive positions a rank stores
+            before the next rank's turn.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``col_offset`` is not a multiple of 4.
     """
     if col_offset % 4:
         raise ValueError(f"col_offset {col_offset} is not a multiple of 4")
@@ -8832,7 +10538,7 @@ def cross_attention_ragged(
     local_window_size: int = -1,
     output_dtype: DType | None = None,
 ) -> TensorValue:
-    """Computes cross attention provided the `!mo.opaque` KV Cache.
+    """Computes cross attention provided the paged KV cache.
 
     Notably, this materializes the attention mask (dependent on MHAMaskVariant)
     within the kernel.
@@ -8966,18 +10672,14 @@ def rms_norm_key_cache(
     When ``per_head_norm`` is ``True`` (the default), RMSNorm is applied
     separately to each head. In this mode, ``gamma`` should have size
     ``[head_dim]`` and normalization occurs across the ``head_dim``
-    dimensions within each head.
+    dimensions within each head. The size of ``gamma`` sets how many
+    dimensions are normalized, so a ``gamma`` of another size requires
+    ``rms_norm_cols`` equal to that size to confirm the subset.
 
     When ``per_head_norm`` is ``False``, RMSNorm is applied per token
     across all heads. In this mode, ``gamma`` should have size
     ``[n_kv_heads * head_dim]`` and normalization occurs across all
     dimensions for each token.
-
-    The size of the ``gamma`` tensor determines how many dimensions will
-    be normalized. If ``gamma``'s size doesn't match the expected size
-    based on the ``per_head_norm`` setting, ``rms_norm_cols`` must be
-    explicitly specified to confirm the intention to normalize only a
-    subset of dimensions.
 
     The KV cache collection itself isn't aware of the new cache entries
     until the cache length increment, which happens after the model
@@ -8987,19 +10689,27 @@ def rms_norm_key_cache(
         kv_params: The KV cache parameters.
         kv_collection: The paged KV cache holding the entries to
             normalize.
-        gamma: The RMSNorm weight.
+        gamma: The rank-1 RMSNorm weight, in the cache's dtype.
         epsilon: The epsilon added inside the normalization.
         layer_idx: The index of the layer being normalized.
         total_seq_len: The total sequence length of the ragged batch.
-        input_row_offsets: The ragged offsets delimiting the new entries.
+        input_row_offsets: The uint32 ragged offsets delimiting the new
+            entries.
         weight_offset: The offset added to ``gamma`` before the multiply.
-        rms_norm_cols: The number of columns to normalize. Required when
-            ``gamma``'s size doesn't match the expected size, to confirm
-            the intention to normalize only a subset of dimensions.
+        rms_norm_cols: The number of columns to normalize. With
+            ``per_head_norm``, required when ``gamma``'s size differs from
+            ``head_dim``, and must equal that size.
         multiply_before_cast: Whether to multiply by ``gamma`` before
-            casting back to the cache dtype.
+            casting back to the cache dtype. Defaults to ``True``.
         per_head_norm: Whether to normalize each head separately. Defaults
             to ``True``.
+
+    Raises:
+        ValueError: If ``gamma`` is not rank 1 or ``input_row_offsets`` is
+            not uint32. This includes when, with ``per_head_norm``,
+            ``gamma``'s size differs from ``head_dim`` and ``rms_norm_cols``
+            is omitted or differs from that size.
+        TypeError: If ``gamma``'s dtype differs from the cache's dtype.
     """
     gamma_rank_expected = 1
     if gamma.rank != gamma_rank_expected:
@@ -9128,28 +10838,48 @@ def moe_create_indices(
     *,
     needs_scales_offset: bool = False,
 ) -> tuple[TensorValue, ...]:
-    """Creates indices for the MoE layer.
+    """Groups routed token slots by expert for a grouped matmul.
+
+    Sorts the slots of ``topk_ids`` by expert id so that each expert's
+    slots are contiguous. Returns the maps between slot order and group
+    order. Every expert in ``[0, num_local_experts)`` gets one group,
+    including empty experts. When ``slots >= num_local_experts - 1``,
+    groups are in ascending expert id order. When
+    ``slots < num_local_experts - 1``, non-empty experts come first in
+    ascending id order, empty experts follow in unspecified order, and the
+    last expert stays in the last group. Slot order within each group is
+    unspecified. Always read each group's expert from ``expert_ids[g]``.
+    The op requires a GPU.
 
     Args:
-        topk_ids: The expert assignments for each token from the router.
+        topk_ids: The int32 expert id of each routed slot, ``[slots]``. A
+            slot whose id is outside ``[0, num_local_experts)`` joins no
+            group.
         num_local_experts: The number of experts on this device.
-        needs_scales_offset: Whether to also compute each expert's offset into
-            the padded activation scales.
+        needs_scales_offset: Whether to also return each group's scale-tile
+            offset. Defaults to ``False``.
 
     Returns:
-        A tuple of five tensors:
+        A tuple of the following tensors on the device of ``topk_ids``, in
+        the order the op returns them:
 
-        - token_expert_order: The reordered token indices, grouped by
-          assigned expert.
-        - expert_start_indices: The starting index for each expert's token
-          group in the reordered sequence.
-        - restore_token_order: The indices that restore the original token
-          ordering after expert computation.
-        - expert_ids: The expert ID of each group in the reordered
-          sequence.
-        - expert_usage_stats: The maximum number of tokens assigned to
-          any expert, and the number of expert groups
-          (``num_local_experts``), including empty ones.
+        - token_expert_order: The uint32 slot indices in group order,
+          ``[slots]``.
+        - expert_start_indices: The uint32 start of each group in
+          ``token_expert_order``, ``[num_local_experts + 1]``. The last entry
+          is the number of slots that joined a group.
+        - restore_token_order: The uint32 position of each slot in
+          ``token_expert_order``, ``[slots]``. A slot that joins no group
+          maps to ``slots``.
+        - expert_ids: The int32 expert id of each group,
+          ``[num_local_experts]``.
+        - expert_usage_stats: The uint32 pair of the largest group's slot
+          count and ``num_local_experts``, ``[2]``.
+        - scales_offset: Returned only with ``needs_scales_offset``. The
+          uint32 ``aligned_start // 128 - start // 128`` of each group,
+          ``[num_local_experts]``, where ``start`` is the group's entry in
+          ``expert_start_indices`` and ``aligned_start`` is its start when
+          every group is padded to a multiple of 128 rows.
 
     The following example groups eight token assignments by expert, for
     eight experts on a GPU:
@@ -9299,30 +11029,30 @@ def moe_finalize(
     out_type: DType,
     valid_rows: TensorValue | None = None,
 ) -> TensorValue:
-    """Fuses the MoE unpermute gather with the top-k weighted row sum.
+    """Combines each token's expert outputs into one weighted sum.
 
-    Reads each token's ``num_experts_per_token`` expert-permuted rows through
-    ``restore_token_order``, scales each by its ``router_weight``, and sums
-    them, so the ``[num_tokens, num_experts_per_token, hidden]`` unpermuted
-    tensor never materializes in HBM.
+    For each token, reads its ``num_experts_per_token`` rows of
+    ``down_projs`` through ``restore_token_order``. Scales each row by its
+    ``router_weight`` and sums the rows in float32. Returns one row per
+    token in ``out_type``. The op requires a GPU.
 
     Args:
-        down_projs: Expert outputs in expert-permuted (``token_expert_order``)
-            row order. Shape: ``[num_tokens * num_experts_per_token, hidden]``.
-        restore_token_order: Maps token-major index
-            ``i = token * num_experts_per_token + k`` to its row in
-            ``down_projs``. Shape: ``[num_tokens * num_experts_per_token]``,
-            dtype ``uint32``.
-        router_weight: Per-(token, expert) routing weight applied before the
-            sum. Shape: ``[num_tokens, num_experts_per_token]``.
-        out_type: Output dtype.
-        valid_rows: Optional ``[1]`` ``uint32`` count of the leading rows of
-            ``down_projs`` that count. A row at or past it adds nothing and is
-            never read, so it may hold anything.
+        down_projs: The expert outputs in ``token_expert_order`` row order,
+            ``[num_tokens * num_experts_per_token, hidden]``.
+        restore_token_order: The uint32 row in ``down_projs`` of each
+            token-major index ``token * num_experts_per_token + k``,
+            ``[num_tokens * num_experts_per_token]``.
+        router_weight: The routing weight of each token's ``k``-th expert,
+            ``[num_tokens, num_experts_per_token]``.
+        out_type: The dtype of the output.
+        valid_rows: The uint32 count of leading rows of ``down_projs`` to
+            read, ``[1]``. The op never reads a row at or past it, so that
+            row may hold any value. Defaults to ``None``, which reads every
+            row.
 
     Returns:
-        The combined per-token output. Shape: ``[num_tokens, hidden]``,
-        dtype ``out_type``.
+        The combined output of each token, ``[num_tokens, hidden]``, in
+        ``out_type``.
     """
     seq_len = router_weight.shape[0]
     hidden = down_projs.shape[1]
@@ -9343,6 +11073,271 @@ def moe_finalize(
         ],
     )
     return result[0].tensor
+
+
+def _usage_stats_on(
+    expert_usage_stats: TensorValue, device: DeviceRef, op_name: str
+) -> TensorValue:
+    """Returns ``expert_usage_stats`` on ``device``, moving it from the CPU.
+
+    Raises:
+        ValueError: If ``expert_usage_stats`` is on a device other than the CPU
+            and ``device``.
+    """
+    if expert_usage_stats.device == device:
+        return expert_usage_stats
+    # This is a graph DeviceRef (``is_cpu()`` method) when building a Graph
+    # and a driver Device (``is_host`` property) on the experimental-tensor
+    # path.
+    src_device = expert_usage_stats.device
+    src_is_cpu = (
+        src_device.is_cpu()
+        if isinstance(src_device, DeviceRef)
+        else src_device.is_host
+    )
+    if not src_is_cpu:
+        raise ValueError(
+            f"{op_name} expected expert_usage_stats to be host-resident (CPU)"
+            f" or already on the compute device, but got {src_device} with"
+            f" hidden_states on {device}; a device-to-device transfer of the"
+            " expert-usage metadata is not supported."
+        )
+    return expert_usage_stats.to(device)
+
+
+def moe_expert_ffn(
+    hidden_states: TensorValue,
+    w_gate_up: TensorValue,
+    w_down: TensorValue,
+    expert_start_indices: TensorValue,
+    expert_ids: TensorValue,
+    expert_usage_stats: TensorValue,
+    *,
+    activation: GatedActivation | None = None,
+    interleaved: bool = False,
+    gate_up_bias: TensorValue | None = None,
+    down_bias: TensorValue | None = None,
+    restore_token_order: TensorValue | None = None,
+    router_weight: TensorValue | None = None,
+    out_dtype: DType | None = None,
+) -> TensorValue:
+    """Runs the routed experts' gated FFN as one op.
+
+    For each group of rows that :func:`moe_create_indices` assigns to expert
+    ``e``, computes ``act(x @ w_gate_up[e].T + gate_up_bias[e]) @
+    w_down[e].T + down_bias[e]``, where ``act`` is the gated activation of
+    each ``(gate, up)`` pair. With ``restore_token_order`` and
+    ``router_weight``, the op also combines each token's expert rows as
+    :func:`moe_finalize` does. A backend with a fused expert FFN implements
+    this op directly; the default kernel composes the grouped matmuls, the
+    activation and the combine. The default kernel requires a GPU.
+
+    Args:
+        hidden_states: The activations in expert order,
+            ``[total_rows, hidden]``.
+        w_gate_up: The gate and up weights of each expert,
+            ``[num_experts, 2 * moe_dim, hidden]``, with static feature
+            dimensions.
+        w_down: The down weights of each expert,
+            ``[num_experts, hidden, moe_dim]``, with static feature
+            dimensions. On an NVIDIA or AMD GPU, ``moe_dim`` must fill
+            whole 16-byte vectors, since the stock activation kernel reads
+            it in vectors: a multiple of 8 for bfloat16, or of 4 for
+            float32. Another backend registers its own kernel for the op and
+            checks its own limits when the op compiles.
+        expert_start_indices: The uint32 start row of each group in
+            ``hidden_states``, with one more entry than there are groups and
+            a static length. Its last entry is the row count of
+            ``hidden_states``, as :func:`moe_create_indices` writes it.
+            Every row must belong to an active group: the op leaves the
+            other rows' intermediate values unset, and with a combine it
+            adds them to their tokens like any other row.
+        expert_ids: The int32 expert of each group, ``-1`` for an idle group.
+        expert_usage_stats: The uint32 pair of the largest group's row count
+            and the number of active groups, ``[2]``, on the CPU or on the
+            device of ``hidden_states``.
+        activation: The gated activation, from its ``fused_activation`` and
+            constants. Defaults to ``None``, which applies SiLU.
+        interleaved: Whether each gate-up row interleaves the pairs,
+            ``[gate_0, up_0, gate_1, up_1, ...]``, rather than
+            ``[gate | up]``. Defaults to ``False``.
+        gate_up_bias: The per-expert bias added before the activation,
+            ``[num_experts, 2 * moe_dim]``, in the layout of ``w_gate_up``'s
+            rows.
+        down_bias: The per-expert bias of the down projection,
+            ``[num_experts, hidden]``, which needs ``gate_up_bias``. The op
+            adds it to every expert row. When each device computes a partial
+            sum of the down projection, as under tensor parallelism, leave it
+            out and add it after the all-reduce, so that it is added once.
+        restore_token_order: As in :func:`moe_finalize`. Pass it together
+            with ``router_weight`` to combine the expert rows per token.
+        router_weight: As in :func:`moe_finalize`,
+            ``[num_tokens, num_experts_per_token]``.
+        out_dtype: The dtype of the combined output. Defaults to ``None``,
+            which takes the dtype of ``hidden_states``. Without a combine,
+            the output always takes that dtype.
+
+    Returns:
+        The expert outputs in expert order, ``[total_rows, hidden]``, or with
+        a combine, one row per token, ``[num_tokens, hidden]``.
+
+    Raises:
+        ValueError: If an operand has the wrong rank, or the weights' shapes
+            disagree with each other or with ``hidden_states``.
+        ValueError: If the weights' dtypes differ from ``hidden_states``'s.
+        ValueError: If, on an NVIDIA or AMD GPU, ``moe_dim`` doesn't fill
+            whole 16-byte vectors.
+        ValueError: If ``down_bias`` is given without ``gate_up_bias``, or
+            only one of ``restore_token_order`` and ``router_weight`` is
+            given.
+        ValueError: If a bias's shape differs from the one given above, or
+            its dtype isn't floating point.
+        ValueError: If ``restore_token_order`` isn't rank-1 uint32, or
+            ``router_weight`` isn't rank-2 floating point.
+        ValueError: If ``out_dtype`` is set without a combine.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
+        ValueError: If an operand other than ``expert_usage_stats`` is on a
+            device other than that of ``hidden_states``.
+        ValueError: If ``expert_usage_stats`` is on a device other than the
+            CPU and the device of ``hidden_states``.
+    """
+    if hidden_states.rank != 2:
+        raise ValueError(
+            f"hidden_states must be rank 2, got shape {hidden_states.shape}"
+        )
+    if w_gate_up.rank != 3 or w_down.rank != 3:
+        raise ValueError(
+            "w_gate_up and w_down must be rank 3, got shapes"
+            f" {w_gate_up.shape} and {w_down.shape}"
+        )
+    if w_gate_up.dtype != hidden_states.dtype or (
+        w_down.dtype != hidden_states.dtype
+    ):
+        raise ValueError(
+            "w_gate_up and w_down must take the dtype of hidden_states"
+            f" ({hidden_states.dtype}), got {w_gate_up.dtype} and"
+            f" {w_down.dtype}"
+        )
+    hidden = w_down.shape[1]
+    moe_dim = w_down.shape[2]
+    if w_gate_up.shape[2] != hidden_states.shape[1] or (
+        hidden != hidden_states.shape[1]
+    ):
+        raise ValueError(
+            "the weights' hidden dimension must match hidden_states's,"
+            f" {hidden_states.shape[1]}; got w_gate_up {w_gate_up.shape} and"
+            f" w_down {w_down.shape}"
+        )
+    if w_gate_up.shape[1] != 2 * moe_dim or (
+        w_gate_up.shape[0] != w_down.shape[0]
+    ):
+        raise ValueError(
+            "w_gate_up must be [num_experts, 2 * moe_dim, hidden] for w_down"
+            f" [num_experts, hidden, moe_dim]; got {w_gate_up.shape} and"
+            f" {w_down.shape}"
+        )
+    # This mirrors the stock kernel's comptime assert on moe_dim, to raise a
+    # readable error when the graph is built. NVIDIA and AMD GPUs have 128-bit
+    # vectors; if that changes, change both checks.
+    lanes = 16 // hidden_states.dtype.size_in_bytes
+    if (
+        accelerator_api() in ("cuda", "hip")
+        and isinstance(moe_dim, StaticDim)
+        and int(moe_dim) % lanes
+    ):
+        raise ValueError(
+            f"moe_dim must be a multiple of {lanes} for {hidden_states.dtype},"
+            f" the activation kernel's vector width; got {int(moe_dim)}"
+        )
+    num_experts = w_down.shape[0]
+    on_device = {
+        "hidden_states": hidden_states,
+        "w_gate_up": w_gate_up,
+        "w_down": w_down,
+        "expert_start_indices": expert_start_indices,
+        "expert_ids": expert_ids,
+    }
+    # The operands go in the order the registrations read them: the weights,
+    # then the biases, then the routing, then the combine operands.
+    values = [hidden_states, w_gate_up, w_down]
+    combine: list[TensorValue] = []
+    name = "moe.expert.ffn"
+    out_rows = hidden_states.shape[0]
+
+    if down_bias is not None and gate_up_bias is None:
+        raise ValueError("down_bias needs gate_up_bias")
+    bias_parameters: dict[str, bool] = {}
+    if gate_up_bias is not None:
+        biases = [("gate_up_bias", gate_up_bias, w_gate_up.shape[1])]
+        if down_bias is not None:
+            biases.append(("down_bias", down_bias, hidden))
+        # The default kernel reads each bias row by expert and column without
+        # a bounds check, so a bias of another shape would read out of bounds.
+        for bias_name, bias, width in biases:
+            if bias.rank != 2 or list(bias.shape) != [num_experts, width]:
+                raise ValueError(
+                    f"expected {bias_name} of shape [{num_experts}, {width}]"
+                    f" but got {bias.shape}"
+                )
+            if not bias.dtype.is_float():
+                raise ValueError(
+                    f"expected floating point {bias_name}, was {bias.dtype}"
+                )
+            on_device[bias_name] = bias
+        # Without a down bias, the gate-up bias stands in for it unread.
+        values += [
+            gate_up_bias,
+            gate_up_bias if down_bias is None else down_bias,
+        ]
+        bias_parameters["has_down_bias"] = down_bias is not None
+        name += ".bias"
+
+    if (restore_token_order is None) != (router_weight is None):
+        raise ValueError("pass restore_token_order and router_weight together")
+    if restore_token_order is not None and router_weight is not None:
+        _check_rank(1, restore_token_order=restore_token_order)
+        _check_rank(2, router_weight=router_weight)
+        _check_dtype(DType.uint32, restore_token_order=restore_token_order)
+        if not router_weight.dtype.is_float():
+            raise ValueError(
+                "expected floating point router_weight, was"
+                f" {router_weight.dtype}"
+            )
+        on_device["restore_token_order"] = restore_token_order
+        on_device["router_weight"] = router_weight
+        combine = [restore_token_order, router_weight]
+        name += ".finalize"
+        out_rows = router_weight.shape[0]
+    elif out_dtype is not None:
+        raise ValueError(
+            "out_dtype needs restore_token_order and router_weight; without a"
+            " combine the output takes the dtype of hidden_states"
+        )
+
+    assert_same_device(**on_device)
+    parameters: dict[str, bool | int | float | str] = {
+        "interleaved": interleaved,
+        **(activation or GatedActivation()).kernel_parameters(),
+        **bias_parameters,
+    }
+    expert_usage_stats = _usage_stats_on(
+        expert_usage_stats, hidden_states.device, "moe_expert_ffn"
+    )
+    values += [expert_start_indices, expert_ids, expert_usage_stats, *combine]
+
+    return ops.custom(
+        name,
+        device=hidden_states.device,
+        values=values,
+        out_types=[
+            TensorType(
+                dtype=out_dtype or hidden_states.dtype,
+                shape=[out_rows, hidden],
+                device=hidden_states.device,
+            )
+        ],
+        parameters=parameters,
+    )[0].tensor
 
 
 def moe_create_indices_with_slots(
@@ -9442,24 +11437,46 @@ def moe_create_indices_packed(
     expert_offset: int,
     local_experts: int,
 ) -> tuple[TensorValue, ...]:
-    """Builds :func:`moe_create_indices` from packed routing rows.
+    """Groups the slots of packed routing rows by local expert.
 
-    Covers one device's experts.
+    Returns the outputs of :func:`moe_create_indices`, plus the routing
+    weights, from the rows that :func:`moe_single_group_router_packed`
+    writes. The op builds ``local_experts + 1`` groups. Slot
+    ``t * top_k + j`` joins group ``id - expert_offset`` when that index is
+    in ``[0, local_experts)``. Otherwise it joins the trailing group
+    ``local_experts``, so the slots of experts on other devices sort last.
+    Slots keep their slot order within a group. The op requires a GPU.
 
     Args:
-        routing: ``[tokens, 2 * top_k]`` float32, each token's expert ids
-            then their weights, as :func:`moe_single_group_router_packed`
-            writes them.
-        top_k: Experts per token.
-        expert_offset: Global id of the first local expert.
-        local_experts: Experts held locally. Slots of other experts sort
-            last, into one trailing group.
+        routing: The float32 routing rows, ``[tokens, 2 * top_k]``: each
+            token's expert ids, then their weights. Each id is a whole number
+            below ``2**24``.
+        top_k: The number of experts per token.
+        expert_offset: The global id of the first local expert.
+        local_experts: The number of experts on this device.
 
     Returns:
-        ``token_expert_order``, ``expert_start_indices``,
-        ``restore_token_order``, ``expert_ids`` and ``expert_usage_stats``
-        as :func:`moe_create_indices` over ``local_experts + 1`` groups, then
-        the groups' ``scales_offset`` and the ``[tokens, top_k]`` weights.
+        A tuple of tensors on the device of ``routing``, where ``groups`` is
+        ``local_experts + 1`` and ``slots`` is ``tokens * top_k``:
+
+        - token_expert_order: The uint32 slot indices in group order,
+          ``[slots]``.
+        - expert_start_indices: The uint32 start of each group in
+          ``token_expert_order``, ``[groups + 1]``.
+        - restore_token_order: The uint32 position of each slot in
+          ``token_expert_order``, ``[slots]``.
+        - expert_ids: The int32 local index of each group, ``[groups]``.
+        - expert_usage_stats: The uint32 pair of the largest group's slot
+          count and ``groups``, ``[2]``.
+        - scales_offset: The uint32 scale-tile offset of each group,
+          ``[groups]``, as :func:`moe_create_indices` computes it.
+        - weights: The float32 weights copied from ``routing``,
+          ``[tokens, top_k]``.
+
+    Raises:
+        ValueError: If ``routing`` is not float32.
+        ValueError: If the second dimension of ``routing`` is not
+            ``2 * top_k``.
     """
     if routing.dtype != DType.float32 or routing.shape[1] != 2 * top_k:
         raise ValueError(
@@ -9496,6 +11513,188 @@ def moe_create_indices_packed(
     return tuple(r.tensor for r in results)
 
 
+_ROUTED_TP_MAX_SLOTS = 1024
+"""Routed slots (``tokens * top_k``) the routing kernel sorts in one CTA."""
+
+
+def _routed_tp_max_blocks(
+    tokens: int, tn: int, num_experts: int, top_k: int
+) -> int:
+    slots = tokens * top_k
+    return min(slots, -(-slots // tn) + min(num_experts, slots))
+
+
+def routed_experts_tp_workspace_bytes(
+    max_tokens: int, *, num_experts: int, top_k: int, inter: int
+) -> int:
+    """Returns the workspace bytes :func:`routed_experts_tp` needs.
+
+    The layout is the kernel's ``RoutedTpWorkspace``: the counters, then the
+    routing tables, then the intermediate rows, sized for calls of at most
+    ``max_tokens`` tokens. This mirrors ``RoutedTpWorkspace.bytes`` in
+    ``nn/moe_routed_experts_tp.mojo``; a change to one changes the other.
+
+    Args:
+        max_tokens: The largest token count a call takes.
+        num_experts: The experts the weights hold.
+        top_k: Experts a token takes.
+        inter: The intermediate width of one rank's slice of an expert.
+
+    Returns:
+        The size in bytes.
+    """
+    blocks = rows = 0
+    for tn in (8, 16, 32):
+        tokens = min(max_tokens, tn if tn < 32 else max_tokens)
+        b = _routed_tp_max_blocks(tokens, tn, num_experts, top_k)
+        blocks = max(blocks, b)
+        rows = max(rows, tn * b)
+    tables = (1 + blocks) * 128 + 4 * blocks + 8 * rows
+    return -(-tables // 128) * 128 + 2 * inter * rows
+
+
+def _routed_tp_weight_shapes(
+    w_gate_up: TensorValue, w_down: TensorValue
+) -> tuple[int, int, int]:
+    """Validates the routed-expert weights and returns their sizes.
+
+    Returns:
+        ``(num_experts, hidden_size, inter)``.
+    """
+    _check_rank(3, w_gate_up=w_gate_up, w_down=w_down)
+    _check_dtype(DType.bfloat16, w_gate_up=w_gate_up, w_down=w_down)
+    _check_same_device(w_gate_up=w_gate_up, w_down=w_down)
+    if not w_gate_up.device.is_gpu():
+        raise ValueError(
+            f"the routed TP experts run on GPU only, got {w_gate_up.device}"
+        )
+    for name, t in (("w_gate_up", w_gate_up), ("w_down", w_down)):
+        if not all(isinstance(d, StaticDim) for d in t.shape):
+            raise ValueError(f"expected a static {name} shape, got {t.shape}")
+    num_experts, n1, hidden = (int(d) for d in w_gate_up.shape)
+    inter = n1 // 2
+    if list(w_down.shape) != [num_experts, hidden, inter]:
+        raise ValueError(
+            f"expected w_down [{num_experts}, {hidden}, {inter}] for w_gate_up"
+            f" {w_gate_up.shape}, got {w_down.shape}"
+        )
+    if hidden % 256 != 0 or inter % 64 != 0:
+        raise ValueError(
+            "expected a hidden size that is a multiple of 256 and an"
+            f" intermediate width that is a multiple of 64, got {hidden} and"
+            f" {inter}"
+        )
+    return num_experts, hidden, inter
+
+
+def routed_experts_tp(
+    x: TensorValue,
+    topk_ids: TensorValue,
+    w_gate_up: TensorValue,
+    w_down: TensorValue,
+    workspace: BufferValue,
+    *,
+    max_tokens: int,
+    swiglu_limit: float = 10.0,
+) -> TensorValue:
+    """Runs one tensor-parallel rank's routed experts at decode.
+
+    Every rank holds every expert at a slice of its intermediate width, so
+    each routed slot runs gate_up, the clamped SwiGLU (``gate`` clamped above
+    at ``swiglu_limit``, ``up`` to ``[-swiglu_limit, swiglu_limit]``) and
+    down on every rank, rounding to bfloat16 after gate_up, after the SiLU
+    and after its product with ``up``. The op sorts the slots by expert
+    itself, so no ``moe_create_indices`` runs before it, and reads the
+    weights in the checkpoint layout. NVIDIA Blackwell (SM100) only.
+
+    The op is for decode: at execution it refuses a step of more than
+    ``max_tokens`` tokens or more than 1024 routed slots
+    (``tokens * top_k``), so the model dispatches larger steps to another
+    path by shape.
+
+    Args:
+        x: The token rows, bfloat16. Shape: ``[tokens, hidden_size]``.
+        topk_ids: Each token's experts, int32. Shape: ``[tokens, top_k]``.
+            The op skips a slot whose id is outside ``[0, num_experts)`` and
+            leaves its output row unwritten, so a caller that sums the rows
+            must mask such slots.
+        w_gate_up: The gate and up projections, bfloat16. Shape:
+            ``[num_experts, 2 * inter, hidden_size]``, the gate rows first.
+        w_down: The down projection, bfloat16. Shape: ``[num_experts,
+            hidden_size, inter]``.
+        workspace: A uint8 scratch buffer of at least
+            :func:`routed_experts_tp_workspace_bytes` bytes. It needs no
+            initial value and keeps nothing between calls.
+        max_tokens: The largest token count a call takes, at most
+            ``1024 // top_k``.
+        swiglu_limit: The SwiGLU clamp.
+
+    Returns:
+        One row a routed slot, before the routing weight, bfloat16. Shape:
+        ``[tokens * top_k, hidden_size]``, row ``t * top_k + k`` for token
+        ``t``'s ``k``-th expert.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match.
+    """
+    num_experts, hidden, inter = _routed_tp_weight_shapes(w_gate_up, w_down)
+    _check_rank(2, x=x, topk_ids=topk_ids)
+    _check_rank(1, workspace=workspace)
+    _check_dtype(DType.bfloat16, x=x)
+    _check_dtype(DType.int32, topk_ids=topk_ids)
+    _check_dtype(DType.uint8, workspace=workspace)
+    _check_same_device(
+        x=x, topk_ids=topk_ids, w_gate_up=w_gate_up, workspace=workspace
+    )
+    top_k_dim = topk_ids.shape[1]
+    if not isinstance(top_k_dim, StaticDim):
+        raise ValueError(f"expected a static top_k, got {topk_ids.shape}")
+    top_k = int(top_k_dim)
+    if x.shape[1] != hidden or topk_ids.shape[0] != x.shape[0]:
+        raise ValueError(
+            f"expected x [tokens, {hidden}] and topk_ids [tokens, {top_k}],"
+            f" got {x.shape} and {topk_ids.shape}"
+        )
+    if max_tokens * top_k > _ROUTED_TP_MAX_SLOTS:
+        raise ValueError(
+            f"expected max_tokens * top_k <= {_ROUTED_TP_MAX_SLOTS}, got"
+            f" {max_tokens} * {top_k}"
+        )
+    need = routed_experts_tp_workspace_bytes(
+        max_tokens, num_experts=num_experts, top_k=top_k, inter=inter
+    )
+    if isinstance(workspace.shape[0], StaticDim) and (
+        int(workspace.shape[0]) < need
+    ):
+        raise ValueError(
+            f"expected a workspace of at least {need} bytes for {max_tokens}"
+            f" tokens, got {workspace.shape}"
+        )
+    device = x.device
+    return ops.inplace_custom(
+        "moe.routed_experts_tp",
+        device=device,
+        values=[
+            x,
+            topk_ids,
+            w_gate_up,
+            w_down,
+            workspace,
+            ops.constant(swiglu_limit, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[
+            TensorType(DType.bfloat16, [x.shape[0] * top_k, hidden], device)
+        ],
+        parameters={
+            "num_experts": num_experts,
+            "top_k": top_k,
+            "hidden": hidden,
+            "inter": inter,
+            "max_tokens": max_tokens,
+        },
+    )[0].tensor
+
+
 def moe_router_group_limited(
     expert_scores: TensorValue,
     expert_bias: TensorValue,
@@ -9506,45 +11705,56 @@ def moe_router_group_limited(
     norm_weights: bool,
     routed_scaling_factor: float,
 ) -> tuple[TensorValue, TensorValue]:
-    """Routes tokens with the group-limited MoE router.
+    """Selects each token's experts with group-limited top-k routing.
 
-    When ``n_groups > 1``, selects up to ``topk_group`` expert groups,
-    then picks ``n_experts_per_tok`` experts within those groups
-    (DeepSeek-V3 style). When ``n_groups == 1``, there is only one group,
-    so group selection is skipped and routing uses the dedicated GPU
-    single-group path (``moe.single.group.router``, implemented as
-    ``single_group_router`` in Mojo). In that case ``topk_group`` is not
-    used by the kernel.
+    Returns the indices and weights of each token's ``n_experts_per_tok``
+    experts. The op selects experts by score plus ``expert_bias``. It
+    weights each selected expert by its unbiased score. With
+    ``norm_weights``, it normalizes each token's weights to sum to 1. It
+    then multiplies the weights by ``routed_scaling_factor``. The op
+    requires a GPU.
+
+    With ``n_groups > 1``, the op routes as DeepSeek-V3 does. It splits the
+    experts into ``n_groups`` equal groups. It scores each group by the sum
+    of its two highest biased scores and keeps the ``topk_group`` best
+    groups. It then selects the experts from those groups. The group size
+    must divide the GPU's warp width, and ``topk_group *
+    n_experts_per_tok`` must be at most the warp width.
+
+    With ``n_groups == 1``, the op selects from all experts and ignores
+    ``topk_group``.
 
     Reference: https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L566
 
     Args:
-        expert_scores: The scores for each expert for each token. Shape:
+        expert_scores: The score of each expert for each token,
             ``[num_tokens, n_routed_experts]``.
-        expert_bias: The bias for each expert. Shape:
+        expert_bias: The selection bias of each expert,
             ``[n_routed_experts]``.
-        n_routed_experts: The total number of experts. Must be divisible
-            by ``n_groups``.
-        n_experts_per_tok: The number of experts to be selected per
-            token.
-        n_groups: The total number of expert groups. ``n_routed_experts``
-            must be divisible by this.
-        topk_group: The maximum number of expert groups that a token
-            will be routed to.
-        norm_weights: Whether to normalize the selected expert weights
-            when ``n_groups > 1``. When ``n_groups == 1``, normalization
-            is currently always enabled (``norm_weights`` is treated as
-            ``True``) so behavior matches the graph path that always
-            divided weights by their sum per token.
-        routed_scaling_factor: Factor that the routed weights sum to.
+        n_routed_experts: The total number of experts, divisible by
+            ``n_groups``.
+        n_experts_per_tok: The number of experts selected per token.
+        n_groups: The number of expert groups.
+        topk_group: The number of groups kept per token when
+            ``n_groups > 1``.
+        norm_weights: Whether to normalize each token's selected weights to
+            sum to 1 before scaling.
+        routed_scaling_factor: The factor multiplied into every weight after
+            normalization.
 
     Returns:
-        A tuple of two tensors:
+        A tuple of the following tensors, in the order the op returns
+        them:
 
-        - expert_indices: The indices of the routed experts for each
-          token. Shape: ``[num_tokens, n_experts_per_tok]``.
-        - expert_weights: The weights of the routed experts for each
-          token. Shape: ``[num_tokens, n_experts_per_tok]``.
+        - expert_indices: The int32 indices of each token's routed experts,
+          ``[num_tokens, n_experts_per_tok]``.
+        - expert_weights: The weights of each token's routed experts, in the
+          dtype of ``expert_scores``, ``[num_tokens, n_experts_per_tok]``.
+
+    Raises:
+        ValueError: If ``expert_bias`` is not rank 1.
+        ValueError: If the length of ``expert_bias`` differs from
+            ``expert_scores.shape[1]``.
 
     The following example routes each of four tokens to two of 16 experts
     on a GPU. The experts form four groups of four, and each token draws
@@ -9704,6 +11914,85 @@ def moe_router_group_limited(
     return (results[0].tensor, results[1].tensor)
 
 
+def moe_router_softmax_single_group(
+    expert_logits: TensorValue,
+    expert_bias: TensorValue,
+    n_routed_experts: int,
+    n_experts_per_tok: int,
+    norm_weights: bool,
+    routed_scaling_factor: float,
+) -> tuple[TensorValue, TensorValue]:
+    """Softmaxes each token's logits and selects its top-k experts.
+
+    Equal to :func:`moe_router_group_limited` with ``n_groups=1`` on
+    ``softmax(expert_logits, axis=-1)``, computed in one launch: each token's
+    warp softmaxes its row, then selects from it, so no softmax launch runs
+    first. The row must be 128 wide. The op requires a GPU.
+
+    Args:
+        expert_logits: The logit of each expert for each token, float32,
+            ``[num_tokens, 128]``.
+        expert_bias: The selection bias of each expert, ``[128]``.
+        n_routed_experts: The total number of experts, 128.
+        n_experts_per_tok: The number of experts selected per token.
+        norm_weights: Whether to normalize each token's selected weights to
+            sum to 1 before scaling.
+        routed_scaling_factor: The factor multiplied into every weight after
+            normalization.
+
+    Returns:
+        The int32 expert indices and the float32 expert weights, each
+        ``[num_tokens, n_experts_per_tok]``.
+
+    Raises:
+        ValueError: If ``expert_bias`` is not rank 1 or does not match the
+            logits' expert count, or if the logits are not float32.
+    """
+    if expert_bias.rank != 1:
+        raise ValueError(
+            f"expected expert_bias of rank 1 but got {expert_bias.rank}"
+        )
+    if expert_bias.shape[0] != expert_logits.shape[1]:
+        raise ValueError(
+            "expected expert_bias of shape [num_experts] but got"
+            f" {expert_bias.shape}"
+        )
+    if expert_logits.dtype != DType.float32:
+        raise ValueError(
+            f"expected float32 logits but got {expert_logits.dtype}"
+        )
+
+    results = ops.custom(
+        "moe.single.group.router.softmax",
+        device=expert_logits.device,
+        values=[
+            expert_logits,
+            expert_bias,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+            TensorType(
+                dtype=expert_logits.dtype,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "norm_weights": norm_weights,
+        },
+    )
+    return (results[0].tensor, results[1].tensor)
+
+
 def moe_single_group_router_packed(
     expert_scores: TensorValue,
     expert_bias: TensorValue,
@@ -9711,16 +12000,34 @@ def moe_single_group_router_packed(
     n_experts_per_tok: int,
     routed_scaling_factor: float,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
-    """Routes with one group and also writes the packed routing rows.
+    """Selects each token's top-k experts and also returns packed routing rows.
 
-    :func:`moe_router_group_limited` with one group and normalized weights.
+    Returns the result of :func:`moe_router_group_limited` with
+    ``n_groups == 1`` and ``norm_weights=True``. A third output packs each
+    token's expert ids, cast to the dtype of ``expert_scores``, and then its
+    weights into one row. :func:`moe_create_indices_packed` reads those rows
+    when ``expert_scores`` is float32.
+
+    Args:
+        expert_scores: The score of each expert for each token,
+            ``[num_tokens, n_routed_experts]``.
+        expert_bias: The selection bias of each expert,
+            ``[n_routed_experts]``.
+        n_routed_experts: The total number of experts.
+        n_experts_per_tok: The number of experts selected per token.
+        routed_scaling_factor: The factor multiplied into every normalized
+            weight.
 
     Returns:
-        ``expert_indices`` and ``expert_weights`` as
-        :func:`moe_router_group_limited`, then ``[num_tokens, 2 *
-        n_experts_per_tok]`` rows of each token's indices, as the scores'
-        dtype, then its weights: what :func:`moe_create_indices_packed`
-        reads, in one launch.
+        A tuple of the following tensors, in the order the op returns
+        them:
+
+        - expert_indices: The int32 indices of each token's routed experts,
+          ``[num_tokens, n_experts_per_tok]``.
+        - expert_weights: The weights of each token's routed experts, in the
+          dtype of ``expert_scores``, ``[num_tokens, n_experts_per_tok]``.
+        - packed: Each token's expert ids, then its weights, in the dtype of
+          ``expert_scores``, ``[num_tokens, 2 * n_experts_per_tok]``.
     """
     tokens, device = expert_scores.shape[0], expert_scores.device
     results = ops.custom(
@@ -9849,11 +12156,11 @@ def _moe_sigmoid_gemv_router_unsupported(
 ) -> str | None:
     """Returns why the fused sigmoid GEMV router can't run a shape, or None.
 
-    The router runs one thread per routed expert in a single block, and warp
-    0 sorts the last top-k round, so the survivors of the round before it
-    must fit one warp. The gate GEMV reads ``hidden_size`` in 4-wide vectors
-    and stages a slice of it for 32 rows in shared memory, which must fit in
-    48 KiB.
+    The router runs one warp per token, whose lanes each hold
+    ``n_routed_experts / warp_size`` experts, at most 32, and write one
+    selected expert each. The gate GEMV reads ``hidden_size`` in 4-wide
+    vectors and stages a slice of it for 32 rows in shared memory, which must
+    fit in 48 KiB.
 
     Args:
         n_routed_experts: The number of routed experts.
@@ -9880,15 +12187,6 @@ def _moe_sigmoid_gemv_router_unsupported(
             f"n_experts_per_tok must be in [1, {warp_size}] but got"
             f" {n_experts_per_tok}"
         )
-    num_warps = n_routed_experts // warp_size
-    phase2_warps = -(-(num_warps * n_experts_per_tok) // warp_size)
-    if phase2_warps * n_experts_per_tok > warp_size:
-        return (
-            f"{n_routed_experts} routed experts with n_experts_per_tok"
-            f" {n_experts_per_tok} leaves"
-            f" {phase2_warps * n_experts_per_tok} top-k survivors, which"
-            f" exceeds the target's warp width of {warp_size}"
-        )
     if hidden_size % 4:
         return f"hidden_size must be a multiple of 4 but got {hidden_size}"
     # Mirrors the kernel's split count: the most splits, up to 16, that keep
@@ -9914,50 +12212,63 @@ def _moe_sigmoid_gemv_router(
     routed_scaling_factor: float,
     scores_dtype: DType | None = None,
 ) -> tuple[TensorValue, TensorValue]:
-    """Routes tokens with a sigmoid gate, fusing the gate GEMV into the router.
+    """Computes a sigmoid router gate and selects each token's top-k experts.
 
-    Equivalent to :func:`moe_router_group_limited` with ``n_groups == 1`` on
-    ``sigmoid(hidden_states.cast(gate_weight.dtype) @ gate_weight.T)``, as
-    one op (``moe.sigmoid.gemv.single.group.router``). On GPU it runs a
-    split-K gate GEMV that writes partial dot products, and the router kernel
-    adds them and applies the sigmoid as it loads its scores, so no separate
-    matmul reduction or sigmoid runs. The gate GEMV accumulates in
-    ``scores_dtype``. On NVIDIA GPUs a bf16 gate with float32 scores runs
-    its GEMV on tensor cores instead and hands the router whole logits.
+    Returns the result of :func:`moe_router_group_limited` with
+    ``n_groups == 1`` on the scores
+    ``sigmoid(hidden_states.cast(gate_weight.dtype) @ gate_weight.T)``. The
+    gate projection accumulates in ``scores_dtype``.
 
-    NVIDIA and AMD GPUs only. The router runs one thread per routed expert, so
-    ``n_routed_experts`` must be a multiple of the warp width (32 on NVIDIA,
-    64 on AMD) and at most 1024, and its top-k survivors must fit one warp.
-    ``hidden_size`` must be a multiple of 4, and the GEMV's staged slice of
-    it must fit in 48 KiB of shared memory.
+    The op requires an NVIDIA or AMD GPU. In the limits below, the warp
+    width ``W`` is 32 on NVIDIA GPUs and 64 on AMD GPUs. The router runs one
+    warp per token, each lane holding ``n_routed_experts / W`` experts, at
+    most 32. ``n_routed_experts`` must be a multiple of ``W`` and at most
+    1024. ``hidden_size`` must be a multiple of 4.
 
     Args:
-        hidden_states: The token hidden states. Shape:
+        hidden_states: The floating-point token hidden states,
             ``[num_tokens, hidden_size]``.
-        gate_weight: The router weight. Shape:
+        gate_weight: The floating-point router weight,
             ``[n_routed_experts, hidden_size]``.
-        expert_bias: The per-expert correction bias, used for selection
-            only. Shape: ``[n_routed_experts]``.
-        n_experts_per_tok: The number of experts to select per token.
-        norm_weights: Whether to normalize the selected weights to sum to
-            one before scaling.
+        expert_bias: The selection bias of each expert,
+            ``[n_routed_experts]``. It affects which experts the op selects,
+            and not their weights.
+        n_experts_per_tok: The number of experts selected per token, from 1
+            to ``W``.
+        norm_weights: Whether to normalize the selected weights to sum to 1
+            before scaling.
         routed_scaling_factor: The factor multiplied into every weight.
-        scores_dtype: The dtype the gate GEMV accumulates in and the scores
-            and weights take: ``gate_weight.dtype`` (the default) or
-            ``float32``, which gives a bf16 gate float32 logits.
+        scores_dtype: The dtype of the scores and weights, and the dtype the
+            gate projection accumulates in: ``gate_weight.dtype`` or
+            ``float32``. Defaults to ``None``, which selects
+            ``gate_weight.dtype``.
 
     Returns:
-        A tuple of two tensors:
+        A tuple of the following tensors, in the order the op returns
+        them:
 
-        - expert_indices: The indices of the routed experts for each
-          token. Shape: ``[num_tokens, n_experts_per_tok]``.
-        - expert_weights: The weights of the routed experts for each
-          token, in ``scores_dtype``. Shape:
+        - expert_indices: The int32 indices of each token's routed experts,
           ``[num_tokens, n_experts_per_tok]``.
+        - expert_weights: The weights of each token's routed experts, in
+          ``scores_dtype``, ``[num_tokens, n_experts_per_tok]``.
 
     Raises:
-        ValueError: If the inputs aren't on a GPU, or their shapes, dtypes or
-            the routing configuration aren't supported by the kernel.
+        ValueError: If ``hidden_states`` is not on an NVIDIA or AMD GPU.
+        ValueError: If ``hidden_states`` or ``gate_weight`` is not rank 2.
+        ValueError: If ``hidden_states`` or ``gate_weight`` is not floating
+            point.
+        ValueError: If the hidden sizes of the inputs differ.
+        ValueError: If ``expert_bias`` is not ``[n_routed_experts]``.
+        ValueError: If ``scores_dtype`` is neither ``gate_weight.dtype`` nor
+            ``float32``.
+        ValueError: If ``n_routed_experts`` is not a multiple of ``W`` or
+            exceeds 1024.
+        ValueError: If ``n_experts_per_tok`` is outside ``[1, W]``.
+        ValueError: If ``ceil(n_routed_experts * n_experts_per_tok / W**2) *
+            n_experts_per_tok`` exceeds ``W``.
+        ValueError: If ``hidden_size`` is not a multiple of 4.
+        ValueError: If the gate projection's slice of ``hidden_size`` needs
+            more than 48 KiB of shared memory.
     """
     device = DeviceRef.from_device(hidden_states.device)
     if not device.is_gpu() or _is_apple_gpu():
@@ -10107,6 +12418,15 @@ def _moe_sigmoid_gemv_group_limited_router_unsupported(
             f"the {n_groups} groups' 2 scores each must fit the shared memory"
             f" of the {candidates} candidates"
         )
+    num_warps = n_routed_experts // warp_size
+    phase2_warps = -(-(num_warps * n_experts_per_tok) // warp_size)
+    if phase2_warps * n_experts_per_tok > warp_size:
+        return (
+            f"{n_routed_experts} routed experts with n_experts_per_tok"
+            f" {n_experts_per_tok} leaves"
+            f" {phase2_warps * n_experts_per_tok} top-k survivors, which"
+            f" exceeds the target's warp width of {warp_size}"
+        )
     return _moe_sigmoid_gemv_router_unsupported(
         n_routed_experts=n_routed_experts,
         n_experts_per_tok=n_experts_per_tok,
@@ -10230,43 +12550,52 @@ def moe_sigmoid_gemv_group_limited_router_packed(
     norm_weights: bool,
     routed_scaling_factor: float,
 ) -> TensorValue:
-    """Routes tokens with a sigmoid gate and group-limited top-k, packed.
+    """Computes a sigmoid router gate and routes with group-limited top-k.
 
-    Equivalent to :func:`moe_router_group_limited` on
-    ``sigmoid(hidden_states.cast(gate_weight.dtype) @ gate_weight.T)``, with
-    the ids and weights packed as :func:`moe_single_group_router_packed`
-    packs them, as one op (``moe.sigmoid.gemv.group.limited.router.packed``).
-    A split-K gate GEMV writes partial dot products, and the router adds them
-    and applies the sigmoid as it loads its scores, so no separate matmul
-    reduction, sigmoid or concat runs. The gate GEMV accumulates in float32.
+    Returns the result of :func:`moe_router_group_limited` on the scores
+    ``sigmoid(hidden_states.cast(gate_weight.dtype) @ gate_weight.T)``. The
+    op packs each token's expert ids and weights into one row, as
+    :func:`moe_single_group_router_packed` packs them. The packed rows hold
+    the expert ids as float32, so the gate weight must be float32. The gate
+    projection accumulates in float32.
 
-    NVIDIA and AMD GPUs only. The router runs one thread per routed expert;
-    each group must fit one warp, and the kept groups' top-k candidates
-    must fit one warp too.
-    :func:`moe_sigmoid_gemv_group_limited_router_packed_supports` tells
-    whether the op takes a routing configuration.
+    The op requires an NVIDIA or AMD GPU. In the bounds below, the warp
+    width is 32 on NVIDIA GPUs and 64 on AMD GPUs.
 
     Args:
-        hidden_states: The token hidden states. Shape:
-            ``[num_tokens, hidden_size]``.
-        gate_weight: The float32 router weight. Shape:
+        hidden_states: The token hidden states, ``[num_tokens, hidden_size]``.
+        gate_weight: The float32 router weight,
             ``[n_routed_experts, hidden_size]``.
-        expert_bias: The per-expert correction bias, used for selection
-            only. Shape: ``[n_routed_experts]``.
-        n_experts_per_tok: The number of experts to select per token.
-        n_groups: The number of expert groups.
-        topk_group: The number of groups kept per token.
-        norm_weights: Whether to normalize the selected weights to sum to
-            one before scaling.
+        expert_bias: The selection bias of each expert,
+            ``[n_routed_experts]``. It affects which experts the op selects,
+            and not their weights.
+        n_experts_per_tok: The number of experts selected per token, from 1
+            to the group size.
+        n_groups: The number of expert groups, a power of two that divides
+            ``n_routed_experts``. Each group holds at least 2 experts, and the
+            group size divides the warp width.
+        topk_group: The number of groups kept per token, from 1 to
+            ``n_groups``. ``topk_group * n_experts_per_tok`` must be a power
+            of two, at most the warp width, and at least ``2 * n_groups``.
+        norm_weights: Whether to normalize the selected weights to sum to 1
+            before scaling.
         routed_scaling_factor: The factor multiplied into every weight.
 
     Returns:
-        Each token's expert ids, as float32, then their weights. Shape:
+        Each token's expert ids, as float32, then their float32 weights,
         ``[num_tokens, 2 * n_experts_per_tok]``.
 
     Raises:
-        ValueError: If the inputs aren't on a GPU, or their shapes or the
-            routing configuration aren't supported by the kernel.
+        ValueError: If ``hidden_states`` is not on an NVIDIA or AMD GPU.
+        ValueError: If ``hidden_states`` or ``gate_weight`` is not rank 2.
+        ValueError: If the hidden sizes of the inputs differ.
+        ValueError: If ``expert_bias`` is not ``[n_routed_experts]``.
+        ValueError: If ``gate_weight`` is not float32.
+        ValueError: If ``n_groups``, ``topk_group``, or
+            ``n_experts_per_tok`` breaks a bound above.
+        ValueError: If the expert count, ``n_experts_per_tok``, or
+            ``hidden_size`` breaks a limit of
+            :func:`moe_sigmoid_gemv_router`.
     """
     device = DeviceRef.from_device(hidden_states.device)
     if not device.is_gpu() or _is_apple_gpu():
@@ -10485,6 +12814,193 @@ def moe_sink_gate_router(
     return (results[0].tensor, results[1].tensor, results[2].tensor)
 
 
+def _stock_gpu_warp_size() -> int | None:
+    """Returns the warp width of the stock GPU kernels on this host.
+
+    Returns None when the accelerator is not an NVIDIA or AMD GPU, as on a
+    CPU-only host or a backend that registers its own kernels.
+    """
+    api = accelerator_api()
+    if api == "cuda":
+        return 32
+    if api == "hip":
+        # Matches the HIP plugin's rule: gfx9 runs wave64, later wave32.
+        arch = accelerator_architecture_name()
+        return 64 if arch.startswith("gfx9") else 32
+    return None
+
+
+def _check_gpu_topk_router_shape(
+    n_routed_experts: int, n_experts_per_tok: int
+) -> None:
+    """Raises if the stock GPU ``topk_router`` can't compile for the shape.
+
+    Mirrors the ``comptime assert``s in ``topk_router`` and ``_block_top_k``,
+    so a checkpoint the kernel can't route fails at graph build with the
+    reason, not in the Mojo compiler.
+    """
+    warp_size = _stock_gpu_warp_size()
+    if warp_size is None:
+        return
+    # One thread per expert, padded to whole warps, in one block.
+    num_threads = -(-n_routed_experts // warp_size) * warp_size
+    if num_threads > 1024:
+        raise ValueError(
+            "the GPU top-k router takes at most 1024 experts but got"
+            f" {n_routed_experts}"
+        )
+    # Each warp keeps its top k, each warp of those survivors keeps its top
+    # k again, and warp 0 sorts what remains, so that must fit one warp.
+    num_warps = num_threads // warp_size
+    survivors = -(-(num_warps * n_experts_per_tok) // warp_size) * (
+        n_experts_per_tok
+    )
+    if survivors > warp_size:
+        raise ValueError(
+            f"the GPU top-k router can't select {n_experts_per_tok} of"
+            f" {n_routed_experts} experts on {warp_size}-lane warps: its last"
+            f" round would sort {survivors} survivors in one warp. It needs"
+            " ceil(ceil(E / W) * k / W) * k <= W for E experts, top k and"
+            " warp width W."
+        )
+
+
+def moe_topk_router(
+    logits: TensorValue,
+    n_experts_per_tok: int,
+    scoring: Literal["softmax", "sigmoid"] = "softmax",
+    norm_weights: bool = True,
+    expert_bias: TensorValue | None = None,
+    expert_scale: TensorValue | None = None,
+    routed_scaling_factor: float = 1.0,
+) -> tuple[TensorValue, TensorValue]:
+    """Selects each token's top-k experts from its MoE gate logits.
+
+    Scores the logits with a softmax over the experts or a sigmoid of each
+    logit, selects the ``n_experts_per_tok`` experts with the largest
+    ``score + expert_bias``, and weights each one by its score without the
+    bias. With ``norm_weights``, the weights are divided by their sum, and a
+    selection whose scores sum to 0 keeps zero weights. Each weight is then
+    multiplied by its expert's ``expert_scale`` and by
+    ``routed_scaling_factor``.
+
+    The op computes in float32 and stores the weights in ``logits.dtype``, so
+    a half-precision model keeps a float32 router without float32 tensors.
+    It runs as ``moe.topk.router``, implemented as ``topk_router`` in Mojo.
+    On an NVIDIA or AMD GPU, the stock kernel's shape limits are checked
+    here: at most 1024 experts, and for ``E`` experts, top ``k`` and warp
+    size ``W``, ``ceil(ceil(E / W) * k / W) * k <= W``. On 32-lane warps,
+    512 experts allow at most a top 8 and 1024 a top 5; 64-lane wavefronts
+    allow up to a top 16 at 1024 experts. Another backend registers its own
+    kernel for the op and checks its own limits when the op compiles. Apple
+    GPUs are not supported.
+
+    Args:
+        logits: Gate logits, in any floating dtype. Shape:
+            [num_tokens, n_routed_experts], with a static expert count.
+        n_experts_per_tok: Number of experts selected per token.
+        scoring: ``"softmax"`` over each token's experts, or ``"sigmoid"`` of
+            each logit.
+        norm_weights: Whether to divide the selected weights by their sum
+            before the scales.
+        expert_bias: Per-expert bias added to the score for the selection
+            only. Shape: [n_routed_experts]. Defaults to zeros.
+        expert_scale: Per-expert scale multiplied into the weight of each
+            selected expert. Shape: [n_routed_experts]. Defaults to ones.
+        routed_scaling_factor: Scalar multiplied into every weight.
+
+    Returns:
+        A tuple of two tensors:
+        - expert_ids: The selected experts, highest selection score first,
+            ties to the lower expert. Shape: [num_tokens, n_experts_per_tok],
+            int32.
+        - expert_weights: The weight of each selected expert. Shape:
+            [num_tokens, n_experts_per_tok], in ``logits.dtype``.
+
+    Raises:
+        ValueError: If an input has the wrong rank, dtype, shape or device,
+            ``scoring`` or ``n_experts_per_tok`` is out of range, or the
+            stock GPU kernel can't take the shape.
+    """
+    _check_rank(2, logits=logits)
+    if not logits.dtype.is_float():
+        raise ValueError(f"expected floating point logits, was {logits.dtype}")
+    experts_dim = logits.shape[1]
+    if not isinstance(experts_dim, StaticDim):
+        raise ValueError(
+            f"expected logits with a static expert count but got {logits.shape}"
+        )
+    n_routed_experts = int(experts_dim)
+    if not 0 < n_experts_per_tok <= n_routed_experts:
+        raise ValueError(
+            f"n_experts_per_tok must be in [1, {n_routed_experts}] but got"
+            f" {n_experts_per_tok}"
+        )
+    if scoring not in ("softmax", "sigmoid"):
+        raise ValueError(
+            f"scoring must be 'softmax' or 'sigmoid' but got {scoring!r}"
+        )
+    _check_gpu_topk_router_shape(n_routed_experts, n_experts_per_tok)
+
+    def per_expert(
+        name: str, value: TensorValue | None, fill: float
+    ) -> TensorValue:
+        if value is None:
+            return ops.broadcast_to(
+                ops.constant(fill, DType.float32, device=logits.device),
+                [n_routed_experts],
+            )
+        if value.rank != 1 or value.shape[0] != n_routed_experts:
+            raise ValueError(
+                f"expected {name} of shape [{n_routed_experts}] but got"
+                f" {value.shape}"
+            )
+        if not value.dtype.is_float():
+            raise ValueError(
+                f"expected floating point {name}, was {value.dtype}"
+            )
+        return value
+
+    expert_bias = per_expert("expert_bias", expert_bias, 0.0)
+    expert_scale = per_expert("expert_scale", expert_scale, 1.0)
+    assert_same_device(
+        logits=logits, expert_bias=expert_bias, expert_scale=expert_scale
+    )
+
+    results = ops.custom(
+        "moe.topk.router",
+        device=logits.device,
+        values=[
+            logits,
+            expert_bias,
+            expert_scale,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_ids
+            TensorType(
+                dtype=logits.dtype,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_weights
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "scoring": scoring,
+            "norm_weights": norm_weights,
+        },
+    )
+
+    return (results[0].tensor, results[1].tensor)
+
+
 _PRECISE_FP32_MAX_N = 256
 """The SM100 fp32 split-K GEMV's static-N cap.
 
@@ -10543,50 +13059,51 @@ def _router_gate_mixed_gemv(
     max_m: int = _ROUTER_GATE_MIXED_GEMV_MAX_M,
     precise_max_m: int = 0,
 ) -> TensorValue:
-    """Computes mixed-input router logits from fixed gate weights.
+    """Computes float32 router logits from bfloat16 activations.
 
-    The graph op it stages is ``moe.router.gate.mixed.gemv``.
-    :func:`max.nn.kernels.router_gate_mixed_gemv` is this builder's public
-    form, so its docstring is that op's doc too. ``max_private``'s legacy
-    Graph API gate (``minimax_m3/layers/moe_gate.py``) calls this builder
-    directly on ``TensorValue``s, without a wrapper, so a rename has to
-    update that caller.
+    Returns ``hidden_states @ gate_weight.T`` in float32, for a float32 or
+    bfloat16 gate weight. The op requires a GPU.
 
-    On SM100, ``gate_weight`` must be initialized before graph execution and
-    remain unchanged during execution. The kernel prefetches weights before
-    waiting for dependent grids, so weights produced by preceding graph ops
-    are unsupported. An already initialized graph input is allowed.
+    Up to ``max_m`` rows, the op reads the bfloat16 activations directly.
+    Above that, a float32 gate casts the activations to float32 and runs a
+    float32 matmul with TF32 enabled. A positive ``precise_max_m`` keeps
+    IEEE float32 precision up to that row count.
+
+    On an SM100 GPU, ``gate_weight`` must be ready before the graph runs: a
+    graph constant or an initialized graph input. A gate weight that
+    another op in the graph computes is unsupported.
 
     Args:
-        hidden_states: ``[rows, hidden]`` BF16 activation.
-        gate_weight: ``[experts, hidden]`` float32 or bfloat16 gate weight,
-            a graph constant.
-        max_m: The largest row count to launch the fused GEMV for; above it the
-            op takes the cast + fp32 matmul chain it replaces. The op's own
-            window bounds it per target, so the default leaves every target at
-            its tuned window and stages no ``max_m`` attribute at all, which
-            keeps a caller that does not narrow it on the IR it staged before
-            the window was a parameter. A caller only narrows it, to stop the
-            fused launch where its own chain stops being bit-identical to it:
-            the fused GEMV is IEEE fp32 at every row count, while an fp32
-            matmul of a static N at most 256 crosses to the TF32 tile GEMM
-            above 64 rows.
-        precise_max_m: The last row count whose above-window matmul stays IEEE
-            fp32. ``0``, the default, leaves that matmul the baseline's, free
-            to truncate its operands to TF32 on tensor cores; a positive value
-            keeps the whole route fp32-precise up to that row count and the
-            baseline's above it, so a row's logits no longer depend on how
-            many rows share the launch below the bound. The static shape the
-            fp32 split-K GEMV serves (``N`` at most 256, ``K`` at least 2048
-            and a multiple of the fp32 SIMD width) is checked here; the SM100
-            target it also needs is the op's own compile error, since only the
-            kernel knows which targets carry that GEMV. The bound is the op's
-            to apply: the row count is runtime-dynamic, so the graph cannot
-            pick a route by it.
+        hidden_states: The bfloat16 activations, ``[rows, hidden]``.
+        gate_weight: The float32 or bfloat16 gate weight,
+            ``[experts, hidden]``, with a static shape, on the device of
+            ``hidden_states``.
+        max_m: The largest row count that the op computes with its fused
+            GEMV route. The cap is 64 rows on AMD GPUs and 128 rows on other
+            GPUs. Defaults to ``128``, which keeps every GPU at its cap.
+        precise_max_m: The largest row count at which a float32 gate keeps
+            IEEE float32 precision above ``max_m`` rows. Defaults to ``0``,
+            which leaves TF32 enabled at every row count above ``max_m``. A
+            positive value requires an SM100 GPU, a value below 8704, at most
+            256 experts, and a hidden size that is at least 2048 and a
+            multiple of 4. A bfloat16 gate ignores it.
 
     Returns:
-        The ``[rows, experts]`` float32 logits.
+        The float32 logits, ``[rows, experts]``.
+
+    Raises:
+        ValueError: If either input is not rank 2.
+        ValueError: If ``hidden_states`` is not bfloat16.
+        ValueError: If ``gate_weight`` is neither float32 nor bfloat16.
+        ValueError: If the inputs are on different devices.
+        ValueError: If ``gate_weight`` has a dynamic shape.
+        ValueError: If the hidden sizes of the inputs differ.
+        ValueError: If ``precise_max_m`` is positive and the gate has more
+            than 256 experts, or a hidden size below 2048 or not a multiple
+            of 4.
     """
+    # This docstring is also the public doc of
+    # ``max.nn.kernels.router_gate_mixed_gemv``, which wraps this builder.
     _check_rank(2, hidden_states=hidden_states, gate_weight=gate_weight)
     _check_dtype(DType.bfloat16, hidden_states=hidden_states)
     if gate_weight.dtype not in (DType.float32, DType.bfloat16):
@@ -10648,32 +13165,37 @@ def _mixed_gemv_epilogue(
     weight: TensorValue,
     max_m: int = MIXED_GEMV_EPILOGUE_MAX_M,
 ) -> TensorValue:
-    """Computes mixed-input ``hidden_states @ weight.T`` through its epilogue.
+    """Computes ``hidden_states @ weight.T`` from bfloat16 activations.
 
-    On SM100, ``weight`` must be initialized before graph execution and remain
-    unchanged during execution. The kernel prefetches weights before waiting
-    for dependent grids, so weights produced by preceding graph ops are
-    unsupported. An already initialized graph input is allowed.
+    Returns the float32 product of bfloat16 activations and a float32
+    weight. The graph compiler fuses elementwise ops that consume the
+    product, such as a chain of scales, into the op's output store. Like
+    :func:`router_gate_mixed_gemv`, but with that fused output store. The op
+    requires a GPU.
 
-    Unlike :func:`_router_gate_mixed_gemv`, whose output is written plainly,
-    this op stores every output element through the epilogue the graph fused
-    onto it. That is what keeps elementwise work on the projection -- a scale
-    chain, which would otherwise be a launch of its own -- inside the one
-    launch the fused GEMV replaces two with.
+    On an SM100 GPU, ``weight`` must be ready before the graph runs: a graph
+    constant or an initialized graph input. A weight that another op in the
+    graph computes is unsupported.
 
     Args:
-        hidden_states: ``[rows, hidden]`` BF16 activation.
-        weight: ``[n, hidden]`` float32 weight, a graph constant.
-        max_m: The largest row count to launch the fused GEMV for; above it the
-            op takes the cast + fp32 matmul chain it replaces, through the same
-            epilogue. Defaults to :data:`MIXED_GEMV_EPILOGUE_MAX_M`, the row
-            count at which an fp32 matmul of this shape crosses to the TF32
-            tile GEMM: a caller keeps the default to stay bit-identical to its
-            chain at every row count, and passes a smaller value only to pay
-            less for rows it wants on the chain.
+        hidden_states: The bfloat16 activations, ``[rows, hidden]``.
+        weight: The float32 weight, ``[n, hidden]``, with a static shape, on
+            the device of ``hidden_states``.
+        max_m: The largest row count that the op computes with its fused
+            GEMV route on an SM100 GPU, at most 64. Larger row counts, and
+            every row count on other GPUs, cast the activations to float32
+            and run a float32 matmul. Defaults to ``64``.
 
     Returns:
-        The ``[rows, n]`` float32 product.
+        The float32 product, ``[rows, n]``.
+
+    Raises:
+        ValueError: If either input is not rank 2.
+        ValueError: If ``hidden_states`` is not bfloat16.
+        ValueError: If ``weight`` is not float32.
+        ValueError: If the inputs are on different devices.
+        ValueError: If ``weight`` has a dynamic shape.
+        ValueError: If the hidden sizes of the inputs differ.
     """
     _check_rank(2, hidden_states=hidden_states, weight=weight)
     _check_dtype(DType.bfloat16, hidden_states=hidden_states)
@@ -10892,7 +13414,7 @@ def moe_router_single_group_eplb(
 
     Replaces the chained ``moe_router_group_limited`` (n_groups==1) →
     ``moe_eplb_remap`` for the single-group path. Returns physical
-    expert ids, logical expert ids (kept for the EPLB stats histogram),
+    expert ids, logical expert ids,
     and routing weights in one launch.
     """
     if expert_bias.rank != 1:
@@ -10972,31 +13494,36 @@ def grouped_matmul_ragged(
     expert_ids: TensorValue,
     expert_usage_stats: TensorValue,
 ) -> TensorValue:
-    """Performs the grouped matmul used in the MoE layer.
+    """Multiplies each group of rows by the weight of the group's expert.
 
-    ``hidden_states`` and ``expert_start_indices`` are used together to
-    implement the ragged tensor. ``expert_start_indices`` indicates where
-    each group starts and ends in ``hidden_states``.
-
-    ``expert_ids`` is the id of the expert for each group in
-    ``hidden_states``.
-
-    ``expert_usage_stats`` is a rank-1 ``uint32`` tensor laid out as
-    ``[max_tokens_per_expert, num_active_experts]`` (the output of
-    ``moe_create_indices``).
+    For each group ``g``, multiplies the rows of ``hidden_states`` from
+    ``expert_start_indices[g]`` up to ``expert_start_indices[g + 1]`` by
+    ``weight[expert_ids[g]].T``. :func:`moe_create_indices` returns the
+    group tensors. The op requires a GPU.
 
     Args:
-        hidden_states: The ragged input activations.
-        weight: The expert weights, ``[num_experts, N, K]`` (Linear
-            convention); each group computes ``group @ weight.T``.
-        expert_start_indices: The start index of each group in
-            ``hidden_states``.
-        expert_ids: The id of the expert for each group.
-        expert_usage_stats: The per-expert usage stats, the output of
-            ``moe_create_indices``.
+        hidden_states: The activations in group order, ``[total_tokens, K]``.
+        weight: The expert weights, ``[num_experts, N, K]``.
+        expert_start_indices: The uint32 start row of each group in
+            ``hidden_states``, with one more entry than there are groups.
+        expert_ids: The int32 expert id of each group, ``[num_experts]``.
+        expert_usage_stats: The uint32 pair of the largest group's row count
+            and the number of groups, ``[2]``, as :func:`moe_create_indices`
+            returns it. It is on the CPU or on the device of
+            ``hidden_states``. The op copies a CPU value to that device.
 
     Returns:
-        The ragged matmul output.
+        The product, ``[total_tokens, N]``, in the dtype of
+        ``hidden_states``.
+
+    Raises:
+        ValueError: If ``weight`` is not rank 3.
+        ValueError: If ``hidden_states`` is not rank 2.
+        ValueError: If the last dimension of ``weight`` differs from the last
+            dimension of ``hidden_states``, or its first dimension differs
+            from the length of ``expert_ids``.
+        ValueError: If ``expert_usage_stats`` is on a device other than the
+            CPU and the device of ``hidden_states``.
 
     The following example multiplies four groups of tokens by the
     weights of four experts on a GPU. The groups hold 3, 1, 2, and 2
@@ -11117,25 +13644,9 @@ def grouped_matmul_ragged(
             f" {hidden_states.shape[1]}] but got {weight.shape}"
         )
 
-    if expert_usage_stats.device != hidden_states.device:
-        # This is a graph DeviceRef (``is_cpu()`` method) when building a Graph
-        # and a driver Device (``is_host`` property) on the experimental-tensor
-        # path.
-        src_device = expert_usage_stats.device
-        src_is_cpu = (
-            src_device.is_cpu()
-            if isinstance(src_device, DeviceRef)
-            else src_device.is_host
-        )
-        if not src_is_cpu:
-            raise ValueError(
-                "grouped_matmul_ragged expected expert_usage_stats to be"
-                " host-resident (CPU) or already on the compute device, but got"
-                f" {src_device} with hidden_states on {hidden_states.device}; a"
-                " device-to-device transfer of the expert-usage metadata is not"
-                " supported."
-            )
-        expert_usage_stats = expert_usage_stats.to(hidden_states.device)
+    expert_usage_stats = _usage_stats_on(
+        expert_usage_stats, hidden_states.device, "grouped_matmul_ragged"
+    )
 
     output = ops.custom(
         "matmul.grouped.ragged",
@@ -11840,25 +14351,30 @@ def preshuffle_block_scaled_b(
 def stack_blockwise_fp8_b(
     projections: Sequence[TensorValue], experts: int, device: DeviceRef
 ) -> TensorValue:
-    """Stacks FP8 expert projections in the blockwise MegaFFN's B layout.
+    """Stacks FP8 expert projections in the AMD grouped FFN weight layout.
 
-    Equal to concatenating each expert's projections along ``N``, stacking
-    the experts and applying :func:`preshuffle_block_scaled_b` with
-    :data:`BLOCKWISE_FP8_LANE_BYTES`, in one pass: the host reads the
-    checkpoint's mmapped bytes once, in order, and writes ``device``'s stack
-    an expert at a time, with no temporary on either side.
+    Returns the same stack as concatenating each expert's projections along
+    ``N``, stacking the experts, and applying
+    :func:`preshuffle_blockwise_fp8_b`. The result is the weight operand
+    :func:`grouped_ffn_blockwise_fp8_amd` reads.
 
     Args:
-        projections: Row-major ``[N_p, K]`` FP8 projections on the CPU, expert
-            by expert, each expert's in concatenation order.
-        experts: The number of experts.
-        device: The device the stack is built on.
+        projections: The row-major one-byte FP8 projections on the CPU, each
+            ``[N_p, K]``, expert by expert, and each expert's in
+            concatenation order. Each ``N_p`` must be a multiple of 16 and
+            ``K`` a multiple of 128. Every expert's projections must have the
+            first expert's shapes.
+        experts: The number of experts, which must divide
+            ``len(projections)``.
+        device: The device the op builds the stack on.
 
     Returns:
-        The permuted ``[experts, N, K]`` stack, on ``device``.
+        The reordered stack, ``[experts, N, K]``, on ``device`` in the dtype
+        of the projections. ``N`` is the sum of one expert's ``N_p``.
 
     Raises:
-        ValueError: If the projections do not split evenly into experts.
+        ValueError: If ``experts`` is 0 or doesn't divide
+            ``len(projections)``.
     """
     if not experts or len(projections) % experts:
         raise ValueError(
@@ -12001,56 +14517,87 @@ def grouped_dynamic_block_scaled_matmul_amd(
     decode_grid_m_cap: int = 0,
     decode_grid_m_rows: int = 0,
 ) -> TensorValue:
-    """Performs grouped block-scaled AMD matmul for MoE layers.
+    """Computes a grouped MX block-scaled matmul for MoE layers on AMD GPUs.
 
-    Performs a grouped matmul with MX block-scaled inputs and weights: MXFP4
-    on both (packed as uint8, 2 values per byte), MXFP8 on both
-    (float8_e4m3fn), or W4A8 with MXFP8 inputs against packed MXFP4 weights.
-    Every format uses float8_e8m0fnu scaling factors with fixed 1D block
-    scaling, 32 elements per scale factor along the K dimension.
+    Multiplies each expert group's rows of ``hidden_states`` by that
+    expert's transposed weight. ``expert_start_indices`` gives the row where
+    each group starts, and ``expert_ids`` gives its expert. Every format uses
+    ``float8_e8m0fnu`` scales (E8M0, a power of two), one per 32 values
+    along ``K``. The operand dtypes select the format:
 
-    ``hidden_states`` and ``expert_start_indices`` together implement the ragged
-    tensor representation for variable-length expert inputs.
+    - MXFP4: ``uint8`` activations and weights, two 4-bit E2M1 values per
+      byte.
+    - MXFP8: ``float8_e4m3fn`` activations and weights. MXFP8 requires
+      ``preshuffled_b=True``.
+    - W4A8: ``float8_e4m3fn`` activations with ``uint8`` MXFP4 weights.
+      W4A8 requires row-major weights and scales, and a ``K`` that is a
+      multiple of 128.
 
     Args:
-        hidden_states: The input activations with shape
-            ``[total_tokens, K/2]`` at MXFP4 or ``[total_tokens, K]`` at MXFP8,
-            where K is the unpacked hidden dimension. float8_e4m3fn
-            activations are accepted against either float8_e4m3fn or packed
-            uint8 weights.
-        weight: The expert weights, shaped ``[num_experts, N, K/2]`` at MXFP4
-            or ``[num_experts, N, K]`` at MXFP8. Equal MX formats are supported;
-            dense W4A8 uses E4M3 activations and packed uint8 MXFP4 weights.
-        a_scales: Scaling factors for inputs with shape
-            ``[num_scale_rows, K/32]``. Dtype must be float8_e8m0fnu.
-        b_scales: Scaling factors for weights with shape
-            ``[num_experts, N, K/32]``. Dtype must be float8_e8m0fnu.
-        expert_start_indices: Indices indicating where each expert's tokens
-            start in ``hidden_states``.
-        expert_ids: The expert ID for each group.
-        expert_usage_stats_host: A tensor containing [max_tokens_per_expert,
-            num_active_experts].
-        out_type: Output dtype. Defaults to bfloat16.
-        estimated_total_m: The estimated total number of tokens.
-        preshuffled_b: Whether ``weight`` is already in the preshuffled layout
-            the kernel reads.
-        a_scales_max_padded_m: Nonzero when ``a_scales`` already sit in the
-            per-expert ``scale_4d`` slot layout (the EP path): the build-time
-            slot stride their producer wrote them at. Zero means row-major
-            A-scales, which this op preshuffles when ``preshuffled_b``.
-        a_scales_max_rows_per_expert: Graph-build-time bound on the unpadded
-            rows one expert can hold, sizing the per-step A-scale slot buffer.
-            ``None`` falls back to the post-expansion row count, which
-            over-allocates each slot roughly ``top_k``-fold. Must be positive
-            when given, and requires ``preshuffled_b`` without
-            ``a_scales_max_padded_m``, the only combination that sizes slots.
-        decode_grid_m_cap: Decode-band gate on the AMD preb path; 0 disables.
-            Selects the band; `decode_grid_m_rows` bounds the grid.
-        decode_grid_m_rows: Rows grid.y must cover per expert on the decode
-            bands. Ignored unless ``preshuffled_b``.
+        hidden_states: The rank-2 activations, ``[total_tokens, K / 2]`` in
+            ``uint8`` or ``[total_tokens, K]`` in ``float8_e4m3fn``, where
+            ``K`` is the unpacked hidden dimension.
+        weight: The rank-3 expert weights, ``[num_experts, N, K / 2]`` in
+            ``uint8`` or ``[num_experts, N, K]`` in ``float8_e4m3fn``.
+        a_scales: The rank-2 ``float8_e8m0fnu`` activation scales with
+            ``ceildiv(K, 32)`` columns. They are row-major,
+            ``[total_tokens, ceildiv(K, 32)]``, unless
+            ``a_scales_max_padded_m`` is nonzero.
+        b_scales: The rank-3 ``float8_e8m0fnu`` weight scales,
+            ``[num_experts, N, ceildiv(K, 32)]``.
+        expert_start_indices: The rank-1 ``uint32`` row offset where each
+            expert group starts in ``hidden_states``.
+        expert_ids: The rank-1 ``int32`` expert ID of each group, with
+            ``num_experts`` entries.
+        expert_usage_stats_host: The host tensor holding
+            ``[max_tokens_per_expert, num_active_experts]``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
+        estimated_total_m: The optional host scalar estimate of the rows in
+            the call, a performance hint read only with ``preshuffled_b``.
+            ``None`` passes ``0``. Defaults to ``None``.
+        preshuffled_b: Whether ``weight`` is in the AMD preshuffled layout.
+            When ``True`` and ``a_scales_max_padded_m`` is ``0``, the op also
+            preshuffles ``a_scales``. Defaults to ``False``.
+        a_scales_max_padded_m: The per-expert slot stride that ``a_scales``
+            were written with when they are already in the per-expert slot
+            layout, or ``0`` for row-major ``a_scales``. Defaults to ``0``.
+        a_scales_max_rows_per_expert: The optional upper bound on the
+            unpadded rows of one expert, which sets the slot size of the
+            preshuffled ``a_scales``. It requires ``preshuffled_b=True`` and
+            ``a_scales_max_padded_m=0``. ``None`` sizes each slot by
+            ``total_tokens``. Defaults to ``None``.
+        decode_grid_m_cap: A performance setting for decode-sized calls, read
+            only with ``preshuffled_b``. A nonzero value enables a separate
+            decode path, and ``0`` disables it. Defaults to ``0``.
+        decode_grid_m_rows: The rows per expert that a decode-sized call
+            covers. Read only with ``preshuffled_b``. Defaults to ``0``.
 
     Returns:
-        The matmul result with shape ``[total_tokens, N]`` and dtype ``out_type``.
+        The product, ``[total_tokens, N]``, in ``out_type`` on the device of
+        ``hidden_states``.
+
+    Raises:
+        ValueError: If ``weight`` is not rank 3 or ``hidden_states`` is not
+            rank 2.
+        ValueError: If ``expert_ids`` or ``expert_start_indices`` is not
+            rank 1.
+        ValueError: If ``a_scales`` is not rank 2 or ``b_scales`` is not
+            rank 3.
+        ValueError: If the activations and weights differ in logical ``K``.
+        ValueError: If ``expert_ids`` does not have ``num_experts`` entries.
+        ValueError: If a scale shape does not match the operands.
+        ValueError: If W4A8 operands come with ``preshuffled_b=True`` or a
+            nonzero ``a_scales_max_padded_m``.
+        ValueError: If W4A8 operands have a ``K`` that is not a multiple of
+            128.
+        ValueError: If ``a_scales_max_rows_per_expert`` is set without
+            ``preshuffled_b=True`` and ``a_scales_max_padded_m=0``.
+        ValueError: If ``a_scales_max_rows_per_expert`` is not positive.
+        TypeError: If the operand dtypes form none of the listed formats.
+        TypeError: If ``a_scales`` or ``b_scales`` is not
+            ``float8_e8m0fnu``.
+        TypeError: If ``expert_ids`` is not ``int32``.
+        TypeError: If ``expert_start_indices`` is not ``uint32``.
     """
     if weight.rank != 3:
         raise ValueError(f"expected weight of rank 3 but got {weight.rank}")
@@ -12476,73 +15023,95 @@ def grouped_matmul_block_scaled(
     estimated_total_m: TensorValueLike | None = None,
     a_row_scales: TensorValueLike | None = None,
 ) -> TensorValue:
-    """Performs a grouped block-scaled matmul for MoE layers.
+    """Computes a grouped block-scaled matmul for MoE layers.
 
-    Supports four operand/scale combinations, which the op tells apart from the
-    operand and scale dtypes alone. Every one uses fixed 1D block scaling along
-    the K dimension:
+    Multiplies each expert group's rows of ``hidden_states`` by that
+    expert's transposed weight. ``expert_start_indices`` gives the row where
+    each group starts, and ``expert_ids`` gives its expert. The op runs on
+    NVIDIA SM100 GPUs.
 
-    - NVFP4: both operands packed ``uint8``, ``float8_e4m3fn`` scales over
-      16-element K groups.
-    - MXFP4: both operands packed ``uint8``, ``float8_e8m0fnu`` scales over
-      32-element K groups.
-    - MXFP8: both operands ``float8_e4m3fn``, ``float8_e8m0fnu`` scales over
-      32-element K groups.
-    - W4A8: ``float8_e4m3fn`` activations against packed ``uint8`` weights,
-      ``float8_e8m0fnu`` scales over 32-element K groups.
+    The operand and scale dtypes select the format. Every format has one
+    scale per fixed-size block of values along ``K``:
 
-    Packed ``uint8`` carries 2 4-bit E2M1 values per byte, so a packed operand's
-    row is ``K/2`` wide. W4A8 is the one combination whose two operands differ,
-    and it pairs an unpacked activation row with a packed weight row. It also
-    requires ``K`` to be a multiple of 128, which the padded FP4 TMA copy that
-    feeds the weights into shared memory imposes.
+    - NVFP4: packed ``uint8`` operands, ``float8_e4m3fn`` scales, one per 16
+      values.
+    - MXFP4: packed ``uint8`` operands, ``float8_e8m0fnu`` scales (E8M0, a
+      power of two), one per 32 values.
+    - MXFP8: ``float8_e4m3fn`` operands, ``float8_e8m0fnu`` scales, one per
+      32 values.
+    - W4A8: ``float8_e4m3fn`` activations with packed ``uint8`` weights,
+      ``float8_e8m0fnu`` scales, one per 32 values.
 
-    Every combination needs the activation row to be a multiple of 16 storage
-    elements for its TMA descriptor, so a packed-FP4 ``K`` must be a multiple
-    of 32. For a MoE down projection ``K`` is the expert intermediate size, and
-    that is the constraint a tensor-parallel split of it runs into.
-
-    ``hidden_states`` and ``expert_start_indices`` together implement the ragged
-    tensor representation for variable-length expert inputs.
+    A packed ``uint8`` operand holds two 4-bit E2M1 values per byte, so its
+    rows are ``K / 2`` wide. The activation row must be a multiple of 16
+    stored elements, so packed FP4 activations need a ``K`` that is a
+    multiple of 32. In an MoE down projection, ``K`` is the expert
+    intermediate size, so this limits how a tensor-parallel split can divide
+    it. W4A8 needs a ``K`` that is a multiple of 128.
 
     Args:
-        hidden_states: The input activations with shape ``[total_tokens, K/2]``
-            for packed ``uint8`` or ``[total_tokens, K]`` for
-            ``float8_e4m3fn``, where K is the unpacked hidden dimension.
-        weight: The expert weights with shape ``[num_experts, N, K/2]`` for
-            packed ``uint8`` or ``[num_experts, N, K]`` for
-            ``float8_e4m3fn``. Sized independently of ``hidden_states``, so
-            W4A8 combines a ``[total_tokens, K]`` activation with a
-            ``[num_experts, N, K/2]`` weight. With static shapes,
-            ``num_experts`` may exceed the number of groups, for a pool that
-            ``expert_ids`` index into.
-        a_scales: Scaling factors for inputs with shape
-            ``[num_scale_rows, K_groups, 32, 4, 4]``, where ``K_groups`` is
-            ``ceildiv(K, 4 * group_size)`` for the combination's K group size.
-            Dtype must be float8_e4m3fn (NVFP4) or float8_e8m0fnu
-            (MXFP4/MXFP8/W4A8).
-        b_scales: Scaling factors for weights with shape
-            ``[num_experts, N_groups, K_groups, 32, 4, 4]``. Dtype must match
-            ``a_scales``.
-        expert_start_indices: Indices indicating where each expert's tokens
-            start in ``hidden_states``.
-        a_scale_offsets: The offsets of the input scale tiles for each expert.
-        expert_ids: The expert ID for each group.
-        expert_scales: Per-expert scaling factors with shape ``[num_experts]``.
-            Dtype must be float32. Multiplied with the matmul output in the
-            epilogue.
-        expert_usage_stats_host: A tensor containing [max_tokens_per_expert,
-            num_active_experts].
-        out_type: Output dtype. Defaults to bfloat16.
-        estimated_total_m: The estimated total number of tokens.
-        a_row_scales: Optional per-row input scales with shape
-            ``[total_tokens]``. Dtype must be bfloat16. Output row ``m`` is
-            multiplied by ``a_row_scales[m]`` together with its expert scale,
-            which undoes a per-token tensor scale applied when quantizing
-            ``hidden_states``. NVFP4 only.
+        hidden_states: The rank-2 activations, ``[total_tokens, K / 2]`` in
+            packed ``uint8`` or ``[total_tokens, K]`` in ``float8_e4m3fn``,
+            where ``K`` is the unpacked hidden dimension.
+        weight: The rank-3 expert weights, ``[num_experts, N, K / 2]`` in
+            packed ``uint8`` or ``[num_experts, N, K]`` in
+            ``float8_e4m3fn``. Its dtype matches ``hidden_states`` except
+            under W4A8. With static shapes, ``num_experts`` can exceed the
+            number of groups, for a pool of experts that ``expert_ids``
+            indexes into.
+        a_scales: The rank-5 activation scales,
+            ``[num_scale_rows, K_groups, 32, 4, 4]``, in ``float8_e4m3fn``
+            (NVFP4) or ``float8_e8m0fnu`` (MXFP4, MXFP8, and W4A8).
+            ``K_groups`` is ``ceildiv(K, 4 * group_size)``, where
+            ``group_size`` is the values per scale.
+        b_scales: The rank-6 weight scales,
+            ``[num_experts, ceildiv(N, 128), K_groups, 32, 4, 4]``, in the
+            dtype of ``a_scales``.
+        expert_start_indices: The rank-1 ``uint32`` row offset where each
+            expert group starts in ``hidden_states``. Offsets must be
+            non-decreasing. Any group order is valid. Placing empty groups
+            before the last group lets the kernel skip them.
+        a_scale_offsets: The rank-1 ``uint32`` offset of each group's first
+            scale tile in ``a_scales``.
+        expert_ids: The rank-1 ``int32`` expert ID of each group.
+        expert_scales: The ``float32`` per-expert scales, ``[num_experts]``,
+            that multiply each group's output.
+        expert_usage_stats_host: The host tensor holding
+            ``[max_tokens_per_expert, num_active_experts]``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
+        estimated_total_m: The optional host scalar estimate of the rows in
+            the call, a performance hint. ``None`` passes
+            ``max_tokens_per_expert`` in its place. Defaults to ``None``.
+        a_row_scales: The optional ``bfloat16`` per-row input scales,
+            ``[total_tokens]``. The op multiplies output row ``m`` by
+            ``a_row_scales[m]`` and by its expert scale. This undoes a
+            per-token scale applied when quantizing ``hidden_states``. NVFP4
+            only. Defaults to ``None``.
 
     Returns:
-        The matmul result with shape ``[total_tokens, N]`` and dtype ``out_type``.
+        The product, ``[total_tokens, N]``, in ``out_type`` on the device of
+        ``hidden_states``.
+
+    Raises:
+        ValueError: If an argument has the wrong rank.
+        ValueError: If ``expert_ids`` is not ``int32`` or
+            ``expert_start_indices`` is not ``uint32``.
+        ValueError: If ``hidden_states`` and ``weight`` differ in dtype
+            outside W4A8.
+        ValueError: If ``a_scales`` and ``b_scales`` differ in dtype.
+        ValueError: If the tensor arguments are not on one device.
+        ValueError: If the activations and weights differ in logical ``K``.
+        ValueError: If ``expert_ids`` has more groups than ``weight`` has
+            experts, or a symbolic group count that differs from it.
+        ValueError: If a scale shape does not match the operands.
+        ValueError: If ``a_row_scales`` is not a rank-1 ``bfloat16`` tensor
+            with one entry per row, on the device of ``hidden_states``.
+        TypeError: If ``hidden_states`` is neither ``uint8`` nor
+            ``float8_e4m3fn``.
+        TypeError: If ``a_scales`` is neither ``float8_e4m3fn`` nor
+            ``float8_e8m0fnu``.
+        TypeError: If ``a_row_scales`` is given for a format other than
+            NVFP4.
     """
     hidden_states = TensorValue(hidden_states)
     weight = TensorValue(weight)
@@ -12703,6 +15272,166 @@ def grouped_matmul_block_scaled(
     return output
 
 
+class _PackedWeightFormat(NamedTuple):
+    """How one packed weight format is read."""
+
+    op: str
+    """The name the kernel is registered under."""
+
+    scale_dtype: DType
+    """The element type of its block scales."""
+
+    values_per_byte: int
+    """How many K values one packed weight byte holds."""
+
+
+_WEIGHT_ONLY_MATMUL_FORMATS: dict[DType, _PackedWeightFormat] = {
+    DType.uint8: _PackedWeightFormat(
+        "matmul.grouped.nvfp4_weight_only", DType.float8_e4m3fn, 2
+    ),
+    DType.float8_e4m3fn: _PackedWeightFormat(
+        "matmul.grouped.mxfp8_weight_only", DType.float8_e8m0fnu, 1
+    ),
+}
+
+
+def grouped_matmul_weight_only(
+    hidden_states: TensorValueLike,
+    weight: TensorValueLike,
+    weight_scales: TensorValueLike,
+    expert_start_indices: TensorValueLike,
+    expert_ids: TensorValueLike,
+    expert_scales: TensorValueLike | None = None,
+    out_type: DType = DType.bfloat16,
+) -> TensorValue:
+    """Multiplies each group of rows by its expert's quantized weight.
+
+    For each group ``g``, multiplies the rows of ``hidden_states`` from
+    ``expert_start_indices[g]`` up to ``expert_start_indices[g + 1]`` by the
+    transposed weight of expert ``expert_ids[g]``. Only the weights are
+    quantized. The weight dtype selects the format:
+
+    - ``uint8``: NVFP4. Each byte holds two E2M1 values. A
+      ``float8_e4m3fn`` scale covers each 16-element block along ``K``, and
+      ``expert_scales`` gives each expert an outer scale.
+    - ``float8_e4m3fn``: MXFP8. A ``float8_e8m0fnu`` scale covers each
+      32-element block along ``K``.
+
+    The op requires a GPU. Use it on GPUs that can't run
+    :func:`grouped_matmul_block_scaled`, which requires an NVIDIA SM100 GPU.
+
+    Args:
+        hidden_states: The expert-sorted activations, ``[total_tokens, K]``.
+        weight: The quantized expert weights, ``[num_experts, N, K]`` for
+            MXFP8 or ``[num_experts, N, K // 2]`` for NVFP4.
+        weight_scales: The weight block scales, ``[num_experts, N, K // 32]``
+            for MXFP8 or ``[num_experts, N, K // 16]`` for NVFP4.
+        expert_start_indices: The rank-1 uint32 start row of each group in
+            ``hidden_states``, with one more entry than there are groups.
+        expert_ids: The rank-1 int32 expert id of each group.
+        expert_scales: The rank-1 float32 outer scale of each expert,
+            ``[num_experts]``, multiplied into the group's rows. Required for
+            NVFP4 and ignored for MXFP8. Defaults to ``None``.
+        out_type: The dtype of the output. Defaults to ``bfloat16``.
+
+    Returns:
+        The product, ``[total_tokens, N]``, in ``out_type``.
+
+    Raises:
+        ValueError: If an input has the wrong rank.
+        ValueError: If ``weight`` is neither ``uint8`` nor ``float8_e4m3fn``.
+        ValueError: If ``weight_scales``, ``expert_ids``,
+            ``expert_start_indices``, or ``expert_scales`` has the wrong
+            dtype.
+        ValueError: If NVFP4 arrives without ``expert_scales``.
+        ValueError: If the inputs are on different devices.
+        ValueError: If a static weight row does not hold ``K`` values.
+    """
+    hidden_states = TensorValue(hidden_states)
+    weight = TensorValue(weight)
+    weight_scales = TensorValue(weight_scales)
+    expert_start_indices = TensorValue(expert_start_indices)
+    expert_ids = TensorValue(expert_ids)
+
+    _check_rank(2, hidden_states=hidden_states)
+    _check_rank(3, weight=weight)
+    _check_rank(3, weight_scales=weight_scales)
+    _check_rank(1, expert_start_indices=expert_start_indices)
+    _check_rank(1, expert_ids=expert_ids)
+
+    packed = _WEIGHT_ONLY_MATMUL_FORMATS.get(weight.dtype)
+    if packed is None:
+        raise ValueError(
+            f"unsupported packed weight dtype {weight.dtype}; expected one of"
+            f" {', '.join(str(d) for d in _WEIGHT_ONLY_MATMUL_FORMATS)}"
+        )
+    _check_dtype(packed.scale_dtype, weight_scales=weight_scales)
+    _check_dtype(DType.int32, expert_ids=expert_ids)
+    _check_dtype(DType.uint32, expert_start_indices=expert_start_indices)
+
+    values: list[TensorValue] = [
+        hidden_states,
+        weight,
+        weight_scales,
+        expert_start_indices,
+        expert_ids,
+    ]
+    if weight.dtype == DType.uint8:
+        if expert_scales is None:
+            raise ValueError("the NVFP4 grouped matmul needs expert_scales")
+        expert_scales = TensorValue(expert_scales)
+        _check_rank(1, expert_scales=expert_scales)
+        _check_dtype(DType.float32, expert_scales=expert_scales)
+        values.append(expert_scales)
+        _check_same_device(
+            hidden_states=hidden_states,
+            weight=weight,
+            weight_scales=weight_scales,
+            expert_start_indices=expert_start_indices,
+            expert_ids=expert_ids,
+            expert_scales=expert_scales,
+        )
+    else:
+        _check_same_device(
+            hidden_states=hidden_states,
+            weight=weight,
+            weight_scales=weight_scales,
+            expert_start_indices=expert_start_indices,
+            expert_ids=expert_ids,
+        )
+
+    packed_k = weight.shape[2]
+    if isinstance(packed_k, StaticDim):
+        held = int(packed_k) * packed.values_per_byte
+        if held != int(hidden_states.shape[1]):
+            raise ValueError(
+                f"hidden_states has {hidden_states.shape[1]} columns but the"
+                f" weight row holds {held} values"
+            )
+
+    output_type = TensorType(
+        dtype=out_type,
+        shape=[hidden_states.shape[0], weight.shape[1]],
+        device=hidden_states.device,
+    )
+    # The kernel sizes its launch grid from the group count, so it takes that
+    # count as a rank-0 host scalar.
+    num_active_experts = ops.constant(
+        np.array([int(expert_ids.shape[0])], np.uint32),
+        DType.uint32,
+        device=DeviceRef.CPU(),
+    )[0]
+    values.append(num_active_experts)
+    output = ops.custom(
+        packed.op,
+        device=hidden_states.device,
+        values=values,
+        out_types=[output_type],
+    )[0].tensor
+
+    return output
+
+
 def grouped_matmul_blocked_swiglu(
     hidden_states: TensorValue,
     weight: TensorValue,
@@ -12720,71 +15449,105 @@ def grouped_matmul_blocked_swiglu(
     max_total_m: int = 0,
     prefill_dynamic_claim: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
-    """Performs fused grouped block-scaled matmul + SwiGLU for NVIDIA MoE.
+    """Computes a grouped block-scaled matmul and SwiGLU for MoE layers.
 
-    Replaces the two-step chain ``grouped_matmul_block_scaled`` (BF16) ->
-    ``fused_silu_quantized`` with a single SM100 kernel whose epilogue produces
-    NVFP4 or MXFP8 activations and a 5D scale tile directly.
+    Multiplies each expert group's rows by that expert's transposed gate/up
+    weight. The op then applies the gated activation to each ``(gate, up)``
+    pair and quantizes the result with block scales. It returns the
+    quantized activations and their scales, which a following
+    :func:`grouped_matmul_block_scaled` reads as its inputs. The op runs on
+    NVIDIA SM100 GPUs.
 
-    The caller must pre-permute ``weight`` and ``b_scales`` on the N axis
-    with ``sigma(2i)=i, sigma(2i+1)=D+i`` (``D = moe_dim``, ``N = 2D``) so
-    that adjacent matmul-output columns carry ``(gate, up)`` pairs. The
-    fused output is byte-identical to the chained reference under the
-    kernel's default ``match_bf16=True`` setting.
+    The op rounds the matmul output to bf16 before the activation, as
+    :func:`grouped_matmul_block_scaled` with bf16 output followed by
+    :func:`fused_silu_quantized` does. The activation dtype selects the
+    output format: ``uint8`` gives NVFP4 and ``float8_e4m3fn`` gives MXFP8.
+
+    Permute ``weight`` and ``b_scales`` on the ``N`` axis before the call,
+    so that output columns alternate gate and up values. For a ``[gate | up]``
+    weight with ``D = moe_dim`` rows in each half and ``N = 2D``, permuted
+    row ``2i`` is gate row ``i`` and permuted row ``2i + 1`` is up row ``i``.
 
     Args:
-        hidden_states: The input activations. Dtype must be ``uint8`` for packed
-            NVFP4 or ``float8_e4m3fn`` for MXFP8.
-        weight: The sigma-permuted expert weights with shape
-            ``[num_experts, 2D, K]`` using the same storage dtype and packed K
-            convention as ``hidden_states``, or for W4A8 (``float8_e4m3fn``
-            activations) packed ``uint8`` E2M1 with shape
+        hidden_states: The rank-2 activations, ``[total_tokens, K_stored]``,
+            in packed ``uint8`` for NVFP4 or ``float8_e4m3fn`` for MXFP8.
+        weight: The rank-3 permuted expert weights,
+            ``[num_experts, 2D, K_stored]``, in the dtype of
+            ``hidden_states``. For W4A8 (``float8_e4m3fn`` activations), the
+            weights are packed ``uint8`` E2M1 values,
             ``[num_experts, 2D, K / 2]``.
-        a_scales: Scaling factors for inputs with shape
-            ``[num_scale_rows, K_groups, 32, 4, 4]``. Dtype must be
-            ``float8_e4m3fn`` for NVFP4 or ``float8_e8m0fnu`` for MXFP8.
-        b_scales: Scaling factors for weights with shape
-            ``[num_experts, N_groups, K_groups, 32, 4, 4]``, with the
-            matching sigma permutation already applied on the N axis.
-        expert_start_indices: Per-expert token-prefix offsets (uint32, rank 1).
-        a_scale_offsets: The offsets of the input scale tiles for each expert.
-        expert_ids: The expert ID for each group.
-        expert_scales: Per-expert scaling factors with shape ``[num_experts]``.
-            Dtype must be float32. Multiplied with the matmul output in the
-            epilogue.
-        c_input_scales: Per-active-expert SiLU input scale used by the NVFP4
-            quant epilogue. MXFP8 ignores this value.
-        expert_usage_stats_host: A tensor containing [max_tokens_per_expert,
-            num_active_experts].
-        estimated_total_m: The estimated total number of tokens.
-        activation: The gated activation applied to each ``(gate, up)``
-            pair: :class:`~max.nn.legacy.activation.GatedActivation`'s
-            ``fused_activation`` with its ``alpha`` and ``limit``. Defaults to
-            plain SiLU. It must not set ``gated_activation_fn``, which no
-            kernel fuses.
-        a_row_scales: Optional per-row input scales with shape
-            ``[total_tokens]``. Dtype must be bfloat16. Row ``m``'s gate and up
-            values are multiplied by ``a_row_scales[m]`` together with the
-            expert scale before the SwiGLU. NVFP4 only.
-        max_total_m: An upper bound on ``total_tokens`` when its dim is
-            dynamic, or 0 when unknown. The MegaFFN fusion sizes its arrival
-            buffer from it, and the fused kernel checks the real row count
-            against that buffer before it launches. Without a bound, a
-            dynamic row count keeps the two-kernel pair.
-        prefill_dynamic_claim: Whether a MegaFFN this op fuses into claims
-            its prefill tiles from a shared counter instead of a round-robin
-            share. Set it for a layer that runs beside a kernel holding SMs,
-            such as a pipeline stage's NCCL send, where the round-robin walk
-            stalls until that kernel ends. With nothing else resident it
-            measured up to 6% slower at some shapes. NVFP4 only; MXFP8 and
-            W4A8 ignore this flag.
+        a_scales: The rank-5 activation scales,
+            ``[num_scale_rows, K_groups, 32, 4, 4]``, in ``float8_e4m3fn``
+            for NVFP4 or ``float8_e8m0fnu`` for MXFP8.
+        b_scales: The rank-6 weight scales,
+            ``[num_experts, N_groups, K_groups, 32, 4, 4]``, permuted on the
+            ``N`` axis like ``weight``, in the dtype of ``a_scales``.
+        expert_start_indices: The rank-1 ``uint32`` row offset where each
+            expert group starts in ``hidden_states``.
+        a_scale_offsets: The rank-1 offset of each group's first scale tile
+            in ``a_scales``. The output scales use the same offsets.
+        expert_ids: The rank-1 ``int32`` expert ID of each group, with
+            ``num_experts`` entries.
+        expert_usage_stats_host: The host tensor holding
+            ``[max_tokens_per_expert, num_active_experts]``.
+        expert_scales: The optional ``float32`` per-expert scales,
+            ``[num_experts]``, that multiply the matmul output. ``None`` uses
+            ``1.0`` for every expert. Defaults to ``None``.
+        c_input_scales: The optional per-expert input scales of the NVFP4
+            output quantization. MXFP8 ignores them. ``None`` uses ``1.0``
+            for every expert. Defaults to ``None``.
+        estimated_total_m: The optional host scalar estimate of the rows in
+            the call, a performance hint. ``None`` passes
+            ``max_tokens_per_expert`` in its place. Defaults to ``None``.
+        activation: The ``GatedActivation`` applied
+            to each ``(gate, up)`` pair, with its ``alpha`` and ``limit``. It
+            must not set ``gated_activation_fn``. ``None`` applies
+            ``GatedActivation()``, plain SiLU. Defaults to ``None``.
+        a_row_scales: The optional ``bfloat16`` per-row input scales,
+            ``[total_tokens]``. The op multiplies the gate and up values of
+            row ``m`` by ``a_row_scales[m]`` and by the expert scale before
+            the activation. NVFP4 only. Defaults to ``None``.
+        max_total_m: The upper bound on ``total_tokens`` when its dimension
+            is dynamic, or ``0`` when unknown. The graph compiler fuses this
+            op into a MegaFFN, one kernel for the gate/up projection, the
+            activation, and the down projection, only when the row count is
+            static or bounded. The fused kernel checks the real row count
+            against this bound at run time. Defaults to ``0``.
+        prefill_dynamic_claim: Whether a MegaFFN this op fuses into takes its
+            prefill work from a shared counter in place of a fixed
+            round-robin share. Set it for a layer that runs beside another
+            kernel that occupies SMs, such as a pipeline stage's NCCL send.
+            The round-robin share waits until that kernel ends. NVFP4 only;
+            MXFP8 and W4A8 ignore it. Defaults to ``False``.
 
     Returns:
-        Tuple ``(c_packed, c_swiglu_scales)`` where ``c_packed`` is packed
-        NVFP4 ``uint8`` with shape ``[total_tokens, D/2]`` or MXFP8
-        ``float8_e4m3fn`` with shape ``[total_tokens, D]``. The scale tile's
-        first dim matches ``a_scales``'s first dim since the kernel re-uses
-        ``a_scale_offsets`` as the per-expert SF offset for the output.
+        A tuple ``(c_packed, c_swiglu_scales)``. ``c_packed`` is packed
+        NVFP4 ``uint8``, ``[total_tokens, D / 2]``, or ``float8_e4m3fn``,
+        ``[total_tokens, D]``, for ``float8_e4m3fn`` activations.
+        ``c_swiglu_scales`` has the dtype of ``a_scales`` and shape
+        ``[num_scale_rows, ceildiv(D, 4 * group_size), 32, 4, 4]``, where
+        ``group_size`` is 16 for NVFP4 and 32 otherwise.
+
+    Raises:
+        ValueError: If an argument has the wrong rank.
+        ValueError: If ``expert_ids`` is not ``int32`` or
+            ``expert_start_indices`` is not ``uint32``.
+        ValueError: If ``hidden_states`` and ``weight`` differ in dtype
+            outside W4A8.
+        ValueError: If ``a_scales`` and ``b_scales`` differ in dtype.
+        ValueError: If the tensor arguments are not on one device.
+        ValueError: If ``weight`` does not match ``K`` or the length of
+            ``expert_ids``.
+        ValueError: If a static ``N`` is odd.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
+        ValueError: If ``a_row_scales`` is not a rank-1 ``bfloat16`` tensor
+            with one entry per row, on the device of ``hidden_states``.
+        TypeError: If ``hidden_states`` is neither ``uint8`` nor
+            ``float8_e4m3fn``.
+        TypeError: If ``a_scales`` is neither ``float8_e4m3fn`` nor
+            ``float8_e8m0fnu``.
+        TypeError: If ``a_row_scales`` is given for a format other than
+            NVFP4.
     """
     _check_rank(2, hidden_states=hidden_states)
     _check_rank(3, weight=weight)
@@ -13022,7 +15785,7 @@ def megaffn_mimo_w4a8(
 
     The op is the TileTensor port ``mega_ffn.mega_ffn_mimo`` (registered by
     ``Kernels/lib/graph_compiler/mega_ffn_mimo.mojo``) of the Moka component
-    ``Kernels/test/gpu/Moka/kernels/ffn/megaffn_plan.mojo``'s W4A8 build, which
+    ``Kernels/moka/kernels/moka_ffn/megaffn_plan.mojo``'s W4A8 build, which
     stays the kernel's specification and its reference. It replaces the chain a
     MiMo MoE layer runs today once its routed rows are quantized -- the fused
     gate-up grouped matmul, the intermediate's requantize, then the down grouped
@@ -13049,8 +15812,8 @@ def megaffn_mimo_w4a8(
 
     Every operand arrives pre-quantized, as the routed batch's routing pass
     leaves it: :func:`moe_create_indices` produces ``expert_start_indices``,
-    ``a_scale_offsets`` and ``expert_ids`` (identity ids, one group a slot
-    including the empty ones, so a group with no tokens is a zero-width range;
+    ``a_scale_offsets`` and ``expert_ids`` (one group per expert, including
+    the empty ones, so a group with no tokens is a zero-width range;
     a ``-1`` id is also accepted and marks a slot the walk skips), and the
     row-indices grouped quantize
     (:func:`grouped_quantize_dynamic_block_scaled_with_row_indices`) produces
@@ -13074,9 +15837,9 @@ def megaffn_mimo_w4a8(
     halves.
 
     Args:
-        hidden_states: The routed token rows, expert-major, E4M3. Shape
-            ``[M, K1]``; expert ``e`` holds rows ``expert_start_indices[e]`` up
-            to ``expert_start_indices[e + 1]``.
+        hidden_states: The routed token rows, group-major, E4M3. Shape
+            ``[M, K1]``; group ``g`` holds rows ``expert_start_indices[g]`` up
+            to ``expert_start_indices[g + 1]``.
         w13: The gate-up weights as packed E2M1, two values a byte, pre-permuted
             on the N axis with ``sigma(2i) = i, sigma(2i+1) = N1 // 2 + i`` so
             that output column ``2i`` carries gate row ``i`` and column
@@ -13096,9 +15859,9 @@ def megaffn_mimo_w4a8(
         a_scale_offsets: Each group's first 128-row scale group minus its first
             token row's, ``uint32 [E]``.
         expert_ids: ``moe_create_indices``' weight index per group, ``int32
-            [E]``. Identity at MoE, where a group with no tokens is a
-            zero-width range the walk skips; ``-1`` marks a slot with no
-            weights, which the walk also skips.
+            [E]``. A group with no tokens is a zero-width range the walk
+            skips; ``-1`` marks a slot with no weights, which the walk also
+            skips.
         expert_scales_l1: The gate-up leg's output scale per expert id,
             ``float32 [E]``, or ``None`` for a scale of 1.0 on every expert,
             which is what the chain's grouped matmul substitutes for MXFP4 and
@@ -13408,40 +16171,269 @@ def megaffn_mimo_w4a8(
     return (results[0].tensor, results[1].tensor, results[2].tensor)
 
 
+MEGAFFN_DSV41_N1 = 4608
+"""DeepSeek-V4.1 Flash's gate-up rows per expert: an expert's gate row `i`
+and its up row `i` in adjacent N rows, the sigma permutation's output."""
+MEGAFFN_DSV41_K1 = 5120
+MEGAFFN_DSV41_N2 = 5120
+MEGAFFN_DSV41_K2 = 2304
+"""The down leg's K: the gate-up tile's SwiGLU width."""
+MEGAFFN_DSV41_SLOT_WORDS = 32
+"""`uint32` words per pool slot in the `arrival_count` workspace."""
+MEGAFFN_DSV41_SLOTS = 4096
+"""Pool slots the counters hold, so the most `(expert, m-block)` pools one
+launch may have."""
+MEGAFFN_DSV41_COUNTER_WORDS = MEGAFFN_DSV41_SLOTS * MEGAFFN_DSV41_SLOT_WORDS
+"""The `arrival_count` buffer's word count."""
+MEGAFFN_DSV41_MAX_EXPERTS = 128
+"""The fused launch's tested expert count, which is the DSV4.1 drafter's own."""
+
+
+def megaffn_dsv41_w4a8(
+    hidden_states: TensorValueLike,
+    w13: TensorValueLike,
+    w2: TensorValueLike,
+    a_scales: TensorValueLike,
+    w13_scales: TensorValueLike,
+    w2_scales: TensorValueLike,
+    expert_start_indices: TensorValueLike,
+    a_scale_offsets: TensorValueLike,
+    expert_ids: TensorValueLike,
+    expert_scales_l1: TensorValueLike,
+    expert_scales_l2: TensorValueLike,
+    arrival_count: BufferValue | BufferValueLike,
+    *,
+    slot_weight: TensorValueLike | None = None,
+    activation: GatedActivation | None = None,
+    num_experts: int = MEGAFFN_DSV41_MAX_EXPERTS,
+) -> TensorValue:
+    """Runs a DeepSeek-V4.1 routed FFN as one W4A8 MegaFFN launch.
+
+    The op is the TileTensor port ``megaffn.dsv41.w4a8`` (registered by
+    ``Kernels/lib/graph_compiler/mega_ffn.mojo``) of
+    ``Kernels/lib/mega_ffn/mega_ffn_dsv41.mojo``'s fused W4A8 kernel. It
+    replaces the chain a V4.1 MoE layer whose experts are MXFP4 runs once its
+    routed rows are quantized -- the fused gate-up grouped matmul, the clamped
+    SwiGLU with its re-quantize, then the down grouped matmul -- with one
+    launch that hands the gate-up leg's result to the down leg inside the
+    kernel.
+
+    Unlike :func:`grouped_matmul_swiglu`/:func:`grouped_matmul`, whose fusion
+    the graph compiler mints from the chain, this op carries ``slot_weight``:
+    the drafter multiplies each routed slot's SwiGLU output by its routing
+    weight before the down projection, and the weight has to land before the
+    intermediate's block amax for the E4M3 codes to be the chain's. Only the
+    fused launch implements that, so a batch outside its regime raises instead
+    of silently running the chain's; the caller keeps its chain for those.
+
+    The operands arrive pre-quantized, as the layer's routing pass leaves them:
+    :func:`grouped_quantize_dynamic_block_scaled` produces the E4M3 rows with
+    their 5-D UE8M0 scale tiles, and the experts' W13 has to be stacked
+    sigma-permuted on its N axis (``sigma(2i) = i``, ``sigma(2i + 1) =
+    N1 / 2 + i``) with its scale tiles permuted alike, as
+    :func:`max.nn.common_layers.quant_ops.sigma_permute_gate_up` does for the
+    trunk.
+
+    Args:
+        hidden_states: The routed rows in group order, E4M3
+            ``[M, K1]``. Group ``g`` holds rows
+            ``expert_start_indices[g]`` up to ``expert_start_indices[g + 1]``.
+        w13: The gate-up weights as packed E2M1, ``[E, N1, K1 / 2]``,
+            sigma-permuted on the N axis.
+        w2: The down weights as packed E2M1, ``[E, N2, K2 / 2]``.
+        a_scales: The tokens' UE8M0 scale tiles, ``[rows, K1 / 128, 32, 4, 4]``.
+        w13_scales: W13's scale tiles, ``[E, N1 / 128, K1 / 128, 32, 4, 4]``.
+        w2_scales: W2's scale tiles, ``[E, N2 / 128, K2 / 128, 32, 4, 4]``.
+        expert_start_indices: Each expert's first row, ``uint32 [E + 1]``.
+        a_scale_offsets: Each group's first 128-row scale group minus its first
+            token row's, ``uint32 [E]``.
+        expert_ids: Each group's expert id, ``int32 [E]``; ``-1`` skips it.
+        expert_scales_l1: The gate-up leg's output scale per expert id,
+            ``float32 [E]``, typically ones.
+        expert_scales_l2: The down leg's output scale per expert id,
+            ``float32 [E]``, on the same terms.
+        arrival_count: The persistent pool counters, ``uint32
+            [MEGAFFN_DSV41_COUNTER_WORDS]``, created once with
+            ``ops.buffer_create`` and zeroed at setup. Each launch counts into
+            one half of every slot word and clears the half its predecessor
+            used, so it must never be re-zeroed per launch and one buffer
+            belongs to one serialized launch stream.
+        slot_weight: The ``float32 [M]`` routing weight of each row, applied to
+            that row's SwiGLU values before the block amax. Defaults to
+            ``None``, which reads no weights and puts the op on the trunk's
+            epilogue.
+        activation: The gated activation. Defaults to plain SiLU; V4.1's is
+            ``GatedActivation("silu", limit=10.0)``, the asymmetric clamp.
+        num_experts: The routing arrays' expert count, which the weights carry.
+
+    Returns:
+        The down projections, bf16 ``[M, N2]``, one row a routed slot and the
+        routing weight already applied.
+
+    Raises:
+        ValueError: If a rank, dtype or the DSV4.1 Flash expert geometry does
+            not match, or the counters are too small.
+        TypeError: If ``arrival_count`` is not a buffer value.
+    """
+    hidden_states = TensorValue(hidden_states)
+    w13 = TensorValue(w13)
+    w2 = TensorValue(w2)
+    a_scales = TensorValue(a_scales)
+    w13_scales = TensorValue(w13_scales)
+    w2_scales = TensorValue(w2_scales)
+    expert_start_indices = TensorValue(expert_start_indices)
+    a_scale_offsets = TensorValue(a_scale_offsets)
+    expert_ids = TensorValue(expert_ids)
+    expert_scales_l1 = TensorValue(expert_scales_l1)
+    expert_scales_l2 = TensorValue(expert_scales_l2)
+    arrival_count = BufferValue(arrival_count)
+    has_slot_weight = slot_weight is not None
+    if slot_weight is None:
+        # The kernel never reads this operand with `has_slot_weight` off, so
+        # an existing routing array stands in rather than a new allocation.
+        slot_weight = expert_scales_l1
+    slot_weight = TensorValue(slot_weight)
+
+    _check_rank(2, hidden_states=hidden_states)
+    _check_rank(3, w13=w13, w2=w2)
+    _check_rank(5, a_scales=a_scales)
+    _check_rank(6, w13_scales=w13_scales, w2_scales=w2_scales)
+    _check_rank(
+        1,
+        expert_start_indices=expert_start_indices,
+        a_scale_offsets=a_scale_offsets,
+        expert_ids=expert_ids,
+        expert_scales_l1=expert_scales_l1,
+        expert_scales_l2=expert_scales_l2,
+        slot_weight=slot_weight,
+    )
+    _check_dtype(DType.float8_e4m3fn, hidden_states=hidden_states)
+    _check_dtype(DType.uint8, w13=w13, w2=w2)
+    _check_dtype(DType.float8_e8m0fnu, a_scales=a_scales)
+    _check_same_dtype(
+        a_scales=a_scales, w13_scales=w13_scales, w2_scales=w2_scales
+    )
+    _check_dtype(DType.uint32, expert_start_indices=expert_start_indices)
+    _check_dtype(DType.uint32, a_scale_offsets=a_scale_offsets)
+    _check_dtype(DType.int32, expert_ids=expert_ids)
+    _check_dtype(DType.float32, slot_weight=slot_weight)
+    _check_same_device(
+        hidden_states=hidden_states,
+        w13=w13,
+        w2=w2,
+        a_scales=a_scales,
+        w13_scales=w13_scales,
+        w2_scales=w2_scales,
+        expert_start_indices=expert_start_indices,
+        a_scale_offsets=a_scale_offsets,
+        expert_ids=expert_ids,
+        expert_scales_l1=expert_scales_l1,
+        expert_scales_l2=expert_scales_l2,
+        slot_weight=slot_weight,
+    )
+    if not hidden_states.device.is_gpu():
+        raise ValueError(
+            f"megaffn dsv41 runs on GPU only, got {hidden_states.device}"
+        )
+    if not 1 <= num_experts <= MEGAFFN_DSV41_MAX_EXPERTS:
+        raise ValueError(
+            "megaffn dsv41 runs up to"
+            f" {MEGAFFN_DSV41_MAX_EXPERTS} experts, got {num_experts}"
+        )
+    shapes = {
+        "w13": (w13.shape[1], w13.shape[2]),
+        "w2": (w2.shape[1], w2.shape[2]),
+        "hidden_states": (hidden_states.shape[1],),
+    }
+    for name, want in (
+        ("w13", (MEGAFFN_DSV41_N1, MEGAFFN_DSV41_K1 // 2)),
+        ("w2", (MEGAFFN_DSV41_N2, MEGAFFN_DSV41_K2 // 2)),
+        ("hidden_states", (MEGAFFN_DSV41_K1,)),
+    ):
+        got = tuple(
+            int(dim) if isinstance(dim, StaticDim) else dim
+            for dim in shapes[name]
+        )
+        if got != want:
+            raise ValueError(
+                f"megaffn dsv41 runs the DSV4.1 Flash expert geometry, so"
+                f" {name} must be {want}, got {got}"
+            )
+    if int(arrival_count.shape[0]) < MEGAFFN_DSV41_COUNTER_WORDS:
+        raise ValueError(
+            "megaffn dsv41's counters hold"
+            f" {MEGAFFN_DSV41_COUNTER_WORDS} words, got"
+            f" {arrival_count.shape}"
+        )
+
+    results = ops.inplace_custom(
+        "megaffn.dsv41.w4a8",
+        device=hidden_states.device,
+        values=[
+            hidden_states,
+            w13,
+            a_scales,
+            w13_scales,
+            w2,
+            w2_scales,
+            expert_start_indices,
+            expert_ids,
+            a_scale_offsets,
+            expert_scales_l1,
+            expert_scales_l2,
+            slot_weight,
+            arrival_count,
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.bfloat16,
+                shape=[hidden_states.shape[0], MEGAFFN_DSV41_N2],
+                device=hidden_states.device,
+            )
+        ],
+        parameters={
+            "num_experts": num_experts,
+            "has_slot_weight": has_slot_weight,
+            **(activation or GatedActivation()).kernel_parameters(),
+        },
+    )
+    return results[0].tensor
+
+
 def moe_fp8_host_usage_stats(
     usage_stats: TensorValue, num_rows: Dim, num_groups: Dim
 ) -> TensorValue:
-    """Returns the usage stats of a MoE's FP8 grouped matmuls as a host tensor.
+    """Returns the usage stats of an MoE's FP8 grouped matmuls on the host.
 
-    ``usage_stats`` must be the ``expert_usage_stats`` that
-    :func:`moe_create_indices` returned for this call, so every group is
-    active. The grouped FP8 op takes the stats as host scalars, and copying
-    device-resident ones to the host costs a device-to-host copy and a stream
-    sync per MoE layer. The SM100 persistent kernel takes its tiles from the
-    device-resident ``expert_start_indices`` and uses the host stats only as
-    its group-loop bound and to size a naive fallback launch, so there
-    ``[num_rows, num_groups]``, an upper bound on the largest group and the
-    exact group count, serve instead and nothing is copied. Everywhere else
-    the stats are returned unchanged. Do not use this for stats whose group
-    count can be below ``num_groups``.
+    :func:`grouped_dynamic_scaled_fp8_matmul` reads its usage stats from the
+    host. Moving device-resident stats there costs a device-to-host copy and
+    a stream sync per MoE layer. This op avoids the copy on NVIDIA SM100.
 
-    The naive fallback sizes its grid from ``num_rows``, so on an unaligned
-    launch it would run up to ``num_groups`` times more empty blocks than the
-    real largest group needs (still correctly). The launcher takes it only
-    when the A scales' row stride is not 16-byte aligned, which
-    :func:`quantize_dynamic_scaled_float8` rules out by padding that row
-    dimension to 16 bytes. Pass only activations quantized by it.
+    When ``usage_stats`` is on an accelerator and the graph is built on a
+    machine whose accelerator is SM100, the op returns the host tensor
+    ``[num_rows, num_groups]`` and copies nothing. ``num_rows`` is an upper
+    bound on the largest group. In every other case, the op returns
+    ``usage_stats`` unchanged.
+
+    The substitute stats are valid only when every group is active. Pass the
+    ``expert_usage_stats`` that :func:`moe_create_indices` returned for this
+    call. Quantize the activations with
+    :func:`quantize_dynamic_scaled_float8`, which pads the scale rows to 16
+    bytes. With unpadded scales, the SM100 matmul sizes its work from
+    ``num_rows`` and runs up to ``num_groups`` times more empty blocks than
+    the largest group needs.
 
     Args:
         usage_stats: The ``[max_tokens_per_expert, num_active_experts]``
             tensor from :func:`moe_create_indices`.
-        num_rows: Rows of the permuted activations, ``token_expert_order``'s
-            length.
-        num_groups: The number of expert groups, ``expert_ids``'s length.
+        num_rows: The row count of the permuted activations, the length of
+            ``token_expert_order``.
+        num_groups: The number of expert groups, the length of
+            ``expert_ids``.
 
     Returns:
-        A host ``uint32`` tensor of shape ``[2]`` on SM100, else
-        ``usage_stats``.
+        A host ``uint32`` tensor of shape ``[2]`` holding
+        ``[num_rows, num_groups]`` on SM100, or ``usage_stats`` unchanged.
     """
     if usage_stats.device.is_cpu() or not _is_sm10x_gpu():
         return usage_stats
@@ -13463,33 +16455,74 @@ def grouped_dynamic_scaled_fp8_matmul(
     decode_grid_m_cap: int = 0,
     estimated_total_m: TensorValue | None = None,
 ) -> TensorValue:
-    """Grouped blockwise scaled matmul used in MoE layer.
+    """Computes a grouped blockwise-scaled FP8 matmul for MoE layers.
 
-    Perform a grouped blockwise scaled matmul of two tensors with scaling factors.
-    `hidden_states` and `expert_start_indices` are used together to implement
-    the ragged tensor.
+    Multiplies each expert group's rows of ``hidden_states`` by that
+    expert's transposed weight. ``expert_start_indices`` gives the rows of
+    each group, and ``expert_ids`` gives its expert. The op skips a group
+    whose expert ID is ``-1``. Activations have one scale per 1x128 block,
+    and weights have one scale per 128x128 block. The op runs on NVIDIA
+    SM100 and H100 GPUs and on AMD GPUs.
 
     Args:
-        hidden_states: The first tensor to multiply. (2D tensor)
-        weight: The second tensor to multiply, must be transposed. (3D tensor)
-        a_scales: The scaling factors for the first tensor. (2D tensor)
-        b_scales: The scaling factors for the second tensor. (3D tensor)
-        expert_start_indices: indicates where each group starts and ends in `hidden_states`.
-        expert_ids: The id of the expert for each group in `hidden_states`.
-        expert_usage_stats_host: The maximum number of tokens assigned to any expert, and the number of active experts.
-        input_scale_spec: The scaling granularity for the input tensor.
-        weight_scale_spec: The scaling granularity for the weight tensor.
-        out_type: Output dtype.
-        static_grid_z: Make grid.z the static expert count instead of the
-            runtime `num_active_experts` tensor read; capture-safe on AMD.
-        decode_grid_m_cap: Decode-band gate on the AMD path; 0 disables. Bounds
-            grid.y to a capture-safe upper bound derived from the call shape.
-        estimated_total_m: Host scalar estimate of the routed rows in the
-            call; on SM100 a prefill-sized estimate selects the larger tile.
-            ``None`` passes 0 (unknown), which keeps the decode tile.
+        hidden_states: The rank-2 ``float8_e4m3fn`` activations,
+            ``[total_tokens, K]``.
+        weight: The rank-3 ``float8_e4m3fn`` expert weights, transposed to
+            ``[num_experts, N, K]``.
+        a_scales: The rank-2 activation scales, ``[K / 128, M_padded]``,
+            where ``M_padded`` is at least ``total_tokens``, in ``float32``
+            or ``bfloat16``.
+        b_scales: The rank-3 weight scales,
+            ``[num_experts, N / 128, K / 128]``, in the dtype of
+            ``a_scales``.
+        expert_start_indices: The rank-1 ``uint32`` row offsets where each
+            expert group starts and ends in ``hidden_states``.
+        expert_ids: The rank-1 ``int32`` expert ID of each group, with
+            ``num_experts`` entries.
+        expert_usage_stats_host: The host tensor holding
+            ``[max_tokens_per_expert, num_active_experts]``, as
+            :func:`moe_fp8_host_usage_stats` returns it.
+        input_scale_spec: The activation scale spec, blockwise with block
+            size ``(1, 128)``.
+        weight_scale_spec: The weight scale spec, blockwise with block size
+            ``(128, 128)``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
+        static_grid_z: Whether to size the work by the static expert count
+            in place of the runtime ``num_active_experts``, which makes the
+            call safe for graph capture. It is supported only on AMD MI355X
+            with float32 scales. Elsewhere, ``True`` fails when the graph
+            compiles. Defaults to ``False``.
+        decode_grid_m_cap: A bound, derived from the call shape, that keeps
+            decode-sized calls safe for graph capture. ``0`` disables it. It
+            is supported only on AMD MI355X with float32 scales. Elsewhere, a
+            nonzero value raises at run time. Defaults to ``0``.
+        estimated_total_m: The optional host scalar estimate of the routed
+            rows in the call, a performance hint that SM100 reads. ``None``
+            passes ``0``. Defaults to ``None``.
 
     Returns:
-        The result of the matmul operation.
+        The product, ``[total_tokens, N]``, in ``out_type`` on the device of
+        ``hidden_states``.
+
+    Raises:
+        ValueError: If ``weight`` is not rank 3 or ``hidden_states`` is not
+            rank 2.
+        ValueError: If ``expert_ids`` or ``expert_start_indices`` is not
+            rank 1.
+        ValueError: If ``a_scales`` is not rank 2 or ``b_scales`` is not
+            rank 3.
+        ValueError: If ``weight`` does not match the ``K`` of
+            ``hidden_states`` or the length of ``expert_ids``.
+        ValueError: If either scale spec is not blockwise or has no block
+            size.
+        ValueError: If the input block size is not ``(1, 128)`` or the
+            weight block size is not ``(128, 128)``.
+        TypeError: If ``hidden_states`` or ``weight`` is not
+            ``float8_e4m3fn``.
+        TypeError: If ``a_scales`` and ``b_scales`` differ in dtype, or are
+            neither ``float32`` nor ``bfloat16``.
+        TypeError: If ``expert_ids`` is not ``int32``.
+        TypeError: If ``expert_start_indices`` is not ``uint32``.
     """
     if weight.rank != 3:
         raise ValueError(f"expected weight of rank 3 but got {weight.rank}")
@@ -13907,24 +16940,29 @@ def quantize_static_scaled_float8(
     scale_is_inverted: bool = True,
     out_type: DType = DType.float8_e4m3fn,
 ) -> TensorValue:
-    """Quantizes a rank-2 tensor to float8 using a static per-tensor scale.
+    """Quantizes a rank-2 tensor to FP8 with a static per-tensor scale.
+
+    Divides each element by ``scale`` in float32 and saturates the result to
+    the finite range of ``out_type``. The op runs on GPU only.
 
     Args:
-        x: Input tensor to quantize. Must be rank 2 with dtype ``float16``,
-            ``bfloat16``, or ``float32``.
-        scale: Scalar scale factor (shape ``[]`` or ``[1]``) residing on CPU.
-        scale_is_inverted: When ``True`` (default), ``scale`` is interpreted
-            as ``1 / max_val`` (inverted). When ``False``, it is the raw
-            absolute-max scale.
-        out_type: Output dtype. Defaults to ``DType.float8_e4m3fn``.
+        x: The rank-2 tensor to quantize, in ``float16``, ``bfloat16``, or
+            ``float32``.
+        scale: The scalar scale, shape ``[]`` or ``[1]``, on the CPU.
+        scale_is_inverted: Whether ``scale`` is the inverted scale. The op
+            ignores this value and divides by ``scale`` either way. Defaults
+            to ``True``.
+        out_type: The FP8 output dtype, ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``. Defaults to ``float8_e4m3fn``.
 
     Returns:
-        A quantized :class:`~max.graph.TensorValue` with shape equal to ``x``
-        and dtype ``out_type``.
+        The quantized tensor, with the shape of ``x`` and dtype ``out_type``.
 
     Raises:
-        ValueError: If ``scale`` is not a scalar, ``x`` is not rank 2, ``x``
-            dtype is unsupported, or ``scale`` is not on CPU.
+        ValueError: If ``scale`` is not a scalar or not on the CPU.
+        ValueError: If ``x`` is not rank 2.
+        ValueError: If ``x`` is not ``float16``, ``bfloat16``, or
+            ``float32``.
     """
     if scale.shape not in [[], [1]]:
         raise ValueError(
@@ -14038,35 +17076,64 @@ def quantize_dynamic_scaled_float8(
     row_offsets: TensorValue | None = None,
     pow2_scales: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
-    """Dynamically quantize the input tensor to fp8.
+    """Quantizes a rank-2 tensor to FP8 with scales computed from its values.
+
+    Each group of ``group_size`` columns in a row gets one scale. With the
+    default scale dtypes, the scale is ``min(amax, scale_ub) / fp8_max``.
+    ``amax`` is the group's largest absolute value, and ``fp8_max`` is the
+    largest finite ``out_type`` value. Each value is divided by its scale
+    and saturated to the finite FP8 range. The op runs on GPU only.
 
     Args:
-        input: The input tensor to quantize.
-        input_scale_spec: The scaling granularity for the input tensor.
-        weight_scale_spec: The scaling granularity for the weight tensor.
-        scale_ub: The upper bound of the scale factor.
-        group_size_or_per_token: The group size for quantization. When set to -1,
-            the quantization is column-wise.
-        row_offsets: Optional grouped-matmul row prefix sum, whose last entry is
-            the number of rows that carry data. Supply it when ``input`` is a
-            worst-case-sized buffer that the producer only partly filled, such
-            as the EP dispatch receive buffer; rows past that count are left
-            untouched rather than quantized. The quantized values and scales of
-            the rows below it are identical either way.
-        out_type: The type of the output tensor.
-        scales_type: The type of the scales tensor.
-        amax_floor: Lower bound applied to a group's max-abs before the scale
-            is derived. QAT recipes that floor the activation amax
-            (DeepSeek-V4's ``act_quant`` uses 1e-4) need it to stay on the
-            scale grid the checkpoint was trained against. Supported only with
-            ``float8_e8m0fnu`` scales or ``pow2_scales``; ``0.0`` (the default)
-            leaves the scale unchanged.
-        pow2_scales: Derive the scales as ``float8_e8m0fnu`` does (powers of
-            two) and return them as ``float32`` (``scales_type`` must be
-            ``float32``), what a block-scaled fp8 matmul reads.
+        input: The tensor to quantize, ``[M, K]``, with a static ``K``.
+        input_scale_spec: The activation scale spec. When it or
+            ``weight_scale_spec`` is blockwise, both must be.
+        weight_scale_spec: The scale spec of the weight of the matmul that
+            reads the output.
+        scale_ub: The upper bound on a group's amax before the op derives the
+            scale. The ``float8_e8m0fnu`` and ``pow2_scales`` paths ignore
+            it. Defaults to ``1200.0``.
+        group_size_or_per_token: The number of columns per scale, or ``-1``.
+            With ``-1``, the group size is ``input_scale_spec.block_size[1]``
+            for blockwise specs, and ``K`` (one scale per row) otherwise.
+            Defaults to ``-1``.
+        out_type: The FP8 output dtype, ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``. Defaults to ``float8_e4m3fn``.
+        scales_type: The scale dtype: ``bfloat16``, ``float16``,
+            ``float32``, or ``float8_e8m0fnu``. ``float8_e8m0fnu`` is an
+            8-bit exponent-only format that gives power-of-two scales, and
+            it needs ``float8_e4m3fn`` output. Defaults to ``bfloat16``.
+        amax_floor: The lower bound on a group's amax before the op derives
+            the scale, for checkpoints trained with a floored activation
+            amax. It must be finite and non-negative. A positive value needs
+            ``float8_e8m0fnu`` scales or ``pow2_scales``. Defaults to ``0.0``,
+            which applies no floor.
+        row_offsets: The optional rank-1 ``uint32`` grouped-matmul row
+            offsets. The last entry is the number of rows that hold data. The
+            op leaves the output and scale rows at or past that count
+            unwritten. Defaults to ``None``, which quantizes all ``M`` rows.
+        pow2_scales: Whether to derive power-of-two scales, as the
+            ``float8_e8m0fnu`` path does, and return them as float32. Needs
+            float32 ``scales_type`` and ``float8_e4m3fn`` output. Defaults to
+            ``False``.
 
     Returns:
-        The quantized tensor and the scales.
+        A tuple of the quantized tensor, ``[M, K]`` in ``out_type``, and its
+        scales, ``[K // group_size, M_padded]`` in ``scales_type``. With
+        blockwise specs, ``M_padded`` is ``M`` rounded up to a multiple of
+        ``16 // scales_type.size_in_bytes``. Otherwise it is ``M``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2 or its ``K`` is not static.
+        ValueError: If ``out_type`` is not ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``.
+        ValueError: If only one of the scale specs is blockwise.
+        ValueError: If ``amax_floor`` is negative or not finite.
+        ValueError: If ``amax_floor`` is positive without ``float8_e8m0fnu``
+            scales or ``pow2_scales``, or with ``row_offsets``.
+        ValueError: If ``pow2_scales`` is set with a ``scales_type`` other
+            than float32, or with ``row_offsets``.
+        ValueError: If ``row_offsets`` is not a rank-1 ``uint32`` tensor.
     """
     if pow2_scales and (
         scales_type != DType.float32 or row_offsets is not None
@@ -14232,38 +17299,54 @@ def rms_norm_quantize_dynamic_scaled_float8(
     out_type: DType = DType.float8_e4m3fn,
     scales_type: DType = DType.float32,
 ) -> tuple[TensorValue, TensorValue]:
-    """RMS-normalizes ``input`` and quantizes the result to FP8.
+    """Applies RMSNorm to ``input`` and quantizes the result to FP8.
 
-    Uses dynamic group (blockwise) scales, in a single kernel.
+    Returns the same outputs as :func:`~max.graph.ops.rms_norm` followed by
+    :func:`quantize_dynamic_scaled_float8` with the same arguments,
+    including the ``[K // group_size, M_padded]`` scale layout. The op
+    doesn't return the normalized activation. To get it as well, use
+    :func:`rms_norm_quantize_dynamic_scaled_float8_dual`.
 
-    Equivalent to :func:`~max.graph.ops.rms_norm` followed by
-    :func:`quantize_dynamic_scaled_float8` with the same arguments, including
-    the ``[K // group_size, M_padded]`` scale layout, without materializing
-    the normalized activation. Group scales only: a per-token group
-    (``group_size == K``) is rejected, that case fuses through the graph
-    compiler's rms_norm + quantize composite instead.
+    The op takes group scales only, so the group size must be smaller than
+    ``K``. The op runs on GPU only.
 
     Args:
-        input: The ``[M, K]`` activation to normalize and quantize.
-        gamma: The ``[K]`` RMSNorm weight, already in ``input``'s dtype and
-            on its device.
+        input: The activation to normalize and quantize, ``[M, K]``, with a
+            static ``K``.
+        gamma: The RMSNorm weight, ``[K]``, in the dtype of ``input``.
         epsilon: The RMSNorm epsilon.
-        input_scale_spec: Activation scale spec; supplies the group size when
-            ``group_size_or_per_token`` is -1.
-        weight_scale_spec: Weight scale spec of the consuming matmul.
-        weight_offset: Constant added to ``gamma`` (Gemma-style norms).
-        multiply_before_cast: RMSNorm gamma-multiply order; see
-            :func:`~max.graph.ops.rms_norm`.
-        scale_ub: Upper bound of the dynamic scale.
-        group_size_or_per_token: Columns per scale, or -1 to take the
-            activation block size from ``input_scale_spec``.
-        out_type: FP8 output dtype.
-        scales_type: Scale dtype. Defaults to float32, which the
-            blockwise-FP8 matmuls require.
+        input_scale_spec: The activation scale spec. Its ``block_size[1]``
+            sets the group size when ``group_size_or_per_token`` is ``-1``.
+        weight_scale_spec: The scale spec of the weight of the matmul that
+            reads the output. When it or ``input_scale_spec`` is blockwise,
+            both must be.
+        weight_offset: The constant added to ``gamma``, ``1.0`` for
+            Gemma-style norms. Defaults to ``0.0``.
+        multiply_before_cast: Whether to multiply by ``gamma`` before the cast
+            to the dtype of ``input``. See :func:`~max.graph.ops.rms_norm`.
+            Defaults to ``False``.
+        scale_ub: The upper bound on a group's largest absolute value before
+            the op derives the scale. Defaults to ``1200.0``.
+        group_size_or_per_token: The number of columns per scale, a proper
+            divisor of ``K``, or ``-1`` to take the group size from
+            ``input_scale_spec``. Defaults to ``-1``.
+        out_type: The FP8 output dtype, ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``. Defaults to ``float8_e4m3fn``.
+        scales_type: The scale dtype. Defaults to ``float32``.
 
     Returns:
-        The quantized ``[M, K]`` tensor and its ``[K // group_size, M_padded]``
-        scales.
+        A tuple of the quantized tensor, ``[M, K]`` in ``out_type``, and its
+        scales, ``[K // group_size, M_padded]`` in ``scales_type``. With
+        blockwise specs, ``M_padded`` is ``M`` rounded up to a multiple of
+        ``16 // scales_type.size_in_bytes``. Otherwise it is ``M``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2 or its ``K`` is not static.
+        ValueError: If ``out_type`` is not ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``.
+        ValueError: If only one of the scale specs is blockwise.
+        ValueError: If the group size is not a proper divisor of ``K``.
+        ValueError: If ``gamma`` is not ``[K]`` in the dtype of ``input``.
     """
     group_size, out_types = _dynamic_scaled_float8_quant_out_types(
         input,
@@ -14321,43 +17404,55 @@ def rms_norm_quantize_dynamic_scaled_float8_dual(
     out_type: DType = DType.float8_e4m3fn,
     scales_type: DType = DType.float32,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
-    """RMS-normalizes ``input``, keeping the normalized row, and quantizes it.
+    """Applies RMSNorm to ``input`` and returns the result and its FP8 form.
 
-    Uses dynamic group (blockwise) scales, in a single kernel.
+    Returns the normalized activation, plus the same outputs as
+    :func:`~max.graph.ops.rms_norm` followed by
+    :func:`quantize_dynamic_scaled_float8` with the same arguments,
+    including the ``[K // group_size, M_padded]`` scale layout. Use it when
+    another op also reads the normalized activation.
 
-    Equivalent to :func:`~max.graph.ops.rms_norm` followed by
-    :func:`quantize_dynamic_scaled_float8` with the same arguments, including
-    the ``[K // group_size, M_padded]`` scale layout, without a normalized
-    round trip through HBM -- and unlike
-    :func:`rms_norm_quantize_dynamic_scaled_float8` it also hands back the
-    normalized row, so a norm with a second reader keeps one launch. Its
-    statistics ride the ``rowwise`` reduction :func:`~max.graph.ops.rms_norm`
-    picks, so the three outputs are the unfused pair's bytes.
+    The op takes group scales only, so the group size must be smaller than
+    ``K``. The op runs on GPU only.
 
     Args:
-        input: The ``[M, K]`` activation to normalize and quantize.
-        gamma: The ``[K]`` RMSNorm weight, in ``input``'s dtype.
+        input: The activation to normalize and quantize, ``[M, K]``, with a
+            static ``K``.
+        gamma: The RMSNorm weight, ``[K]``, in the dtype of ``input``.
         epsilon: The RMSNorm epsilon.
-        input_scale_spec: Activation scale spec; supplies the group size when
-            ``group_size_or_per_token`` is -1.
-        weight_scale_spec: Weight scale spec of the consuming matmul.
-        weight_offset: Constant added to ``gamma`` (Gemma-style norms).
-        multiply_before_cast: RMSNorm gamma-multiply order; see
-            :func:`~max.graph.ops.rms_norm`.
-        scale_ub: Upper bound of the dynamic scale.
-        group_size_or_per_token: Columns per scale, or -1 to take the
-            activation block size from ``input_scale_spec``.
-        out_type: FP8 output dtype.
-        scales_type: Scale dtype. Defaults to float32, which the
-            blockwise-FP8 matmuls require.
+        input_scale_spec: The activation scale spec. Its ``block_size[1]``
+            sets the group size when ``group_size_or_per_token`` is ``-1``.
+        weight_scale_spec: The scale spec of the weight of the matmul that
+            reads the quantized output. When it or ``input_scale_spec`` is
+            blockwise, both must be.
+        weight_offset: The constant added to ``gamma``, ``1.0`` for
+            Gemma-style norms. Defaults to ``0.0``.
+        multiply_before_cast: Whether to multiply by ``gamma`` before the cast
+            to the dtype of ``input``. See :func:`~max.graph.ops.rms_norm`.
+            Defaults to ``False``.
+        scale_ub: The upper bound on a group's largest absolute value before
+            the op derives the scale. Defaults to ``1200.0``.
+        group_size_or_per_token: The number of columns per scale, a proper
+            divisor of ``K``, or ``-1`` to take the group size from
+            ``input_scale_spec``. Defaults to ``-1``.
+        out_type: The FP8 output dtype, ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``. Defaults to ``float8_e4m3fn``.
+        scales_type: The scale dtype. Defaults to ``float32``.
 
     Returns:
-        The normalized ``[M, K]`` row in ``input``'s dtype, the quantized
-        ``[M, K]`` tensor and its ``[K // group_size, M_padded]`` scales.
+        A tuple of the normalized activation, ``[M, K]`` in the dtype of
+        ``input``, the quantized tensor, ``[M, K]`` in ``out_type``, and its
+        scales, ``[K // group_size, M_padded]`` in ``scales_type``. With
+        blockwise specs, ``M_padded`` is ``M`` rounded up to a multiple of
+        ``16 // scales_type.size_in_bytes``. Otherwise it is ``M``.
 
     Raises:
-        ValueError: If the group size is not a proper divisor of the row width,
-            or ``gamma`` does not match it.
+        ValueError: If ``input`` is not rank 2 or its ``K`` is not static.
+        ValueError: If ``out_type`` is not ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``.
+        ValueError: If only one of the scale specs is blockwise.
+        ValueError: If the group size is not a proper divisor of ``K``.
+        ValueError: If ``gamma`` is not ``[K]`` in the dtype of ``input``.
     """
     group_size, out_types = _dynamic_scaled_float8_quant_out_types(
         input,
@@ -14416,39 +17511,54 @@ def layer_norm_quantize_dynamic_scaled_float8(
     out_type: DType = DType.float8_e4m3fn,
     scales_type: DType = DType.float32,
 ) -> tuple[TensorValue, TensorValue]:
-    """Layer-normalizes ``input`` and quantizes the result to FP8.
+    """Applies layer normalization and quantizes the result to FP8.
 
-    Uses dynamic group (blockwise) scales, in a single kernel.
+    Normalizes each row of ``input`` with a biased layer norm, then
+    quantizes the result to FP8 with one dynamic scale per ``group_size``
+    columns. The result matches :func:`~max.graph.ops.layer_norm` with
+    float32 statistics, rounded to the dtype of ``input``, followed by
+    :func:`quantize_dynamic_scaled_float8` with the same arguments. The op
+    never writes the normalized activation to memory.
 
-    Equivalent to a biased
-    :func:`~max.graph.ops.layer_norm` over ``input`` with float32 statistics,
-    rounded back to ``input``'s dtype, followed by
-    :func:`quantize_dynamic_scaled_float8` with the same arguments -- including
-    the ``[K // group_size, M_padded]`` scale layout -- without materializing
-    the normalized activation.
+    The group size must be a proper divisor of the row width. For one scale
+    per row, call :func:`~max.graph.ops.layer_norm` and then
+    :func:`quantize_dynamic_scaled_float8`.
 
     Args:
-        input: The ``[M, K]`` activation to normalize and quantize.
-        gamma: The ``[K]`` LayerNorm scale weight, in float32.
-        beta: The ``[K]`` LayerNorm bias weight, in float32.
-        epsilon: The LayerNorm epsilon.
-        input_scale_spec: Activation scale spec; supplies the group size when
-            ``group_size_or_per_token`` is -1.
-        weight_scale_spec: Weight scale spec of the consuming matmul.
-        scale_ub: Upper bound of the dynamic scale.
-        group_size_or_per_token: Columns per scale, or -1 to take the
-            activation block size from ``input_scale_spec``.
-        out_type: FP8 output dtype.
-        scales_type: Scale dtype. Defaults to float32, which the
-            blockwise-FP8 matmuls require.
+        input: The rank-2 activation to normalize and quantize, ``[M, K]``,
+            with a static ``K``.
+        gamma: The layer norm scale weight, ``[K]``.
+        beta: The layer norm bias weight, ``[K]``.
+        epsilon: The layer norm epsilon.
+        input_scale_spec: The activation scale spec. It supplies the group
+            size when ``group_size_or_per_token`` is ``-1``.
+        weight_scale_spec: The weight scale spec of the matmul that consumes
+            the output.
+        scale_ub: The upper bound of the dynamic scale. Defaults to
+            ``1200.0``.
+        group_size_or_per_token: The columns per scale, or ``-1`` to take the
+            activation block size from ``input_scale_spec``. Defaults to
+            ``-1``.
+        out_type: The FP8 output dtype, ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``. Defaults to ``DType.float8_e4m3fn``.
+        scales_type: The scale dtype. Defaults to ``DType.float32``, which
+            the blockwise FP8 matmuls require.
 
     Returns:
-        The quantized ``[M, K]`` tensor and its ``[K // group_size, M_padded]``
-        scales.
+        A tuple of the quantized tensor, ``[M, K]`` in ``out_type``, and its
+        scales, ``[K // group_size, M_padded]`` in ``scales_type``. With
+        blockwise specs, ``M_padded`` is ``M`` rounded up to a multiple of
+        ``16 // scales_type.size_in_bytes``. Otherwise it is ``M``.
 
     Raises:
-        ValueError: If the group size is not a proper divisor of the row width,
-            or the weights are not float32 vectors over that width.
+        ValueError: If ``input`` is not rank 2 or its row width is not
+            static.
+        ValueError: If ``out_type`` is neither ``float8_e4m3fn`` nor
+            ``float8_e4m3fnuz``.
+        ValueError: If only one of the scale specs is blockwise.
+        ValueError: If the group size is not a proper divisor of the row
+            width.
+        ValueError: If ``gamma`` or ``beta`` is not ``[K]``.
     """
     group_size, out_types = _dynamic_scaled_float8_quant_out_types(
         input,
@@ -14708,22 +17818,51 @@ def dynamic_scaled_matmul(
     weight_scale_spec: WeightScaleSpec,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Performs a matmul of two tensors with scaling factors.
+    """Multiplies two FP8 matrices and applies their scales.
 
-    Currently only channel-wise scaling for weights and per-token scaling for
-    inputs are supported.
+    Computes ``a @ b.T`` on a GPU. The op multiplies each output element by
+    the scales of ``a`` and ``b`` that cover it. ``input_scale_spec`` and
+    ``weight_scale_spec`` set the scale granularity, and they must form one
+    of these pairs:
+
+    - Tensor-wise input and weight scales: ``a_scales`` and ``b_scales`` are
+      ``[1, 1]``. When the input scale origin is dynamic, the op checks only
+      the shape of ``b_scales``.
+    - Column-wise input and row-wise weight scales: one scale per token,
+      ``a_scales`` ``[1, M]``, and one per output channel, ``b_scales``
+      ``[N, 1]``.
+    - Blockwise input and weight scales: float32 ``a_scales``
+      ``[ceildiv(K, block_k), M_padded]``, as
+      :func:`quantize_dynamic_scaled_float8` writes them, and ``b_scales``
+      ``[ceildiv(N, block_n), ceildiv(K, block_k)]``. ``M_padded`` is at
+      least ``M``.
 
     Args:
-        a: The first tensor to multiply.
-        b: The second tensor to multiply, must be transposed.
-        a_scales: The scaling factors for the first tensor.
-        b_scales: The scaling factors for the second tensor.
-        input_scale_spec: The scaling granularity for the input tensor.
-        weight_scale_spec: The scaling granularity for the weight tensor.
-        out_type: Output dtype.
+        a: The rank-2 input, ``[M, K]``, in ``float8_e4m3fn`` or
+            ``float8_e4m3fnuz``.
+        b: The rank-2 weight, transposed to ``[N, K]``, in the dtype of
+            ``a``.
+        a_scales: The rank-2 scales for ``a``, in ``bfloat16``, ``float16``,
+            or ``float32``.
+        b_scales: The rank-2 scales for ``b``, in the dtype of ``a_scales``.
+        input_scale_spec: The scale granularity of ``a``.
+        weight_scale_spec: The scale granularity of ``b``. For blockwise
+            scales, its block size sets ``block_n`` and ``block_k``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
 
     Returns:
-        The result of the matmul operation.
+        The product, ``[M, N]``, in ``out_type`` on the device of ``a``.
+
+    Raises:
+        ValueError: If an argument is not rank 2.
+        ValueError: If ``a`` and ``b`` differ in ``K``.
+        ValueError: If a scale shape does not match its granularity.
+        ValueError: If the scale specs form a pair other than the listed
+            ones.
+        ValueError: If a blockwise spec has no block size.
+        TypeError: If ``a`` and ``b`` differ in dtype, or ``a_scales`` and
+            ``b_scales`` differ in dtype.
+        TypeError: If blockwise scales are not float32.
     """
     if a.rank != 2 or b.rank != 2 or a_scales.rank != 2 or b_scales.rank != 2:
         raise ValueError("All arguments must be rank 2 tensors")
@@ -14834,31 +17973,54 @@ def dynamic_block_scaled_matmul(
     sf_vector_size: int = 16,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Performs a block-scaled matmul of two NVFP4 or MXFP8 tensors.
+    """Multiplies two NVFP4 or two MXFP8 matrices with block scales.
 
-    Both formats drive the same SM100 tensor-core block-scaled MMA kernel
-    (``UMMAKind.KIND_MXF8F6F4``) via the ``matmul.dynamic.block.scaled`` op;
-    the format is selected from ``a.dtype``:
+    Computes ``a @ b.T`` and multiplies the result by ``tensor_sf``. Each run
+    of ``sf_vector_size`` values along ``K`` in ``a`` and ``b`` has its own
+    scale. The op runs on NVIDIA SM100 and SM120 GPUs.
 
-    - NVFP4: ``a``/``b`` are ``uint8`` (two ``e2m1`` values packed per byte)
-      with ``float8_e4m3fn`` scales and ``sf_vector_size=16``.
-    - MXFP8: ``a``/``b`` are ``float8_e4m3fn`` (unpacked) with
-      ``float8_e8m0fnu`` scales and ``sf_vector_size=32``.
+    The dtype of ``a`` selects the format:
+
+    - NVFP4: ``a`` and ``b`` are ``uint8``, two 4-bit E2M1 values per byte.
+      The scales are ``float8_e4m3fn``, one per 16 values.
+    - MXFP8: ``a`` and ``b`` are ``float8_e4m3fn``. The scales are
+      ``float8_e8m0fnu`` (E8M0, a power of two), one per 32 values.
+
+    Pass both scale tensors in the rank-5 layout that
+    :func:`block_scales_interleave` writes.
 
     Args:
-        a: The first tensor to multiply, rank 2 ``[M, K]``.
-        b: The second tensor to multiply, rank 2 ``[N, K]`` (transposed).
-        a_scales: The rank-5 SF-atom scaling factors for ``a``.
-        b_scales: The rank-5 SF-atom scaling factors for ``b``.
-        tensor_sf: Buffer-wise scaling factor applied to the output. For NVFP4
-            this is ``weight_scale_2 * input_scale`` (non-inverted); MXFP8 uses
-            pure block scaling, so it defaults to ``1.0`` (identity).
-        sf_vector_size: K-block size for the scaling factors: 16 for NVFP4 or
-            32 for MXFP8.
-        out_type: The output dtype.
+        a: The rank-2 input, ``[M, K_stored]``, where ``K_stored`` is
+            ``K / 2`` for NVFP4 and ``K`` for MXFP8.
+        b: The rank-2 weight, transposed to ``[N, K_stored]``, in the dtype
+            of ``a``.
+        a_scales: The rank-5 scales for ``a``,
+            ``[ceildiv(M, 128), ceildiv(K, 4 * sf_vector_size), 32, 4, 4]``.
+        b_scales: The rank-5 scales for ``b``,
+            ``[ceildiv(N, 128), ceildiv(K, 4 * sf_vector_size), 32, 4, 4]``,
+            in the dtype of ``a_scales``.
+        tensor_sf: The scalar that multiplies the product, as a Python float
+            or a float32 scalar tensor. For NVFP4, pass
+            ``weight_scale_2 * input_scale`` as stored, without inverting it.
+            Defaults to ``1.0``.
+        sf_vector_size: The number of ``K`` values one scale covers: ``16``
+            for NVFP4 or ``32`` for MXFP8. Defaults to ``16``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
 
     Returns:
-        The result of the matmul operation, shape ``[M, N]``.
+        The product, ``[M, N]``, in ``out_type`` on the device of ``a``.
+
+    Raises:
+        ValueError: If ``a`` or ``b`` is not rank 2.
+        ValueError: If ``a_scales`` or ``b_scales`` is not rank 5.
+        ValueError: If ``a`` and ``b`` differ in ``K_stored``.
+        ValueError: If ``a`` is neither ``uint8`` nor ``float8_e4m3fn``.
+        ValueError: If the scale dtype or ``sf_vector_size`` does not match
+            the format.
+        ValueError: If a scale shape does not match ``K``, or the shape of
+            ``b_scales`` does not match ``N``.
+        TypeError: If ``a`` and ``b`` differ in dtype, or ``a_scales`` and
+            ``b_scales`` differ in dtype.
     """
     if a.rank != 2 or b.rank != 2:
         raise ValueError("Both a and b must be rank 2 tensors")
@@ -15267,17 +18429,38 @@ def dynamic_block_scaled_matmul_amd(
     b_scales: TensorValue,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Performs a matmul of two FP4 tensors with 1D-block scaled scaling factors.
+    """Multiplies two MXFP4 or two MXFP8 matrices with block scales on AMD.
+
+    Computes ``a @ b.T`` with float32 accumulation. Each run of 32 values
+    along ``K`` has one ``float8_e8m0fnu`` scale, an 8-bit power of two
+    (E8M0). Both scale tensors are row-major. The op runs on AMD CDNA4 GPUs.
+
+    The dtype of ``a`` selects the format: ``uint8`` is MXFP4, two 4-bit
+    E2M1 values per byte, and ``float8_e4m3fn`` is MXFP8.
 
     Args:
-        a: The first tensor to multiply.
-        b: The second tensor to multiply, must be transposed.
-        a_scales: The scaling factors for the first tensor.
-        b_scales: The scaling factors for the second tensor.
-        out_type: Output dtype.
+        a: The rank-2 input, ``[M, K_stored]``, where ``K_stored`` is
+            ``K / 2`` for MXFP4 and ``K`` for MXFP8.
+        b: The rank-2 weight, transposed to ``[N, K_stored]``, in the dtype
+            of ``a``.
+        a_scales: The ``float8_e8m0fnu`` scales for ``a``,
+            ``[M, ceildiv(K, 32)]``.
+        b_scales: The ``float8_e8m0fnu`` scales for ``b``,
+            ``[N, ceildiv(K, 32)]``.
+        out_type: The output dtype. Defaults to ``DType.bfloat16``.
 
     Returns:
-        The result of the matmul operation.
+        The product, ``[M, N]``, in ``out_type`` on the device of ``a``.
+
+    Raises:
+        ValueError: If an argument is not rank 2.
+        ValueError: If ``a`` and ``b`` differ in ``K_stored``.
+        ValueError: If ``a`` is neither ``uint8`` nor ``float8_e4m3fn``.
+        ValueError: If ``a_scales`` is not ``float8_e8m0fnu``.
+        ValueError: If the second dimension of a scale tensor is not
+            ``ceildiv(K, 32)``.
+        TypeError: If ``a`` and ``b`` differ in dtype, or ``a_scales`` and
+            ``b_scales`` differ in dtype.
     """
     if a.rank != 2 or b.rank != 2:
         raise ValueError("Both a and b must be rank 2 tensors")
@@ -15645,27 +18828,40 @@ def mxfp4_dequant(
     scales: TensorValue,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Dequantizes MXFP4 packed weights to BF16, FP32 or FP8 on GPU.
+    """Dequantizes MXFP4 weights to BF16, float32, or FP8 on a GPU.
 
-    Supports rank 2 ``[N, K//2]`` and rank 3 ``[E, N, K//2]`` inputs.
-    For rank 3, leading dims are flattened to 2D, dequantized, and reshaped back.
-
-    The scales are powers of two, so the multiply is exact: ``float32`` output
-    is bit-identical to a host reference, and ``bfloat16`` rounds once at the
-    final cast. Use ``float32`` when measuring quantization error.
+    MXFP4 stores 4-bit E2M1 values, two per byte, with one E8M0 scale per 32
+    elements along ``K``. E8M0 is an 8-bit exponent-only format, so every
+    scale is a power of two. The op multiplies each value by its block's
+    scale. It accepts rank-2 weights and rank-3 expert weights.
 
     Args:
-        packed_weights: Packed weights in uint8 (2 FP4 values per byte).
-            Shape ``[N, K//2]`` or ``[E, N, K//2]``.
-        scales: Block scales in float8_e8m0fnu. Either the checkpoint layout,
-            ``[N, K//32]`` (``[E, N, K//32]`` for rank 3 weights), or, for rank
-            2 weights only, the SM100 interleaved layout
+        packed_weights: The ``uint8`` packed weights, two FP4 values per byte,
+            ``[N, K // 2]`` or ``[E, N, K // 2]``. ``K`` must be a multiple of
+            32.
+        scales: The ``float8_e8m0fnu`` block scales. Either the checkpoint
+            layout, ``[N, K // 32]`` (``[E, N, K // 32]`` for rank-3 weights),
+            or, for rank-2 weights only, the SM100 interleaved layout,
             ``[ceildiv(N, 128), ceildiv(K, 128), 32, 4, 4]``.
-        out_type: Output dtype: bfloat16, float32 or float8_e4m3fn. The FP8
-            output needs checkpoint-layout scales.
+        out_type: The output dtype: ``bfloat16``, ``float32``, or
+            ``float8_e4m3fn``. FP8 output needs checkpoint-layout scales.
+            Defaults to ``DType.bfloat16``.
 
     Returns:
-        Dequantized tensor ``[N, K]`` or ``[E, N, K]`` in out_type.
+        The dequantized weights, ``[N, K]`` or ``[E, N, K]``, in ``out_type``.
+
+    Raises:
+        ValueError: If ``packed_weights`` is not a rank-2 or rank-3 ``uint8``
+            tensor.
+        ValueError: If ``scales`` is not ``float8_e8m0fnu``.
+        ValueError: If ``out_type`` is not ``bfloat16``, ``float32``, or
+            ``float8_e4m3fn``.
+        ValueError: If ``scales`` is neither the rank of ``packed_weights``
+            nor rank 5.
+        ValueError: If rank-5 scales come with rank-3 weights or with
+            ``float8_e4m3fn`` output.
+        ValueError: If a static ``K`` is not a multiple of 32.
+        ValueError: If a static scale dimension doesn't match the weights.
     """
     return _mx_dequant(
         "quantization.dequant.mxfp4",
@@ -15688,28 +18884,38 @@ def mxfp8_dequant(
     scales: TensorValue,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Dequantizes MXFP8 weights to BF16 or FP32.
+    """Dequantizes MXFP8 weights to BF16 or float32 on a GPU.
 
-    Computes ``weights * 2^(scale - 127)`` per element, with one E8M0 scale per
-    32 elements along K. Supports rank 2 ``[N, K]`` and rank 3 ``[E, N, K]``
-    weights; for rank 3, leading dims are flattened to 2D, dequantized, and
-    reshaped back. Runs on GPU only: the graph compiler does not support
-    ``float8_e8m0fnu`` tensors on a CPU device.
+    MXFP8 stores FP8 E4M3 values with one E8M0 scale per 32 elements along
+    ``K``. E8M0 is an 8-bit exponent-only format, so every scale is a power
+    of two. The op computes ``weights * 2^(code - 127)`` for each element,
+    where ``code`` is the E8M0 code of the element's block. It accepts
+    rank-2 weights and rank-3 expert weights.
 
-    The scales are powers of two, so the multiply is exact: ``float32`` output
-    is bit-identical to a host reference, and ``bfloat16`` rounds once at the
-    final cast.
+    The op runs on GPU only.
 
     Args:
-        weights: MXFP8 weights in float8_e4m3fn, ``[N, K]`` or ``[E, N, K]``.
-        scales: Block scales in float8_e8m0fnu. Either the checkpoint layout,
-            ``[N, K//32]`` (``[E, N, K//32]`` for rank 3 weights), or, for rank
-            2 weights only, the SM100 interleaved layout
+        weights: The ``float8_e4m3fn`` weights, ``[N, K]`` or ``[E, N, K]``.
+            ``K`` must be a multiple of 32.
+        scales: The ``float8_e8m0fnu`` block scales. Either the checkpoint
+            layout, ``[N, K // 32]`` (``[E, N, K // 32]`` for rank-3 weights),
+            or, for rank-2 weights only, the SM100 interleaved layout,
             ``[ceildiv(N, 128), ceildiv(K, 128), 32, 4, 4]``.
-        out_type: Output dtype (bfloat16 or float32).
+        out_type: The output dtype, ``bfloat16`` or ``float32``. Defaults to
+            ``bfloat16``.
 
     Returns:
-        Dequantized tensor ``[N, K]`` or ``[E, N, K]`` in out_type.
+        The dequantized weights, ``[N, K]`` or ``[E, N, K]``, in ``out_type``.
+
+    Raises:
+        ValueError: If ``weights`` is not a rank-2 or rank-3
+            ``float8_e4m3fn`` tensor.
+        ValueError: If ``scales`` is not ``float8_e8m0fnu``.
+        ValueError: If ``out_type`` is not ``bfloat16`` or ``float32``.
+        ValueError: If ``scales`` is neither the rank of ``weights`` nor
+            rank 5, or is rank 5 with rank-3 weights.
+        ValueError: If a static ``K`` is not a multiple of 32.
+        ValueError: If a static scale dimension doesn't match the layout.
     """
     return _mx_dequant(
         "quantization.dequant.mxfp8",
@@ -15817,37 +19023,44 @@ def nvfp4_dequant(
     tensor_sf: TensorValue | float = 1.0,
     out_type: DType = DType.bfloat16,
 ) -> TensorValue:
-    """Dequantizes NVFP4 packed weights to BF16 or FP32 on GPU.
+    """Dequantizes NVFP4 weights to BF16 or float32 on a GPU.
 
-    Computes ``(e2m1(w) * abs(scale)) * tensor_sf`` per element. This is the
-    graph-level counterpart of
-    ``max.pipelines.weights.fp4_quantization.dequantize_nvfp4``, and for
-    ``float32`` output it is bit-identical to it.
-
-    Supports rank 2 ``[N, K//2]`` and rank 3 ``[E, N, K//2]`` weights. For rank
-    3, leading dims are flattened to 2D, dequantized, and reshaped back.
+    NVFP4 stores 4-bit E2M1 values, two per byte, with one FP8 E4M3 scale
+    per 16 elements along ``K`` and one tensor-wide scale. The op computes
+    ``(e2m1(w) * abs(scale)) * tensor_sf`` for each element. It is the graph
+    op counterpart of
+    ``max.pipelines.weights.fp4_quantization.dequantize_nvfp4``. It accepts
+    rank-2 weights and rank-3 expert weights.
 
     Args:
-        packed_weights: Packed weights in uint8 (two E2M1 values per byte, low
-            nibble first). Shape ``[N, K//2]`` or ``[E, N, K//2]``.
-        scales: Block scales in float8_e4m3fn, one per 16 elements along K.
-            Either the checkpoint layout, ``[N, K//16]`` (or ``[E, N, K//16]``
-            for rank 3 weights), or, for rank 2 weights only, the SM100
-            interleaved layout ``[ceildiv(N, 128), ceildiv(K, 64), 32, 4, 4]``
-            that :func:`quantize_dynamic_block_scaled` returns on SM100/SM120.
-        tensor_sf: The tensor-wide *decode* scale, i.e. the checkpoint's
-            ``weight_scale_2`` (what :func:`dynamic_block_scaled_matmul` takes
-            as ``tensor_sf``). This is not the inverted factor that
-            :func:`quantize_dynamic_block_scaled` takes. A tensor is cast to
-            float32 and moved to the CPU, since the op reads it as a scalar.
-        out_type: Output dtype (bfloat16 or float32).
+        packed_weights: The ``uint8`` packed weights, two E2M1 values per
+            byte with the low nibble first, ``[N, K // 2]`` or
+            ``[E, N, K // 2]``. ``K`` must be a multiple of 16.
+        scales: The ``float8_e4m3fn`` block scales. Either the checkpoint
+            layout, ``[N, K // 16]`` (``[E, N, K // 16]`` for rank-3 weights),
+            or, for rank-2 weights only, the SM100 interleaved layout,
+            ``[ceildiv(N, 128), ceildiv(K, 64), 32, 4, 4]``, that
+            :func:`quantize_dynamic_block_scaled` returns on SM100 and SM120.
+        tensor_sf: The tensor-wide decode scale, the checkpoint's
+            ``weight_scale_2``: a Python number or a single-element tensor.
+            It is the reciprocal of the encode scale that
+            :func:`quantize_dynamic_block_scaled` takes. Defaults to ``1.0``.
+        out_type: The output dtype, ``bfloat16`` or ``float32``. Defaults to
+            ``bfloat16``.
 
     Returns:
-        Dequantized tensor ``[N, K]`` or ``[E, N, K]`` in ``out_type``.
+        The dequantized weights, ``[N, K]`` or ``[E, N, K]``, in ``out_type``.
 
     Raises:
-        ValueError: If a dtype, rank or (statically known) shape is
-            unsupported or inconsistent.
+        ValueError: If ``packed_weights`` is not a rank-2 or rank-3 ``uint8``
+            tensor.
+        ValueError: If ``scales`` is not ``float8_e4m3fn``.
+        ValueError: If ``out_type`` is not ``bfloat16`` or ``float32``.
+        ValueError: If ``scales`` is neither the rank of ``packed_weights``
+            nor rank 5, or is rank 5 with rank-3 weights.
+        ValueError: If a static ``K`` is not a multiple of 16.
+        ValueError: If a static scale dimension doesn't match the layout.
+        ValueError: If ``tensor_sf`` is neither a number nor a tensor.
     """
     if packed_weights.rank not in (2, 3):
         raise ValueError(
@@ -16081,33 +19294,55 @@ def quantize_dynamic_block_scaled(
     scales_type: DType = DType.float8_e4m3fn,
     out_type: DType = DType.uint8,  # fp4-e2m1fnX2
 ) -> tuple[TensorValue, TensorValue]:
-    """Dynamically quantize a bf16 tensor to NVFP4 or MXFP8 with block scales.
+    """Quantizes a BF16 tensor to NVFP4, MXFP4, or MXFP8 with block scales.
 
-    Both formats go through the ``quantization.quantize.dynamic.block.scaled`` op; the
-    format is selected from ``out_type``:
+    Each block of ``sf_vector_size`` consecutive elements in a row gets one
+    scale. ``out_type`` and ``scales_type`` select the format:
 
-    - NVFP4 (``out_type=uint8``): two ``e2m1`` values packed per output byte,
-      with ``float8_e4m3fn`` (NVFP4) or ``float8_e8m0fnu`` (MXFP4) scales and
-      ``sf_vector_size`` 16 or 32.
-    - MXFP8 (``out_type=float8_e4m3fn``): unpacked ``float8_e4m3fn`` data with
-      ``float8_e8m0fnu`` scales and ``sf_vector_size=32``. MXFP8 uses pure
-      block scaling, so ``tensor_sf`` defaults to ``1.0`` (identity).
+    - NVFP4: ``out_type=uint8``, ``float8_e4m3fn`` scales, and
+      ``sf_vector_size=16``. Each output byte packs two 4-bit E2M1 values.
+    - MXFP4: ``out_type=uint8``, ``float8_e8m0fnu`` scales, and
+      ``sf_vector_size=32``.
+    - MXFP8: ``out_type=float8_e4m3fn``, ``float8_e8m0fnu`` scales, and
+      ``sf_vector_size=32``.
+
+    E8M0 (``float8_e8m0fnu``) is an 8-bit exponent-only format, so its
+    scales are powers of two. The op runs on NVIDIA SM100 and SM120 GPUs.
+    MXFP4 and MXFP8 also run on AMD CDNA4 (MI355X).
 
     Args:
-        input: The input tensor to quantize. Shape: [seq_len, hidden_size].
-        tensor_sf: The tensor-wise scale factor (inverted as per the
-            quantization kernel requirement for NVFP4; identity for MXFP8).
-        sf_vector_size: The block size for the scaling factors.
-            16 for NVFP4, 32 for MXFP4/MXFP8.
-        scales_type: The type of the scales tensor.
-            ``float8_e4m3fn`` for NVFP4, ``float8_e8m0fnu`` for MXFP4/MXFP8.
-        out_type: The type of the output tensor. ``uint8`` for packed FP4 or
-            ``float8_e4m3fn`` for MXFP8.
+        input: The BF16 tensor to quantize, ``[M, K]``, with a static ``K``.
+            ``K`` must be a multiple of 32 when ``sf_vector_size`` is 32, and
+            a multiple of 8 when it is 16.
+        tensor_sf: The tensor-wide encode scale for FP4, as a Python float or
+            a float32 scalar tensor. It is the reciprocal of the tensor-wide
+            decode scale. MXFP8 and the AMD path ignore it. Defaults to
+            ``1.0``.
+        sf_vector_size: The number of elements per block scale: 16 for NVFP4,
+            or 32 for MXFP4 and MXFP8. Defaults to ``16``.
+        scales_type: The scale dtype: ``float8_e4m3fn`` for NVFP4, or
+            ``float8_e8m0fnu`` for MXFP4 and MXFP8. Defaults to
+            ``float8_e4m3fn``.
+        out_type: The output dtype: ``uint8`` for packed FP4, or
+            ``float8_e4m3fn`` for MXFP8. Defaults to ``uint8``.
 
     Returns:
-        The quantized tensor and scales. Scales layout depends on hardware:
-        rank-5 interleaved on NVIDIA SM100, rank-2 ``[M, K // sf_vector_size]``
-        otherwise.
+        A tuple of the quantized tensor and its scales. The quantized tensor
+        is ``[M, K // 2]`` for FP4 and ``[M, K]`` for MXFP8. On SM100 and
+        SM120, the scales use the rank-5 interleaved layout,
+        ``[ceildiv(M, 128), ceildiv(K, 4 * sf_vector_size), 32, 4, 4]``. On
+        other GPUs, they are ``[M, ceildiv(K, sf_vector_size)]``.
+
+    Raises:
+        ValueError: If ``input`` is not a rank-2 BF16 tensor.
+        ValueError: If ``out_type`` is not ``uint8`` or ``float8_e4m3fn``.
+        ValueError: If ``scales_type`` doesn't match the format:
+            ``float8_e4m3fn`` or ``float8_e8m0fnu`` for ``uint8`` output, and
+            ``float8_e8m0fnu`` for ``float8_e4m3fn`` output.
+        ValueError: If ``sf_vector_size`` doesn't match the format: 16 or 32
+            for ``uint8`` output, and 32 for ``float8_e4m3fn`` output.
+        ValueError: If ``K`` is not a multiple of 32 for 32-element blocks,
+            or of 8 for 16-element blocks.
     """
     if input.rank != 2:
         raise ValueError("input tensor must be rank 2 tensor")
@@ -16245,8 +19480,10 @@ def moe_sort_gather_quantize_dynamic_block_scaled(
     once over a dynamic token count, so the slot count is only known at
     execution.
 
-    ``expert_start_indices``, ``expert_ids`` and ``expert_usage_stats``
-    match :func:`moe_create_indices`'s byte for byte. ``token_expert_order``
+    ``expert_start_indices`` and ``expert_ids`` give each expert the same
+    slots as :func:`moe_create_indices`, but the groups can come in another
+    order. ``expert_usage_stats`` matches it byte for byte.
+    ``token_expert_order``
     and ``restore_token_order`` hold a stable grouping -- per-group
     membership, bijection, and ``restore == order^-1`` -- whose intra-expert
     positions were never load-bearing (the reference kernel's follow a
@@ -16624,30 +19861,39 @@ def quantize_block_scaled_with_amax(
     tensor_sf: TensorValue | float = 1.0,
     sf_vector_size: int = 16,
 ) -> tuple[TensorValue, TensorValue]:
-    """Quantizes a bf16 tensor to NVFP4 with each block's amax given.
+    """Quantizes a BF16 tensor to NVFP4 using a given amax for each block.
 
-    Matches :func:`quantize_dynamic_block_scaled` for NVFP4, except that
-    each 16-element block's scale comes from ``block_amax`` instead of the
-    block's own abs-max. Values past a block's amax saturate, as clipping
-    the input to it first would. Runs on NVIDIA SM100 and SM120.
+    NVFP4 stores 4-bit E2M1 values, two per byte, with one FP8 E4M3 scale per
+    16 elements. Each block's scale comes from its entry in ``block_amax``,
+    the block's largest absolute value (amax). Values larger than their
+    block's amax saturate to the largest E2M1 value. Otherwise the op
+    quantizes like :func:`quantize_dynamic_block_scaled` does for NVFP4.
+
+    The op requires an NVIDIA SM100 or SM120 GPU.
 
     Args:
-        input: The bfloat16 input. Shape: ``[M, N]`` with a static ``N``.
-        block_amax: The float32 amax of each block. Shape:
+        input: The BF16 tensor to quantize, ``[M, N]``. ``N`` must be static
+            and a multiple of 16.
+        block_amax: The float32 amax of each block,
             ``[M, N // sf_vector_size]``.
-        tensor_sf: The tensor-wise scale factor, inverted as for
-            :func:`quantize_dynamic_block_scaled`.
-        sf_vector_size: The block size for the scaling factors. Must be 16.
+        tensor_sf: The tensor-wide encode scale, as a Python float or a
+            float32 scalar tensor, as :func:`quantize_dynamic_block_scaled`
+            takes it. Defaults to ``1.0``.
+        sf_vector_size: The number of elements per block scale. Must be 16.
+            Defaults to ``16``.
 
     Returns:
-        The packed ``[M, N // 2]`` FP4 input and its rank-5 interleaved
-        ``float8_e4m3fn`` scales.
+        A tuple of the packed ``uint8`` FP4 values, ``[M, N // 2]``, and
+        their ``float8_e4m3fn`` scales in the rank-5 interleaved layout,
+        ``[ceildiv(M, 128), ceildiv(N, 64), 32, 4, 4]``.
 
     Raises:
-        ValueError: If the GPU is not SM100 or SM120, ``input`` is not a
-            rank-2 bfloat16 tensor with a static width of whole blocks,
-            ``block_amax`` is not a float32 ``[M, N // sf_vector_size]``
-            tensor, or ``sf_vector_size`` is not 16.
+        ValueError: If the GPU is not an NVIDIA SM100 or SM120 GPU.
+        ValueError: If ``sf_vector_size`` is not 16.
+        ValueError: If ``input`` is not a rank-2 BF16 tensor.
+        ValueError: If the width of ``input`` is not static or not a multiple
+            of 16.
+        ValueError: If ``block_amax`` is not a rank-2 float32 tensor.
     """
     if not (_is_sm10x_gpu() or _is_sm12x_gpu()):
         raise ValueError(
@@ -16778,6 +20024,153 @@ def rms_norm_quantize_mxfp8_q_kv(
     return result[0].tensor, result[1].tensor, result[2].tensor
 
 
+def _rms_norm_quant_mxfp8_validate(
+    x: TensorValue, gamma: TensorValue
+) -> StaticDim:
+    """Shared operand checks for the fused RMSNorm + MXFP8 quantize ops.
+
+    Returns the static column width ``x`` and ``gamma`` share.
+    """
+    if not _is_sm10x_gpu():
+        raise ValueError("rms_norm_quant_mxfp8 requires an NVIDIA SM100 GPU")
+    if x.rank != 2 or x.dtype != DType.bfloat16:
+        raise ValueError("x must be a rank 2 bfloat16 tensor")
+    cols = x.shape[1]
+    if not isinstance(cols, StaticDim):
+        raise ValueError(f"x.shape[1] must be static, got {cols}")
+    # The kernel owns 8 columns per thread over 256-thread blocks and reduces a
+    # block scale across a warp, so a row must be a whole number of warps of
+    # pieces: cols / 8 a multiple of 32, i.e. cols a multiple of 256. From 8192
+    # columns the graph's rms_norm may sum a row in a different order.
+    if int(cols) % 256 or int(cols) >= 8192:
+        raise ValueError(
+            f"x.shape[1] must be a multiple of 256 below 8192, got {cols}"
+        )
+    if gamma.dtype != DType.bfloat16 or list(gamma.shape) != [cols]:
+        raise ValueError(f"gamma must be a bfloat16 tensor of shape [{cols}]")
+    return cols
+
+
+def rms_norm_quant_mxfp8(
+    x: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue]:
+    """RMS-normalizes each row of ``x`` and quantizes it to MXFP8.
+
+    One kernel computes what :func:`~max.graph.ops.rms_norm` (Gemma-style,
+    ``weight_offset=1``, ``multiply_before_cast=True``) then
+    :func:`quantize_dynamic_block_scaled` would, without writing the
+    normalized rows out. The codes and scales equal that unfused chain bit for
+    bit. It is the local (single-device) form of
+    :func:`~max.graph.ops.allgather_rms_norm_quant_mxfp8` with no gather, for
+    the TP=1 input-norm boundary. Runs on NVIDIA SM100.
+
+    Args:
+        x: The bfloat16 input, ``[M, cols]`` with a static ``cols`` that is a
+            multiple of 256 and below 8192.
+        gamma: The bfloat16 RMSNorm weight, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        The float8_e4m3fn codes ``[M, cols]`` and their float8_e8m0fnu scales
+        in the rank-5 interleaved layout
+        :func:`quantize_dynamic_block_scaled` produces on SM100/SM120.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, or the shapes and dtypes are not as above.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x, gamma)
+    out_types = _block_scaled_quantize_out_types(
+        x.shape[0],
+        cols,
+        "x.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8",
+        device=x.device,
+        values=[
+            x,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=out_types,
+    )
+    return result[0].tensor, result[1].tensor
+
+
+def rms_norm_quant_mxfp8_dual(
+    x0: TensorValue,
+    x1: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    """:func:`rms_norm_quant_mxfp8` of two inputs sharing one weight, one launch.
+
+    Each input's codes and scales equal what :func:`rms_norm_quant_mxfp8`
+    writes for it alone. The two inputs must have the same shape, device and
+    dtype. Runs on NVIDIA SM100.
+
+    Args:
+        x0: The first bfloat16 input, ``[M, cols]`` with a static ``cols`` that
+            is a multiple of 256 and below 8192.
+        x1: The second bfloat16 input, the same shape as ``x0``.
+        gamma: The bfloat16 RMSNorm weight both inputs share, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        ``(codes0, scales0, codes1, scales1)``: each input's float8_e4m3fn
+        codes ``[M, cols]`` and float8_e8m0fnu rank-5 interleaved scales.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, the shapes and dtypes are not as above, or ``x0`` and
+            ``x1`` differ in shape or device.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x0, gamma)
+    if x1.shape != x0.shape or x1.dtype != x0.dtype:
+        raise ValueError(
+            f"x0 and x1 must share a shape and dtype; got {x0.shape}/{x0.dtype}"
+            f" and {x1.shape}/{x1.dtype}"
+        )
+    if x1.device != x0.device:
+        raise ValueError(
+            f"x0 and x1 must be on the same device; got {x0.device} and"
+            f" {x1.device}"
+        )
+    out0 = _block_scaled_quantize_out_types(
+        x0.shape[0],
+        cols,
+        "x0.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x0.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8.dual",
+        device=x0.device,
+        values=[
+            x0,
+            x1,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[*out0, *out0],
+    )
+    return (
+        result[0].tensor,
+        result[1].tensor,
+        result[2].tensor,
+        result[3].tensor,
+    )
+
+
 def grouped_quantize_dynamic_block_scaled(
     input: TensorValue,
     row_offsets: TensorValue,
@@ -16792,48 +20185,83 @@ def grouped_quantize_dynamic_block_scaled(
     restore: TensorValue | None = None,
     top_k: int = 0,
 ) -> tuple[TensorValue, TensorValue]:
-    """Grouped dynamic NVFP4/MXFP4/MXFP8 quantization for MoE experts.
+    """Quantizes grouped MoE rows to NVFP4, MXFP4, or MXFP8 with block scales.
 
-    Quantizes a concatenated token tensor where different row ranges belong
-    to different experts, each with its own tensor-wise scale factor.
+    Each row range of ``input`` belongs to one expert, and ``sf_tensor``
+    gives each expert its own tensor-wise scale. The op returns the
+    quantized rows and their block scales in the rank-5 layout that
+    :func:`grouped_matmul_block_scaled` reads. The scales have
+    ``ceildiv(rows, 128) + min(num_groups, rows)`` row tiles, where ``rows``
+    is the output row count and ``num_groups`` is the length of
+    ``expert_ids``.
+
+    The grouped quantization runs on NVIDIA SM100 GPUs. When the graph is
+    built on a machine whose accelerator is not SM100, the op calls
+    :func:`quantize_dynamic_block_scaled` on ``input`` with ``sf_tensor[0]``
+    as the tensor-wise scale. That path ignores ``row_offsets``,
+    ``scales_offsets``, ``expert_ids``, ``indices``, and ``restore``.
 
     Args:
-        input: The concatenated input tensor. Shape: ``[total_tokens, K]``,
-            dtype ``bfloat16``.
-        row_offsets: Cumulative token offsets per expert.
-            Shape: ``[num_experts + 1]``, dtype ``uint32``.
-        scales_offsets: Per-expert scale tile offset corrections.
-            Shape: ``[num_experts]``, dtype ``uint32``.
-        expert_ids: Expert ID mapping (typically identity).
-            Shape: ``[num_experts]``, dtype ``int32``.
-        sf_tensor: Per-expert tensor-wise scale factors.
-            Shape: ``[num_experts]``, dtype ``float32``.
-        indices: Optional source row indices per permuted row, fusing the
-            MoE expert permutation gather into the quantize loads.
-            Shape: ``[padded_rows]``, dtype ``int32`` or ``uint32``. When
-            given, the input is read at row ``indices[i] // indices_divisor``
-            for permuted row ``i``, and the output rows and scale tiles are
-            sized by ``indices.shape[0]`` rather than ``input.shape[0]``.
+        input: The rank-2 ``bfloat16`` rows of every expert, concatenated,
+            ``[total_tokens, K]``.
+        row_offsets: The ``uint32`` cumulative row offsets per expert,
+            ``[num_experts + 1]``.
+        scales_offsets: The ``uint32`` per-expert scale tile offset
+            corrections, ``[num_experts]``.
+        expert_ids: The ``int32`` expert ID of each range, ``[num_experts]``.
+        sf_tensor: The ``float32`` per-expert tensor-wise scales,
+            ``[num_experts]``.
+        sf_vector_size: The number of values one scale covers: ``16`` with
+            ``float8_e4m3fn`` scales or ``32`` with ``float8_e8m0fnu``
+            scales. Defaults to ``16``.
+        scales_type: The scale dtype: ``float8_e4m3fn`` for NVFP4, or
+            ``float8_e8m0fnu`` (E8M0, a power of two) for MXFP4 and MXFP8.
+            Defaults to ``DType.float8_e4m3fn``.
+        out_type: The output dtype: ``uint8`` for packed FP4, two values per
+            byte, or ``float8_e4m3fn`` for MXFP8. Defaults to
+            ``DType.uint8``.
+        indices: The optional ``int32`` or ``uint32`` source row of each
+            permuted output row, ``[padded_rows]``. Output row ``i`` reads
+            input row ``indices[i] // indices_divisor``, and ``rows`` is
+            ``indices.shape[0]``. Defaults to ``None``.
         indices_divisor: The divisor applied to each entry of ``indices``.
-            Passing the routing slot order from
-            :func:`moe_create_indices` with the top-k as the divisor reads
-            each slot's token row without a separate division kernel.
-        restore: Optional sorted position of each routing slot, as
-            :func:`moe_create_indices` returns it, in place of ``indices``.
-            Shape: ``[tokens * top_k]``, dtype ``uint32``. Input row ``t``
-            goes to the output rows ``restore[t * top_k + k]``: each token
-            row is read and quantized once rather than once per slot, with
-            the same result as ``indices`` set to the matching slot order.
-            NVFP4 only, with a column count that is a multiple of 64.
-        top_k: Routing slots per token, which ``restore`` needs.
-        sf_vector_size: The block size for the scaling factors.
-        scales_type: Scale factor dtype. ``float8_e4m3fn`` for NVFP4.
-        out_type: Output dtype. ``uint8`` for packed FP4.
+            Pass the routing slot order from :func:`moe_create_indices` with
+            the top-k as the divisor to read each slot's token row. Defaults
+            to ``1``.
+        restore: The optional ``uint32`` sorted position of each routing
+            slot, ``[tokens * top_k]``, as :func:`moe_create_indices` returns
+            it. Pass it in place of ``indices``. Input row ``t`` goes to the
+            output rows ``restore[t * top_k + k]``, and ``rows`` is
+            ``restore.shape[0]``. The op reads and quantizes each token row
+            once, and the output matches ``indices`` set to the matching slot
+            order. NVFP4 only, with a column count that is a multiple of 64.
+            Defaults to ``None``.
+        top_k: The routing slots per token, which ``restore`` needs. Defaults
+            to ``0``.
 
     Returns:
-        The quantized tensor ``[total_tokens, K // 2]`` and scales in
-        rank-5 interleaved layout
-        ``[total_m_tiles, K_tiles, 32, 4, 4]``.
+        A tuple of the quantized rows and their scales. The rows are
+        ``[rows, K // 2]`` in ``uint8`` or ``[rows, K]`` in
+        ``float8_e4m3fn``, where ``rows`` is ``total_tokens`` unless
+        ``indices`` or ``restore`` sets it. The scales are ``scales_type``,
+        ``[num_m_tiles, ceildiv(K, 4 * sf_vector_size), 32, 4, 4]``, where
+        ``num_m_tiles`` is the row tile count above. On a machine that is
+        not SM100, the outputs are those of
+        :func:`quantize_dynamic_block_scaled`.
+
+    Raises:
+        ValueError: If ``input`` is not a rank-2 ``bfloat16`` tensor.
+        ValueError: If ``out_type`` is neither ``uint8`` nor
+            ``float8_e4m3fn``.
+        ValueError: If both ``indices`` and ``restore`` are given.
+        ValueError: If ``indices`` is neither ``int32`` nor ``uint32``.
+        ValueError: If ``indices_divisor`` is less than 1.
+        ValueError: If ``restore`` is not ``uint32``.
+        ValueError: If ``restore`` is given and ``top_k`` is less than 1.
+        ValueError: If ``restore`` is given for a format other than NVFP4.
+        ValueError: If, on a machine that is not SM100,
+            :func:`quantize_dynamic_block_scaled` rejects the format or
+            ``K``.
     """
     if input.rank != 2:
         raise ValueError("input tensor must be rank 2")
@@ -17050,16 +20478,30 @@ def quantize_dynamic_block_scaled_mxfp4(
     scales_type: DType = DType.float8_e8m0fnu,
     out_type: DType = DType.uint8,  # fp4-e2m1fnX2
 ) -> tuple[TensorValue, TensorValue]:
-    """Dynamically quantize the input tensor to fp4-e2m1fn.
+    """Quantizes a BF16 tensor to MXFP4 on an AMD CDNA4 GPU.
+
+    MXFP4 stores 4-bit E2M1 values, two per byte, with one E8M0 scale per
+    32 consecutive elements. E8M0 (``float8_e8m0fnu``) is an 8-bit
+    exponent-only format, so every scale is a power of two. The op requires
+    an AMD CDNA4 GPU, such as MI355X.
 
     Args:
-        input: The input tensor to quantize. Shape: [seq_len, hidden_size]
-        out_type: The type of the output tensor.
-        scales_type: The type of the scales tensor.
+        input: The BF16 tensor to quantize, ``[M, K]``. ``K`` must be static
+            and a multiple of 32.
+        scales_type: The scale dtype. Must be ``float8_e8m0fnu``. Defaults to
+            ``float8_e8m0fnu``.
+        out_type: The output dtype. Must be ``uint8``. Defaults to
+            ``uint8``.
 
     Returns:
-        The quantized tensor in [seq_len, hidden_size // 2] layout and the scales in
-        [seq_len, hidden_size // 32] layout.
+        A tuple of the packed ``uint8`` values, ``[M, K // 2]``, and their
+        row-major ``float8_e8m0fnu`` scales, ``[M, K // 32]``.
+
+    Raises:
+        ValueError: If ``input`` is not a rank-2 BF16 tensor.
+        ValueError: If ``out_type`` is not ``uint8``.
+        ValueError: If ``scales_type`` is not ``float8_e8m0fnu``.
+        ValueError: If ``K`` is not a multiple of 32.
     """
     if input.rank != 2:
         raise ValueError("input tensor must be rank 2 tensor")
@@ -17111,17 +20553,30 @@ def block_scales_interleave(
     scales: TensorValue,
     sf_vector_size: int = 16,
 ) -> TensorValue:
-    """Interleaves rank-2 FP4 block scales into the rank-5 TCGEN layout.
+    """Interleaves FP4 block scales into the rank-5 layout the matmuls read.
+
+    A block scale is one scale shared by ``sf_vector_size`` consecutive values
+    along ``K``. The op converts a row-major scale matrix into the rank-5
+    layout that :func:`dynamic_block_scaled_matmul` reads. It pads the rows to
+    a multiple of 128 and the scale columns to a multiple of 4, and fills the
+    padding with zeros. The op runs on NVIDIA SM100 and SM120 GPUs.
 
     Args:
-        scales: Rank-2 block scales in ``[M, K // sf_vector_size]`` layout.
-            Supported dtypes are ``float8_e4m3fn`` for NVFP4 and
-            ``float8_e8m0fnu`` for MXFP4.
-        sf_vector_size: Scale-factor vector size: 16 for NVFP4 or 32 for MXFP4.
+        scales: The rank-2 block scales, ``[M, K // sf_vector_size]``, in
+            ``float8_e4m3fn`` for NVFP4 or ``float8_e8m0fnu`` for MXFP4.
+        sf_vector_size: The number of values one scale covers: ``16`` for
+            NVFP4 or ``32`` for MXFP4. Defaults to ``16``.
 
     Returns:
-        The interleaved scales tensor in
-        ``[ceildiv(M, 128), ceildiv(K // sf_vector_size, 4), 32, 4, 4]`` layout.
+        The interleaved scales in the dtype and on the device of ``scales``,
+        ``[ceildiv(M, 128), ceildiv(K // sf_vector_size, 4), 32, 4, 4]``.
+
+    Raises:
+        ValueError: If ``scales`` is not rank 2.
+        ValueError: If ``scales`` is neither ``float8_e4m3fn`` nor
+            ``float8_e8m0fnu``.
+        ValueError: If ``sf_vector_size`` is not ``16`` for
+            ``float8_e4m3fn`` scales or ``32`` for ``float8_e8m0fnu`` scales.
     """
     if scales.rank != 2:
         raise ValueError("scales must be a rank 2 tensor")
@@ -17499,6 +20954,7 @@ def merge_ragged_tensors(
     a_row_offsets: TensorValue,
     b: TensorValue,
     b_row_offsets: TensorValue,
+    padded_b: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
     """Merges two ragged tensors into a single ragged tensor.
 
@@ -17513,6 +20969,8 @@ def merge_ragged_tensors(
         b: The second ragged tensor of shape [total_b_rows, ...].
         b_row_offsets: The row offsets of the second ragged tensor, indicating
             where each batch starts and ends in `b`.
+        padded_b: Whether `b` may carry padding rows past its live total. They
+            copy after the last batch's rows and the merged offsets skip them.
 
     Returns:
         A tuple of two tensors:
@@ -17561,7 +21019,9 @@ def merge_ragged_tensors(
     c_shape = [a.shape[0] + b.shape[0]] + a.shape[1:]
 
     results = ops.custom(
-        "ragged.merge_ragged_tensors",
+        "ragged.merge_ragged_tensors_padded_b"
+        if padded_b
+        else "ragged.merge_ragged_tensors",
         device=a.device,
         values=[a, a_row_offsets, b, b_row_offsets],
         out_types=[
@@ -17596,12 +21056,14 @@ def mtp_eh_norm(
     Do not use this with the Gemma-style configuration.
 
     Args:
-        embed: Token embeddings ``[num_tokens, hidden_size]``.
-        prev_hidden: Target hidden states, same shape and dtype as ``embed``.
-        enorm_weight: Embedding norm weight ``[hidden_size]``.
-        hnorm_weight: Hidden-state norm weight ``[hidden_size]``.
-        epsilon: Added inside the square root.
-        block_threads: Threads per block; must be a whole number of warps.
+        embed: The token embeddings, ``[num_tokens, hidden_size]``.
+        prev_hidden: The target hidden states, with the shape, dtype, and
+            device of ``embed``.
+        enorm_weight: The embedding norm weight, ``[hidden_size]``.
+        hnorm_weight: The hidden-state norm weight, ``[hidden_size]``.
+        epsilon: The constant added inside the square root.
+        block_threads: The threads per block; must be a whole number of
+            warps.
             ``None`` picks ``hidden_size // 16``, at which each thread holds
             its 16 columns of the row in registers, when ``hidden_size`` is a
             multiple of 1024 (whole 64-lane warps, so whole warps on 32- and
@@ -17609,8 +21071,9 @@ def mtp_eh_norm(
             picks 256.
 
     Returns:
-        ``[num_tokens, 2 * hidden_size]`` with the normalized embedding in the
-        leading columns and the normalized hidden state in the trailing ones.
+        The projection input, ``[num_tokens, 2 * hidden_size]`` in the dtype
+        of ``embed``, with the normalized embedding in the leading columns and
+        the normalized hidden state in the trailing ones.
 
     Raises:
         ValueError: If the inputs disagree in shape, dtype or device, if the
@@ -18072,21 +21535,29 @@ def scatter_nd_skip_oob_indices(
     updates: TensorValueLike,
     indices: TensorValueLike,
 ) -> TensorValue:
-    """Creates a new symbolic tensor where the updates are scattered into input at specified indices.
+    """Scatters updates into a copy of the input, skipping out-of-bounds indices.
 
-    This differs from scatter_nd in that it handles oob indices by skipping
-    the update for that index. Oob indices are those which fall outside of
-    the range [-dim, dim).
+    Matches :func:`~max.graph.ops.scatter_nd` except for out-of-bounds
+    indices: the op skips the update for an index outside the range
+    ``[-dim, dim)`` of the axis it indexes.
 
     Args:
-        input: The input symbolic tensor to write elements to.
-        updates: A symbolic tensor of elements to write to input.
-        indices: A tensor of indices specifying where to write updates.
-            Shape should be [num_updates, rank] for full indexing or
-            [num_updates, k] for partial indexing where k < rank.
+        input: The tensor to write elements to.
+        updates: The elements to write to ``input``, in the dtype of
+            ``input``.
+        indices: The int32 or int64 indices specifying where to write
+            updates. The shape should be ``[num_updates, rank]`` for full
+            indexing or ``[num_updates, k]`` for partial indexing where
+            ``k < rank``.
 
     Returns:
-        A new symbolic tensor representing the result of the scatter_nd operation.
+        A tensor with the shape and dtype of ``input``, holding the scattered
+        result.
+
+    Raises:
+        ValueError: If ``input`` and ``updates`` differ in dtype,
+            ``indices`` is neither int32 nor int64, or the tensors are on
+            different devices.
     """
     input = TensorValue(input)
     updates = TensorValue(updates)
@@ -18155,6 +21626,12 @@ def top_k_per_row(
     return values.tensor, indices.tensor
 
 
+def _sampler_parameters(deterministic: bool) -> dict[str, bool] | None:
+    # The op defaults to True, so only an opt-out is named. That leaves the
+    # graphs that take the default unchanged.
+    return None if deterministic else {"deterministic": False}
+
+
 def topk_fused_sampling(
     logits: TensorValue,
     top_k: TensorValueLike,
@@ -18165,6 +21642,7 @@ def topk_fused_sampling(
     top_p: TensorValueLike = 1.0,
     min_p: TensorValueLike | None = None,
     seed: TensorValueLike = 0,
+    deterministic: bool = True,
 ) -> TensorValue:
     """Performs top-k sampling with temperature scaling.
 
@@ -18184,6 +21662,9 @@ def topk_fused_sampling(
             [batch_size]. Tokens with probability below
             ``min_p * max_prob`` are zeroed before sampling.
         seed: Seed for the random number generator. Can be a scalar or tensor.
+        deterministic: Whether the GPU sampler takes its deterministic path.
+            ``False`` lets it take a faster path that gives up that
+            guarantee. The CPU sampler ignores it. Defaults to ``True``.
 
     Returns:
         Sampled tokens tensor of shape [batch_size, 1].
@@ -18311,7 +21792,34 @@ def topk_fused_sampling(
                 dtype=DType.int64, shape=batch_shape + [1], device=device
             )
         ],
+        parameters=_sampler_parameters(deterministic),
     )[0].tensor
+
+
+@overload
+def topk_fused_sampling_with_dist(
+    logits: TensorValue,
+    *,
+    top_k: TensorValue,
+    temperature: TensorValue,
+    top_p: TensorValue,
+    seed: TensorValue,
+    deterministic: bool = True,
+    into: None = None,
+) -> tuple[TensorValue, TensorValue]: ...
+
+
+@overload
+def topk_fused_sampling_with_dist(
+    logits: TensorValue,
+    *,
+    top_k: TensorValue,
+    temperature: TensorValue,
+    top_p: TensorValue,
+    seed: TensorValue,
+    deterministic: bool = True,
+    into: PoolRows | None,
+) -> tuple[TensorValue, TensorValue | None]: ...
 
 
 def topk_fused_sampling_with_dist(
@@ -18321,7 +21829,9 @@ def topk_fused_sampling_with_dist(
     temperature: TensorValue,
     top_p: TensorValue,
     seed: TensorValue,
-) -> tuple[TensorValue, TensorValue]:
+    deterministic: bool = True,
+    into: PoolRows | None = None,
+) -> tuple[TensorValue, TensorValue | None]:
     """Samples a token per row and returns the distribution it came from.
 
     Applies per-row temperature, top-k and top-p to ``logits``, samples one
@@ -18344,10 +21854,16 @@ def topk_fused_sampling_with_dist(
             clamped, collapsing the row to its argmax.
         top_p: Per-row nucleus threshold ``[rows]``, float32.
         seed: Per-row RNG seed ``[rows]``, uint64.
+        deterministic: Whether the sampler takes its deterministic path, as
+            for :func:`topk_fused_sampling`. Defaults to ``True``.
+        into: The pool row, ``[rows]``, that each row's distribution goes to,
+            in place of being returned. Two rows may name the same pool row
+            only if the caller ignores what they draw. A pool row wider than
+            ``logits`` keeps its tail.
 
     Returns:
         ``(token_ids, distribution)``: int64 ``[rows]`` and float32
-        ``[rows, vocab_size]``.
+        ``[rows, vocab_size]``, or ``None`` when ``into`` takes it.
 
     Raises:
         ValueError: If the logits are not rank-2 on GPU, or a per-row
@@ -18384,6 +21900,25 @@ def topk_fused_sampling_with_dist(
     # vocabulary size instead would work but requires a static dimension.
     max_k = ops.constant(-1, DType.int64, DeviceRef.CPU())
 
+    if into is not None:
+        tokens = ops.inplace_custom(
+            "sampler.fused_token_sampling_into_pool",
+            device=device,
+            values=[
+                into.pool,
+                into.rows,
+                top_k,
+                max_k,
+                temperature,
+                top_p,
+                seed,
+                logits,
+            ],
+            out_types=[TensorType(DType.int64, [rows], device=device)],
+            parameters=_sampler_parameters(deterministic),
+        )[0].tensor
+        return tokens, None
+
     results = ops.custom(
         "sampler.fused_token_sampling_with_dist",
         device=device,
@@ -18392,6 +21927,7 @@ def topk_fused_sampling_with_dist(
             TensorType(dtype=DType.int64, shape=[rows], device=device),
             TensorType(dtype=DType.float32, shape=logits.shape, device=device),
         ],
+        parameters=_sampler_parameters(deterministic),
     )
     return results[0].tensor, results[1].tensor
 
@@ -18448,76 +21984,6 @@ def topk_topp_masked_probs(
             ),
         ],
     )[0].tensor
-
-
-def _dspark_draft_sample(
-    logits: TensorValue,
-    bias: TensorValue,
-    *,
-    temperature: TensorValue,
-    seed: TensorValue,
-) -> tuple[TensorValue, TensorValue]:
-    """Draws one draft token per row from the tempered softmax of logits+bias.
-
-    Adds the bias to the raw head logits, scales by the per-row temperature,
-    draws the token by Gumbel-max over the resulting full softmax, and
-    returns that softmax as the distribution the token was drawn from. The
-    draft proposal carries no top-k/top-p truncation: the request's sampling
-    parameters shape the target distribution the verifier builds, and the
-    verifier's rejection test is exact for any distribution the draft really
-    samples from.
-
-    SM100-only: each row combines over a thread-block cluster.
-
-    Args:
-        logits: Raw head logits ``[rows, vocab_size]``, bfloat16 or float32.
-        bias: The Markov bias ``[rows, vocab_size]``, float32.
-        temperature: Per-row temperature ``[rows]``, float32; non-positive
-            clamps to a small positive value.
-        seed: Per-row RNG seed ``[rows]``, uint64. The noise is keyed by the
-            seed and the element index, so a row draws the same token under
-            any batch or row split.
-
-    Returns:
-        ``(token_ids, distribution)``: int64 ``[rows]`` and float32
-        ``[rows, vocab_size]``.
-
-    Raises:
-        ValueError: If the logits or bias are not rank-2 on an SM100 GPU, or
-            a per-row parameter does not carry exactly one entry per row.
-    """
-    if logits.rank != 2 or bias.rank != 2:
-        raise ValueError(
-            "dspark_draft_sample requires rank-2 logits and bias, got "
-            f"{logits.rank} and {bias.rank}"
-        )
-    if logits.device == DeviceRef.CPU() or not _is_sm10x_gpu():
-        raise ValueError("dspark_draft_sample requires an SM100 GPU")
-
-    rows = logits.shape[0]
-    device = logits.device
-    if bias.shape[0] != rows or bias.shape[1] != logits.shape[1]:
-        raise ValueError(
-            "dspark_draft_sample requires bias to match the logits shape, "
-            f"got {bias.shape} and {logits.shape}"
-        )
-    for name, param in (("temperature", temperature), ("seed", seed)):
-        if param.rank != 1 or param.shape[0] != rows:
-            raise ValueError(
-                f"{name} must be rank-1 with shape [{rows}] to match the"
-                f" logits rows, got {param.shape}"
-            )
-
-    results = ops.custom(
-        "sampler.dspark_draft_sample",
-        device=device,
-        values=[logits, bias, temperature, seed],
-        out_types=[
-            TensorType(dtype=DType.int64, shape=[rows], device=device),
-            TensorType(dtype=DType.float32, shape=logits.shape, device=device),
-        ],
-    )
-    return results[0].tensor, results[1].tensor
 
 
 def keyed_uniform(seed: TensorValue) -> TensorValue:
@@ -18668,9 +22134,74 @@ def gumbel_argmax_from_residual(
     )[0].tensor
 
 
-def argmax_with_bias(
-    logits: TensorValue, bias: TensorValue, *, position: int
+def gumbel_argmax_from_pool_residual(
+    probs: TensorValue,
+    *,
+    proposal: PoolRows,
+    fallback: TensorValue,
+    seed: TensorValue,
 ) -> TensorValue:
+    """:func:`gumbel_argmax_from_residual` with proposals kept in a pool.
+
+    Row ``r`` subtracts the pool row ``proposal`` names for it; a negative
+    entry subtracts nothing. GPU-only.
+
+    Args:
+        probs: Target probabilities ``[rows, vocab_size]``, float32.
+        proposal: Each row's proposal row, ``[rows]``.
+        fallback: Per-row drafted token ids ``[rows]``, int64; ``-1`` for a
+            row that subtracts its proposal row.
+        seed: Per-row RNG seed ``[rows]``, uint64.
+
+    Returns:
+        The drawn token id per row, ``int64 [rows]``.
+
+    Raises:
+        ValueError: If the shapes or the device do not match the contract.
+    """
+    rows = probs.shape[0]
+    if proposal.rows.rank != 1 or fallback.rank != 1:
+        raise ValueError(
+            "gumbel_argmax_from_pool_residual takes rank-1 proposal rows and"
+            " fallback"
+        )
+    if probs.device == DeviceRef.CPU():
+        raise ValueError("gumbel_argmax_from_pool_residual is GPU-only")
+    return ops.inplace_custom(
+        "sampler.gumbel_argmax_from_pool_residual",
+        device=probs.device,
+        values=[proposal.pool, seed, probs, proposal.rows, fallback],
+        out_types=[TensorType(DType.int64, [rows], device=probs.device)],
+    )[0].tensor
+
+
+@overload
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[False] = False,
+) -> TensorValue: ...
+
+
+@overload
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[True],
+) -> tuple[TensorValue, TensorValue]: ...
+
+
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: bool = False,
+) -> TensorValue | tuple[TensorValue, TensorValue]:
     """Takes each row's argmax of one position's logits plus a bias.
 
     Computes ``argmax(logits[:, position, :].cast(float32) +
@@ -18681,13 +22212,22 @@ def argmax_with_bias(
     caller that walks the positions of a ``[rows, positions, vocab]`` tensor
     never relays it out. GPU-only.
 
+    With ``with_score``, returns ``(ids, scores)``, the scores fused into the
+    same scan. For a row whose float32 sum has a finite maximum the score is
+    the one ``top_token_logit`` gives for that sum; a row whose sum holds
+    ``+inf`` or has no finite element scores ``+inf``, a rule of this op's
+    own, since ``top_token_logit`` skips ``+inf`` elements. Without it,
+    returns the ids alone and the kernel never touches the score output.
+
     Args:
         logits: ``[rows, positions, vocab_size]`` logits.
         bias: ``[rows, vocab_size]`` bias.
         position: The position of ``logits`` to read.
+        with_score: Also return the per-row score.
 
     Returns:
-        The argmax per row, ``int64 [rows]``.
+        The argmax per row, ``int64 [rows]``, or with ``with_score`` the
+        pair ``(ids, scores)`` with the scores ``float32 [rows]``.
 
     Raises:
         ValueError: If the ranks are wrong, the position is out of range, or
@@ -18706,7 +22246,7 @@ def argmax_with_bias(
             f"position {position} is outside the {int(positions)} positions"
         )
 
-    return ops.custom(
+    results = ops.custom(
         "sampler.argmax_with_bias",
         device=logits.device,
         values=[
@@ -18719,9 +22259,20 @@ def argmax_with_bias(
                 dtype=DType.int64,
                 shape=[logits.shape[0]],
                 device=logits.device,
-            )
+            ),
+            # Without the score the kernel never touches this output, so
+            # it has no rows.
+            TensorType(
+                dtype=DType.float32,
+                shape=[logits.shape[0] if with_score else 0],
+                device=logits.device,
+            ),
         ],
-    )[0].tensor
+        parameters={"with_score": with_score},
+    )
+    if with_score:
+        return results[0].tensor, results[1].tensor
+    return results[0].tensor
 
 
 def top_token_logit(logits: TensorValue) -> TensorValue:
@@ -18764,53 +22315,6 @@ def top_token_logit(logits: TensorValue) -> TensorValue:
                 device=logits.device,
             ),
         ],
-    )[0].tensor
-
-
-def top_token_pieces(logits: TensorValue, start: int) -> TensorValue:
-    """Reduces each row to its top token's allgather pieces.
-
-    The pieces are the row max, the lowest index of the max plus
-    ``start`` (the shard's start in the joined vocabulary), and the
-    excluded mass ``sum(exp(l_j - max))`` over every element except one
-    top element, with tied maxima summed back minus one. Masked
-    ``-inf`` logits contribute nothing. Runs on CPU and GPU in one
-    launch.
-
-    Args:
-        logits: Logits ``[rows, vocab_size]``, float32 or bfloat16.
-        start: The shard's start in the joined vocabulary, added to
-            each row's local max index.
-
-    Returns:
-        The per-row pieces, float32 ``[rows, 3]`` in the column order
-        ``(max, index, excluded mass)``.
-
-    Raises:
-        ValueError: If the logits are not rank-2 floating-point.
-    """
-    if logits.rank != 2:
-        raise ValueError(
-            f"top_token_pieces requires rank-2 logits, got {logits.rank}"
-        )
-    if not logits.dtype.is_float():
-        raise ValueError(
-            f"top_token_pieces requires floating-point logits, got"
-            f" {logits.dtype}"
-        )
-
-    return ops.custom(
-        "spec.top_token_pieces",
-        device=logits.device,
-        values=[logits],
-        out_types=[
-            TensorType(
-                dtype=DType.float32,
-                shape=[logits.shape[0], Dim(3)],
-                device=logits.device,
-            ),
-        ],
-        parameters={"start": start},
     )[0].tensor
 
 
@@ -19328,34 +22832,38 @@ def spatial_merge(
     *,
     out_rows: DimLike,
 ) -> TensorValue:
-    """Performs spatial merge operation on ragged input tensors.
+    """Merges the spatial patches of ragged vision inputs.
 
     This operation merges spatial dimensions of input patches according to
-    the grid dimensions specified in grid_thw, replicating each grid item's
-    spatial rows across its ``t`` temporal slices.
+    the grid dimensions specified in ``grid_thw``, replicating each grid
+    item's spatial rows across its ``t`` temporal slices.
 
-    Input and output row counts differ whenever any ``t > 1``: the kernel
-    consumes ``sum(h * w)`` rows and emits ``sum(t * h * w)``, so ``out_rows``
-    cannot be derived from ``input.shape``. They coincide only at ``t == 1``,
-    which is why the two are separate arguments.
+    The kernel consumes ``sum(h * w)`` rows and emits ``sum(t * h * w)``, so
+    the caller passes the output row count as ``out_rows``. The two counts
+    coincide only when every ``t`` is 1.
 
     Args:
-        input: Input tensor of shape [sum(h * w), hidden_size]
-        grid_thw: Grid dimensions tensor of shape [batch_size, 3] containing
-            [t, h, w] for each batch item, where:
-            - t: temporal/frame dimension
-            - h: height dimension
-            - w: width dimension
-        hidden_size: Hidden dimension size
-        merge_size: Size of spatial merge blocks (typically 2)
-        out_rows: Row count of the output, ``sum(t * h * w)``. Usually the
-            patch-row dimension of the caller's ``pixel_values``.
+        input: The input tensor, ``[sum(h * w), hidden_size]``.
+        grid_thw: The int64 grid dimensions, ``[batch_size, 3]``, holding
+            ``[t, h, w]`` for each batch item, where:
+
+            - ``t`` is the temporal (frame) dimension.
+            - ``h`` is the height dimension.
+            - ``w`` is the width dimension.
+
+        hidden_size: The hidden dimension size.
+        merge_size: The size of the spatial merge blocks, typically 2.
+        out_rows: The row count of the output, ``sum(t * h * w)``. Usually
+            the patch-row dimension of the caller's ``pixel_values``.
 
     Returns:
-        Output tensor of shape [out_rows, hidden_size]
+        The output tensor, ``[out_rows, hidden_size]``, in the dtype of
+        ``input``.
 
     Raises:
-        ValueError: on input shapes/dtypes that are invalid for the kernel.
+        ValueError: If ``input`` is not rank 2 or its last dimension differs
+            from ``hidden_size``, or ``grid_thw`` is not a rank-2 int64
+            tensor with three columns.
     """
     _check_rank(2, input=input)
 
@@ -19579,7 +23087,7 @@ def launch_host_func(payload: BufferValue, device: DeviceRef) -> None:
 
 
 def wait_host_value_with_dep(
-    payload: BufferValue,
+    payload: TensorValue,
     dep: BufferValue,
     device: DeviceRef,
 ) -> None:
@@ -19599,9 +23107,9 @@ def wait_host_value_with_dep(
     flag, producing one-iter-stale data at the consumer.
 
     Args:
-        payload: CPU buffer of shape ``[2]`` and dtype ``int64`` holding
-            ``[CompletionFlag._unsafe_ptr, expected_value]``. Same as
-            :func:`wait_host_value`'s ``payload``.
+        payload: CPU tensor of shape ``[2]`` and dtype ``int64`` holding
+            ``[CompletionFlag._unsafe_ptr, expected_value]``, read on the
+            host when the op runs or records.
         dep: The buffer the downstream op mutates. Threaded through as
             a fake mutable operand here to register a data dependency;
             not otherwise touched by this op.
@@ -19807,16 +23315,11 @@ def tpool_patch_merger(
 def row_mean_of_squares(x: TensorValue) -> TensorValue:
     """Computes the per-row mean of squares over the last axis.
 
-    For an input ``x`` flattened to ``[M, N]`` over its last axis, computes
-    ``out[m] = sum_n(float32(x[m, n]) ** 2) / N``. The square and accumulation
-    always run in ``float32`` regardless of the input dtype, and the result is
-    always ``float32``. The output preserves the leading axes with a trailing
-    size-1 reduction axis, matching ``ops.mean(x * x, axis=-1)``.
-
-    This is a fused, single-pass replacement for ``ops.mean(x * x, axis=-1)``
-    used in QK-RMSNorm-style variance computations. The generic reduce path
-    over-provisions the grid for small ``M`` (decode); this op launches exactly
-    one block per row.
+    Computes ``out[..., 0] = mean_n(float32(x[..., n]) ** 2)``. The square and
+    accumulation always run in ``float32`` regardless of the input dtype, and
+    the result is always ``float32``. The output keeps the leading axes with a
+    trailing size-1 reduction axis. The graph compiler fuses the cast, the
+    square and the mean into one rowwise kernel.
 
     Args:
         x: The input tensor. Reduction runs over the last axis. Accepts
@@ -19834,27 +23337,8 @@ def row_mean_of_squares(x: TensorValue) -> TensorValue:
             f"row_mean_of_squares expects bfloat16 or float32 input, got "
             f"{x.dtype}"
         )
-
-    # Flatten leading axes to a single rows dimension so the kernel sees [M, N].
-    rows = x.shape[:-1]
-    cols = x.shape[-1]
-    x_2d = x.reshape([-1, cols]) if x.rank != 2 else x
-
-    out_2d = ops.custom(
-        "reduction.row_mean_of_squares",
-        device=x.device,
-        values=[x_2d],
-        out_types=[
-            TensorType(
-                dtype=DType.float32,
-                shape=[x_2d.shape[0], 1],
-                device=x.device,
-            )
-        ],
-    )[0].tensor
-
-    # Restore the leading axes with a trailing size-1 reduction axis.
-    return out_2d.reshape([*rows, 1])
+    xf = ops.cast(x, DType.float32)
+    return ops.mean(xf * xf, axis=-1)
 
 
 def row_mean_of_squares_qk(q: TensorValue, k: TensorValue) -> TensorValue:
@@ -20419,8 +23903,8 @@ def hyper_connection_gates(
     ``hc_proj`` is the projection of the normalized residual streams, split
     along its last axis into a ``pre`` band, a ``post`` band, and a flattened
     ``hc_mult x hc_mult`` ``comb`` band. ``pre_post_comb_b`` is the matching
-    concatenated bias and ``pre_post_comb_scale`` holds one scale per band. All
-    three are ``float32``, as are all three outputs.
+    concatenated bias and ``pre_post_comb_scale`` holds one scale per band.
+    Every tensor input and every output is ``float32``.
 
     Rows are independent, so a ragged batch needs no row offsets: fold the
     batch and sequence axes into ``hc_proj``'s leading axis.
@@ -20428,14 +23912,15 @@ def hyper_connection_gates(
     Args:
         hc_proj: The projected residual streams. Shape:
             ``[total_seq_len, 2 * hc_mult + hc_mult ** 2]``.
-        pre_post_comb_b: Per-output bias, concatenated in ``pre``, ``post``,
-            ``comb`` order. Shape: ``[2 * hc_mult + hc_mult ** 2]``.
-        pre_post_comb_scale: Per-output scale, in ``pre``, ``post``, ``comb``
-            order. Shape: ``[3]``.
+        pre_post_comb_b: The per-output bias, concatenated in ``pre``,
+            ``post``, ``comb`` order. Shape: ``[2 * hc_mult + hc_mult ** 2]``.
+        pre_post_comb_scale: The per-band scale, in ``pre``, ``post``,
+            ``comb`` order. Shape: ``[3]``.
         hc_mult: The number of parallel residual streams. Must be a power of
             two whose square fits in one warp.
-        hc_eps: Epsilon guarding the Sinkhorn divisions.
-        hc_sinkhorn_iters: Number of Sinkhorn-Knopp iterations.
+        hc_eps: The epsilon guarding the Sinkhorn divisions.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations, at
+            least 1.
 
     Returns:
         A tuple of three tensors:
@@ -20601,8 +24086,9 @@ def mhc_pre(
     ``gamma``, as the sublayer's input norm would.
 
     The projection runs on bf16 MFMA with float32 accumulation; a float32
-    ``hc_fn`` is split into three bf16 terms whose products are exact. Check
-    :func:`mhc_pre_supports` first: the op runs on gfx950 only.
+    ``hc_fn`` is split into three bf16 terms whose products are exact. The
+    kernel runs on AMD gfx950 GPUs only, with four streams (``hc_mult`` of
+    4) and a ``hidden_size`` that is a multiple of 1024 from 1024 to 8192.
 
     Args:
         streams: The residual streams, bfloat16. Shape: ``[total_seq_len,
@@ -20613,12 +24099,13 @@ def mhc_pre(
             Shape: ``[2 * hc_mult + hc_mult ** 2]``.
         scale: Per-output scale in ``pre``, ``post``, ``comb`` order,
             float32. Shape: ``[3]``.
-        hc_sinkhorn_iters: Number of Sinkhorn-Knopp iterations.
-        rms_eps: Epsilon of the unweighted RMS scale on the projection.
-        hc_eps: Epsilon guarding the gates and the Sinkhorn divisions.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations, at
+            least 1.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        hc_eps: The epsilon guarding the gates and the Sinkhorn divisions.
         gamma: The weight of an RMSNorm on the collapsed row, in the streams'
             dtype, or ``None`` to skip the norm. Shape: ``[hidden_size]``.
-        norm_eps: Epsilon of that RMSNorm; required with ``gamma``.
+        norm_eps: The epsilon of that RMSNorm; required with ``gamma``.
 
     Returns:
         A tuple of four tensors:
@@ -20633,10 +24120,11 @@ def mhc_pre(
           ``[total_seq_len, hc_mult]``.
 
     Raises:
-        ValueError: If a dtype, rank, shape or device does not match,
-            ``hc_mult`` or ``hidden_size`` is not static or outside what the
-            kernel supports, or ``gamma`` and ``norm_eps`` are not given
-            together.
+        ValueError: If a dtype, rank, shape or device does not match. This
+            includes when ``streams`` is not on a GPU, ``hc_mult`` or
+            ``hidden_size`` is not static or outside what the kernel
+            supports, ``hc_sinkhorn_iters`` is less than 1, or ``gamma`` and
+            ``norm_eps`` are not given together.
     """
     _check_rank(3, streams=streams)
     _check_rank(2, hc_fn=hc_fn)
@@ -20827,8 +24315,7 @@ def ihc_pre(
 
     Two kernels each read the streams once in bfloat16. The projection runs
     on tensor cores with float32 accumulation, with ``fn`` split into two
-    bfloat16 terms. Check :func:`ihc_pre_supports` first: the op runs on
-    CUDA devices only.
+    bfloat16 terms. The kernels run on NVIDIA GPUs only.
 
     Args:
         streams: The residual streams, bfloat16. Shape: ``[total_seq_len,
@@ -20839,9 +24326,9 @@ def ihc_pre(
         scale: Per-band scale, float32. Shape: ``[num_mix // hc_mult]``.
         gamma: The RMSNorm weight, bfloat16. Shape: ``[hidden_size]``.
         hc_magnitude: The upper bound of ``post``.
-        hc_eps: Added to every gate.
-        rms_eps: Epsilon of the unweighted RMS scale on the projection.
-        norm_eps: Epsilon of the RMSNorm.
+        hc_eps: The constant added to every gate.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        norm_eps: The epsilon of the RMSNorm.
 
     Returns:
         A tuple of two tensors:
@@ -20852,9 +24339,13 @@ def ihc_pre(
           rows, float32. Shape: ``[total_seq_len, num_mix]``.
 
     Raises:
-        ValueError: If a dtype, rank, shape or device does not match, or
-            ``hc_mult`` or ``hidden_size`` is not static or outside what the
-            kernels support.
+        ValueError: If a dtype, rank, shape or device does not match. This
+            includes when ``streams`` is not on a GPU, or ``hc_mult`` or
+            ``hidden_size`` is not static or outside what the kernels
+            support: ``hc_mult`` must be a power of two, ``num_mix`` even and
+            at most 8, and ``hidden_size`` a multiple of 8 whose
+            ``hc_mult * hidden_size`` flattened columns split evenly into
+            128-column warp tiles.
     """
     _check_rank(3, streams=streams)
     _check_rank(2, fn=fn)
@@ -20939,6 +24430,283 @@ def ihc_pre(
     return normed.tensor, gates.tensor
 
 
+_IHC_FUSED_COLS = 256
+_IHC_FUSED_MAX_CLUSTER = 16
+
+
+def ihc_pre_fused_supports(
+    hc_mult: int,
+    hidden_size: int,
+    num_mix: int,
+    dtype: DType,
+    device: Device | DeviceRef,
+) -> bool:
+    """Returns whether the fused iHC pre ops run on this device and shape.
+
+    :func:`ihc_pre_fused` and :func:`ihc_pre_write_back` use thread block
+    clusters, distributed shared memory and programmatic dependent launch on a
+    bfloat16 MMA, so they run on NVIDIA Blackwell (SM100) devices only, on four
+    bfloat16 streams whose width is a multiple of 256 and at most 4,096.
+
+    Args:
+        hc_mult: The number of residual streams.
+        hidden_size: The width of one stream.
+        num_mix: The number of gate rows, ``hc_mult`` or ``2 * hc_mult``.
+        dtype: The streams' dtype.
+        device: The device the op would run on.
+
+    Returns:
+        True if the ops accept the shape on ``device``.
+    """
+    if not (
+        hc_mult == 4
+        and dtype == DType.bfloat16
+        and num_mix in (hc_mult, 2 * hc_mult)
+        and hidden_size % _IHC_FUSED_COLS == 0
+        and hidden_size // _IHC_FUSED_COLS <= _IHC_FUSED_MAX_CLUSTER
+    ):
+        return False
+    if isinstance(device, DeviceRef):
+        # A graph can be built on a host without the GPU it targets.
+        if not device.is_gpu() or device.id >= accelerator_count():
+            return False
+        device = device.to_device()
+    return device.api == "cuda" and device.architecture_name.startswith("sm_10")
+
+
+def _ihc_fused_check(
+    *,
+    streams: TensorValue,
+    fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    gamma: TensorValue,
+) -> tuple[Dim, int, int]:
+    """Validates the fused ops' operands and returns the sizes.
+
+    Returns:
+        ``(rows, hidden_size, num_mix)``.
+    """
+    _check_rank(3, streams=streams)
+    _check_rank(2, fn=fn)
+    _check_rank(1, base=base, scale=scale, gamma=gamma)
+    _check_dtype(DType.bfloat16, streams=streams, gamma=gamma)
+    _check_dtype(DType.float32, fn=fn, base=base, scale=scale)
+    _check_same_device(
+        streams=streams, fn=fn, base=base, scale=scale, gamma=gamma
+    )
+    if not streams.device.is_gpu():
+        raise ValueError(
+            f"ihc_pre_fused runs on GPU only, got {streams.device}"
+        )
+    rows, hc_dim, hidden_dim = streams.shape
+    if not isinstance(hc_dim, StaticDim) or not isinstance(
+        hidden_dim, StaticDim
+    ):
+        raise ValueError(
+            "expected static hc_mult and hidden_size in streams, got"
+            f" {streams.shape}"
+        )
+    hc_mult, hidden_size = int(hc_dim), int(hidden_dim)
+    num_mix = int(fn.shape[0])
+    if (
+        hc_mult != 4
+        or num_mix not in (hc_mult, 2 * hc_mult)
+        or hidden_size % _IHC_FUSED_COLS != 0
+        or hidden_size // _IHC_FUSED_COLS > _IHC_FUSED_MAX_CLUSTER
+    ):
+        raise ValueError(
+            f"expected four streams, {hc_mult} or {2 * hc_mult} gate rows and"
+            f" a hidden_size that is a multiple of {_IHC_FUSED_COLS} and at"
+            f" most {_IHC_FUSED_COLS * _IHC_FUSED_MAX_CLUSTER}, got fn"
+            f" {fn.shape} for streams {streams.shape}"
+        )
+    if (
+        fn.shape[1] != hc_mult * hidden_size
+        or base.shape[0] != num_mix
+        or scale.shape[0] != num_mix // hc_mult
+        or gamma.shape[0] != hidden_size
+    ):
+        raise ValueError(
+            f"expected fn [{num_mix}, {hc_mult * hidden_size}], base"
+            f" [{num_mix}], scale [{num_mix // hc_mult}] and gamma"
+            f" [{hidden_size}] for streams {streams.shape}, got {fn.shape},"
+            f" {base.shape}, {scale.shape} and {gamma.shape}"
+        )
+    return rows, hidden_size, num_mix
+
+
+def ihc_pre_fused(
+    streams: TensorValue,
+    fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    gamma: TensorValue,
+    *,
+    hc_magnitude: float,
+    hc_eps: float,
+    rms_eps: float,
+    norm_eps: float,
+) -> tuple[TensorValue, TensorValue]:
+    r"""Runs an iHC pre site in one kernel launch.
+
+    The same site as :func:`ihc_pre`, with its gates, collapse and RMSNorm
+    computed in one launch from one read of the streams. Its float32 sums of
+    the projection differ from :func:`ihc_pre`'s in the order of the
+    additions, so the gates agree to float32 rounding rather than bit for bit.
+    Check :func:`ihc_pre_fused_supports` first: the op runs on NVIDIA
+    Blackwell devices only.
+
+    Args:
+        streams: The residual streams, bfloat16. Shape: ``[total_seq_len,
+            hc_mult, hidden_size]``.
+        fn: The stream projection, float32. Shape: ``[num_mix, hc_mult *
+            hidden_size]``, ``num_mix`` is ``hc_mult`` or ``2 * hc_mult``.
+        base: Per-gate bias, float32. Shape: ``[num_mix]``.
+        scale: Per-band scale, float32. Shape: ``[num_mix // hc_mult]``.
+        gamma: The RMSNorm weight, bfloat16. Shape: ``[hidden_size]``.
+        hc_magnitude: The upper bound of ``post``.
+        hc_eps: Added to every gate.
+        rms_eps: Epsilon of the unweighted RMS scale on the projection.
+        norm_eps: Epsilon of the RMSNorm.
+
+    Returns:
+        A tuple of two tensors:
+
+        - ``normed``: the normalized collapse, bfloat16. Shape:
+          ``[total_seq_len, hidden_size]``.
+        - ``gates``: ``pre``, then ``post`` if ``fn`` has ``2 * hc_mult``
+          rows, float32. Shape: ``[total_seq_len, num_mix]``.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match.
+    """
+    rows, hidden_size, num_mix = _ihc_fused_check(
+        streams=streams, fn=fn, base=base, scale=scale, gamma=gamma
+    )
+    device = streams.device
+    normed, gates = ops.custom(
+        "hyper_connection.ihc.pre_fused",
+        device=device,
+        values=[
+            streams,
+            fn,
+            base,
+            scale,
+            gamma,
+            *(
+                ops.constant(v, DType.float32, device=DeviceRef.CPU())
+                for v in (hc_magnitude, hc_eps, rms_eps, norm_eps)
+            ),
+        ],
+        out_types=[
+            TensorType(streams.dtype, [rows, hidden_size], device),
+            TensorType(DType.float32, [rows, num_mix], device),
+        ],
+        parameters={"hidden": hidden_size, "num_mix": num_mix},
+    )
+    return normed.tensor, gates.tensor
+
+
+def ihc_pre_write_back(
+    streams: TensorValue,
+    y: TensorValue,
+    prev_gates: TensorValue,
+    fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    gamma: TensorValue,
+    *,
+    hc_magnitude: float,
+    hc_eps: float,
+    rms_eps: float,
+    norm_eps: float,
+) -> tuple[TensorValue, TensorValue, TensorValue]:
+    r"""Writes a sublayer's output back and runs the next iHC pre site.
+
+    One kernel launch does both. With ``post = prev_gates[:, hc_mult:]``, it forms the new streams
+    ``bf16(post[:, :, None] * y[:, None, :] + streams)`` (one fused
+    multiply-add in float32, then one rounding) and runs :func:`ihc_pre_fused`
+    on them. The streams are read once and the new streams written once, where
+    the write-back and :func:`ihc_pre` read them three times. Check
+    :func:`ihc_pre_fused_supports` first.
+
+    Args:
+        streams: The streams before the write-back, bfloat16. Shape:
+            ``[total_seq_len, hc_mult, hidden_size]``.
+        y: The previous sublayer's output, bfloat16. Shape:
+            ``[total_seq_len, hidden_size]``.
+        prev_gates: The ``gates`` the previous site returned, float32. Shape:
+            ``[total_seq_len, 2 * hc_mult]``; the kernel reads ``post``, its
+            second half.
+        fn: The stream projection, float32. Shape: ``[num_mix, hc_mult *
+            hidden_size]``, ``num_mix`` is ``hc_mult`` or ``2 * hc_mult``.
+        base: Per-gate bias, float32. Shape: ``[num_mix]``.
+        scale: Per-band scale, float32. Shape: ``[num_mix // hc_mult]``.
+        gamma: The RMSNorm weight, bfloat16. Shape: ``[hidden_size]``.
+        hc_magnitude: The upper bound of ``post``.
+        hc_eps: Added to every gate.
+        rms_eps: Epsilon of the unweighted RMS scale on the projection.
+        norm_eps: Epsilon of the RMSNorm.
+
+    Returns:
+        A tuple of three tensors:
+
+        - ``new_streams``: the written-back streams, bfloat16. Shape:
+          ``[total_seq_len, hc_mult, hidden_size]``.
+        - ``normed``: the normalized collapse of ``new_streams``, bfloat16.
+          Shape: ``[total_seq_len, hidden_size]``.
+        - ``gates``: ``pre``, then ``post`` if ``fn`` has ``2 * hc_mult``
+          rows, float32. Shape: ``[total_seq_len, num_mix]``.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match.
+    """
+    rows, hidden_size, num_mix = _ihc_fused_check(
+        streams=streams, fn=fn, base=base, scale=scale, gamma=gamma
+    )
+    _check_rank(2, y=y, prev_gates=prev_gates)
+    _check_dtype(DType.bfloat16, y=y)
+    _check_dtype(DType.float32, prev_gates=prev_gates)
+    _check_same_device(streams=streams, y=y, prev_gates=prev_gates)
+    if (
+        y.shape[1] != hidden_size
+        or prev_gates.shape[1] != 8
+        or y.shape[0] != rows
+        or prev_gates.shape[0] != rows
+    ):
+        raise ValueError(
+            f"expected y [{rows}, {hidden_size}] and prev_gates [{rows}, 8]"
+            f" for streams {streams.shape}, got {y.shape} and"
+            f" {prev_gates.shape}"
+        )
+    device = streams.device
+    new_streams, normed, gates = ops.custom(
+        "hyper_connection.ihc.pre_write_back",
+        device=device,
+        values=[
+            streams,
+            y,
+            prev_gates,
+            fn,
+            base,
+            scale,
+            gamma,
+            *(
+                ops.constant(v, DType.float32, device=DeviceRef.CPU())
+                for v in (hc_magnitude, hc_eps, rms_eps, norm_eps)
+            ),
+        ],
+        out_types=[
+            TensorType(streams.dtype, [rows, 4, hidden_size], device),
+            TensorType(streams.dtype, [rows, hidden_size], device),
+            TensorType(DType.float32, [rows, num_mix], device),
+        ],
+        parameters={"hidden": hidden_size, "num_mix": num_mix},
+    )
+    return new_streams.tensor, normed.tensor, gates.tensor
+
+
 def _mhc_post_block_width(dtype: DType) -> int:
     # The narrowest block, 128 threads, covers 128 16-byte vectors of the
     # hidden axis; the kernel takes 256 where those divide it.
@@ -20978,10 +24746,10 @@ def mhc_post(
     r"""Writes a sublayer output back into the mHC residual streams.
 
     Computes ``streams'[t, k] = post[t, k] * y[t] + sum_j comb[t, j, k] *
-    streams[t, j]``, i.e. ``post * y + comb^T @ streams`` per token, in float32
-    with one rounding to the streams' dtype. ``post`` and ``comb`` are the
-    float32 outputs of :func:`hyper_connection_gates`, with ``comb`` reshaped
-    to ``[total_seq_len, hc_mult, hc_mult]``.
+    streams[t, j]``, that is ``post * y + comb^T @ streams`` per token, in
+    float32 with one rounding to the streams' dtype. ``post`` and ``comb``
+    are the float32 outputs of :func:`hyper_connection_gates`, with ``comb``
+    reshaped to ``[total_seq_len, hc_mult, hc_mult]``.
 
     The kernel moves 16-byte vectors along the hidden axis and rejects inputs
     that are not laid out for that at execution time, as it does a token count
@@ -21002,10 +24770,12 @@ def mhc_post(
         The updated streams, same shape and dtype as ``streams``.
 
     Raises:
-        ValueError: If a dtype, rank or device does not match, ``hc_mult`` or
-            ``hidden_size`` is not static or disagrees between inputs,
-            ``hc_mult`` is not a power of two, or ``hidden_size`` is not a
-            multiple of the kernel's block width.
+        ValueError: If a dtype, rank or device does not match. This includes
+            when ``streams`` is not on a GPU, ``hc_mult`` or ``hidden_size``
+            is not static or disagrees between inputs, ``hc_mult`` is not a
+            power of two, or ``hidden_size`` is not a multiple of
+            ``2048 // streams.dtype.size_in_bytes``, the kernel's block
+            width.
     """
     _check_rank(3, streams=streams, comb=comb)
     _check_rank(2, y=y, post=post)
@@ -21061,9 +24831,292 @@ def mhc_post(
     )[0].tensor
 
 
+def mhc_post_pre(
+    streams: TensorValue,
+    y: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    hc_fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    *,
+    hc_sinkhorn_iters: int,
+    rms_eps: float,
+    hc_eps: float,
+    gamma: TensorValue | None = None,
+    norm_eps: float | None = None,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    r"""Writes a sublayer output back into the streams, then runs the next mHC site.
+
+    Equals :func:`mhc_post` on ``streams``, ``y``, ``post`` and ``comb``
+    followed by :func:`mhc_pre` on the updated streams, bit for bit, in one
+    op. At decode-sized token counts the write-back runs inside the projection
+    launch, which saves one kernel launch per site. gfx950 only; the streams
+    and ``hc_fn`` follow :func:`mhc_pre_supports`.
+
+    Args:
+        streams: The incoming residual streams, bfloat16. Shape:
+            ``[total_seq_len, hc_mult, hidden_size]``.
+        y: The sublayer output, bfloat16. Shape: ``[total_seq_len,
+            hidden_size]``.
+        post: The previous site's ``post``, float32. Shape:
+            ``[total_seq_len, hc_mult]``.
+        comb: The previous site's stream mixer, float32. Shape:
+            ``[total_seq_len, hc_mult, hc_mult]``.
+        hc_fn: The new site's stream projection, as for :func:`mhc_pre`.
+        base: The new site's per-output bias, as for :func:`mhc_pre`.
+        scale: The new site's per-output scale, as for :func:`mhc_pre`.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        hc_eps: The epsilon guarding the gates and the Sinkhorn divisions.
+        gamma: The weight of an RMSNorm on the collapsed row, or ``None``.
+        norm_eps: The epsilon of that RMSNorm; required with ``gamma``.
+
+    Returns:
+        ``(streams, post, comb, collapsed, pre)``: the updated streams, and
+        the new site's outputs as :func:`mhc_pre` returns them.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match, as for
+            :func:`mhc_pre` and :func:`mhc_post`.
+    """
+    _check_rank(3, streams=streams, comb=comb)
+    _check_rank(2, y=y, post=post, hc_fn=hc_fn)
+    _check_rank(1, base=base, scale=scale)
+    _check_dtype(DType.bfloat16, streams=streams, y=y)
+    _check_dtype(DType.float32, post=post, comb=comb)
+    _check_same_device(
+        streams=streams,
+        y=y,
+        post=post,
+        comb=comb,
+        hc_fn=hc_fn,
+        base=base,
+        scale=scale,
+    )
+    # The new site's checks are `mhc_pre`'s, which this op shares.
+    if not streams.device.is_gpu():
+        raise ValueError(f"mhc_post_pre runs on GPU only, got {streams.device}")
+    hc_dim, hidden_dim = streams.shape[1], streams.shape[2]
+    if not isinstance(hc_dim, StaticDim) or not isinstance(
+        hidden_dim, StaticDim
+    ):
+        raise ValueError(
+            "expected static hc_mult and hidden_size in streams, got"
+            f" {streams.shape}"
+        )
+    hc_mult, hidden_size = int(hc_dim), int(hidden_dim)
+    if hc_mult != _MHC_PRE_HC_MULT or not _mhc_pre_supports_hidden_size(
+        hidden_size
+    ):
+        raise ValueError(
+            f"expected hc_mult {_MHC_PRE_HC_MULT} and a hidden_size multiple"
+            f" of {_MHC_PRE_HIDDEN_STEP} in [{_MHC_PRE_HIDDEN_STEP},"
+            f" {_MHC_PRE_MAX_HIDDEN}], got streams {streams.shape}"
+        )
+    if (
+        y.shape[1] != hidden_size
+        or post.shape[1] != hc_mult
+        or comb.shape[1] != hc_mult
+        or comb.shape[2] != hc_mult
+    ):
+        raise ValueError(
+            f"expected y [T, {hidden_size}], post [T, {hc_mult}] and comb"
+            f" [T, {hc_mult}, {hc_mult}] for streams {streams.shape}, got"
+            f" {y.shape}, {post.shape} and {comb.shape}"
+        )
+    mix_width = 2 * hc_mult + hc_mult**2
+    if (
+        hc_fn.dtype not in (DType.float32, DType.bfloat16)
+        or hc_fn.shape[0] != mix_width
+        or hc_fn.shape[1] != hc_mult * hidden_size
+        or base.shape[0] != mix_width
+        or scale.shape[0] != 3
+    ):
+        raise ValueError(
+            f"expected float32 or bfloat16 hc_fn [{mix_width},"
+            f" {hc_mult * hidden_size}], base [{mix_width}] and scale [3],"
+            f" got {hc_fn.dtype} {hc_fn.shape}, {base.shape} and {scale.shape}"
+        )
+    _check_dtype(DType.float32, base=base, scale=scale)
+    if (gamma is None) != (norm_eps is None):
+        raise ValueError("expected gamma and norm_eps together")
+    if hc_sinkhorn_iters < 1:
+        raise ValueError(
+            f"expected hc_sinkhorn_iters >= 1, got {hc_sinkhorn_iters}"
+        )
+
+    device = streams.device
+    if gamma is None:
+        gamma = ops.constant([0.0], streams.dtype, device=device)
+    else:
+        _check_rank(1, gamma=gamma)
+        _check_same_dtype(streams=streams, gamma=gamma)
+        _check_same_device(streams=streams, gamma=gamma)
+        if gamma.shape[0] != hidden_size:
+            raise ValueError(
+                f"expected gamma [{hidden_size}], got {gamma.shape}"
+            )
+
+    rows = streams.shape[0]
+    results = ops.custom(
+        "hyper_connection.mhc.post_pre",
+        device=device,
+        values=[
+            streams,
+            y,
+            post,
+            comb,
+            hc_fn,
+            base,
+            scale,
+            gamma,
+            ops.constant(rms_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(hc_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(
+                0.0 if norm_eps is None else norm_eps,
+                DType.float32,
+                device=DeviceRef.CPU(),
+            ),
+        ],
+        out_types=[
+            TensorType(streams.dtype, streams.shape, device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+            TensorType(DType.float32, [rows, hc_mult, hc_mult], device=device),
+            TensorType(streams.dtype, [rows, hidden_size], device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+        ],
+        parameters={
+            "hc_mult": hc_mult,
+            "hidden_size": hidden_size,
+            "hc_sinkhorn_iters": hc_sinkhorn_iters,
+            "has_norm": norm_eps is not None,
+        },
+    )
+    return (
+        results[0].tensor,
+        results[1].tensor,
+        results[2].tensor,
+        results[3].tensor,
+        results[4].tensor,
+    )
+
+
 MEGA_MHC_COUNTERS = 1136
 """Arrival counters one ``hyper_connection.mega_mhc`` call keeps. The op checks
 the count."""
+
+
+def _mega_mhc(
+    x: TensorValue,
+    residual: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    previous_pre: TensorValue | None,
+    projection: TensorValue,
+    mix_scales: TensorValue,
+    mix_bias: TensorValue,
+    norm_weight: TensorValue,
+    hc_norm_eps: float,
+    hc_pre_eps: float,
+    hc_post_scale: float,
+    sinkhorn_eps: float,
+    sinkhorn_iters: int,
+    rms_norm_eps: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs one ``hyper_connection.mega_mhc``, shifted given ``previous_pre``.
+
+    Returns:
+        The new streams, the new site's ``pre``, ``post`` and ``comb``, and
+        the next sublayer's normalized input.
+
+    Raises:
+        ValueError: If a dtype, rank or device does not match, or the streams
+            are not four of a static width.
+    """
+    _check_rank(2, x=x, post=post)
+    _check_rank(3, residual=residual, comb=comb)
+    _check_dtype(
+        DType.bfloat16, x=x, residual=residual, norm_weight=norm_weight
+    )
+    _check_dtype(
+        DType.float32,
+        post=post,
+        comb=comb,
+        projection=projection,
+        mix_scales=mix_scales,
+        mix_bias=mix_bias,
+    )
+    _check_same_device(
+        x=x,
+        residual=residual,
+        post=post,
+        comb=comb,
+        projection=projection,
+        mix_scales=mix_scales,
+        mix_bias=mix_bias,
+        norm_weight=norm_weight,
+    )
+    if previous_pre is not None:
+        _check_rank(2, previous_pre=previous_pre)
+        _check_dtype(DType.float32, previous_pre=previous_pre)
+        _check_same_device(x=x, previous_pre=previous_pre)
+    hc_dim, hidden_dim = residual.shape[1], residual.shape[2]
+    if not isinstance(hidden_dim, StaticDim) or hc_dim != 4:
+        raise ValueError(
+            "expected four streams of a static width, got residual"
+            f" {residual.shape}"
+        )
+    hc_mult, hidden = 4, int(hidden_dim)
+    device = residual.device
+    rows = residual.shape[0]
+    results = ops.inplace_custom(
+        "hyper_connection.mega_mhc",
+        device=device,
+        values=[
+            x,
+            residual,
+            post,
+            ops.reshape(comb, [rows, hc_mult * hc_mult]),
+            # The unshifted collapse never reads this slot.
+            previous_pre if previous_pre is not None else post,
+            projection,
+            mix_scales,
+            mix_bias,
+            norm_weight,
+            ops.buffer_create(
+                BufferType(DType.uint64, [MEGA_MHC_COUNTERS], device=device),
+                init_value=0,
+            ),
+        ],
+        out_types=[
+            TensorType(DType.bfloat16, [rows, hc_mult, hidden], device),
+            TensorType(DType.float32, [rows, hc_mult], device),
+            TensorType(DType.float32, [rows, hc_mult], device),
+            TensorType(DType.float32, [rows, hc_mult * hc_mult], device),
+            TensorType(DType.bfloat16, [rows, hidden], device),
+        ],
+        parameters={
+            "hidden": hidden,
+            "shifted": previous_pre is not None,
+            "hc_norm_eps": hc_norm_eps,
+            "hc_pre_eps": hc_pre_eps,
+            "hc_post_scale": hc_post_scale,
+            "sinkhorn_eps": sinkhorn_eps,
+            "sinkhorn_iters": sinkhorn_iters,
+            "rms_norm_eps": rms_norm_eps,
+        },
+    )
+    new_residual, new_pre, new_post, new_comb, output = (
+        r.tensor for r in results
+    )
+    return (
+        new_residual,
+        new_pre,
+        new_post,
+        ops.reshape(new_comb, [rows, hc_mult, hc_mult]),
+        output,
+    )
 
 
 def mega_mhc(
@@ -21123,79 +25176,99 @@ def mega_mhc(
         ValueError: If a dtype, rank or device does not match, or the streams
             are not four of a static width.
     """
-    _check_rank(2, x=x, post=post)
-    _check_rank(3, residual=residual, comb=comb)
-    _check_dtype(
-        DType.bfloat16, x=x, residual=residual, norm_weight=norm_weight
+    new_residual, _, new_post, new_comb, output = _mega_mhc(
+        x,
+        residual,
+        post,
+        comb,
+        None,
+        projection,
+        mix_scales,
+        mix_bias,
+        norm_weight,
+        hc_norm_eps,
+        hc_pre_eps,
+        hc_post_scale,
+        sinkhorn_eps,
+        sinkhorn_iters,
+        rms_norm_eps,
     )
-    _check_dtype(
-        DType.float32,
-        post=post,
-        comb=comb,
-        projection=projection,
-        mix_scales=mix_scales,
-        mix_bias=mix_bias,
-    )
-    _check_same_device(
-        x=x,
-        residual=residual,
-        post=post,
-        comb=comb,
-        projection=projection,
-        mix_scales=mix_scales,
-        mix_bias=mix_bias,
-        norm_weight=norm_weight,
-    )
-    hc_dim, hidden_dim = residual.shape[1], residual.shape[2]
-    if not isinstance(hidden_dim, StaticDim) or hc_dim != 4:
-        raise ValueError(
-            "expected four streams of a static width, got residual"
-            f" {residual.shape}"
-        )
-    hc_mult, hidden = 4, int(hidden_dim)
-    device = residual.device
-    rows = residual.shape[0]
-    results = ops.inplace_custom(
-        "hyper_connection.mega_mhc",
-        device=device,
-        values=[
-            x,
-            residual,
-            post,
-            ops.reshape(comb, [rows, hc_mult * hc_mult]),
-            # Read only by the shifted collapse.
-            post,
-            projection,
-            mix_scales,
-            mix_bias,
-            norm_weight,
-            ops.buffer_create(
-                BufferType(DType.uint64, [MEGA_MHC_COUNTERS], device=device),
-                init_value=0,
-            ),
-        ],
-        out_types=[
-            TensorType(DType.bfloat16, [rows, hc_mult, hidden], device),
-            TensorType(DType.float32, [rows, hc_mult], device),
-            TensorType(DType.float32, [rows, hc_mult], device),
-            TensorType(DType.float32, [rows, hc_mult * hc_mult], device),
-            TensorType(DType.bfloat16, [rows, hidden], device),
-        ],
-        parameters={
-            "hidden": hidden,
-            "shifted": False,
-            "hc_norm_eps": hc_norm_eps,
-            "hc_pre_eps": hc_pre_eps,
-            "hc_post_scale": hc_post_scale,
-            "sinkhorn_eps": sinkhorn_eps,
-            "sinkhorn_iters": sinkhorn_iters,
-            "rms_norm_eps": rms_norm_eps,
-        },
-    )
-    new_residual, _, new_post, new_comb, output = (r.tensor for r in results)
-    return (
-        new_residual,
-        new_post,
-        ops.reshape(new_comb, [rows, hc_mult, hc_mult]),
-        output,
+    return new_residual, new_post, new_comb, output
+
+
+def mega_mhc_shifted(
+    x: TensorValue,
+    residual: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    previous_pre: TensorValue,
+    projection: TensorValue,
+    mix_scales: TensorValue,
+    mix_bias: TensorValue,
+    norm_weight: TensorValue,
+    hc_norm_eps: float,
+    hc_pre_eps: float,
+    hc_post_scale: float,
+    sinkhorn_eps: float,
+    sinkhorn_iters: int,
+    rms_norm_eps: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs one shifted ``hyper_connection.mega_mhc`` step.
+
+    As :func:`mega_mhc`, but the collapse weights the streams with the
+    previous site's ``pre`` and the new site's own ``pre`` is returned for
+    the next site or the final collapse. SM100 only; the hidden size must
+    be a multiple of 1024.
+
+    Args:
+        x: The previous sublayer's output, bfloat16. Shape:
+            ``[total_seq_len, hidden_size]``.
+        residual: The incoming streams, bfloat16. Shape: ``[total_seq_len, 4,
+            hidden_size]``.
+        post: The previous site's ``post``, float32. Shape:
+            ``[total_seq_len, 4]``.
+        comb: The previous site's stream mixer, float32. Shape:
+            ``[total_seq_len, 4, 4]``.
+        previous_pre: The previous site's collapse weights, float32. Shape:
+            ``[total_seq_len, 4]``.
+        projection: The gates' projection, float32. Shape: ``[24, 4 *
+            hidden_size]``.
+        mix_scales: The gates' scales, float32. Shape: ``[3]``.
+        mix_bias: The gates' bias, float32. Shape: ``[24]``.
+        norm_weight: The next sublayer's RMS norm weight, bfloat16. Shape:
+            ``[hidden_size]``.
+        hc_norm_eps: The epsilon of the gates' RMS norm.
+        hc_pre_eps: The epsilon of the ``pre`` gate.
+        hc_post_scale: The scale of the ``post`` gate.
+        sinkhorn_eps: The epsilon of the Sinkhorn iterations.
+        sinkhorn_iters: The number of Sinkhorn iterations.
+        rms_norm_eps: The epsilon of the next sublayer's RMS norm.
+
+    Returns:
+        The new streams, bfloat16 ``[total_seq_len, 4, hidden_size]``; the
+        new site's ``pre``, ``post``, both float32 ``[total_seq_len, 4]``,
+        and ``comb``, float32 ``[total_seq_len, 4, 4]``; and the next
+        sublayer's normalized input, bfloat16 ``[total_seq_len,
+        hidden_size]``.
+
+    Raises:
+        ValueError: If a dtype, rank or device does not match, or the streams
+            are not four of a static width.
+    """
+    return _mega_mhc(
+        x,
+        residual,
+        post,
+        comb,
+        previous_pre,
+        projection,
+        mix_scales,
+        mix_bias,
+        norm_weight,
+        hc_norm_eps,
+        hc_pre_eps,
+        hc_post_scale,
+        sinkhorn_eps,
+        sinkhorn_iters,
+        rms_norm_eps,
     )

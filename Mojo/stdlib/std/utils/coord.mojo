@@ -13,15 +13,22 @@
 """Unified layout system for mixed compile-time and runtime indices."""
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.builtin.variadics import _MLIR
 from std.os import abort
 from std.reflection import reflect
 from std.collections import Array
 from std.utils import IndexList
 from std.math.uutils import umod, ufloordiv
+from std.memory import MutOpaquePointer
 
 
 trait CoordLike(
-    Defaultable, ImplicitlyCopyable, Intable, TrivialRegisterPassable, Writable
+    Defaultable,
+    Deinitable,
+    ImplicitlyCopyable,
+    Intable,
+    RegisterPassable,
+    Writable,
 ):
     """Trait for unified layout handling of compile-time and runtime indices."""
 
@@ -49,7 +56,7 @@ trait CoordLike(
     # Note that unlike the __len__() from Sized, this is a static method.
     @staticmethod
     def __len__() -> Int:
-        """Get the number of elements in this type.
+        """Gets the number of elements in this type.
 
         Returns:
             The number of elements (1 for single values, >1 for tuples).
@@ -57,7 +64,7 @@ trait CoordLike(
         ...
 
     def value(self) -> Scalar[Self.DTYPE]:
-        """Get the scalar value of this coordinate.
+        """Gets the scalar value of this coordinate.
 
         Only valid for value types (not tuples).
 
@@ -67,7 +74,7 @@ trait CoordLike(
         ...
 
     def tuple(var self) -> Coord[*Self.ParamListType]:
-        """Get this coordinate as a `Coord` tuple.
+        """Gets this coordinate as a `Coord` tuple.
 
         Only valid for tuple types.
 
@@ -77,7 +84,7 @@ trait CoordLike(
         ...
 
     def product(self) -> Scalar[Self.DTYPE]:
-        """Calculate the product of all elements.
+        """Calculates the product of all elements.
 
         Returns:
             The product of all elements.
@@ -86,7 +93,7 @@ trait CoordLike(
 
     @inline(.always)
     def __int__(self) -> Int:
-        """Convert this coordinate to an `Int`.
+        """Converts this coordinate to an `Int`.
 
         Returns:
             The coordinate's scalar value as an `Int`.
@@ -101,7 +108,7 @@ struct ComptimeInt[val: Int](CoordLike):
         val: The compile-time integer value.
     """
 
-    comptime ParamListType = Coord[Self].element_types
+    comptime ParamListType = Coord[Self].Ts
     """The element types (Self for scalar types)."""
 
     comptime _ParamListType = Self.ParamListType.values
@@ -117,13 +124,13 @@ struct ComptimeInt[val: Int](CoordLike):
     """True, indicating this is a compile-time known value."""
 
     def __init__(out self):
-        """Initialize a compile-time integer with the specified value."""
+        """Initializes a compile-time integer with the specified value."""
         pass
 
     @staticmethod
     @inline(.nodebug)
     def __len__() -> Int:
-        """Get the length (always 1 for scalar types).
+        """Gets the length (always 1 for scalar types).
 
         Returns:
             Always returns 1.
@@ -131,7 +138,7 @@ struct ComptimeInt[val: Int](CoordLike):
         return 1
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write this compile-time integer to a writer.
+        """Writes this compile-time integer to a writer.
 
         Args:
             writer: The writer to write to.
@@ -139,7 +146,7 @@ struct ComptimeInt[val: Int](CoordLike):
         writer.write(self.value())
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this compile-time integer to a writer.
+        """Writes the repr of this compile-time integer to a writer.
 
         Args:
             writer: The writer to write to.
@@ -148,7 +155,7 @@ struct ComptimeInt[val: Int](CoordLike):
 
     @inline(.nodebug)
     def product(self) -> Scalar[Self.DTYPE]:
-        """Calculate the product (returns the value for scalar types).
+        """Calculates the product (returns the value for scalar types).
 
         Returns:
             The integer value.
@@ -157,7 +164,7 @@ struct ComptimeInt[val: Int](CoordLike):
 
     @inline(.nodebug)
     def value(self) -> Scalar[Self.DTYPE]:
-        """Get the scalar value.
+        """Gets the scalar value.
 
         Returns:
             The compile-time integer value.
@@ -166,7 +173,7 @@ struct ComptimeInt[val: Int](CoordLike):
 
     @inline(.nodebug)
     def tuple(var self) -> Coord[*Self.ParamListType]:
-        """Get as a tuple (not valid for `ComptimeInt`).
+        """Returns this value as a tuple (not valid for `ComptimeInt`).
 
         Returns:
             Never returns; aborts at compile time.
@@ -182,14 +189,13 @@ Parameters:
 """
 
 
-@fieldwise_init("implicit")
-struct Coord[*element_types: CoordLike](
-    CoordLike, DevicePassable, Sized, Writable
+struct Coord[*Ts: CoordLike](
+    CoordLike, DevicePassable, RegisterPassable, Sized, Writable
 ):
     """A struct representing tuple-like data with compile-time and runtime elements.
 
     Parameters:
-        element_types: The list of element types that implement `CoordLike`.
+        Ts: The list of element types that implement `CoordLike`.
     """
 
     comptime device_type = Self
@@ -199,10 +205,10 @@ struct Coord[*element_types: CoordLike](
     POD `Scalar` leaves), so its host and device layouts match and it transfers
     by a straight bit-copy, just like `IndexList`."""
 
-    comptime ParamListType = Self.element_types
+    comptime ParamListType = Self.Ts
     """The element types of this `Coord`."""
 
-    comptime _ParamListType = Self.element_types.values
+    comptime _ParamListType = Self.Ts.values
     """The element types (Self for scalar types)."""
 
     comptime static_value: Int = -1
@@ -214,23 +220,25 @@ struct Coord[*element_types: CoordLike](
     comptime is_tuple = True
     """True, indicating this is a tuple type."""
 
-    comptime all_dims_known = _AllStatic[*Self.element_types]
+    comptime all_dims_known = _all_static[*Self.Ts]
     """True if all dimensions are statically known at compile time."""
 
-    comptime static_product = _StaticProduct[*Self.element_types]
-    """The product of all static dimensions, or -1 if any are dynamic."""
+    comptime static_product = _static_product[*Self.Ts]
+    """The product of all dimensions. Meaningful only when `all_dims_known`:
+    each dynamic dimension contributes a -1, so the result can be any value,
+    including a positive one."""
 
-    comptime rank = Self.element_types.length
+    comptime rank = Self.Ts.length
     """The number of top-level elements in this `Coord`."""
 
-    comptime flat_rank = _Flattened[*Self.element_types].length
+    comptime flat_rank = _Flattened[*Self.Ts].length
     """The total number of leaf elements after flattening nested `Coord`s."""
 
     comptime is_flat = Self.rank == Self.flat_rank
     """If the `Coord` contains nested items."""
 
-    var _storage: _RegTuple[*Self.element_types]
-    """The underlying MLIR storage for the tuple elements."""
+    var _storage: Tuple[*Self.Ts]
+    """The `Tuple` that stores the elements."""
 
     def __init__(out self):
         """
@@ -239,17 +247,17 @@ struct Coord[*element_types: CoordLike](
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
         comptime for i in range(self.rank):
-            self[i] = Self.element_types[i]()
+            Pointer(to=self[i]).unsafe_write(Self.Ts[i]())
 
     def __init__[
         rank: Int, dtype: DType
     ](
         out self: Coord[
-            *TypeList.splat[Trait=CoordLike, rank, Scalar[dtype]]()
+            *TypeList.Splat[Trait=CoordLike, rank, Scalar[dtype]]()
         ],
         index_list: IndexList[rank, element_type=dtype],
     ):
-        """Construct a `Coord` from an `IndexList`.
+        """Constructs a `Coord` from an `IndexList`.
 
         Parameters:
             rank: The number of elements in the index list.
@@ -261,19 +269,17 @@ struct Coord[*element_types: CoordLike](
         self = type_of(self)()
 
         comptime for i in range(rank):
-            Pointer(to=self[i]).write(
-                rebind[type_of(self[i])](Scalar[dtype](index_list[i]))
-            )
+            self[i] = rebind[type_of(self[i])](Scalar[dtype](index_list[i]))
 
     def __init__[
         rank: Int, dtype: DType
     ](
         out self: Coord[
-            *TypeList.splat[Trait=CoordLike, rank, Scalar[dtype]]()
+            *TypeList.Splat[Trait=CoordLike, rank, Scalar[dtype]]()
         ],
         array: Array[Scalar[dtype], rank],
     ):
-        """Construct an all-dynamic `Coord` from an `Array`.
+        """Constructs an all-dynamic `Coord` from an `Array`.
 
         Parameters:
             rank: The number of elements in the array.
@@ -285,12 +291,12 @@ struct Coord[*element_types: CoordLike](
         self = type_of(self)()
 
         comptime for i in range(rank):
-            Pointer(to=self[i]).write(rebind[type_of(self[i])](array[i]))
+            self[i] = rebind[type_of(self[i])](array[i])
 
     @staticmethod
     @inline(.nodebug)
     def size() -> Int:
-        """Get the total number of elements including nested ones.
+        """Gets the total number of elements including nested ones.
 
         Returns:
             The total count of all elements.
@@ -298,22 +304,22 @@ struct Coord[*element_types: CoordLike](
         var count = 0
 
         comptime for i in range(Self.__len__()):
-            comptime T = Self.element_types[i]
+            comptime T = Self.Ts[i]
             count += T.__len__()
 
         return count
 
     @staticmethod
     def __len__() -> Int:
-        """Get the length of the tuple.
+        """Gets the length of the tuple.
 
         Returns:
             The number of elements in the tuple.
         """
-        return Self.element_types.length
+        return Self.Ts.length
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Coord` to a writer.
+        """Writes the repr of this `Coord` to a writer.
 
         Args:
             writer: The writer to write the representation to.
@@ -321,7 +327,7 @@ struct Coord[*element_types: CoordLike](
         t"Coord({self})".write_to(writer)
 
     def __len__(self) -> Int:
-        """Get the length of the tuple.
+        """Gets the length of the tuple.
 
         Returns:
             The number of elements in the tuple.
@@ -329,32 +335,34 @@ struct Coord[*element_types: CoordLike](
         return Self.__len__()
 
     @inline(.nodebug)
-    def __init__(out self, var *args: *Self.element_types):
-        """Construct tuple from variadic arguments.
+    def __init__(out self, var *args: *Self.Ts):
+        """Constructs tuple from variadic arguments.
 
         Args:
             args: Values for each element.
         """
-        self._storage = _RegTuple[*Self.element_types](*args^)
+        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
+
+        def init_elt[idx: Int](var elt: Self.Ts[idx]) {mut self}:
+            Pointer(to=self[idx]).unsafe_write(elt^)
+
+        args^.consume_elements(init_elt)
 
     @implicit
     @inline(.nodebug)
-    def __init__(out self, var tuple: Tuple[*Self.element_types]):
-        """Construct from a Tuple with matching element types.
+    def __init__(out self, var tuple: Tuple[*Self.Ts]):
+        """Constructs from a Tuple with matching element types.
 
         Args:
             tuple: The Tuple to construct from.
         """
-        self = Self()
-
-        comptime for i in range(Self.rank):
-            self._storage[i] = tuple[i]
+        self._storage = tuple^
 
     @inline(.nodebug)
     def __getitem_param__[
         idx: Int
-    ](ref self) -> ref[self._storage] Self.element_types[idx]:
-        """Get a reference to an element in the tuple.
+    ](ref self) -> ref[self._storage] Self.Ts[idx]:
+        """Gets a reference to an element in the tuple.
 
         Parameters:
             idx: The element index to access.
@@ -366,7 +374,7 @@ struct Coord[*element_types: CoordLike](
 
     @inline(.nodebug)
     def product(self) -> Scalar[Self.DTYPE]:
-        """Calculate the product of all elements recursively.
+        """Calculates the product of all elements recursively.
 
         Returns:
             The product of all leaf values in the `Coord`.
@@ -375,7 +383,7 @@ struct Coord[*element_types: CoordLike](
 
     @inline(.nodebug)
     def product[result_dtype: DType](self) -> Scalar[result_dtype]:
-        """Calculate the product of all elements recursively at `result_dtype`
+        """Calculates the product of all elements recursively at `result_dtype`
         precision.
 
         Parameters:
@@ -402,7 +410,7 @@ struct Coord[*element_types: CoordLike](
 
     @inline(.nodebug)
     def value(self) -> Scalar[Self.DTYPE]:
-        """Get the value (not valid for `Coord` tuples).
+        """Gets the value (not valid for `Coord` tuples).
 
         Returns:
             Never returns; aborts at compile time.
@@ -410,13 +418,11 @@ struct Coord[*element_types: CoordLike](
         comptime assert False, "Coord is not a value type"
 
     @inline(.nodebug)
-    def __eq__[
-        *other_types: CoordLike
-    ](self, other: Coord[*other_types]) -> Bool:
-        """Check if this `Coord` equals another.
+    def __eq__[*OtherTypes: CoordLike](self, other: Coord[*OtherTypes]) -> Bool:
+        """Checks if this `Coord` equals another.
 
         Parameters:
-            other_types: The element types of the other `Coord`.
+            OtherTypes: The element types of the other `Coord`.
 
         Args:
             other: The `Coord` to compare with.
@@ -425,20 +431,20 @@ struct Coord[*element_types: CoordLike](
             True if all elements are equal, False otherwise.
         """
 
-        comptime assert Self.__len__() == Coord[*other_types].__len__(), (
+        comptime assert Self.__len__() == Coord[*OtherTypes].__len__(), (
             "Length of Coord ("
             + String(Self.__len__())
-            + ") and Coord[*other_types] ("
-            + String(Coord[*other_types].__len__())
+            + ") and Coord[*OtherTypes] ("
+            + String(Coord[*OtherTypes].__len__())
             + ") must match"
         )
 
         comptime for i in range(Self.__len__()):
-            comptime T = Self.element_types[i]
-            comptime U = other_types[i]
+            comptime T = Self.Ts[i]
+            comptime U = OtherTypes[i]
 
             comptime if T.is_tuple and U.is_tuple:
-                if Coord(self[i]) != Coord(other[i]):
+                if self[i].tuple() != other[i].tuple():
                     return False
             elif T.is_value and U.is_value:
                 if Int(self[i]) != Int(other[i]):
@@ -454,13 +460,11 @@ struct Coord[*element_types: CoordLike](
         return True
 
     @inline(.nodebug)
-    def __ne__[
-        *other_types: CoordLike
-    ](self, other: Coord[*other_types]) -> Bool:
-        """Check if this `Coord` is not equal to another.
+    def __ne__[*OtherTypes: CoordLike](self, other: Coord[*OtherTypes]) -> Bool:
+        """Checks if this `Coord` is not equal to another.
 
         Parameters:
-            other_types: The element types of the other `Coord`.
+            OtherTypes: The element types of the other `Coord`.
 
         Args:
             other: The `Coord` to compare with.
@@ -472,7 +476,7 @@ struct Coord[*element_types: CoordLike](
 
     @inline(.nodebug)
     def tuple(var self) -> Coord[*Self.ParamListType]:
-        """Get this `Coord` as a tuple.
+        """Gets this `Coord` as a tuple.
 
         Returns:
             This `Coord` (identity operation for tuple types).
@@ -482,26 +486,35 @@ struct Coord[*element_types: CoordLike](
     @inline(.nodebug)
     def reverse(
         var self,
-    ) -> Coord[*Self.element_types.reverse()]:
-        """Reverse the order of elements in this `Coord`.
+    ) -> Coord[*Self.Ts.Reverse()]:
+        """Reverses the order of elements in this `Coord`.
 
         Returns:
             A new `Coord` with elements in reverse order.
         """
-        return {self._storage.reverse()}
+        comptime ResultTypes = Self.Ts.Reverse()
+        var result: Coord[*ResultTypes]
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(result)
+        )
+
+        comptime for i in range(Self.rank):
+            Pointer(to=result[i]).unsafe_write(
+                rebind[ResultTypes[i]](self[Self.rank - 1 - i])
+            )
+
+        return result
 
     @inline(.nodebug)
     def concat[
-        *other_element_types: CoordLike
-    ](var self, var other: Coord[*other_element_types]) -> Coord[
-        *TypeList._concat[
-            Self.element_types.values, other_element_types.values
-        ]()
+        *OtherTypes: CoordLike
+    ](var self, var other: Coord[*OtherTypes]) -> Coord[
+        *TypeList._Concat[Self.Ts.values, OtherTypes.values]()
     ]:
-        """Concatenate this `Coord` with another.
+        """Concatenates this `Coord` with another.
 
         Parameters:
-            other_element_types: The element types of the other `Coord`.
+            OtherTypes: The element types of the other `Coord`.
 
         Args:
             other: The `Coord` to append.
@@ -509,22 +522,29 @@ struct Coord[*element_types: CoordLike](
         Returns:
             A new `Coord` containing elements from both `Coord`s.
         """
-        return {
-            rebind[
-                _RegTuple[
-                    *TypeList._concat[
-                        Self.element_types.values,
-                        other_element_types.values,
-                    ](),
-                ]
-            ](self._storage.concat(other._storage))
-        }
+        comptime ResultTypes = TypeList._Concat[
+            Self.Ts.values, OtherTypes.values
+        ]()
+        var result: Coord[*ResultTypes]
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(result)
+        )
+
+        comptime for i in range(Self.rank):
+            Pointer(to=result[i]).unsafe_write(rebind[ResultTypes[i]](self[i]))
+
+        comptime for i in range(Coord[*OtherTypes].rank):
+            Pointer(to=result[Self.rank + i]).unsafe_write(
+                rebind[ResultTypes[Self.rank + i]](other[i])
+            )
+
+        return result
 
     @inline(.nodebug)
     def flatten(
         var self,
-    ) -> Coord[*_Flattened[*Self.element_types]]:
-        """Convert a nested `Coord` to a flattened `Coord`.
+    ) -> Coord[*_Flattened[*Self.Ts]]:
+        """Converts a nested `Coord` to a flattened `Coord`.
 
 
         Returns:
@@ -542,14 +562,12 @@ struct Coord[*element_types: CoordLike](
             # flat is Coord(Idx[5], Idx[3], Idx[2], 7)
             ```
         """
-        comptime FlatTypes = _Flattened[*Self.element_types]
+        comptime FlatTypes = _Flattened[*Self.Ts]
         comptime flat_size = FlatTypes.length
 
-        var flat_tuple: _RegTuple[*FlatTypes]
-
-        # Mark the tuple as initialized so we can work on it
+        var result: Coord[*FlatTypes]
         __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(flat_tuple)
+            __get_mvalue_as_litref(result)
         )
 
         # Use _get_flattened to access each element by flat index
@@ -558,26 +576,26 @@ struct Coord[*element_types: CoordLike](
 
             comptime if FlatType.is_static_value:
                 # Compile-time known value
-                Pointer(to=flat_tuple[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[FlatType](ComptimeInt[FlatType.static_value]())
                 )
             else:
                 # Runtime value - use _get_flattened to get the value
                 var val = _get_flattened[i](self)
                 comptime if FlatType == Int:
-                    Pointer(to=flat_tuple[i]).write(rebind[FlatType](val))
+                    Pointer(to=result[i]).unsafe_write(rebind[FlatType](val))
                 else:
-                    Pointer(to=flat_tuple[i]).write(
+                    Pointer(to=result[i]).unsafe_write(
                         rebind[FlatType](Scalar[FlatType.DTYPE](val))
                     )
 
-        return Coord(flat_tuple)
+        return result
 
     @inline(.nodebug)
     def make_dynamic[
         dtype: DType
-    ](self) -> Coord[*_CoordToDynamic[dtype, Self.element_types]]:
-        """Convert all elements to `Scalar[dtype]`.
+    ](self) -> Coord[*_CoordToDynamic[dtype, Self.Ts]]:
+        """Converts all elements to `Scalar[dtype]`.
 
         Parameters:
             dtype: The data type for the resulting `Scalar` values.
@@ -593,7 +611,7 @@ struct Coord[*element_types: CoordLike](
             # dynamic is Coord(Int64(3), Int64(5), Int64(7))
             ```
         """
-        comptime ResultTypes = _CoordToDynamic[dtype, Self.element_types]
+        comptime ResultTypes = _CoordToDynamic[dtype, Self.Ts]
         var result: Coord[*ResultTypes]
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
@@ -601,7 +619,7 @@ struct Coord[*element_types: CoordLike](
 
         comptime for i in range(Self.__len__()):
             # Convert all elements to Scalar[dtype]
-            Pointer(to=result[i]).write(
+            Pointer(to=result[i]).unsafe_write(
                 rebind[ResultTypes[i]](Scalar[dtype](self[i].value()))
             )
 
@@ -609,8 +627,8 @@ struct Coord[*element_types: CoordLike](
 
     def replace[
         T: CoordLike, //, at: Int
-    ](var self, value: T) -> Coord[*_CoordReplaceAt[Self.element_types, at, T]]:
-        """Replace the element at `at`, keeping the other elements' types.
+    ](var self, value: T) -> Coord[*_CoordReplaceAt[Self.Ts, at, T]]:
+        """Replaces the element at `at`, keeping the other elements' types.
 
         A `Coord`'s element types are part of its type, so a statically known
         element has no runtime storage to assign into. Overwriting one with a
@@ -639,7 +657,7 @@ struct Coord[*element_types: CoordLike](
         comptime assert (
             0 <= at < Self.__len__()
         ), "`at` must be a valid element index"
-        comptime ResultTypes = _CoordReplaceAt[Self.element_types, at, T]
+        comptime ResultTypes = _CoordReplaceAt[Self.Ts, at, T]
         var result: Coord[*ResultTypes]
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
@@ -647,9 +665,13 @@ struct Coord[*element_types: CoordLike](
 
         comptime for i in range(Self.__len__()):
             comptime if i != at:
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](self[i]))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](self[i])
+                )
             else:
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](value))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](value)
+                )
 
         return result
 
@@ -657,7 +679,7 @@ struct Coord[*element_types: CoordLike](
     def replace_dynamic[
         dtype: DType, //, at: Int
     ](mut self, value: Scalar[dtype]):
-        """Assign a runtime `value` to an already-dynamic element, in place.
+        """Assigns a runtime `value` to an already-dynamic element, in place.
 
         `value` must already have the element's own dtype, so the assignment
         cannot truncate or wrap; convert at the call site to narrow.
@@ -691,7 +713,7 @@ struct Coord[*element_types: CoordLike](
         comptime assert (
             Self.is_flat
         ), "`Coord.replace_dynamic` only supports flat `Coord`s"
-        comptime ElemT = Self.element_types[at]
+        comptime ElemT = Self.Ts[at]
         comptime assert not ElemT.is_static_value, (
             "cannot assign a runtime value to a statically known element; use"
             " `replace` to overwrite it with a value of a different type"
@@ -702,7 +724,7 @@ struct Coord[*element_types: CoordLike](
         self[at] = rebind[ElemT](value)
 
     def write_to(self, mut w: Some[Writer]):
-        """Write this `Coord` to a `Writer`.
+        """Writes this `Coord` to a `Writer`.
 
         Args:
             w: The writer to output to.
@@ -710,7 +732,7 @@ struct Coord[*element_types: CoordLike](
         w.write("(")
 
         comptime for i in range(Self.rank):
-            comptime if Self.element_types[i].is_tuple:
+            comptime if Self.Ts[i].is_tuple:
                 self[i].tuple().write_to(w)
             else:
                 w.write(self[i].value())
@@ -720,10 +742,8 @@ struct Coord[*element_types: CoordLike](
         w.write(")")
 
     @inline(.nodebug)
-    def cast[
-        dtype: DType
-    ](self) -> Coord[*_CoordCast[dtype, Self.element_types]]:
-        """Cast runtime elements to `Scalar[dtype]`.
+    def cast[dtype: DType](self) -> Coord[*_CoordCast[dtype, Self.Ts]]:
+        """Casts runtime elements to `Scalar[dtype]`.
 
         Compile-time elements are preserved as-is, so statically known
         dimensions stay static after the cast.
@@ -738,7 +758,7 @@ struct Coord[*element_types: CoordLike](
         comptime assert dtype.is_integral(), "the target type must be integral"
         comptime assert Self.is_flat, "`Coord.cast` only supports flat `Coord`s"
 
-        comptime ResultTypes = _CoordCast[dtype, Self.element_types]
+        comptime ResultTypes = _CoordCast[dtype, Self.Ts]
         var result: Coord[*ResultTypes]
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
@@ -747,9 +767,9 @@ struct Coord[*element_types: CoordLike](
         comptime for i in range(Self.__len__()):
             comptime ResultType = ResultTypes[i]
             comptime if ResultType.is_static_value:
-                Pointer(to=result[i]).write(rebind[ResultType](self[i]))
+                Pointer(to=result[i]).unsafe_write(rebind[ResultType](self[i]))
             else:
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultType](Scalar[dtype](self[i].value()))
                 )
 
@@ -772,7 +792,7 @@ struct Coord[*element_types: CoordLike](
 
     @staticmethod
     def get_type_name() -> String:
-        """Get the human-readable type name for this `Coord`.
+        """Gets the human-readable type name for this `Coord`.
 
         This is used for error messages when passing types to the device.
 
@@ -785,7 +805,7 @@ struct Coord[*element_types: CoordLike](
         comptime for i in range(Self.rank):
             comptime if i > 0:
                 result += ", "
-            result += reflect[Self.element_types[i]].name()
+            result += reflect[Self.Ts[i]].name()
 
         result += "]"
         return result
@@ -795,7 +815,7 @@ struct Coord[*element_types: CoordLike](
 def _crd2idx_flat[
     out_type: DType,
 ](crd_t: Coord, shape_t: Coord, stride_t: Coord) -> Scalar[out_type]:
-    """Compute index from flat coordinate with nested shape/stride.
+    """Computes index from flat coordinate with nested shape/stride.
 
     For nested layouts like blocked_product, this computes the linear index
     by flattening the stride and performing element-wise dot product.
@@ -822,8 +842,8 @@ def _crd2idx_flat[
     # For each flat dimension, if both the coordinate and the corresponding
     # flattened shape are statically known, assert that the coordinate is in
     # bounds. Runtime dims and runtime coords are left unchecked here.
-    comptime _FlatCrdTypes = type_of(crd_t).element_types
-    comptime _FlatShapeTypes = _Flattened[*type_of(shape_t).element_types]
+    comptime _FlatCrdTypes = type_of(crd_t).Ts
+    comptime _FlatShapeTypes = _Flattened[*type_of(shape_t).Ts]
 
     comptime for i in range(flat_len):
         comptime if (
@@ -859,7 +879,7 @@ def crd2idx[
     Stride: CoordLike,
     out_type: DType = .int64,
 ](crd: Index, shape: Shape, stride: Stride) -> Scalar[out_type]:
-    """Calculate the linear index from a coordinate tuple.
+    """Calculates the linear index from a coordinate tuple.
 
     The dot product is computed at `out_type` precision (each `coord * stride`
     term is evaluated after narrowing both operands to `out_type`), and so is
@@ -967,7 +987,7 @@ def idx2crd[
         Shape.ParamListType,
     ]
 ]:
-    """Calculate the coordinate tuple from a linear index.
+    """Calculates the coordinate tuple from a linear index.
 
     This is the inverse of crd2idx - given a linear index, shape, and stride,
     it computes the multi-dimensional coordinates using the per-element formula:
@@ -1032,12 +1052,14 @@ def idx2crd[
                 var nested = idx2crd[out_dtype=out_dtype](
                     idx, shape_t[i], stride_t[i]
                 )
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](nested))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](nested)
+                )
             elif (
                 Shape.ParamListType[i].is_static_value
                 and Shape.ParamListType[i].static_value == 1
             ):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](ComptimeInt[0]())
                 )
             else:
@@ -1045,19 +1067,19 @@ def idx2crd[
                 var shape_val = Int(shape_t[i])
                 var coord_val = _linear_idx_to_coord(idx, stride_val, shape_val)
 
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
     else:
         comptime if Shape.is_static_value and Shape.static_value == 1:
-            Pointer(to=result[0]).write(
+            Pointer(to=result[0]).unsafe_write(
                 rebind[ResultTypes[0]](ComptimeInt[0]())
             )
         else:
             var coord_val = _linear_idx_to_coord(idx, Int(stride), Int(shape))
 
             comptime for i in range(shape_len):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
 
@@ -1074,7 +1096,7 @@ def idx2crd[
         out_dtype, Index, Stride.ParamListType, Shape.ParamListType
     ]
 ]:
-    """Calculate the coordinate tuple from a CoordLike linear index.
+    """Calculates the coordinate tuple from a CoordLike linear index.
 
     This overload accepts a CoordLike index, enabling compile-time result
     computation when the index, shape, and stride are all statically known.
@@ -1126,12 +1148,14 @@ def idx2crd[
                 var nested = idx2crd[out_dtype=out_dtype](
                     Int(idx), shape_t[i], stride_t[i]
                 )
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](nested))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](nested)
+                )
             elif (
                 Shape.ParamListType[i].is_static_value
                 and Shape.ParamListType[i].static_value == 1
             ):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](ComptimeInt[0]())
                 )
             elif (
@@ -1147,12 +1171,12 @@ def idx2crd[
                 var coord_val = _linear_idx_to_coord(
                     Int(idx), stride_val, shape_val
                 )
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
     else:
         comptime if Shape.is_static_value and Shape.static_value == 1:
-            Pointer(to=result[0]).write(
+            Pointer(to=result[0]).unsafe_write(
                 rebind[ResultTypes[0]](ComptimeInt[0]())
             )
         elif (
@@ -1168,7 +1192,7 @@ def idx2crd[
             )
 
             comptime for i in range(shape_len):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
 
@@ -1177,12 +1201,12 @@ def idx2crd[
 
 @inline(.always)
 def coord_to_index_list[
-    element_types: TypeList[Trait=CoordLike, ...]
-](value: Coord[*element_types]) -> IndexList[value.rank]:
-    """Convert a flat `Coord` to an `IndexList`.
+    Ts: TypeList[Trait=CoordLike, ...]
+](value: Coord[*Ts]) -> IndexList[value.rank]:
+    """Converts a flat `Coord` to an `IndexList`.
 
     Parameters:
-        element_types: The list of element types in the `Coord`.
+        Ts: The list of element types in the `Coord`.
 
     Args:
         value: The `Coord` to convert.
@@ -1200,20 +1224,20 @@ def coord_to_index_list[
 
 @inline(.always)
 def dyn_coord[
-    dtype: DType, *element_types: Movable & Deinitable
+    dtype: DType, *Ts: Movable & Deinitable
 ](
-    var values: Tuple[*element_types],
+    var values: Tuple[*Ts],
     out result: Coord[
-        *TypeList.splat[
+        *TypeList.Splat[
             Trait=CoordLike, type_of(values).__len__(), Scalar[dtype]
         ]()
     ],
-) where _AllEqual[Int, *element_types]:
-    """Create a `Coord` from a tuple of integers with specified dtype.
+) where _all_equal[Int, *Ts]:
+    """Creates a `Coord` from a tuple of integers with specified dtype.
 
     Parameters:
         dtype: The data type for the runtime integer values.
-        element_types: The types of elements in the input tuple.
+        Ts: The types of elements in the input tuple.
 
     Args:
         values: The runtime integer values.
@@ -1224,7 +1248,7 @@ def dyn_coord[
     result = {}
 
     comptime for i in range(type_of(values).__len__()):
-        Pointer(to=result[i]).write(
+        Pointer(to=result[i]).unsafe_write(
             rebind[type_of(result[i])](Scalar[dtype](rebind[Int](values[i])))
         )
 
@@ -1242,7 +1266,7 @@ Returns:
 
 
 comptime DynamicCoord[dtype: DType, size: Int] = Coord[
-    *TypeList.splat[Trait=CoordLike, size, Scalar[dtype]]()
+    *TypeList.Splat[Trait=CoordLike, size, Scalar[dtype]]()
 ]
 """
 Create a Coord full of `size` dynamic elements with `dtype`.
@@ -1256,7 +1280,7 @@ Returns:
 """
 
 comptime StaticCoord[value: Int, size: Int] = Coord[
-    *TypeList.splat[Trait=CoordLike, size, ComptimeInt[value]]()
+    *TypeList.Splat[Trait=CoordLike, size, ComptimeInt[value]]()
 ]
 """
 Create a Coord full of `size` static elements.
@@ -1270,50 +1294,128 @@ Returns:
 """
 
 
-comptime _FlattenOnceMapper[
-    element_type: CoordLike,
-]: TypeList.of[Trait=CoordLike]()._mlir_type = element_type._ParamListType
+comptime _CoordLikeList = TypeList.Of[Trait=CoordLike]._mlir_type
 
-comptime _FlattenOnce[*element_types: CoordLike] = TypeList._concat[
-    *element_types.map_to_values[_FlattenOnceMapper]()
+
+comptime _FlattenStep[
+    T: CoordLike, kids: _MLIR.KGENParamListType[_CoordLikeList]
+]: _CoordLikeList = (
+    __mlir_attr[
+        `#kgen.param_list.concat<`, kids, `> :`, _CoordLikeList
+    ] if T.is_tuple else TypeList.Of[Trait=CoordLike, T].values
+)
+
+
+comptime _Flattened[*Ts: CoordLike] = TypeList[
+    __mlir_attr[
+        `#kgen.type_tree.rec<`,
+        CoordLike,
+        `, `,
+        _FlattenStep[...],
+        `, `,
+        Coord[*Ts],
+        `> : `,
+        _CoordLikeList,
+    ]
 ]()
-"""Peels one level of Coord nesting from a variadic type list.
+"""Flattens a variadic type list to its leaf scalar types, in order, at any
+depth of `Coord` nesting.
 
-Each tuple element is replaced by its children; scalar elements are kept.
-For example, `(Coord(A, B), C)` becomes `(A, B, C)`, but if `A` is itself
-a Coord the result still contains that nested Coord.
+For example, `(A, (B, (C, D)), E)` becomes `(A, B, C, D, E)`.
 """
 
 
-comptime _Flatten2[*element_types: CoordLike] = _FlattenOnce[
-    *_FlattenOnce[*element_types]
-]
-"""Two passes of `_FlattenOnce`, handling up to depth-2 nesting."""
+comptime _MapLeavesStep[
+    F: __generator_type[T: CoordLike] CoordLike,
+    T: CoordLike,
+    kids: _MLIR.KGENParamListType[_CoordLikeList],
+]: _CoordLikeList = (
+    TypeList.Of[
+        Trait=CoordLike,
+        Coord[
+            *TypeList[
+                __mlir_attr[
+                    `#kgen.param_list.concat<`, kids, `> :`, _CoordLikeList
+                ]
+            ]()
+        ],
+    ]
+    .values if T.is_tuple else TypeList.Of[Trait=CoordLike, F[T]]
+    .values
+)
 
 
-comptime _Flattened[*element_types: CoordLike] = _Flatten2[
-    *_Flatten2[*element_types]
-]
-"""Iteratively flatten a variadic type list to its leaf scalar types.
+comptime _MapLeaves[
+    F: __generator_type[T: CoordLike] CoordLike, *Ts: CoordLike
+] = TypeList[
+    __mlir_attr[
+        `#kgen.type_tree.rec<`,
+        CoordLike,
+        `, `,
+        _MapLeavesStep[F, ...],
+        `, `,
+        Coord[*Ts],
+        `> : `,
+        _CoordLikeList,
+    ]
+]()[
+    0
+]._ParamListType
+"""Replaces every leaf `T` of a variadic type list with `F[T]`, keeping the
+nesting of `Coord`s at any depth. The result is a raw type list."""
 
-Applies `_FlattenOnce` four times via doubling (`_Flatten2` ∘ `_Flatten2`),
-handling up to four levels of Coord nesting.  Once fully flat, additional
-passes are no-ops since all elements are scalars.
-"""
+
+def _unflatten[
+    FlatTypes: TypeList[Trait=CoordLike, ...],
+    //,
+    ResultTypes: TypeList[Trait=CoordLike, ...],
+    base: Int = 0,
+](flat: Coord[*FlatTypes]) -> Coord[*ResultTypes]:
+    """Nests the leaves of `flat`, starting at leaf `base`, like `ResultTypes`.
+
+    Leaf `j` of the result takes the value of `flat[base + j]`, so the leaf
+    types of `ResultTypes` must match those of `flat` from `base` on.
+
+    Parameters:
+        FlatTypes: The element types of `flat`.
+        ResultTypes: The nested element types of the result.
+        base: The index of the first leaf of `flat` to use.
+
+    Args:
+        flat: A flat `Coord` that holds the leaf values.
+
+    Returns:
+        A `Coord` shaped like `ResultTypes`.
+    """
+    var result: Coord[*ResultTypes]
+    __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
+
+    comptime for i in range(ResultTypes.length):
+        comptime T = ResultTypes[i]
+        comptime offset = base + _Flattened[*ResultTypes.Slice[0, i]()].length
+
+        comptime if T.is_tuple:
+            Pointer(to=result[i]).unsafe_write(
+                rebind[T](_unflatten[T.ParamListType, offset](flat))
+            )
+        else:
+            Pointer(to=result[i]).unsafe_write(rebind[T](flat[offset]))
+
+    return result
 
 
 def _get_flattened_helper[
-    element_types: TypeList[Trait=CoordLike, ...],
+    Ts: TypeList[Trait=CoordLike, ...],
     //,
     flat_idx: Int,
     current_offset: Int,
     i: Int,
-](tuple: Coord[*element_types]) -> Int:
+](tuple: Coord[*Ts]) -> Int:
     """Helper function to recursively access flattened elements."""
 
     comptime assert i < type_of(tuple).__len__(), "flat_idx out of bounds"
 
-    comptime T = element_types[i]
+    comptime T = Ts[i]
 
     comptime if T.is_tuple:
         comptime count = _Flattened[*T.ParamListType].length
@@ -1334,14 +1436,14 @@ def _get_flattened_helper[
 
 
 def _get_flattened[
-    element_types: TypeList[Trait=CoordLike, ...],
+    Ts: TypeList[Trait=CoordLike, ...],
     //,
     flat_idx: Int,
-](tuple: Coord[*element_types]) -> Int:
-    """Access an element from a nested `Coord` using a flat index.
+](tuple: Coord[*Ts]) -> Int:
+    """Accesses an element from a nested `Coord` using a flat index.
 
     Parameters:
-        element_types: The variadic element types of the tuple.
+        Ts: The variadic element types of the tuple.
         flat_idx: The index into the flattened representation.
 
     Args:
@@ -1360,53 +1462,47 @@ def _get_flattened[
     return _get_flattened_helper[flat_idx, 0, 0](tuple)
 
 
-comptime _IsStaticPredicate[T: CoordLike] = T.is_static_value
+comptime _is_static_predicate[T: CoordLike] = T.is_static_value
 
-comptime _IsNotTuplePredicate[T: CoordLike] = not T.is_tuple
+comptime _is_not_tuple_predicate[T: CoordLike] = not T.is_tuple
 
-comptime _IsFlat[*element_types: CoordLike] = element_types.all[
-    _IsNotTuplePredicate,
-]()
+comptime _is_flat[*Ts: CoordLike] = Ts.all[_is_not_tuple_predicate,]()
 """True iff no element in the variadic is a tuple. Single-pass; lets
-`_AllStatic` / `_StaticProduct` skip the multi-pass `_Flattened` rewrite
-on the (typical) flat path."""
+`_all_static` / `_static_product` skip the `_Flattened` type-tree fold on
+the (typical) flat path."""
 
 
-comptime _AllStaticFlat[*element_types: CoordLike] = element_types.all[
-    _IsStaticPredicate,
-]()
+comptime _all_static_flat[*Ts: CoordLike] = Ts.all[_is_static_predicate,]()
 
 
-comptime _AllStatic[*element_types: CoordLike] = _AllStaticFlat[
-    *element_types
-] if _IsFlat[*element_types] else _AllStaticFlat[*_Flattened[*element_types]]
+comptime _all_static[*Ts: CoordLike] = _all_static_flat[*Ts] if _is_flat[
+    *Ts
+] else _all_static_flat[*_Flattened[*Ts]]
 """True iff every leaf element in the (possibly nested) variadic is a
 compile-time-known dim."""
 
-comptime _AllEqualPredicate[T1: AnyType, T2: type_of(T1)] = T1 == T2
+comptime _all_equal_predicate[T1: AnyType, T2: type_of(T1)] = T1 == T2
 
-comptime _AllEqual[T: AnyType, *element_types: AnyType] = element_types.all[
-    _AllEqualPredicate[T, _],
+comptime _all_equal[T: AnyType, *Ts: AnyType] = Ts.all[
+    _all_equal_predicate[T, _],
 ]()
 
-comptime _StaticProductReducer[
-    Prev: Int,
+comptime _static_product_reducer[
+    prev: Int,
     T: CoordLike,
-] = Prev * T.static_value
+] = prev * T.static_value
 
-comptime _StaticProductFlat[*element_types: CoordLike] = element_types.reduce[
+comptime _static_product_flat[*Ts: CoordLike] = Ts.reduce[
     1,
-    _StaticProductReducer,
+    _static_product_reducer,
 ]
 
 
-comptime _StaticProduct[*element_types: CoordLike] = _StaticProductFlat[
-    *element_types
-] if _IsFlat[*element_types] else _StaticProductFlat[
-    *_Flattened[*element_types]
-]
+comptime _static_product[*Ts: CoordLike] = _static_product_flat[
+    *Ts
+] if _is_flat[*Ts] else _static_product_flat[*_Flattened[*Ts]]
 """Compile-time product of all leaf dimensions in the (possibly nested)
-variadic. Caller should gate on `_AllStatic` first — a dynamic leaf
+variadic. Caller should gate on `_all_static` first — a dynamic leaf
 (`static_value == -1`) makes the product meaningless."""
 
 comptime _IntToComptimeIntMapper[
@@ -1414,7 +1510,7 @@ comptime _IntToComptimeIntMapper[
 ]: CoordLike = ComptimeInt[idx]
 
 
-comptime _IntToComptimeInt[*values: Int] = values.map_to_type[
+comptime _IntToComptimeInt[*values: Int] = values.MapToType[
     _IntToComptimeIntMapper
 ]()
 
@@ -1424,18 +1520,18 @@ comptime _IntToComptimeInt[*values: Int] = values.map_to_type[
 # ===-----------------------------------------------------------------------===#
 
 comptime _CoordReplaceAtTabulator[
-    element_types: TypeList[Trait=CoordLike, ...],
+    Ts: TypeList[Trait=CoordLike, ...],
     at: Int,
     T: CoordLike,
     idx: Int,
-]: CoordLike = T if idx == at else element_types.__getitem_param__[idx]
+]: CoordLike = T if idx == at else Ts.__getitem_param__[idx]
 "Maps index `idx` to `T` at position `at`, otherwise keeps the original"
 
 comptime _CoordReplaceAt[
-    element_types: TypeList[Trait=CoordLike, ...], at: Int, T: CoordLike
-] = TypeList.tabulate[
-    element_types.length,
-    _CoordReplaceAtTabulator[element_types, at, T, idx=_],
+    Ts: TypeList[Trait=CoordLike, ...], at: Int, T: CoordLike
+] = TypeList.Tabulate[
+    Ts.length,
+    _CoordReplaceAtTabulator[Ts, at, T, idx=_],
 ]()
 "Replaces the element at `at` with `T` leaving others untouched"
 
@@ -1445,17 +1541,17 @@ comptime _CoordReplaceAt[
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _CoordToDynamicMapper[
-    dtype: DType, type: CoordLike
-]: CoordLike = Scalar[dtype]
+comptime _CoordToDynamicMapper[dtype: DType, T: CoordLike]: CoordLike = Scalar[
+    dtype
+]
 """Maps a single CoordLike element to Scalar[dtype].
 All elements (ComptimeInt, Scalar of any dtype) are converted to Scalar[dtype].
 """
 
 
 comptime _CoordToDynamic[
-    dtype: DType, element_types: TypeList[Trait=CoordLike, ...]
-] = element_types.map[_CoordToDynamicMapper[dtype, _]]()
+    dtype: DType, Ts: TypeList[Trait=CoordLike, ...]
+] = Ts.Map[_CoordToDynamicMapper[dtype, _]]()
 """Converts a variadic of CoordLike types to all Scalar[dtype].
 All elements are converted to Scalar[dtype], regardless of their original type.
 
@@ -1464,8 +1560,8 @@ Example:
     ```mojo
     from std.utils.coord import _CoordToDynamic, ComptimeInt, CoordLike
     # All elements become Int64
-    comptime types = _CoordToDynamic[.int64, TypeList.of[Trait=CoordLike, ComptimeInt[3], Int32, ComptimeInt[5]]()]
-    # types is equivalent to TypeList.of[Trait=CoordLike, Int64, Int64, Int64]()
+    comptime types = _CoordToDynamic[.int64, TypeList.Of[Trait=CoordLike, ComptimeInt[3], Int32, ComptimeInt[5]]()]
+    # types is equivalent to TypeList.Of[Trait=CoordLike, Int64, Int64, Int64]()
     ```
 """
 
@@ -1475,125 +1571,60 @@ Example:
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _NestedDynamicCoordMapper[
-    dtype: DType,
-    coord: CoordLike,
-]: CoordLike = Coord[
-    *_CoordToDynamic[dtype, coord.ParamListType]
-] if coord.is_tuple else Scalar[
-    dtype
-]
-"""Maps a CoordLike type to a nested dynamic type.
+comptime _ToScalar[dtype: DType, T: CoordLike]: CoordLike = Scalar[dtype]
 
-Scalar types become Scalar[dtype]. Nested Coord types become
-Coord[Scalar[dtype], ...] preserving one level of nesting.
-"""
 
-comptime _NestedDynamicCoord[
-    dtype: DType, *element_types: CoordLike
-] = element_types.map[_NestedDynamicCoordMapper[dtype, _]]()
+comptime _NestedDynamicCoordMapper[dtype: DType, T: CoordLike]: CoordLike = (
+    TypeList[_MapLeaves[_ToScalar[dtype, _], T]]()[0] if T.is_tuple else Scalar[
+        dtype
+    ]
+)
+
+
+comptime _NestedDynamicCoord[dtype: DType, *Ts: CoordLike] = Ts.Map[
+    _NestedDynamicCoordMapper[dtype, _]
+]()
 """Converts a variadic of CoordLike types to dynamic types preserving nesting.
 
-Scalar types become Scalar[dtype]. Nested Coord types become
-Coord[Scalar[dtype], ...], preserving the hierarchical structure.
-For flat layouts, this is equivalent to _CoordToDynamic (all Scalar).
-For nested layouts (e.g. from zipped_divide), the result mirrors the
-nesting with Scalar leaves.
+Every leaf becomes `Scalar[dtype]`, and nested `Coord`s keep their structure
+at any depth. For flat types this is equivalent to `_CoordToDynamic`.
 
 Example:
-
     For flat types (ComptimeInt[3], ComptimeInt[4]):
         result = (Scalar[dtype], Scalar[dtype])
-
-    For nested types (Coord[ComptimeInt[2], ComptimeInt[2]], Coord[ComptimeInt[3], ComptimeInt[4]]):
-        result = (Coord[Scalar[dtype], Scalar[dtype]], Coord[Scalar[dtype], Scalar[dtype]])
+    For nested types (Coord[ComptimeInt[2], Coord[ComptimeInt[3], ComptimeInt[4]]]):
+        result = (Coord[Scalar[dtype], Coord[Scalar[dtype], Scalar[dtype]]])
 """
-
-
-# ===-----------------------------------------------------------------------===#
-# Deep nested dynamic coord type computation (depth 2 and 3)
-# ===-----------------------------------------------------------------------===#
-# These extend _NestedDynamicCoord (depth 1) to support deeper nesting.
-# Each level uses the previous level for its nested elements:
-#   depth 1: _NestedDynamicCoord — tuples become Coord[Scalar, ...]
-#   depth 2: _DeepDynamicCoord2 — tuples become Coord[*depth1[...]]
-#   depth 3: _DeepDynamicCoord3 — tuples become Coord[*depth2[...]]
-
-
-comptime _DeepDynamicCoordMapper2[
-    dtype: DType,
-    coord: CoordLike,
-]: CoordLike = Coord[
-    *_NestedDynamicCoord[dtype, *coord.ParamListType]
-] if coord.is_tuple else Scalar[
-    dtype
-]
-
-comptime _DeepDynamicCoord2[
-    dtype: DType, *element_types: CoordLike
-] = element_types.map[_DeepDynamicCoordMapper2[dtype, _]]()
-"""Converts CoordLike types to dynamic types preserving up to 2 levels of nesting."""
-
-
-comptime _DeepDynamicCoordMapper3[
-    dtype: DType,
-    coord: CoordLike,
-]: CoordLike = Coord[
-    *_DeepDynamicCoord2[dtype, *coord.ParamListType]
-] if coord.is_tuple else Scalar[
-    dtype
-]
-
-comptime _DeepDynamicCoord3[
-    dtype: DType, *element_types: CoordLike
-] = element_types.map[_DeepDynamicCoordMapper3[dtype, _]]()
-"""Converts CoordLike types to dynamic types preserving up to 3 levels of nesting."""
-
-
-comptime _DeepDynamicCoordMapper4[
-    dtype: DType,
-    coord: CoordLike,
-]: CoordLike = Coord[
-    *_DeepDynamicCoord3[dtype, *coord.ParamListType]
-] if coord.is_tuple else Scalar[
-    dtype
-]
-
-
-comptime _DeepDynamicCoord4[
-    dtype: DType, *element_types: CoordLike
-] = element_types.map[_DeepDynamicCoordMapper4[dtype, _]]()
-"""Converts CoordLike types to dynamic types preserving up to 4 levels of nesting."""
 
 
 # ===-----------------------------------------------------------------------===#
 # idx2crd result type computation
 # ===-----------------------------------------------------------------------===#
 
-comptime _as_CoordLike[x: CoordLike] = x
+comptime _as_CoordLike[T: CoordLike] = T
 
 comptime _Idx2CrdResultTabulator[
     out_dtype: DType,
-    idx_type: CoordLike,
-    stride_types: TypeList[Trait=CoordLike, ...],
-    shape_types: TypeList[Trait=CoordLike, ...],
+    IdxType: CoordLike,
+    StrideTypes: TypeList[Trait=CoordLike, ...],
+    ShapeTypes: TypeList[Trait=CoordLike, ...],
     idx: Int,
 ]: CoordLike = Coord[
-    *_DeepDynamicCoord4[out_dtype, *shape_types[idx].ParamListType]
-] if shape_types[
+    *_NestedDynamicCoord[out_dtype, *ShapeTypes[idx].ParamListType]
+] if ShapeTypes[
     idx
 ].is_tuple else ComptimeInt[
     0  # shape == 1: always ComptimeInt[0]
-] if shape_types[
+] if ShapeTypes[
     idx
-].is_static_value and shape_types[
+].is_static_value and ShapeTypes[
     idx
 ].static_value == 1 else ComptimeInt[
-    (idx_type.static_value // stride_types[idx].static_value)
-    % shape_types[idx].static_value
-] if idx_type.is_static_value and shape_types[
+    (IdxType.static_value // StrideTypes[idx].static_value)
+    % ShapeTypes[idx].static_value
+] if IdxType.is_static_value and ShapeTypes[
     idx
-].is_static_value and stride_types[
+].is_static_value and StrideTypes[
     idx
 ].is_static_value else _as_CoordLike[
     Scalar[out_dtype]
@@ -1611,15 +1642,13 @@ Considers shape, stride, and index to determine the result type:
 
 comptime _Idx2CrdResultTypes[
     out_dtype: DType,
-    idx_type: CoordLike,
-    stride_types: TypeList[Trait=CoordLike, ...],
-    shape_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+    IdxType: CoordLike,
+    StrideTypes: TypeList[Trait=CoordLike, ...],
+    ShapeTypes: TypeList[Trait=CoordLike, ...],
+] = TypeList.Tabulate[
     Trait=CoordLike,
-    shape_types.length,
-    _Idx2CrdResultTabulator[
-        out_dtype, idx_type, stride_types, shape_types, ...
-    ],
+    ShapeTypes.length,
+    _Idx2CrdResultTabulator[out_dtype, IdxType, StrideTypes, ShapeTypes, ...],
 ]()
 """Computes the result types for idx2crd based on shape, stride, and index.
 
@@ -1632,223 +1661,11 @@ For each dimension:
 Example:
     ```mojo
     from std.utils.coord import _Idx2CrdResultTypes, ComptimeInt, CoordLike
-    comptime stride_t = TypeList.of[Trait=CoordLike, ComptimeInt[4], ComptimeInt[4], ComptimeInt[1]]()
-    comptime shape_t = TypeList.of[Trait=CoordLike, ComptimeInt[3], ComptimeInt[1], ComptimeInt[4]]()
+    comptime stride_t = TypeList.Of[Trait=CoordLike, ComptimeInt[4], ComptimeInt[4], ComptimeInt[1]]()
+    comptime shape_t = TypeList.Of[Trait=CoordLike, ComptimeInt[3], ComptimeInt[1], ComptimeInt[4]]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride_t, shape_t]
     ```
 """
-
-
-struct _RegTuple[*element_types: CoordLike](
-    ImplicitlyCopyable, Sized, TrivialRegisterPassable
-):
-    """
-    A temporary internal type to represent a Tuple where
-    all elements are register passable. This should
-    be removed once we have conditional conformance.
-    """
-
-    comptime _mlir_type = __mlir_type[
-        `!kgen.struct<:`,
-        type_of(Self.element_types.values),
-        Self.element_types.values,
-        `>`,
-    ]
-
-    var _mlir_value: Self._mlir_type
-    """The underlying storage for the tuple."""
-
-    # Overload that crushes down IR generated on the caller side.
-    @inline(.nodebug)
-    def __init__(out self: _RegTuple[]):
-        """Construct an empty tuple."""
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-    @inline(.nodebug)
-    def __init__(out self, var *args: *Self.element_types):
-        """Construct the tuple.
-
-        Args:
-            args: Initial values.
-        """
-        # Mark 'self._mlir_value' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-        # Move each element into the tuple storage.
-        def init_elt[idx: Int](var elt: Self.element_types[idx]) {mut self}:
-            Pointer(to=self[idx]).write(elt)
-
-        args^.consume_elements(init_elt)
-
-    @always_inline("builtin")
-    @staticmethod
-    def __len__() -> Int:
-        """Return the number of elements in the tuple.
-
-        Returns:
-            The tuple length.
-        """
-
-        comptime result = Self.element_types.length
-        return result
-
-    @inline(.nodebug)
-    def __len__(self) -> Int:
-        """Get the number of elements in the tuple.
-
-        Returns:
-            The tuple length.
-        """
-        return Self.__len__()
-
-    @inline(.nodebug)
-    def __getitem_param__[
-        idx: Int
-    ](ref self) -> ref[self] Self.element_types[idx]:
-        """Get a reference to an element in the tuple.
-
-        Parameters:
-            idx: The element to return.
-
-        Returns:
-            A reference to the specified element.
-        """
-        # Return a reference to an element at the specified index, propagating
-        # mutability of self.
-        var storage_kgen_ptr = Pointer(to=self._mlir_value)._get_kgen_pointer()
-
-        # KGenPointer to the element.
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.element_types[idx]]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
-
-    @inline(.nodebug)
-    def __init__[*elt_types: CoordLike](out self: _RegTuple[*elt_types]):
-        """Construct a tuple with default-initialized elements.
-
-        Parameters:
-            elt_types: The types of the elements contained in the Tuple.
-        """
-
-        # Mark 'self._mlir_value' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-        comptime for i in range(type_of(self).__len__()):
-            Pointer(to=self[i]).write(elt_types[i]())
-
-    @inline(.nodebug)
-    def reverse(
-        self,
-        out result: _RegTuple[*Self.element_types.reverse()],
-    ):
-        """Return a new tuple with the elements in reverse order.
-
-        Returns:
-            A new tuple with the elements in reverse order.
-
-        Usage:
-
-        ```mojo
-        from std.utils.coord import _RegTuple, ComptimeInt, Idx
-        var image_coords = _RegTuple[ComptimeInt[100], ComptimeInt[200]](Idx[100], Idx[200])
-        var screen_coords = image_coords.reverse()
-        print(screen_coords[0].value(), screen_coords[1].value())  # output: 200, 100
-        ```
-        """
-        # Mark 'result' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-        comptime for i in range(type_of(result).__len__()):
-            Pointer(to=result[i]).write(
-                rebind[type_of(result[i])](
-                    self[Self.element_types.length - 1 - i]
-                )
-            )
-
-    @inline(.nodebug)
-    def concat[
-        *other_element_types: CoordLike
-    ](
-        self,
-        other: _RegTuple[*other_element_types],
-        out result: _RegTuple[
-            *TypeList._concat[
-                Self.element_types.values, other_element_types.values
-            ]()
-        ],
-    ):
-        """Return a new tuple that concatenates this tuple with another.
-
-        Args:
-            other: The other tuple to concatenate.
-
-        Parameters:
-            other_element_types: The types of the elements contained in the other _RegTuple.
-
-        Returns:
-            A new tuple with the concatenated elements.
-
-        Usage:
-
-        ```
-        var rgb = _RegTuple[Int, Int, Int](0xFF, 0xF0, 0x0)
-        var rgba = rgb.concat(_RegTuple[Int](0xFF)) # Adds alpha channel
-        print(rgba[0], rgba[1], rgba[2], rgba[3]) # 255 240 0 255
-        ```
-        """
-        # Mark 'result' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-        comptime self_len = Self.__len__()
-
-        comptime for i in range(self_len):
-            Pointer(to=result[i]).write(rebind[type_of(result[i])](self[i]))
-
-        comptime for i in range(type_of(other).__len__()):
-            Pointer(to=result[self_len + i]).write(
-                rebind[type_of(result[self_len + i])](other[i])
-            )
-
-    @inline(.nodebug)
-    def __contains__[T: Equatable](self, value: T) -> Bool:
-        """Return whether the tuple contains the specified value.
-
-        For example:
-
-        ```mojo
-        var t = Tuple(True, 1, 2.5)
-        if 1 in t:
-            print("t contains 1")
-        ```
-
-        Args:
-            value: The value to search for.
-
-        Parameters:
-            T: The type of the value.
-
-        Returns:
-            True if the value is in the tuple, False otherwise.
-        """
-
-        comptime for i in range(type_of(self).__len__()):
-            comptime if Self.element_types[i] == T:
-                if rebind[T](self[i]) == value:
-                    return True
-
-        return False
 
 
 comptime _MultiplyTabulator[
@@ -1869,7 +1686,7 @@ comptime _MultiplyTabulator[
 comptime _Multiply[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _MultiplyTabulator[Lhs, Rhs, ...],
@@ -1878,18 +1695,18 @@ comptime _Multiply[
 
 comptime _MultiplyByScalarMapper[
     scalar: Int,
-    coord: CoordLike,
+    T: CoordLike,
 ]: CoordLike = ComptimeInt[
-    coord.static_value * scalar
-] if coord.is_static_value else Scalar[
-    coord.DTYPE
+    T.static_value * scalar
+] if T.is_static_value else Scalar[
+    T.DTYPE
 ]
 
 
 comptime _MultiplyByScalar[
     Types: TypeList[Trait=CoordLike, ...],
     scalar: Int,
-] = Types.map[
+] = Types.Map[
     _MultiplyByScalarMapper[scalar=scalar, ...],
 ]()
 """Multiply each element in Types by a scalar value.
@@ -1920,7 +1737,7 @@ comptime _DivideTabulator[
 comptime _Divide[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _DivideTabulator[Lhs, Rhs, ...],
@@ -1944,21 +1761,21 @@ comptime _CeilDivTabulator[
 comptime _CeilDiv[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _CeilDivTabulator[Lhs, Rhs, ...],
 ]()
 
 comptime _CoordCastMapper[
-    dtype: DType, type: CoordLike
-]: CoordLike = type if type.is_static_value else Scalar[dtype]
+    dtype: DType, T: CoordLike
+]: CoordLike = T if T.is_static_value else Scalar[dtype]
 """Maps dynamic scalar elements to `Scalar[dtype]`, preserving static ones."""
 
 
-comptime _CoordCast[
-    dtype: DType, element_types: TypeList[Trait=CoordLike, ...]
-] = element_types.map[_CoordCastMapper[dtype, _]]()
+comptime _CoordCast[dtype: DType, Ts: TypeList[Trait=CoordLike, ...]] = Ts.Map[
+    _CoordCastMapper[dtype, _]
+]()
 """Computes the result element types for `Coord.cast[dtype]()`."""
 
 

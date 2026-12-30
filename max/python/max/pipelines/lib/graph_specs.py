@@ -22,10 +22,10 @@ role.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
@@ -42,7 +42,12 @@ from max.nn.legacy.graph_groups import HiddenStates, Logits, TPSignals
 from max.nn.module import InputType
 from max.pipelines.modeling.eager_validation import eager_validator
 from max.tensor import Tensor
-from max.tensor.compilation import CompiledCallable, StagedGraph
+from max.tensor.compilation import (
+    CompiledCallable,
+    LayoutTree,
+    Signature,
+    StagedGraph,
+)
 from max.tensor.sharding import BufferLayout, TensorLayout
 from max.tensor.sharding.types import as_layout
 
@@ -117,6 +122,12 @@ class GraphRole(str, Enum):
 
     EP_INIT = "ep_init"
     """The one-time expert-parallel setup graph run at engine startup."""
+
+    COLLECTIVE_INIT = "collective_init"
+    """Sets up a collective group once at engine startup and returns each
+    device's region addresses and sizes, which the engine binds as the
+    decoder's :class:`~max.nn.legacy.graph_groups.CollectiveRegions`
+    inputs."""
 
     SPEC_DECODER = "spec_decoder"
     """One speculative-decoding step, the target and draft models fused:
@@ -224,7 +235,7 @@ _compile_roles_separately: ContextVar[bool] = ContextVar(
 
 
 @contextmanager
-def compile_roles_separately() -> Iterator[None]:
+def compile_roles_separately() -> Generator[None]:
     """Compiles each role's graph on its own while active, ignoring groups.
 
     A pipeline artifact stores one MEF per role, so ``max export`` builds
@@ -254,6 +265,7 @@ def compile_and_init_graphs(
     specs: Mapping[str, GraphSpec],
     *,
     tile_based_fusion: bool = False,
+    k_major_matmul_weights: bool = True,
 ) -> dict[str, CompiledCallable[..., Any]]:
     """Compiles and initializes each role's graph.
 
@@ -280,6 +292,9 @@ def compile_and_init_graphs(
         tile_based_fusion: Whether to compile under the tile-based
             programming model, for backends whose elementwise kernels lower
             only under it. Defaults to ``False``.
+        k_major_matmul_weights: Whether fusion may store constant matmul
+            weights on accelerators as ``[N, K]``. Set ``False`` for backends
+            whose matmul kernels read ``[K, N]`` faster. Defaults to ``True``.
 
     Returns:
         Each role's compiled, initialized graph.
@@ -335,6 +350,7 @@ def compile_and_init_graphs(
             traced_graph,
             custom_extensions=extensions,
             tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
         )
 
         weights: dict[str, DLPackArray] = {}
@@ -358,8 +374,12 @@ def compile_and_init_graphs(
                 # The trace's own signature, so the callable takes and
                 # returns what ``forward`` does and adds any signal buffers.
                 staged, registry = spec._staged
-                callables[role] = CompiledCallable.from_engine_model(
-                    staged, compiled, model, registry, signals_group=tp_signals
+                callables[role] = CompiledCallable(
+                    staged.signature,
+                    compiled,
+                    model,
+                    registry,
+                    signals_group=tp_signals,
                 )
             else:
                 callables[role] = graph_callable(
@@ -422,6 +442,17 @@ class _EagerCallable:
                 )
         self.module = spec.module
         _, self.in_tree = _input_signature(spec.input_types)
+        # The module's parameters now hold the weights, so a trace reads
+        # them instead of the checkpoint.
+        self._spec = replace(spec, weights=None)
+
+    @cached_property
+    def signature(self) -> Signature:
+        """The calling convention the role's compiled graph would have.
+
+        Reading it traces the module once, without compiling it.
+        """
+        return self._spec._staged[0].signature
 
     def __call__(self, *buffers: Buffer) -> Any:
         """Runs the module on one buffer per graph input, in graph order."""
@@ -575,6 +606,8 @@ def graph_callable(
     out_layouts, out_tree = tree.flatten(
         tree.map(as_layout, output_types), leaf=TensorLayout
     )
-    return CompiledCallable.from_compiled(
-        compiled, model, in_layouts, in_tree, out_layouts, out_tree
+    signature = Signature(
+        LayoutTree(tuple(in_layouts), in_tree),
+        LayoutTree(tuple(out_layouts), out_tree),
     )
+    return CompiledCallable(signature, compiled, model)

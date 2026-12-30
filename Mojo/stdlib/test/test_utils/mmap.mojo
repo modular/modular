@@ -15,6 +15,7 @@ for the pages a test touches."""
 
 from std.ffi import _null, c_size_t, get_errno
 from std.io import IOError
+from std.memory import MutOpaquePointer
 from std.sys._libc import (
     MAP_ANONYMOUS,
     MAP_PRIVATE,
@@ -33,7 +34,7 @@ struct ZeroedMmap[*, mut: Bool = False]:
     a syscall that touches few of its pages.
     """
 
-    var _ptr: MutOpaquePointer[MutUntrackedOrigin]
+    var _ptr: MutOpaquePointer[MutUnsafeUntrackedOrigin]
     var _length: Int
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[

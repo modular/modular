@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up, ceildiv
 from std.math.uutils import udivmod
 from std.memory import bitcast
@@ -154,15 +154,15 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
-    mma_mbar[stage].wait(phase)
+    mma_mbar.unsafe_offset(stage)[].wait(phase)
 
     if elect_one_cta:
-        tma_mbar[stage].expect_bytes(Int32(expected_bytes))
+        tma_mbar.unsafe_offset(stage)[].expect_bytes(Int32(expected_bytes))
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -191,14 +191,14 @@ def load_AB[
 
     a_tma_op.async_multicast_load[cta_group](
         a_smem_slice,
-        tma_mbar[stage],
+        tma_mbar.unsafe_offset(stage)[],
         (iter_idx * BK, a_gmem_slice_coord),
         a_multicast_mask,
     )
 
     b_tma_op.async_multicast_load[cta_group](
         b_smem_slice,
-        tma_mbar[stage],
+        tma_mbar.unsafe_offset(stage)[],
         (iter_idx * BK, b_gmem_slice_coord),
         b_multicast_mask,
     )
@@ -246,7 +246,7 @@ def consumer_main_loop[
     var stage = consumer_phase.index()
     var phase = consumer_phase.phase()
 
-    tma_mbar[stage].wait(phase)
+    tma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_smem_tile = a_smem_iter[stage]
     var b_smem_tile = b_smem_iter[stage]
@@ -486,8 +486,8 @@ def kernel_7[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -508,8 +508,8 @@ def kernel_7[
         num_pipeline_stages,
     ]
     comptime c_stage_layout = row_major[
-        output_tile_shape.element_types[0].static_value,
-        output_tile_shape.element_types[1].static_value,
+        output_tile_shape.Ts[0].static_value,
+        output_tile_shape.Ts[1].static_value,
     ]()
     comptime CTileArray = SMemTileArray[
         c_type,
@@ -519,7 +519,9 @@ def kernel_7[
     ]
 
     var base_ptr_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],
@@ -530,11 +532,9 @@ def kernel_7[
 
     comptime a_smem_size = BM * BK
     comptime b_smem_size = BN * BK
-    comptime c_smem_size = output_tile_shape.element_types[
+    comptime c_smem_size = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
-        1
-    ].static_value * num_output_stages
+    ].static_value * output_tile_shape.Ts[1].static_value * num_output_stages
 
     var a_smem_base = base_ptr_smem  # need space for 4096 (64 x 64) elements by 2 bytes or 8192 total, which is 0x2000
     var b_smem_base = (
@@ -591,9 +591,9 @@ def kernel_7[
         c_tma_op.prefetch_descriptor()
 
         comptime for i in range(num_pipeline_stages):
-            tma_mbar[i].init()
+            tma_mbar.unsafe_offset(i)[].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
-            mma_mbar[i].init(
+            mma_mbar.unsafe_offset(i)[].init(
                 Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
         compute_barrier[].init()
@@ -603,7 +603,7 @@ def kernel_7[
     var consumer_phase = PipelineState[num_pipeline_stages]()
     var producer_phase = PipelineState[num_pipeline_stages](0, 1, 0)
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var mma_op = MmaOpSM100_SS[
         c_type,
@@ -775,16 +775,16 @@ def blackwell_kernel_7[
 
     # Configure shared memory usage
     # Total size = capacity - 1KB_reserved_by_L1
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     # A and B per pipeline stage
     comptime AB_smem_per_stage = BM * BK * size_of[
         a_type
     ]() + BN * BK * size_of[b_type]()
     # Support double-buffer for output stages.
     comptime num_output_stages = 2
-    comptime C_smem = output_tile_shape.element_types[
+    comptime C_smem = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
+    ].static_value * output_tile_shape.Ts[
         1
     ].static_value * num_output_stages * size_of[
         c_type
@@ -1009,9 +1009,11 @@ def get_shapes_dict(
 
 
 def make_shapes_dict() -> (
-    Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic: Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher] = {
+    var dic: Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ] = {
         0: (4096, 4096, 4096),
     }
     return dic^

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Provides group normalization for experimental tensors."""
+"""Provides group normalization for :class:`~max.tensor.Tensor` inputs."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ from max.graph import ops
 from max.nn.module import Module
 from max.tensor import Tensor
 
-#: Functional form of group normalization for experimental tensors.
+#: Functional form of group normalization for :class:`~max.tensor.Tensor`
+#: inputs.
 #:
 #: See :func:`max.graph.ops.group_norm` for the underlying op and the full
 #: parameter description.
@@ -149,12 +150,13 @@ class GroupNorm(Module[[Tensor], Tensor]):
             weight = self.weight
             bias = self.bias
         else:
-            # Create temporary tensors of ones and zeros when affine=False
+            # Create temporary tensors of ones and zeros when affine=False,
+            # on every device that holds ``x``.
             weight = Tensor.ones(
-                [self.num_channels], dtype=x.dtype, device=x.device
+                [self.num_channels], dtype=x.dtype, device=x.mesh
             )
             bias = Tensor.zeros(
-                [self.num_channels], dtype=x.dtype, device=x.device
+                [self.num_channels], dtype=x.dtype, device=x.mesh
             )
 
         return group_norm(x, weight, bias, self.num_groups, self.eps)

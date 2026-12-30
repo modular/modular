@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference for array-field struct tests
-// Mojo test: test_struct_arguments_array_fields.mojo
-//
 // Array fields flatten for ABI classification, exactly as the equivalent
 // flat fields would: a struct { float v[3]; } is an HFA on AAPCS64 (s0-s2)
 // and SSE-classified on x86-64. A lowering that does not look through array

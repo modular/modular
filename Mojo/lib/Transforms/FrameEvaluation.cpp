@@ -29,6 +29,16 @@ using llvm::BitVector;
 
 namespace {
 
+/// The frame slot type that replaces a stack allocation: the element type for
+/// a single element, an array for more.
+Type allocationFrameType(StackAllocationOp stackAllocation) {
+  int64_t count = cast<IntegerAttr>(stackAllocation.getCount()).getInt();
+  if (count == 1)
+    return stackAllocation.getType().getElementType();
+  return POP::ArrayType::get(stackAllocation.getCount(),
+                             stackAllocation.getType().getElementType());
+}
+
 /// Liveness analysis in two passes over the reachable blocks: a postorder
 /// sweep that applies each block's transfer function, then back-edge
 /// propagation through the loops the CFG closes.
@@ -113,8 +123,9 @@ public:
     clonedOriginals.push_back(original);
   }
 
-  /// Updates the frame values for the clones.
-  void finalize() {
+  /// Records the clones and assigns the frame slot of every non-argument
+  /// framed value.
+  void assignFrameSlots(FrameData &frameData) {
     for (Operation *clone : clones) {
       Value result = clone->getResult(0);
       analysis.valueToIndex[result] = analysis.allValues.size();
@@ -127,6 +138,18 @@ public:
       for (OpOperand &use : clone->getOpOperands())
         if (crossesSuspend(use))
           frameValues.set(analysis.valueToIndex.at(use.get()));
+
+    // Function arguments get their slots after these.
+    for (unsigned index : frameValues.set_bits()) {
+      Value value = analysis.allValues[index];
+      if (isFunctionArgument(value))
+        continue;
+      auto allocation = value.getDefiningOp<StackAllocationOp>();
+      frameData.valueToIndexInFrame.insert(
+          {value, frameData.frameTypes.size()});
+      frameData.frameTypes.push_back(
+          allocation ? allocationFrameType(allocation) : value.getType());
+    }
   }
   /// Returns whether `value` is a tracked frame variable.
   bool isInFrame(Value value) const {
@@ -202,92 +225,31 @@ void M::KGEN::evaluateFrameByLiveness(
     FrameData &frameData, FuncOp originalFunction, Value errorValue,
     Value resultValue, FrameStateTransform rematerializeFrameValues,
     bool isHot) {
-  auto &frameTypes = frameData.frameTypes;
-  auto &valueToIndexInFrame = frameData.valueToIndexInFrame;
-  auto &argsInFrame = frameData.argsInFrame;
-
   Analysis analysis = analyze(originalFunction);
   SuspendCrossings crossings(analysis);
   BitVector frameValues = liveAnalysisTwoPass(analysis, isHot);
   auto frame = std::make_unique<LiveFrame>(
       std::move(analysis), std::move(frameValues), std::move(crossings), isHot);
   rematerializeFrameValues(originalFunction, *frame);
-  frame->finalize();
-  auto isInFrame = [&](Value value) { return frame->isInFrame(value); };
+  frame->assignFrameSlots(frameData);
 
-  // Every value live across a suspend must be added to
-  // the frame.
-  auto addToFrame = [&](Value value, Type frameVariableType) {
-    unsigned index = frameTypes.size();
-    frameTypes.push_back(frameVariableType);
-    valueToIndexInFrame.insert({value, index});
-  };
-  auto stackAllocationFrameType =
-      [](StackAllocationOp stackAllocation) -> Type {
-    int64_t count = cast<IntegerAttr>(stackAllocation.getCount()).getInt();
-    if (count == 1) {
-      return stackAllocation.getType().getElementType();
-    } else {
-      return POP::ArrayType::get(stackAllocation.getCount(),
-                                 stackAllocation.getType().getElementType());
-    }
-  };
-  // TODO(stumpOS): Build the frame by iterating the set bits of `frameValues`
-  // instead of walking every use. That assigns slots in definition order
-  // rather than first-use order, so the slot indices in the
-  // lower-async-functions tests should be updated (or dropped, except for
-  // arguments) in the same change.
+  // Arguments go after every other value, in argument order. A hot start
+  // frames only the arguments the resume reads; a cold start frames every
+  // argument that is used at all.
+  unsigned offset = frameData.frameTypes.size();
   unsigned numFrameArguments = 0;
-
-  originalFunction.walk([&](Operation *operation) {
-    // Stack allocations without marked lifetimes are checked for frame
-    // membership at their definition.
-    if (auto stackAllocation = dyn_cast<StackAllocationOp>(operation)) {
-      Value allocation = stackAllocation->getResult(0);
-      if (!stackAllocation.getMarkedLifetimes() && isInFrame(allocation))
-        addToFrame(allocation, stackAllocationFrameType(stackAllocation));
-    }
-
-    for (Value operand : operation->getOperands()) {
-      // Results and Errors are stored in the header of the continuation, not in
-      // the frame.
-      if (operand == errorValue || operand == resultValue)
-        continue;
-      if (valueToIndexInFrame.contains(operand))
-        continue;
-
-      auto blockArgument = dyn_cast<BlockArgument>(operand);
-      bool isFunctionArg =
-          blockArgument &&
-          blockArgument.getParentBlock()->getParentOp() == originalFunction;
-      if (!isInFrame(operand) && !(isFunctionArg && !isHot))
-        continue;
-
-      if (isFunctionArg) {
-        // Arguments are placed after every other value, below.
-        valueToIndexInFrame.insert({operand, numFrameArguments++});
-      } else if (auto stackAllocation =
-                     operand.getDefiningOp<StackAllocationOp>()) {
-        addToFrame(operand, stackAllocationFrameType(stackAllocation));
-      } else {
-        addToFrame(operand, operand.getType());
-      }
-    }
-  });
-
-  // Insert used arguments at end of frame, in first-use order. The walk
-  // recorded each one's first-use position in place of its frame slot.
-  unsigned offset = frameTypes.size();
-  frameTypes.resize(offset + numFrameArguments);
   for (auto [index, functionArg] :
        llvm::enumerate(originalFunction.getRegion().front().getArguments())) {
-    auto frameSlotMaybe = valueToIndexInFrame.find(functionArg);
-    if (frameSlotMaybe == valueToIndexInFrame.end())
+    if (functionArg == errorValue || functionArg == resultValue)
       continue;
-    unsigned &frameSlot = frameSlotMaybe->second;
-    frameSlot += offset;
-    frameTypes[frameSlot] = functionArg.getType();
-    argsInFrame.push_back(FrameData::ArgInFrame(index, frameSlot));
+    if (!frame->isInFrame(functionArg) && (isHot || functionArg.use_empty()))
+      continue;
+    frameData.valueToIndexInFrame.insert(
+        {functionArg, offset + numFrameArguments});
+    frameData.frameTypes.push_back(functionArg.getType());
+    frameData.argsInFrame.push_back(
+        FrameData::ArgInFrame(index, offset + numFrameArguments));
+    ++numFrameArguments;
   }
 
   frame->collectFirstState(frameData);

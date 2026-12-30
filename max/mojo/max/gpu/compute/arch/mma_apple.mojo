@@ -97,7 +97,7 @@ def apple_mma_load[
         for el in range(8):
             var row = row_lo + (Int(el > 3) * 8)
             var col = col_base + (el & 3)
-            frag[el] = ptr[unsafe_offset=row * row_stride + col * col_stride]
+            frag[el] = ptr.unsafe_offset(row * row_stride + col * col_stride)[]
         return frag
 
 
@@ -138,7 +138,7 @@ def apple_mma_store[
         for el in range(8):
             var row = row_lo + (Int(el > 3) * 8)
             var col = col_base + (el & 3)
-            ptr[unsafe_offset=row * row_stride + col * col_stride] = frag[el]
+            ptr.unsafe_offset(row * row_stride + col * col_stride)[] = frag[el]
 
 
 @inline(.always)
@@ -175,7 +175,9 @@ def apple_mma_load_8x8[
         var frag = SIMD[dtype, 2]()
         for el in range(2):
             var col = col_base + el
-            frag[el] = ptr[unsafe_offset=row_lo * row_stride + col * col_stride]
+            frag[el] = ptr.unsafe_offset(
+                row_lo * row_stride + col * col_stride
+            )[]
         return frag
 
 
@@ -209,7 +211,9 @@ def apple_mma_store_8x8[
     else:
         for el in range(2):
             var col = col_base + el
-            ptr[unsafe_offset=row_lo * row_stride + col * col_stride] = frag[el]
+            ptr.unsafe_offset(row_lo * row_stride + col * col_stride)[] = frag[
+                el
+            ]
 
 
 @inline(.always)

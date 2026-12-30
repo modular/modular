@@ -76,24 +76,26 @@ Both directories hold tested MAX code, but they serve different owners:
 
 ## Coverage report
 
-To see which MAX docs pages have tested Python and Mojo snippets, run the
-on-demand coverage script from the repo root:
+To see which MAX docs pages have Python and Mojo snippets that CI tests, run
+the coverage scripts from the repo root:
 
 ```bash
-python3 max/docs/site/scripts/report-code-coverage.py
-# or:
-./bazelw run //max/docs/site/scripts:report-code-coverage
+python3 max/docs/site/scripts/resolve-doc-test-targets.py \
+  --output /tmp/test-map.json
+python3 max/docs/site/scripts/report-code-coverage.py \
+  --test-map /tmp/test-map.json --markdown /tmp/code-coverage.md
 ```
 
-That writes `max/docs/site/scripts/code-coverage.md` by default. Pass
-`--markdown PATH` to write somewhere else.
+The first script runs `bazel query` to find the tests that depend on each
+file in this directory and in `max/examples/`, and writes each file's CI
+status: tested in CI, tested only on GPU lanes, manual tests only, or no
+test. The second script matches every Python and Mojo fence on the pages
+under `max/docs/site/docs/` (except `_includes/`) against those files. A
+block counts as tested only when it fully matches a file that CI tests.
 
-The report groups every page under `max/docs/site/` (except `code/`,
-`_includes/`, `releases/`, and `scripts/`) into pages with no code examples,
-pages with examples but no tests, and pages with examples plus tests. For the
-last group it reports how many Python and Mojo fences match a file in
-`max/docs/site/code/` or a `# DOC:`-tagged file in `max/examples/`.
+Blocks of 3 or fewer lines, and blocks that a `SKIP_TEST_LINES` rule
+exempts, are ignored and listed with their reason.
 
-Pass `--json PATH` to also write a machine-readable report for later
-automation. `--fail-under PERCENT` exits non-zero when overall block coverage
-drops below that threshold; it is off by default.
+Without `--test-map` the report skips the Bazel step and counts every full
+match as tested. Without `--markdown` it prints the report. Pass
+`--json PATH` to also write a machine-readable report.

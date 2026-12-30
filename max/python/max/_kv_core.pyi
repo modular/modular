@@ -208,13 +208,13 @@ class LittleKVCacheBlock:
 
     @property
     def is_null(self) -> bool:
-        """Whether this is the null block, ``bid`` 0, that dummy and padding requests share."""
+        """Whether this is its cache's null block, which dummy and padding requests share."""
 
     @property
     def ref_cnt(self) -> int:
         """How many requests hold this block.
 
-        Always 0 for the null block, whose references are never counted.
+        Always 1 for the null block, which pins its huge block for life.
 
         Raises:
             RuntimeError: If the block's pool no longer exists, as does
@@ -255,27 +255,26 @@ class JengaBlockPool:
     """A pool of huge blocks, each subdividable into one cache's little blocks.
 
     Every cache tiles the same bytes at its own page size, so a huge block is
-    ``cache_ratios[cache_id]`` blocks of cache ``cache_id``. Huge block 0 is
-    spent on the null block (``N``) that dummy and padding requests share,
-    which leaves the rest of it (``.``) unusable, and starts real ids at 1 and
-    at ``ratio``::
+    ``cache_ratios[cache_id]`` blocks of cache ``cache_id``. Each cache pins
+    a huge block for life, in cache order from the lowest, and its first page
+    is the null block (``N``) that the cache's dummy and padding requests
+    share; the rest of it are ordinary pages of that cache::
 
       huge block     |     0     |     1     |     2     |     3     |
-      global  (x4)   | N| .| .| .| 4| 5| 6| 7| 8| 9|10|11|12|13|14|15|
-      sliding (x2)   |  N  |  .  |  2  |  3  |  4  |  5  |  6  |  7  |
+      global  (x4)   | N| 1| 2| 3| - - - - - | 8| 9|10|11|12|13|14|15|
+      sliding (x2)   | - - - - - |  N  |  3  |  4  |  5  |  6  |  7  |
 
-    A little block's ``bid`` is thus its index in its own cache's id space.
-    ``num_huge_blocks`` counts huge block 0, so a pool needs at least two of
-    them to hand anything out.
+    A little block's ``bid`` is thus its index in its own cache's id space,
+    and a pool needs a huge block per cache.
 
     Those views alias, so a huge block serves one cache at a time -- its
     ``little_block_type`` -- and at most one row of each column exists. Here
-    the global cache holds huge block 1, the sliding cache holds 2, and 3 is
-    free for either of them to claim::
+    the global cache holds huge blocks 0 and 2, the sliding cache holds 1,
+    and 3 is free for either of them to claim::
 
       huge block     |     0     |     1     |     2     |     3     |
-      global  (x4)   | N| .| .| .| 4| 5| 6| 7| - - - - - | - - - - - |
-      sliding (x2)   |  N  |  .  | - - - - - |  4  |  5  | - - - - - |
+      global  (x4)   | N| 1| 2| 3| - - - - - | 8| 9|10|11| - - - - - |
+      sliding (x2)   | - - - - - |  N  |  3  | - - - - - | - - - - - |
 
     Bytes change hands only while nothing references them, so the split
     between caches follows live demand rather than a knob. A huge block is
@@ -314,8 +313,8 @@ class JengaBlockPool:
     ``Exception``.
 
     Args:
-        num_huge_blocks: How many huge blocks the pool tiles, huge block 0
-            (the null block) included.
+        num_huge_blocks: How many huge blocks the pool tiles, the ones the
+            null blocks pin included.
         cache_ratios: How many little blocks of each cache fit in a huge
             block, by cache id.
         min_huge_bid: The lowest huge block allocation may hand out. Tests
@@ -323,9 +322,8 @@ class JengaBlockPool:
             index arithmetic overflows first; ``0`` allows every block.
 
     Raises:
-        ValueError: If ``num_huge_blocks`` is below 2, ``cache_ratios`` is
-            empty or not all positive, or ``min_huge_bid`` leaves no huge
-            block to allocate.
+        ValueError: If ``cache_ratios`` is empty or not all positive, or
+            ``min_huge_bid`` leaves fewer huge blocks than caches.
     """
 
     def __init__(
@@ -337,7 +335,7 @@ class JengaBlockPool:
     ) -> None: ...
     @property
     def num_huge_blocks(self) -> int:
-        """How many huge blocks the pool tiles, the null block's included."""
+        """How many huge blocks the pool tiles."""
 
     @property
     def num_allocatable_huge_blocks(self) -> int:
@@ -359,8 +357,8 @@ class JengaBlockPool:
     def null_little_blocks(self) -> dict[str, LittleKVCacheBlock]:
         """Each cache's null block, which dummy and padding requests share.
 
-        Its reference count is never counted, so no path can free it, evict
-        it, or hand it out.
+        It pins its huge block, and no path can free it, evict it, or hand it
+        out.
         """
 
     def alloc_block(self, cache_id: str) -> LittleKVCacheBlock:
@@ -437,8 +435,7 @@ class JengaBlockPool:
         """Returns the little block ``bid`` of ``cache_id``.
 
         Raises:
-            IndexError: If ``cache_id`` has no such block. Of huge block 0
-                only bid 0, the null block, exists.
+            IndexError: If ``cache_id`` has no such block.
         """
 
     def num_free_blocks(self, cache_id: str) -> int:
@@ -455,7 +452,8 @@ class JengaBlockPool:
 
         Returns:
             ``(referenced, cached, free, claimed_huge_blocks,
-            parked_huge_blocks)``.
+            parked_huge_blocks)``, leaving out the null block and the huge
+            block it pins.
         """
 
     @property

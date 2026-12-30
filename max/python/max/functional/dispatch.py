@@ -14,13 +14,18 @@
 """Provides :func:`call_on_mesh`, which runs a function on each mesh device.
 
 Functional ops, collectives, creation ops and per-device model code all run
-through it.
+through it. An op is a function whose calls go through the interpreter stack:
+each call goes to the topmost interpreter that owns one of its tensors, and
+eval, at the bottom of every stack, runs the op's body.
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
-from typing import Any
+from contextvars import ContextVar, Token
+from types import TracebackType
+from typing import Any, TypeVar, cast
 
 from max import tree
 from max.driver import CPU
@@ -37,6 +42,83 @@ from max.tensor.sharding.per_shard_dim import PerShardDim
 from max.tensor.tensor import Tensor, default_device
 
 
+class _Interpreter:
+    """One level of the interpreter stack.
+
+    It owns the tensors whose ``_interpreter`` attribute is itself. Entering
+    it as a context pushes it onto the stack. The base class is eval: it runs
+    the op's body.
+    """
+
+    below: _Interpreter | None = None
+    _token: Token[_Interpreter]
+
+    def handle(
+        self, op: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> Any:
+        """Handles one call of ``op``."""
+        return op._body(*args, **kwargs)
+
+    def __enter__(self) -> _Interpreter:
+        self.below = _top.get()
+        self._token = _top.set(self)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _top.reset(self._token)
+
+
+_EVAL = _Interpreter()
+_top: ContextVar[_Interpreter] = ContextVar("max_interpreter", default=_EVAL)
+
+_Body = TypeVar("_Body", bound=Callable[..., Any])
+
+
+def _op(body: _Body) -> _Body:
+    """Makes ``body`` an op: every call goes through the interpreter stack.
+
+    A call goes to the topmost interpreter that owns one of its tensors, or
+    to eval when none does.
+    """
+
+    @functools.wraps(body)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        top = _top.get()
+        if top is _EVAL:
+            # No transform is running: nothing can intercept the call.
+            return body(*args, **kwargs)
+        tensors = tree.leaves((args, kwargs), leaf=Tensor)
+        owners = {getattr(t, "_interpreter", None) for t in tensors} - {None}
+        stack: list[_Interpreter] = []
+        level: _Interpreter | None = top
+        while level is not None:
+            stack.append(level)
+            level = level.below
+        # An owner off the stack returned before its tensor was used, or sits
+        # above a function that read its tensor without receiving it.
+        if not owners <= set(stack):
+            raise ValueError(
+                f"{call.__name__}: an argument is a tensor of a transform "
+                "that is no longer running"
+            )
+        handler = next((i for i in stack if i in owners), _EVAL)
+        # The handler runs with the interpreter below it on top, so the ops
+        # its rule calls start one level further down.
+        token = _top.set(handler.below or _EVAL)
+        try:
+            return handler.handle(call, args, kwargs)
+        finally:
+            _top.reset(token)
+
+    call.__dict__["_body"] = body
+    return cast(_Body, call)
+
+
 def call_on_mesh(
     fn: Callable[..., Any],
     mesh: DeviceMesh,
@@ -44,7 +126,7 @@ def call_on_mesh(
     *,
     out_specs: DeviceMapping | Sequence[DeviceMapping] | None = None,
 ) -> Callable[..., Any]:
-    """Wraps ``fn`` to run on each device of ``mesh`` or on groups of devices.
+    """Returns a function that runs ``fn`` on each device or group of ``mesh``.
 
     Use it for code that a sharding rule cannot express, such as a
     collective kernel or model code that differs per device. It is similar
@@ -73,23 +155,37 @@ def call_on_mesh(
     on a 2x2 mesh with axes ``("dp", "tp")``, grouping along ``"tp"`` makes
     the groups of devices ``[0, 1]`` and ``[2, 3]``.
 
-    .. skip: next
+    Add a different offset to each device's shard, which no sharding rule
+    can express:
 
     .. code-block:: python
 
         from max import functional as F
-        from max.tensor.sharding import DeviceMapping, Replicated
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
         from max.tensor.sharding.action import PerShard
-        from max.graph import ops
 
-        # Sums the shards of x over the devices along "tp". ops.allreduce.sum
-        # takes a list of tensors and a list of signal buffers, one per device.
-        summed = F.call_on_mesh(
-            ops.allreduce.sum,
-            x.mesh,
-            ("tp",),
-            out_specs=DeviceMapping(x.mesh, (Replicated(),)),
-        )(x, PerShard(signal_buffers))
+        # Two slots on the same CPU stand in for two devices.
+        mesh = DeviceMesh(
+            devices=(CPU(), CPU()), mesh_shape=(2,), axis_names=("tp",)
+        )
+        rows = DeviceMapping(mesh, (Sharded(0),))
+        x = F.zeros([4, 2], dtype=DType.float32, device=rows)
+
+        add_offset = F.call_on_mesh(
+            lambda shard, offset: shard + offset, mesh, out_specs=rows
+        )
+        y = add_offset(x, PerShard([1.0, 2.0]))
+        # y is [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0], [2.0, 2.0]].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        np.testing.assert_allclose(
+            y.to_numpy(), [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0], [2.0, 2.0]]
+        )
 
     Args:
         fn: A function of single-device values.

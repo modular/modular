@@ -27,6 +27,7 @@ from typing_extensions import override
 # Ideally these can be determined from bazel, but some of them cannot be, specifically
 # ones that share a top-level namespace, like the google and otel ones.
 _THIRD_PARTY_IMPORTS = {
+    "agentx_harness": ["agentx_cli", "aiperf"],
     "apache_tvm_ffi": ["tvm_ffi"],
     "flashinfer_python": ["flashinfer"],
     "google_auth": [
@@ -122,10 +123,15 @@ class _ImportFinder(cst.BatchableMetadataProvider[list[str]]):
 
     @override
     def visit_Import(self, node: cst.Import) -> None:
-        for name in node.names:
-            self.set_metadata(
-                node, [f"{cst_help.get_full_name_for_node_or_raise(name.name)}"]
-            )
+        # Every name of `import a, b`: setting the metadata once per name
+        # would keep only the last one.
+        self.set_metadata(
+            node,
+            [
+                cst_help.get_full_name_for_node_or_raise(name.name)
+                for name in node.names
+            ],
+        )
 
     @override
     def visit_ImportFrom(self, node: cst.ImportFrom) -> None:

@@ -46,13 +46,14 @@ from std.utils._ansi import Text, Color
 from std.reflection import call_location, SourceLocation
 
 # ===-----------------------------------------------------------------------===#
-# DEFAULT_LEVEL
+# default_level
 # ===-----------------------------------------------------------------------===#
 
-comptime DEFAULT_LEVEL = Level._from_str(
+comptime default_level = Level._from_str(
     get_defined_string["LOGGING_LEVEL", "NOTSET"]()
 )
 """The default logging level, determined by the LOGGING_LEVEL environment variable."""
+
 
 # ===-----------------------------------------------------------------------===#
 # Level
@@ -95,34 +96,6 @@ struct Level(
     comptime critical = Self(60)
     """A serious error indicating that the program itself may be unable to continue running."""
 
-    @deprecated(use=notset)
-    comptime NOTSET = Self.notset
-    """Deprecated."""
-
-    @deprecated(use=trace)
-    comptime TRACE = Self.trace
-    """Deprecated."""
-
-    @deprecated(use=debug)
-    comptime DEBUG = Self.debug
-    """Deprecated."""
-
-    @deprecated(use=info)
-    comptime INFO = Self.info
-    """Deprecated."""
-
-    @deprecated(use=warning)
-    comptime WARNING = Self.warning
-    """Deprecated."""
-
-    @deprecated(use=error)
-    comptime ERROR = Self.error
-    """Deprecated."""
-
-    @deprecated(use=critical)
-    comptime CRITICAL = Self.critical
-    """Deprecated."""
-
     @inline(.always)
     def __eq__(self, other: Self) -> Bool:
         """Returns True if this level equals the other level.
@@ -153,19 +126,19 @@ struct Level(
             The corresponding Color of the level.
         """
         if self == Self.trace:
-            return Color.GREEN
+            return .green
         if self == Self.debug:
-            return Color.GREEN
+            return .green
         if self == Self.info:
-            return Color.YELLOW
+            return .yellow
         if self == Self.warning:
-            return Color.BLUE
+            return .blue
         if self == Self.error:
-            return Color.MAGENTA
+            return .magenta
         if self == Self.critical:
-            return Color.RED
+            return .red
 
-        return Color("")
+        return .none
 
     @staticmethod
     def _from_str(name: StringSpan) -> Self:
@@ -224,7 +197,7 @@ struct Level(
 # ===-----------------------------------------------------------------------===#
 
 
-struct Logger[level: Level = DEFAULT_LEVEL](ImplicitlyCopyable):
+struct Logger[level: Level = default_level](ImplicitlyCopyable):
     """A logger that outputs messages at or above a specified severity level.
 
     Parameters:

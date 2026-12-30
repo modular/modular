@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests "Handle missing functions and unsafe signatures" in
+# Tests "Handle missing functions" in
 # interop/libraries.mdx: Mojo checks only the functions the program calls. A
 # function that nothing calls can use a missing symbol, and the program still
 # builds and runs.

@@ -41,7 +41,7 @@ def test_pairs_with_the_modulev3_target() -> None:
     assert arch.checkpoint_draft_width is not None
 
 
-def test_mixed_batches_advance_draft_less() -> None:
+def test_does_not_verify_mixed_batches() -> None:
     arch = spec_decode_architecture(
         "NemotronHForCausalLM",
         "dspark",

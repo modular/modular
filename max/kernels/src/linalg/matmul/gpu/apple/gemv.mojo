@@ -59,8 +59,8 @@ def _accumulate_chunk[
     rows_per_warp: Int,
     tile_k: Int,
 ](
-    a: TileTensor[in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[in_type, w_layout, ImmutAnyOrigin, Engine=w_engine],
+    a: TileTensor[in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[in_type, w_layout, ImmAnyOrigin, Engine=w_engine],
     k0: Int,
     w_rows: Array[Int, rows_per_warp],
     m_idx: Array[Int, tile_m],
@@ -99,8 +99,8 @@ def apple_gemv_kernel[
     unroll: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[in_type, w_layout, ImmutAnyOrigin, Engine=w_engine],
+    a: TileTensor[in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[in_type, w_layout, ImmAnyOrigin, Engine=w_engine],
     m_arg: Int32,
     n_arg: Int32,
     k_arg: Int32,

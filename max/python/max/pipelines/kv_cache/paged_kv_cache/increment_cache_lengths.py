@@ -64,15 +64,19 @@ def increment_cache_lengths_from_counts(
         for gpu_idx in device_indices:
             cache_length = cache_lengths[gpu_idx]
             assert isinstance(cache_length, TensorValue)
-            local_lengths = ops.slice_tensor(
-                lengths_all[gpu_idx],
-                [
-                    (
-                        slice(data_parallel_splits[replica_idx], end_idx),
-                        f"length_split_{gpu_idx}",
-                    )
-                ],
-            )
+            local_lengths = lengths_all[gpu_idx]
+            # A single replica owns the whole batch, so a slice would only add
+            # a new symbolic dim.
+            if dp > 1:
+                local_lengths = ops.slice_tensor(
+                    local_lengths,
+                    [
+                        (
+                            slice(data_parallel_splits[replica_idx], end_idx),
+                            f"length_split_{gpu_idx}",
+                        )
+                    ],
+                )
             increment_amount = local_lengths.cast(cache_length.dtype).rebind(
                 cache_length.shape
             )

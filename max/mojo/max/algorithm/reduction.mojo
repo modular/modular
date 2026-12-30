@@ -95,15 +95,11 @@ def _get_nd_indices_from_flat_index[
     # drop last is set.
     comptime if rank == 2:
         if skip_dim == 1:
-            res[0] = rebind[Result.element_types[0]](
-                Scalar[out_dtype](flat_index)
-            )
-            res[1] = rebind[Result.element_types[1]](Scalar[out_dtype](0))
+            res[0] = rebind[Result.Ts[0]](Scalar[out_dtype](flat_index))
+            res[1] = rebind[Result.Ts[1]](Scalar[out_dtype](0))
         else:
-            res[0] = rebind[Result.element_types[0]](Scalar[out_dtype](0))
-            res[1] = rebind[Result.element_types[1]](
-                Scalar[out_dtype](flat_index)
-            )
+            res[0] = rebind[Result.Ts[0]](Scalar[out_dtype](0))
+            res[1] = rebind[Result.Ts[1]](Scalar[out_dtype](flat_index))
         return res
 
     var curr_index = Scalar[out_dtype](flat_index)
@@ -112,13 +108,13 @@ def _get_nd_indices_from_flat_index[
         # There is one dimension we skip, this represents the inner loop that
         # is being traversed.
         if i == skip_dim:
-            res[i] = rebind[Result.element_types[i]](Scalar[out_dtype](0))
+            res[i] = rebind[Result.Ts[i]](Scalar[out_dtype](0))
         else:
             var quotient, remainder = divmod(
                 curr_index, Scalar[out_dtype](shape[i].value())
             )
             curr_index = quotient
-            res[i] = rebind[Result.element_types[i]](remainder)
+            res[i] = rebind[Result.Ts[i]](remainder)
 
     return res
 
@@ -158,7 +154,7 @@ def _reduce_generator[
     reduce_function: ReduceFnType,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
-    """Reduce the given tensor using the given reduction function. The
+    """Reduces the given tensor using the given reduction function. The
     num_reductions parameter enables callers to execute fused reductions. The
     reduce_0_fn and output_0_fn should be implemented in a way which routes
     between the fused reduction methods using their reduction_idx parameter.
@@ -187,7 +183,7 @@ def _reduce_generator[
         _reduce_generator_cpu[reduce_dim=reduce_dim](
             shape, init, input_0_fn, output_0_fn, reduce_function
         )
-    elif case .Some(plugin_reduce) = CurrentPlugin.reduce_generator_fn:
+    elif case .some(plugin_reduce) = CurrentPlugin.reduce_generator_fn:
         # The plugin hook takes `reduce_dim` as a runtime argument; feed it the
         # compile-time value.
         return plugin_reduce[num_reductions, init_type](
@@ -233,7 +229,7 @@ def _reduce_generator[
     reduce_function: ReduceFnType,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
-    """Reduce the given tensor using the given reduction function.
+    """Reduces the given tensor using the given reduction function.
 
     Parameters:
         InputFnType: The type of `input_0_fn` (inferred).
@@ -435,10 +431,7 @@ def reduce[
 
 
 @inline(.always)
-def _simd_max[
-    dtype: DType,
-    simd_width: SIMDLength,
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_max[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the max element in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_max()
@@ -517,9 +510,7 @@ def min[dtype: DType](src: Span[Scalar[dtype], _]) raises -> Scalar[dtype]:
 
 
 @inline(.always)
-def _simd_sum[
-    dtype: DType, simd_width: SIMDLength
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_sum[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the sum of elements in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_add()

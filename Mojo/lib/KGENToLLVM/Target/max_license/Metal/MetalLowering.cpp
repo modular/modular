@@ -915,6 +915,9 @@ public:
     Value result = LLVM::UndefOp::create(rewriter, op.getLoc(), types[0]);
     result = LLVM::InsertValueOp::create(rewriter, op.getLoc(), result,
                                          oldValue, ArrayRef<int64_t>{0});
+    swapped = getTypeConverter()->convertToMemoryValue(
+        rewriter, op.getLoc(), swapped,
+        (*cast<StructType>(op.getType()).getElementTypes())[1]);
     result = LLVM::InsertValueOp::create(rewriter, op.getLoc(), result, swapped,
                                          ArrayRef<int64_t>{1});
 

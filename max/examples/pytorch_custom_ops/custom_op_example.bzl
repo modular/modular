@@ -7,6 +7,7 @@ def custom_op_example_py_binary(
         srcs,
         create_test = True,
         extra_data = [],
+        tags = [],
         **kwargs):
     modular_py_binary(
         name = name,
@@ -22,7 +23,7 @@ def custom_op_example_py_binary(
         ],
         visibility = ["//visibility:private"],
         testonly = True,
-        **kwargs
+        **kwargs,
     )
 
     # Run each example as a simple non-zero-exit-code test.
@@ -32,4 +33,5 @@ def custom_op_example_py_binary(
             name = name + ".example-test",
             args = [],
             binary = name,
+            tags = tags,
         )

@@ -27,11 +27,7 @@ from std.math.uutils import udivmod
 from std.sys import align_of, simd_width_of, size_of
 from max.gpu import block_dim, block_idx, global_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorLayout,
@@ -68,13 +64,13 @@ def _im2col_ndhwc_kernel[
 ](
     im2col_ptr: MutPointer[Scalar[input_dtype], MutAnyOrigin],
     input: TileTensor[
-        input_dtype, input_layout_type, ImmutAnyOrigin, Engine=input_engine
+        input_dtype, input_layout_type, ImmAnyOrigin, Engine=input_engine
     ],
     filter: TileTensor[
-        filter_dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        filter_dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     output: TileTensor[
-        output_dtype, output_layout_type, ImmutAnyOrigin, Engine=output_engine
+        output_dtype, output_layout_type, ImmAnyOrigin, Engine=output_engine
     ],
     pad_d: Int32,
     pad_h: Int32,
@@ -181,7 +177,7 @@ def _transpose_qrscf_to_nk[
     filter_engine: TensorEngine,
 ](
     filter: TileTensor[
-        dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):
@@ -220,7 +216,7 @@ def _transpose_fcqrs_to_nk[
     filter_engine: TensorEngine,
 ](
     filter: TileTensor[
-        dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):
@@ -391,9 +387,11 @@ def dispatch_im2col_matmul_conv3d[
         ](
             filter.as_imm(),
             filter_nk_buf,
-            grid_dim=transpose_grid,
-            block_dim=transpose_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=transpose_grid,
+                block_dim=transpose_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
     else:
         ctx.enqueue_function[
@@ -403,9 +401,11 @@ def dispatch_im2col_matmul_conv3d[
         ](
             filter.as_imm(),
             filter_nk_buf,
-            grid_dim=transpose_grid,
-            block_dim=transpose_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=transpose_grid,
+                block_dim=transpose_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
     # --- Decide M-tile size so scratch stays bounded. ---
@@ -460,9 +460,11 @@ def dispatch_im2col_matmul_conv3d[
             Int32(stride[2]),
             Int32(_m_offset),
             Int32(_m_count),
-            grid_dim=_m_count,
-            block_dim=im2col_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=_m_count,
+                block_dim=im2col_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
         var a_tt = TileTensor(im2col_buf, row_major(_m_count, K))

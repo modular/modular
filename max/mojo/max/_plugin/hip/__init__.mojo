@@ -14,19 +14,32 @@
 from std.atomic import Ordering, fence
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
+from std.path import Path
 from std.sys import bit_width_of, llvm_intrinsic
 from std.sys.defines import get_defined_bool
 from std.sys.info import CompilationTarget
 
+from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import readfirstlane
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
 )
 
+from .._dumper import _dump_llvm, _no_dump_code, _write_dump
 from .._shuffle import shuffle_words
 from .._trait import MaxPlugin, MaxPluginHooks
-from max._driver.max_license.hal._plugin.hip.hip_plugin import HipHalPluginHooks
+from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
+)
+from max._driver.max_license.hal.kernel_args import (
+    HalKernelArgs,
+    UntypedKernelArgsSpan,
+)
+from max._driver.max_license.hal.plugins import FunctionHandle
+from max._driver.max_license.hal.queue import Queue
+from max._driver.max_license.hal.status import HALError
 
 comptime _USE_EXPERIMENTAL_AMD_BLOCK_SYNC_LDS_WITHOUT_SYNC_VMEM = get_defined_bool[
     "USE_EXPERIMENTAL_AMD_BLOCK_SYNC_LDS_WITHOUT_SYNC_VMEM", False
@@ -62,6 +75,14 @@ struct HipMaxPlugin(MaxPlugin):
     comptime HookFor = HipMaxPluginHooks[_]
 
 
+def _strip_inline_asm_markers(asm: StringSpan) -> String:
+    """Returns `asm` without the comment lines the AMDGPU backend puts around
+    each inline assembly block."""
+    return (
+        String(asm).replace("\t;;#ASMSTART\n", "").replace("\t;;#ASMEND\n", "")
+    )
+
+
 struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     # gfx9 (GCN and CDNA 2 through 4) runs wave64; gfx10 and later, RDNA and
     # CDNA 5, run wave32.
@@ -69,11 +90,85 @@ struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         "gfx9"
     ) else 32
 
-    comptime HalHooks = HipHalPluginHooks
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_constant_memory=True
+    ]
+    comptime extensions = HIPHALExtensions
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
 
-    @inline(.always)
+    comptime dump_form_names: StaticString = "asm,llvm"
+    """AMD GPUs have no vendor IR, so `vendor_ir` is skipped."""
+
+    @staticmethod
+    def dump_form[
+        func_type: TrivialRegisterPassable,
+        //,
+        func: func_type,
+        *,
+        form: StaticString,
+        target: CompilationTarget,
+        compile_options: StaticString,
+        link_options: StaticString,
+    ](stem: Optional[Path]) raises:
+        """Writes the AMDGCN assembly to `<stem>.s` for `asm`, or the
+        optimized LLVM IR to `<stem>.ll` for `llvm`.
+
+        Parameters:
+            func_type: The type of `func` (inferred).
+            func: The function to dump, as a launch compiles it.
+            form: The form to dump.
+            target: The AMD target `func` is compiled for.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+
+        Args:
+            stem: The path to write the form to, with its file extension
+                appended; with none, the form prints.
+
+        Raises:
+            If the dump can't be written.
+        """
+        comptime if form == "asm":
+            var asm = _compile_code[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ]().asm
+            _write_dump(_strip_inline_asm_markers(asm), stem, ".s")
+        else:
+            comptime assert form == "llvm", _no_dump_code(form)
+            _dump_llvm[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](stem)
+
+    @staticmethod
+    def enqueue[
+        target: CompilationTarget,
+        Args: HalKernelArgs,
+        //,
+    ](
+        queue: Queue[target],
+        func: FunctionHandle,
+        args: Args,
+        execution_config: Self.ExecutionConfigType,
+    ) raises HALError:
+        """Launches `func` as a grid/block kernel."""
+        var slots = args.slots()
+        queue.execute_grid_block(
+            func,
+            execution_config,
+            args=UntypedKernelArgsSpan(
+                slots.addrs.unsafe_ptr(),
+                slots.sizes.unsafe_ptr(),
+                UInt32(args.num_slots()),
+            ),
+        )
+
     @staticmethod
     def shuffle_idx_fn[
         dtype: DType, simd_width: SIMDLength, //

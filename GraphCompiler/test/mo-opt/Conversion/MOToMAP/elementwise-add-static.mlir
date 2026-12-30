@@ -18,5 +18,5 @@ mo.graph @add(
 // CHECK:           map.iter.elementwise<[8, 16, 128]>{{$}}
 // CHECK:             [[XV:%.*]] = map.load %{{.*}}[[[IDX:%.*]]] : !mo.tensor<[8, 16, 128], f32>
 // CHECK:             [[YV:%.*]] = map.load %{{.*}}[[[IDX]]] : !mo.tensor<[8, 16, 128], f32>
-// CHECK:             map.call.elementwise @{{.+}}.Add([[IDX]], [[XV]], [[YV]])
+// CHECK:             map.call.elementwise @{{.+}}.Add([[XV]], [[YV]])
 // CHECK:             map.store %{{.*}}[[[IDX]]] = %{{.*}} : !mo.tensor<[8, 16, 128], f32>

@@ -13,7 +13,7 @@
 """Real by-value GPU launch test for `Coord`'s `DevicePassable` conformance.
 
 `test_device_passable.mojo` covers `Coord`'s host-side encoding (bytes into a
-host buffer via `DefaultDeviceTypeEncoder`). This test closes the remaining gap
+host buffer via the default encoder). This test closes the remaining gap
 by launching a kernel that receives a `Coord` and reads it back on the device,
 so the host->device transfer is exercised end to end.
 
@@ -26,6 +26,7 @@ kernel's parameters reads a wrong value instead of passing.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal, TestSuite
 from std.utils.coord import Coord, CoordLike, Idx
@@ -37,7 +38,7 @@ comptime _TAG = 0x5A5A_1234
 # `encode_fields` exactly as `TileTensor` does for its `Layout` (whose
 # `_shape`/`_stride` are `Coord`s).
 @fieldwise_init
-struct CoordBox(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
+struct CoordBox(DevicePassable, ImplicitlyCopyable, RegisterPassable):
     var dims: Coord[Int64, Int64]
     var tag: Int64
 
@@ -53,8 +54,8 @@ struct CoordBox(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
 # unconditionally and needs no `global_idx`.
 def _read_back_kernel(box: CoordBox, dst: Pointer[Int64, MutAnyOrigin]):
     dst[] = Int64(Int(box.dims[0]))
-    dst[unsafe_offset=1] = Int64(Int(box.dims[1]))
-    dst[unsafe_offset=2] = Int64(box.tag)
+    dst.unsafe_offset(1)[] = Int64(Int(box.dims[1]))
+    dst.unsafe_offset(2)[] = Int64(box.tag)
 
 
 def test_coord_field_survives_device_launch() raises:
@@ -81,11 +82,11 @@ def _read_back_coord_kernel[
 ](
     c: Coord[*element_types],
     tag: Int64,
-    dst: MutPointer[Int64, MutUntrackedOrigin],
+    dst: MutPointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     comptime for i in range(c.rank):
-        dst[unsafe_offset=i] = Int64(Int(c[i].value()))
-    dst[unsafe_offset=c.rank] = tag
+        dst.unsafe_offset(i)[] = Int64(Int(c[i].value()))
+    dst.unsafe_offset(c.rank)[] = tag
 
 
 def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
@@ -94,7 +95,7 @@ def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
     with DeviceContext() as ctx:
         var out_dev = ctx.enqueue_create_buffer[.int64](rank + 1)
         out_dev.enqueue_fill(-1)
-        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).element_types]](
+        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).Ts]](
             c, Int64(_TAG), out_dev.unsafe_ptr(), grid_dim=1, block_dim=1
         )
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)
@@ -132,8 +133,8 @@ def test_captured_dynamic_coord() raises:
 
         def kernel() {var c, var tag, var dst}:
             comptime for i in range(rank):
-                dst[unsafe_offset=i] = Int64(Int(c[i].value()))
-            dst[unsafe_offset=rank] = tag
+                dst.unsafe_offset(i)[] = Int64(Int(c[i].value()))
+            dst.unsafe_offset(rank)[] = tag
 
         ctx.enqueue_closure(kernel, grid_dim=1, block_dim=1)
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)

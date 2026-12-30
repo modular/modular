@@ -81,18 +81,12 @@ bool canJoinBlob(RoutineOp routine, SymbolTable &symbols,
   // Inputs are tensors or buffers, and outputs other than the chain are
   // tensors.
   auto isTensor = [](Type type) { return isa<MO::TensorType>(type); };
-  [[maybe_unused]] auto isBuffer = [](Type type) {
-    return isa<MO::BufferType>(type);
-  };
   auto isTensorOrBuffer = [](Type type) {
     return isa<MO::TensorType, MO::BufferType>(type);
   };
   if (!llvm::all_of(routine.getInputs().getTypes(), isTensorOrBuffer) ||
       !llvm::all_of(nonChainOutputs(routine).getTypes(), isTensor))
     return false;
-  ASSERT_STREAM(routine.getChain() ||
-                    llvm::none_of(routine.getInputs().getTypes(), isBuffer),
-                << "a routine that reads a buffer has a chain");
 
   // Only named dims, and one context. The blob shares one argument per dim
   // name, so an unnamed dim could stand for any dim.
@@ -322,6 +316,9 @@ bool isReadOutside(RoutineOp routine, SymbolTable &symbols,
   Block *block = routine->getBlock();
   auto device = MO::getDeviceOrDefaultAny(routine);
   SmallVector<Value> values(routine->result_begin(), routine->result_end());
+  // Chain joins can read other joins, so visit each join once. Walking every
+  // path to a join takes time exponential in the depth of the join chain.
+  llvm::DenseSet<Value> visited(values.begin(), values.end());
   while (!values.empty()) {
     for (Operation *user : values.pop_back_val().getUsers()) {
       // A reader nested in a region, such as a `mo.if` branch, is outside:
@@ -331,7 +328,8 @@ bool isReadOutside(RoutineOp routine, SymbolTable &symbols,
       if (user->hasTrait<OpTrait::IsTerminator>())
         continue;
       if (isa<MO::ChainCreateOp>(user)) {
-        values.push_back(user->getResult(0));
+        if (visited.insert(user->getResult(0)).second)
+          values.push_back(user->getResult(0));
         continue;
       }
       auto reader = dyn_cast<RoutineOp>(user);

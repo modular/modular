@@ -74,7 +74,7 @@ struct ExplicitDestroyKey(
     """Int data."""
 
     def __eq__(self, other: Self) -> Bool:
-        """Compare two keys on their payload.
+        """Compares two keys on their payload.
 
         Args:
             other: The other key to compare against.
@@ -85,7 +85,7 @@ struct ExplicitDestroyKey(
         return self.value == other.value
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -123,7 +123,7 @@ struct CopyableExplicitDestroyKey(
     """Int data."""
 
     def __eq__(self, other: Self) -> Bool:
-        """Compare two keys on their payload.
+        """Compares two keys on their payload.
 
         Args:
             other: The other key to compare against.
@@ -134,7 +134,7 @@ struct CopyableExplicitDestroyKey(
         return self.value == other.value
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -171,7 +171,7 @@ struct MoveOnly[T: Movable & Deinitable](
 
     @implicit
     def __init__(out self, var i: Self.T):
-        """Construct a MoveOnly providing the payload data.
+        """Constructs a MoveOnly providing the payload data.
 
         Args:
             i: The test data payload.
@@ -179,7 +179,7 @@ struct MoveOnly[T: Movable & Deinitable](
         self.data = i^
 
     def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
-        """Compare two `MoveOnly` instances for equality on their payload.
+        """Compares two `MoveOnly` instances for equality on their payload.
 
         Args:
             other: The other instance to compare against.
@@ -192,7 +192,7 @@ struct MoveOnly[T: Movable & Deinitable](
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where conforms_to(Self.T, Hashable):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -205,7 +205,7 @@ struct MoveOnly[T: Movable & Deinitable](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the payload to a `Writer`.
+        """Writes the payload to a `Writer`.
 
         Args:
             writer: The writer to write to.
@@ -340,7 +340,7 @@ struct CopyCounter[
         trivial_copy: Weather the copy constructor should be considered trivial.
     """
 
-    comptime __copy_ctor_is_trivial = Self.trivial_copy
+    comptime __unsafe_is_trivially_copyable = Self.trivial_copy
 
     var value: Self.T
     """The wrapped value."""
@@ -358,7 +358,7 @@ struct CopyCounter[
             s: The value to wrap.
         """
         comptime assert (
-            Self.T.__copy_ctor_is_trivial or not Self.trivial_copy
+            Self.T.__unsafe_is_trivially_copyable or not Self.trivial_copy
         ), (
             "You cannot override CopyCounter's trivial copy construct when T"
             " does not have one"
@@ -401,7 +401,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
         trivial_move: Weather the move constructor should be treated as trivial.
     """
 
-    comptime __move_ctor_is_trivial = Self.trivial_move
+    comptime __unsafe_is_trivially_movable = Self.trivial_move
 
     var value: Self.T
     """The wrapped value."""
@@ -416,7 +416,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
             value: The value to wrap.
         """
         comptime assert (
-            Self.T.__move_ctor_is_trivial or not Self.trivial_move
+            Self.T.__unsafe_is_trivially_movable or not Self.trivial_move
         ), (
             "You cannot override MoveCounter's trivial move construct when T"
             " does not have one"
@@ -489,7 +489,7 @@ struct TriviallyCopyableMoveCounter(Copyable):
     """Number of times this instance has been moved."""
 
     # Copying this type is trivial, it doesn't care to track copies.
-    comptime __copy_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
 
     def __init__(out self, *, deinit move: Self):
         """Moves from an existing instance and increments the count.
@@ -508,6 +508,24 @@ struct TriviallyCopyableMoveCounter(Copyable):
 @fieldwise_init
 struct DelRecorder[recorder_origin: ImmOrigin](ImplicitlyCopyable):
     """Records destructor calls for testing.
+
+    Parameters:
+        recorder_origin: Origin of the recorder list.
+    """
+
+    var value: Int
+    """Value to record when destroyed."""
+    var destructor_recorder: Pointer[List[Int], Self.recorder_origin]
+    """Pointer to list for recording destructor calls."""
+
+    def __deinit__(deinit self):
+        """Records this instance's value when destroyed."""
+        self.destructor_recorder.unsafe_mut_cast[True]()[].append(self.value)
+
+
+@fieldwise_init
+struct PinnedDelRecorder[recorder_origin: ImmOrigin](not Movable):
+    """Records destructor calls for testing, and cannot be moved.
 
     Parameters:
         recorder_origin: Origin of the recorder list.
@@ -614,7 +632,7 @@ struct DelCounter[counter_origin: ImmOrigin, *, trivial_del: Bool = False](
         trivial_del: Whether the destructor is trivial.
     """
 
-    comptime __del__is_trivial = Self.trivial_del
+    comptime __unsafe_is_trivially_deinitable = Self.trivial_del
 
     var counter: Pointer[Int, Self.counter_origin]
     """Pointer to counter incremented on destruction."""
@@ -709,9 +727,9 @@ struct AbortOnCopy(ImplicitlyCopyable):
 
 struct Observable[
     *,
-    CopyOrigin: MutOrigin = MutUntrackedOrigin,
-    MoveOrigin: MutOrigin = MutUntrackedOrigin,
-    DelOrigin: MutOrigin = MutUntrackedOrigin,
+    CopyOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    MoveOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    DelOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
     opt_into_unsafe_niche: Bool = False,
 ](Copyable, UnsafeNicheable where opt_into_unsafe_niche):
     """A type that tracks the number of times it has been copied, moved, and destroyed.
@@ -757,7 +775,7 @@ struct Observable[
         self._copies = copy._copies.copy()
         self._moves = copy._moves.copy()
         self._dels = copy._dels.copy()
-        if case .Some(copies) = self._copies:
+        if case .some(copies) = self._copies:
             copies[] += 1
 
     def __init__(out self, *, deinit move: Self):
@@ -770,12 +788,12 @@ struct Observable[
         self._copies = move._copies^
         self._moves = move._moves^
         self._dels = move._dels^
-        if case .Some(moves) = self._moves:
+        if case .some(moves) = self._moves:
             moves[] += 1
 
     def __deinit__(deinit self):
         """Destroy the Observable and increment the deinit count."""
-        if case .Some(dels) = self._dels:
+        if case .some(dels) = self._dels:
             dels[] += 1
 
     @staticmethod
@@ -833,7 +851,7 @@ struct Observable[
             .unsafe_load()
         )
         if value == 0:
-            return NicheIndex.NotANiche
+            return .not_a_niche
         else:
             return NicheIndex(Int(value - 1))
 
@@ -858,9 +876,9 @@ struct ConfigureTrivial[
         moveinit_is_trivial: Whether the move initializer is trivial.
     """
 
-    comptime __del__is_trivial = Self.del_is_trivial
-    comptime __copy_ctor_is_trivial = Self.copyinit_is_trivial
-    comptime __move_ctor_is_trivial = Self.moveinit_is_trivial
+    comptime __unsafe_is_trivially_deinitable = Self.del_is_trivial
+    comptime __unsafe_is_trivially_copyable = Self.copyinit_is_trivial
+    comptime __unsafe_is_trivially_movable = Self.moveinit_is_trivial
 
 
 # ===----------------------------------------------------------------------=== #

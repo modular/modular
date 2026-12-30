@@ -709,6 +709,34 @@ kgen.func @donnot_crash_with_block_argument_cond() {
 
 // -----
 
+// The induction variable takes another loop-carried value each iteration, as
+// in `a, b = b, a + b`. Its next value has no defining op, so the pass finds no
+// stride and keeps the loop.
+// CHECK-LABEL: @do_not_crash_with_block_argument_next_iter
+// CHECK: hlcf.loop
+// CHECK-NOT: hlcf.for
+kgen.func @do_not_crash_with_block_argument_next_iter() {
+  %idx0 = index.constant 0
+  %idx1 = index.constant 1
+  %idx10 = index.constant 10
+
+  hlcf.loop (%arg0 = %idx0 : index, %arg1 = %idx1 : index) {
+    %0 = index.cmp slt(%arg0, %idx10)
+    %c0 = pop.cast_from_builtin %0 : i1 to !kgen.scalar<bool>
+    hlcf.if %c0 {
+      hlcf.yield
+    } else {
+      hlcf.break
+    }
+    kgen.call @foo(%arg0) : (index) -> ()
+    %1 = index.add %arg0, %arg1
+    hlcf.continue %arg1, %1 : index, index
+  }
+  hlcf.return
+}
+
+// -----
+
 // CHECK-LABEL: @loop_with_lit_try
 kgen.func @loop_with_lit_try() {
   %idx0 = index.constant 0

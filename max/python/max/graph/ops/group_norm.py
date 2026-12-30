@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Op implementation for group_norm."""
 
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max.dtype import DType
 
 from ..graph import Graph
@@ -109,5 +109,4 @@ def group_norm(
         beta=beta,
         epsilon=constant(epsilon, DType.float32, DeviceRef.CPU()),
         num_groups=constant(num_groups, DType.int32, DeviceRef.CPU()),
-        output_param_decls=kgen.ParamDeclArrayAttr([]),
     )[0].tensor

@@ -12,8 +12,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "GraphCompiler/Support/CompiledKernelsContext.h"
-#include "GraphCompiler/Support/List.h"
-#include "MLRT/Core/Tensor/Tensor.h"
 #include "MLRT/Core/Tensor/TensorBufferRef.h"
 #include "Mojo/ExecutionEngine/JIT/StaticArchiveLayer.h"
 #include "Support/AssertStream.h"
@@ -35,41 +33,12 @@ using namespace M::GML;
 //===----------------------------------------------------------------------===//
 
 ErrorOrSuccess CompiledKernelABI::CompiledKernelCall::pushObject(
-    AnyAsyncValueRef input, char inOutType, StringRef summary,
-    const EncodedLocation &loc) {
+    AnyAsyncValueRef input, char /*inOutType*/, StringRef /*summary*/,
+    const EncodedLocation & /*loc*/) {
   if (input.isType<TensorBufferRef>()) {
     const void *ptr = input.get<TensorBufferRef>().getBuffer();
     // Forget the const here since the ABI mixes input and output.
     inputPointers.push_back(const_cast<void *>(ptr));
-
-  } else if (input.isType<GML::List>()) {
-    auto &runtimeList = input.get<GML::List>();
-    auto &abiTensors = tensorsMemory.emplace_back();
-
-    // NOTE: Not closed under all argument types, and not extensible by
-    // subclasses.
-    for (GML::Variant &ref : runtimeList.getElements()) {
-      if (ref.getValue().isType<Tensor>()) {
-        auto &runtimeTensor = ref.getValue().get<Tensor>();
-        const TensorShape &shape = runtimeTensor.getShape();
-        ssize_t *dims;
-        // Mojo needs scalars as 1D.
-        if (shape.getRank() == 0)
-          dims = dimsMemory.emplace_back(1, 1).data();
-        else
-          dims = dimsMemory.emplace_back(shape.begin(), shape.end()).data();
-        void *data = const_cast<void *>(runtimeTensor.getBuffer());
-        abiTensors.emplace_back(dims, data);
-      } else {
-        return Error(Twine("Invalid list element type: ") +
-                     ref.getValue().getPointer()->getTypeID().getTypeName());
-      }
-    }
-
-    auto &abiListPtr = listMemory.emplace_back(std::make_unique<ABIList>(
-        runtimeList.getElements().size(), abiTensors.data()));
-    inputPointers.push_back(abiListPtr.get());
-
   } else {
     return Error(Twine("Invalid input type: ") +
                  input.getPointer()->getTypeID().getTypeName());

@@ -10,9 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_rollback.c
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_rollback
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_rollback
 # RUN: %t.dir/test_rollback | FileCheck %s
 # RUN: mojo build --emit llvm --target-triple x86_64-unknown-linux-gnu --target-cpu x86-64 %s -o %t.x86.ll
 # RUN: FileCheck %s --check-prefix=X86 --input-file=%t.x86.ll

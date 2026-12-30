@@ -21,13 +21,20 @@ and head, so its proposer lives here, beside the target it reads.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from max import functional as F
-from max.dtype import DType
 from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.common_layers.lm_head import mask_padded_tail
+from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.nn.outputs import TapSpec
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TapRecorder,
+    concat_taps,
+    unified_tail,
+)
 from max.pipelines.speculative._tensor_compat import as_graph_values
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -35,17 +42,17 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
-from max.tensor.realization_context import ensure_context
 
-from ..dflash_laguna_modulev3 import DFlashLaguna, DFlashLagunaDraftConfig
+from .dflash import DFlashLaguna
+from .dflash_config import DFlashLagunaDraftConfig
 from .laguna import Laguna, LagunaTextModel
 
 if TYPE_CHECKING:
@@ -96,7 +103,13 @@ class LagunaBlockTarget:
         offsets = Tensor.from_graph_value(batch.merged_offsets)
         caches = {
             FULL: list(batch.kv_collections),
-            SLIDING: list(batch.passthrough_kv[SLIDING]),
+            # The passthrough field's union is wider than the paged leaves
+            # the sliding cache stores; the cast names the leaf type the
+            # from_upstream call below reads.
+            SLIDING: cast(
+                "list[KVCacheInputsPerDevice[Any, Any]]",
+                batch.passthrough_kv[SLIDING],
+            ),
         }
         h, taps = self.target.run_layers(
             tokens,
@@ -107,30 +120,24 @@ class LagunaBlockTarget:
             },
             taps=self.target_layer_ids,
         )
-        # Each request scores its trailing `count` rows; the count is a host
-        # tensor, which the range takes.
-        count = Tensor.from_graph_value(batch.return_n_logits)[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=offsets.device,
+
+        tail = unified_tail(
+            h,
+            verify_rows(
+                offsets, Tensor.from_graph_value(batch.return_n_logits)
+            ),
+            TapRecorder(()),
+            # The target's logits method applies the final norm itself.
+            LogitsHead(norm=None, project=self.target.logits),
         )
-        rows = (offsets[1:].cast(DType.int64).unsqueeze(-1) - distance).reshape(
-            [-1]
+        hidden = concat_taps(taps)
+        logits = mask_padded_tail(
+            tail.logits, int(tail.logits.shape[-1]), self.sampleable_vocab_size
         )
-        logits = self.target.logits(F.gather(h, rows, axis=0))
-        with ensure_context():
-            return Verified(
-                logits=mask_padded_tail(
-                    TensorValue(logits),
-                    int(logits.shape[-1]),
-                    self.sampleable_vocab_size,
-                ),
-                hidden=[TensorValue(F.concat(taps, axis=-1))],
-            )
+        return Verified(
+            logits=TensorValue(logits),
+            hidden=[TensorValue(hidden)],
+        )
 
 
 class DFlashLagunaProposer(TensorAdapter):
@@ -220,25 +227,21 @@ class DFlashLagunaProposer(TensorAdapter):
         drafted = h.reshape((-1, block, hidden_size))[:, 1:, :].reshape(
             (-1, hidden_size)
         )
-        logits = self.lm_head(drafted).cast(DType.float32)
+        logits = self.lm_head(drafted)
         vocab = int(logits.shape[-1])
-        with ensure_context():
-            # A padding id could never be accepted, so it would waste a slot.
-            base = mask_padded_tail(
-                TensorValue(logits), vocab, self.sampleable_vocab_size
-            )
-            tokens = sampler.sample_all(
-                base.reshape([-1, drafts, vocab]).rebind(
-                    ["batch_size", drafts, vocab]
-                )
-            )
-        return Tensor.from_graph_value(tokens)
+        # A padding id could never be accepted, so it would waste a slot.
+        logits = mask_padded_tail(logits, vocab, self.sampleable_vocab_size)
+        logits = F.rebind(
+            logits.reshape([-1, drafts, vocab]),
+            [batch.num_draft_seqs, drafts, vocab],
+        )
+        return F.functional(sampler.sample_all)(logits)
 
 
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Laguna target, tapping the drafter's layers.
@@ -249,11 +252,6 @@ def verify(
             the drafter was trained against.
     """
     del target_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A Laguna target verifies only for a block drafter, which reads"
-            f" selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, Laguna)
     assert isinstance(draft_config, DFlashLagunaDraftConfig)
     depth = len(target.language_model.layers)
@@ -263,6 +261,16 @@ def verify(
             f" {draft_config.num_target_layers} target layers; the target"
             f" has {depth}."
         )
+    require_tap(
+        tap,
+        layers=tuple(draft_config.target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A Laguna target verifies only for a block drafter, which reads"
+            " selected layers."
+        ),
+    )
     return LagunaBlockTarget(
         target,
         draft_config.target_layer_ids,
@@ -292,8 +300,8 @@ ADAPTER = TargetAdapter(
     primary_kv=FULL,
     verify=verify,
     block_proposer=block_proposer,
-    # Mach's block adapter binds no `in_thinking_phase`, and Laguna serves
-    # with a reasoning parser, which would otherwise declare it.
+    # Thinking-phase drafts are accepted under the strict rule the pairing
+    # was served with; the relaxed rule would change which drafts land.
     relaxed_thinking_acceptance=False,
     verify_takes_prefill_rows=always_takes_prefill_rows,
 )

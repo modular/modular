@@ -30,7 +30,7 @@ from max.pipelines.context import GenerationStatus, TextContext, TokenBuffer
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.modeling.types import RequestID
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.pipelines.echo_gen import (
     EchoPipelineTokenizer,
     EchoTokenGenerator,
@@ -308,7 +308,7 @@ def test_logs_and_spans_share_the_server_spans_trace(
         return {"ok": True}
 
     app = fastapi_app(
-        Settings(api_types=[APIType.KSERVE], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         ServingTokenGeneratorSettings(
             model_factory=EchoTokenGenerator,
             pipeline_config=mock_pipeline_config,

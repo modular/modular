@@ -204,7 +204,7 @@ def cluster_sync_acquire():
 
 @inline(.nodebug)
 def cluster_sync_release():
-    """Release the cluster sync proxy.
+    """Releases the cluster sync proxy.
 
     Only supported on NVIDIA SM90+ GPUs."""
     comptime assert (
@@ -432,40 +432,13 @@ def cluster_mask_base[
 
 
 @inline(.always)
-def cluster_remote_smem_addr(local_addr: UInt32, peer_rank: UInt32) -> UInt32:
-    """Map a local `.shared` byte address to peer `peer_rank`'s window in the cluster.
-
-    Wraps `mapa.shared::cluster.u32`. `local_addr` is the 32-bit shared-state-space
-    address of an object in *this* CTA's shared memory (e.g. `UInt32(Int(ptr))`); the
-    result is the corresponding `.shared::cluster` address of the same object in CTA
-    `peer_rank`'s shared memory. Pure address arithmetic; no memory access.
-
-    Args:
-        local_addr: The 32-bit shared-state-space address of an object in
-            this CTA's shared memory.
-        peer_rank: Cluster rank of the CTA whose shared-memory window the
-            address maps into.
-
-    Returns:
-        The `.shared::cluster` address of the same object in CTA
-        `peer_rank`'s shared memory.
-    """
-    return inlined_assembly[
-        "mapa.shared::cluster.u32 $0, $1, $2;",
-        UInt32,
-        constraints="=r,r,r",
-        has_side_effect=False,
-    ](local_addr, peer_rank)
-
-
-@inline(.always)
 def load_cluster_smem[
     dtype: DType, width: Int
 ](
     local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
 ) -> SIMD[dtype, width]:
-    """Load `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
+    """Loads `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
 
     `local_ptr` is a pointer into *this* CTA's shared memory; the returned vector is
     the value of the same shared object as it exists in CTA `peer_rank`. Must be
@@ -563,7 +536,7 @@ def store_cluster_smem[
     peer_rank: UInt32,
     val: SIMD[dtype, width],
 ):
-    """Store `val` into peer `peer_rank`'s shared memory at `local_ptr`.
+    """Stores `val` into peer `peer_rank`'s shared memory at `local_ptr`.
 
     Symmetric to `load_cluster_smem`: writes the `width` elements into the same
     shared object as it exists in CTA `peer_rank`. Bracket cross-CTA writes with
@@ -699,18 +672,18 @@ def cluster_allreduce[
     comptime if cluster_size == 1:
         if thread_idx.x == 0:
             comptime for i in range(width):
-                slot[unsafe_offset=width + i] = vals[i]
+                slot.unsafe_offset(width + i)[] = vals[i]
         barrier()
         var out = vals
         comptime for i in range(width):
-            out[i] = slot[unsafe_offset=width + i]
+            out[i] = slot.unsafe_offset(width + i)[]
         comptime if need_tail_sync:
             barrier()
         return out
     else:
         if thread_idx.x == 0:
             comptime for i in range(width):
-                slot[unsafe_offset=i] = vals[i]
+                slot.unsafe_offset(i)[] = vals[i]
         cluster_sync()
 
         var acc = vals
@@ -720,10 +693,10 @@ def cluster_allreduce[
                 var peer = load_cluster_smem[dtype, width](slot, UInt32(r))
                 acc = combine_fn(acc, peer)
             comptime for i in range(width):
-                slot[unsafe_offset=width + i] = acc[i]
+                slot.unsafe_offset(width + i)[] = acc[i]
         barrier()
         comptime for i in range(width):
-            acc[i] = slot[unsafe_offset=width + i]
+            acc[i] = slot.unsafe_offset(width + i)[]
         comptime if need_tail_sync:
             cluster_sync()
         return acc
@@ -781,28 +754,28 @@ def cluster_allgather[
     comptime if cluster_size == 1:
         if thread_idx.x == 0:
             comptime for i in range(width):
-                slot[unsafe_offset=width + i] = vals[i]
+                slot.unsafe_offset(width + i)[] = vals[i]
         barrier()
         comptime for i in range(width):
-            out[i] = slot[unsafe_offset=width + i]
+            out[i] = slot.unsafe_offset(width + i)[]
         comptime if need_tail_sync:
             barrier()
         return out
     else:
         if thread_idx.x == 0:
             comptime for i in range(width):
-                slot[unsafe_offset=i] = vals[i]
+                slot.unsafe_offset(i)[] = vals[i]
         cluster_sync()
 
         if thread_idx.x == 0:
             comptime for r in range(cluster_size):
                 var peer = load_cluster_smem[dtype, width](slot, UInt32(r))
                 comptime for i in range(width):
-                    slot[unsafe_offset=width + r * width + i] = peer[i]
+                    slot.unsafe_offset(width + r * width + i)[] = peer[i]
         barrier()
         comptime for r in range(cluster_size):
             comptime for i in range(width):
-                out[r * width + i] = slot[unsafe_offset=width + r * width + i]
+                out[r * width + i] = slot.unsafe_offset(width + r * width + i)[]
         comptime if need_tail_sync:
             cluster_sync()
         return out

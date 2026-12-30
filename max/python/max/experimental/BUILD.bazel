@@ -1,0 +1,12 @@
+load("//bazel:api.bzl", "modular_py_library")
+
+package(default_visibility = ["//max:consumers"])
+
+# Import shim: importing a removed V2 name raises ModuleNotFoundError naming
+# its V3 replacement, through the package attribute path and through the
+# per-name stub modules. The torch and cascade integrations are separate
+# packages.
+modular_py_library(
+    name = "experimental",
+    srcs = glob(["*.py"]),
+)

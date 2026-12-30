@@ -13,25 +13,29 @@
 
 from std.collections import Array
 from std.ffi import external_call
+from std.io import IOError
+from std.testing._ffi import CStruct
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
 
-comptime dev_t = Int64
-comptime mode_t = Int32
-comptime nlink_t = Int32
+comptime dev_t = UInt64
+comptime ino_t = UInt64
+comptime mode_t = UInt32
+comptime nlink_t = UInt32
 
-comptime uid_t = Int32
-comptime gid_t = Int32
+comptime uid_t = UInt32
+comptime gid_t = UInt32
 comptime off_t = Int64
 comptime blkcnt_t = Int64
 comptime blksize_t = Int32
 
 
-struct _c_stat(Copyable, Defaultable, Writable):
+@__annotation(CStruct(rename="stat"))
+struct _CStat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     """ID of device containing file."""
-    var st_ino: Int64
+    var st_ino: ino_t
     """File serial number."""
     var st_mode: mode_t
     """Mode of file."""
@@ -43,25 +47,23 @@ struct _c_stat(Copyable, Defaultable, Writable):
     """Group ID of the file."""
     var st_rdev: dev_t
     """Device ID."""
-    var __pad0: dev_t
+    var __pad1: dev_t
     """Padding."""
     var st_size: off_t
     """File size, in bytes."""
     var st_blksize: blksize_t
     """Optimal blocksize for I/O."""
-    var __pad1: Int32
+    var __pad2: Int32
     """Padding."""
     var st_blocks: blkcnt_t
     """Blocks allocated for file."""
-    var st_atimespec: _CTimeSpec
+    var st_atim: _CTimeSpec
     """Time of last access."""
-    var st_mtimespec: _CTimeSpec
+    var st_mtim: _CTimeSpec
     """Time of last data modification."""
-    var st_ctimespec: _CTimeSpec
+    var st_ctim: _CTimeSpec
     """Time of last status change."""
-    var st_birthtimespec: _CTimeSpec
-    """Time of file creation(birth)."""
-    var unused: Array[Int64, 2]
+    var __glibc_reserved: Array[Int32, 2]
     """RESERVED: DO NOT USE!."""
 
     def write_to(self, mut writer: Some[Writer]):
@@ -77,15 +79,15 @@ struct _c_stat(Copyable, Defaultable, Writable):
             ",\nst_size: ", self.st_size,
             ",\nst_blksize: ", self.st_blksize,
             ",\nst_blocks: ", self.st_blocks,
-            ",\nst_atimespec: ", self.st_atimespec,
-            ",\nst_mtimespec: ", self.st_mtimespec,
-            ",\nst_ctimespec: ", self.st_ctimespec,
-            ",\nst_birthtimespec: ", self.st_birthtimespec,
+            ",\nst_atim: ", self.st_atim,
+            ",\nst_mtim: ", self.st_mtim,
+            ",\nst_ctim: ", self.st_ctim,
             "\n}",
         )
         # fmt: on
 
     def _to_stat_result(self) -> stat_result:
+        # Linux's `struct stat` has no birth time.
         return stat_result(
             st_dev=Int(self.st_dev),
             st_mode=Int(self.st_mode),
@@ -94,10 +96,10 @@ struct _c_stat(Copyable, Defaultable, Writable):
             st_uid=Int(self.st_uid),
             st_gid=Int(self.st_gid),
             st_rdev=Int(self.st_rdev),
-            st_atimespec=self.st_atimespec,
-            st_ctimespec=self.st_ctimespec,
-            st_mtimespec=self.st_mtimespec,
-            st_birthtimespec=self.st_birthtimespec,
+            st_atimespec=self.st_atim,
+            st_ctimespec=self.st_ctim,
+            st_mtimespec=self.st_mtim,
+            st_birthtimespec=_CTimeSpec(),
             st_size=Int(self.st_size),
             st_blocks=Int(self.st_blocks),
             st_blksize=Int(self.st_blksize),
@@ -106,22 +108,22 @@ struct _c_stat(Copyable, Defaultable, Writable):
 
 
 @inline(.always)
-def _stat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+def _stat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__xstat", Int32](
         Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to stat '", path, "'")
+        raise IOError.last_os_error("stat")._with_subject(.path(path))
     return stat^
 
 
 @inline(.always)
-def _lstat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+def _lstat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__lxstat", Int32](
         Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to lstat '", path, "'")
+        raise IOError.last_os_error("lstat")._with_subject(.path(path))
     return stat^

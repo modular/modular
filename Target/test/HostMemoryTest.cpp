@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <string>
+#include <vector>
 
 #ifdef __APPLE__
 #include <sys/sysctl.h>
@@ -46,6 +47,13 @@ bool rejects(llvm::StringRef meminfo) {
     return false;
   llvm::consumeError(memory.takeError());
   return true;
+}
+
+std::vector<std::string> limitPaths(llvm::StringRef procSelfCgroup) {
+  std::vector<std::string> paths;
+  for (const auto &cgroup : parseCgroupsBoundingProcess(procSelfCgroup))
+    paths.push_back(cgroup.limitPath);
+  return paths;
 }
 
 size_t physicalMemory() {
@@ -145,6 +153,73 @@ TEST(HostMemoryTest, CgroupUsageOverLimitReportsZero) {
                                       "file", "shmem", true);
   ASSERT_TRUE(headroom.has_value());
   EXPECT_EQ(*headroom, 0u);
+}
+
+TEST(HostMemoryTest, CgroupsWalkEveryUnifiedParent) {
+  // Slurm limits the job cgroup while the task runs three levels below it.
+  EXPECT_EQ(limitPaths("0::/slurm/uid_1000/job_42/step_0\n"),
+            (std::vector<std::string>{
+                "/sys/fs/cgroup/memory.max",
+                "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+                "/sys/fs/cgroup/slurm/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/job_42/memory.max",
+                "/sys/fs/cgroup/slurm/uid_1000/job_42/step_0/memory.max"}));
+}
+
+TEST(HostMemoryTest, CgroupsWalkEveryLegacyParent) {
+  EXPECT_EQ(
+      limitPaths("8:cpu,cpuacct:/user.slice\n"
+                 "4:memory:/user.slice/user-1000.slice/session-3.scope\n"),
+      (std::vector<std::string>{
+          "/sys/fs/cgroup/memory.max",
+          "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+          "/sys/fs/cgroup/memory/user.slice/memory.limit_in_bytes",
+          "/sys/fs/cgroup/memory/user.slice/user-1000.slice/"
+          "memory.limit_in_bytes",
+          "/sys/fs/cgroup/memory/user.slice/user-1000.slice/session-3.scope/"
+          "memory.limit_in_bytes"}));
+}
+
+TEST(HostMemoryTest, CgroupsCheckUseHierarchyOnLegacyAncestors) {
+  // A v1 ancestor with use_hierarchy=0 does not bind the process, so each one
+  // names its use_hierarchy file. The process's own cgroup, the mount root,
+  // and v2 cgroups always bind.
+  std::vector<std::string> paths;
+  for (const auto &cgroup : parseCgroupsBoundingProcess(
+           "0::/system.slice\n4:memory:/user.slice/session-3.scope\n"))
+    paths.push_back(cgroup.hierarchyPath);
+  EXPECT_EQ(paths,
+            (std::vector<std::string>{
+                "", "", "",
+                "/sys/fs/cgroup/memory/user.slice/memory.use_hierarchy", ""}));
+}
+
+TEST(HostMemoryTest, CgroupsAtTheRootAddNothing) {
+  std::vector<std::string> roots{"/sys/fs/cgroup/memory.max",
+                                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"};
+  EXPECT_EQ(limitPaths(""), roots);
+  EXPECT_EQ(limitPaths("0::/\n"), roots);
+  // A controller list without memory names no memory cgroup.
+  EXPECT_EQ(limitPaths("3:cpu,cpuacct:/docker/abc123\n"), roots);
+}
+
+TEST(HostMemoryTest, CgroupsNameBothHierarchyFileSets) {
+  auto cgroups = parseCgroupsBoundingProcess("0::/system.slice/max.service\n");
+  const CgroupMemory &unified = cgroups.back();
+  EXPECT_TRUE(unified.unifiedHierarchy);
+  EXPECT_EQ(unified.usagePath,
+            "/sys/fs/cgroup/system.slice/max.service/memory.current");
+  EXPECT_EQ(unified.statPath,
+            "/sys/fs/cgroup/system.slice/max.service/memory.stat");
+  EXPECT_EQ(unified.cacheKey, "file");
+  EXPECT_EQ(unified.shmemKey, "shmem");
+
+  const CgroupMemory &legacy = cgroups[1];
+  EXPECT_FALSE(legacy.unifiedHierarchy);
+  EXPECT_EQ(legacy.usagePath, "/sys/fs/cgroup/memory/memory.usage_in_bytes");
+  EXPECT_EQ(legacy.cacheKey, "total_cache");
+  EXPECT_EQ(legacy.shmemKey, "total_shmem");
 }
 
 TEST(HostMemoryTest, DarwinCountsFreeAndInactivePages) {

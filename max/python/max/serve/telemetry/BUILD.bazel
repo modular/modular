@@ -6,7 +6,10 @@ modular_py_library(
     name = "telemetry",
     srcs = glob(
         ["*.py"],
-        exclude = ["_kernel_capture.py"],
+        exclude = [
+            "_kernel_capture.py",
+            "_serve_run.py",
+        ],
     ),
     test_docstring_examples = True,
     deps = [
@@ -43,5 +46,17 @@ modular_py_library(
         "//max/python/max/serve:config",
         requirement("opentelemetry-api"),
         requirement("opentelemetry-sdk"),
+    ],
+)
+
+# Apart from telemetry so that it stays free of the OpenTelemetry SDK.
+modular_py_library(
+    name = "serve_run",
+    srcs = ["_serve_run.py"],
+    deps = [
+        "//max/python/max/serve:exceptions",
+        "//max/python/max/serve:process_control",
+        requirement("exceptiongroup"),  # only for python < 3.11
+        requirement("huggingface-hub"),
     ],
 )

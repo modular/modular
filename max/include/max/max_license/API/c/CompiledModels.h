@@ -149,6 +149,18 @@ public:
         std::make_unique<TileBasedFusionDriverConfig>(tileBasedFusion));
   }
 
+  /// Sets whether fusion may store a constant matmul weight on an accelerator
+  /// as `[N, K]`. Set from the public API via the `k_major_matmul_weights`
+  /// compile option.
+  void setKMajorMatmulWeights(bool kMajorMatmulWeights) {
+    llvm::erase_if(passthroughConfigs,
+                   [](const std::unique_ptr<DriverConfig> &ptr) {
+                     return isa<KMajorMatmulWeightsDriverConfig>(ptr.get());
+                   });
+    passthroughConfigs.emplace_back(
+        std::make_unique<KMajorMatmulWeightsDriverConfig>(kMajorMatmulWeights));
+  }
+
   void setDevices(ArrayRef<M::Engine::ConfiguredDevice> devices) {
     // Remove any existing device config.
     llvm::erase_if(passthroughConfigs,

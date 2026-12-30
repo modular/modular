@@ -420,6 +420,19 @@ kgen.generator @bitcast_simd_to_bool(%a: !kgen.simd<1, f32>) {
   hlcf.return
 }
 
+// A bool is 1 bit, so a bool vector can bitcast to a bool vector of the same
+// size, and 8 bools can bitcast to one ui8.
+// CHECK-LABEL: @bitcast_bool_bits
+kgen.generator @bitcast_bool_bits(%a: !kgen.simd<8, bool>, %b: !kgen.scalar<ui8>) {
+  // CHECK: pop.bitcast %arg0 : !kgen.simd<8, bool> to !kgen.simd<8, bool>
+  %0 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.simd<8, bool>
+  // CHECK: pop.bitcast %arg0 : !kgen.simd<8, bool> to !kgen.scalar<ui8>
+  %1 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.scalar<ui8>
+  // CHECK: pop.bitcast %arg1 : !kgen.scalar<ui8> to !kgen.simd<8, bool>
+  %2 = pop.bitcast %b : !kgen.scalar<ui8> to !kgen.simd<8, bool>
+  hlcf.return
+}
+
 // CHECK-LABEL: @bitcast_parametric
 kgen.generator @bitcast_parametric<size1, size2, type1: dtype, type2: dtype>(
   %arg0: !kgen.simd<size1, type1>, %arg1: !kgen.simd<size2, f32>,
@@ -781,6 +794,60 @@ kgen.generator @struct<ty: type, dt: dtype>(
   hlcf.return %1, %2, %el : !kgen.param<ty>, !kgen.scalar<dt>, !kgen.pointer<ty>
 }
 
+// CHECK-LABEL: @struct_gep_nested
+kgen.func @struct_gep_nested(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>
+    %p: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>) -> !kgen.pointer<f32> {
+  // The result type stays inferred however many levels the chain walks.
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.gep %[[P]][0][1][1] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  // CHECK-NOT: ->
+  %0 = kgen.struct.gep %p[0][1][1] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  hlcf.return %0 : !kgen.pointer<f32>
+}
+
+// CHECK-LABEL: @struct_gep_nested_parametric
+kgen.generator @struct_gep_nested_parametric<I: index>(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, i64)>)>>
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>) -> !kgen.pointer<i64> {
+  // An unresolved level keeps the explicit result type.
+  // CHECK-NEXT: kgen.struct.gep %[[P]][0][I] : <struct<(struct<(i32, i64)>)>> -> <i64>
+  %0 = kgen.struct.gep %p[0][I] : <struct<(struct<(i32, i64)>)>> -> <i64>
+  hlcf.return %0 : !kgen.pointer<i64>
+}
+
+// CHECK-LABEL: @struct_gep_nested_addrspace
+kgen.func @struct_gep_nested_addrspace(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>) -> !kgen.pointer<i64, 4> {
+  // CHECK-NEXT: kgen.struct.gep %[[P]][0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  // CHECK-NOT: ->
+  %0 = kgen.struct.gep %p[0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  hlcf.return %0 : !kgen.pointer<i64, 4>
+}
+
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(
+    // CHECK-SAME: %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // The result type stays inferred however many levels the chain walks.
+  // CHECK-NEXT: kgen.struct.extract %[[S]][0][1][1] : <(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : f32
+}
+
+// CHECK-LABEL: @struct_replace_nested
+kgen.func @struct_replace_nested(
+    // CHECK-SAME: %[[V:.*]]: f32, %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %v: f32, %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+    -> !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)> {
+  // The value type is inferred from the chain, as it is for one index.
+  // CHECK-NEXT: kgen.struct.replace %[[V]], %[[S]][0][1][1] : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.replace %v, %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+}
+
 // CHECK-LABEL: @empty_struct_syntax
 kgen.generator @empty_struct_syntax() -> !kgen.struct<()> {
   // CHECK-NEXT: kgen.struct.create() : !kgen.struct<()>
@@ -981,17 +1048,6 @@ kgen.generator @atomic_rmw<scope: string>(%ptr: !kgen.pointer<scalar<index>>,
   %6 = pop.atomic.rmw max(%ptr, %val) syncscope("agent")
                                       monotonic : !kgen.pointer<scalar<index>>
   hlcf.return
-}
-
-// CHECK-LABEL: kgen.func @string_ops(%arg0: !kgen.string, %arg1: !kgen.string, %arg2: !kgen.string) -> !kgen.scalar<index>
-kgen.func @string_ops(%a: !kgen.string,
-                      %src: !kgen.string,
-                      %target: !kgen.string) ->  !kgen.scalar<index> {
-  // CHECK: pop.string.address %arg0
-  %0 = pop.string.address %a
-  // CHECK: pop.string.size %arg0
-  %1 = pop.string.size %a
-  hlcf.return %1: !kgen.scalar<index>
 }
 
 // CHECK-LABEL: kgen.generator @dtype_utils

@@ -203,10 +203,19 @@ struct MemberAttributes {
   DWARFFormValue type;
 };
 
+char MojoDWARFParser::ID;
+
 MojoDWARFParser::MojoDWARFParser(MojoTypeSystem &typeSystem)
-    : DWARFASTParser(Kind::DWARFASTParserClang), typeSystem(typeSystem) {}
+    : typeSystem(typeSystem) {}
 
 MojoDWARFParser::~MojoDWARFParser() = default;
+
+std::unique_ptr<DWARFASTParser>
+MojoDWARFParser::CreateInstance(TypeSystem &typeSystem) {
+  if (auto *mojoTypeSystem = llvm::dyn_cast<MojoTypeSystem>(&typeSystem))
+    return std::make_unique<MojoDWARFParser>(*mojoTypeSystem);
+  return nullptr;
+}
 
 LIT::ASTDecl *MojoDWARFParser::getDeclForDIE(const DWARFDIE &die) {
   if (!die)

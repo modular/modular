@@ -214,5 +214,43 @@ def test_parametric_align_heap() raises:
         dealloc(ptr_alloc^)
 
 
+@align(8 << shift)
+struct ShiftAligned[shift: Int](Movable):
+    var data: Int
+
+    def __init__(out self):
+        self.data = 0
+
+
+trait AlignedMaker:
+    comptime Made[shift: Int]: Movable & Deinitable
+
+    @staticmethod
+    def make[shift: Int]() -> Self.Made[shift]:
+        ...
+
+
+struct ShiftAlignedMaker(AlignedMaker):
+    comptime Made[shift: Int] = ShiftAligned[shift]
+
+    @staticmethod
+    def make[shift: Int]() -> Self.Made[shift]:
+        return ShiftAligned[shift]()
+
+
+def make_through_trait[M: AlignedMaker]() raises:
+    var made = M.make[3]()
+    assert_equal(align_of[type_of(made)](), 64)
+    assert_true(
+        (Int(Pointer(to=made)) & 63) == 0,
+        "made value should be 64-byte aligned",
+    )
+
+
+def test_parametric_align_through_associated_alias() raises:
+    """Test a parametric @align struct reached through a trait's alias."""
+    make_through_trait[ShiftAlignedMaker]()
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

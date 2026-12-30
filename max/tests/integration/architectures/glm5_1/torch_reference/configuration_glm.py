@@ -14,17 +14,17 @@
 """GlmMoeDsa config for GLM-5.1 layer integration tests.
 
 Adapted from HuggingFace transformers v5.8.1
-``configuration_glm_moe_dsa.py`` for use with :meth:`PretrainedConfig.update`.
+``configuration_glm_moe_dsa.py`` for use with :meth:`PreTrainedConfig.update`.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
-class GlmMoeDsaConfig(PretrainedConfig):
+class GlmMoeDsaConfig(PreTrainedConfig):
     """Configuration for GlmMoeDsa (GLM-5.x MoE + DSA) models."""
 
     model_type = "glm_moe_dsa"

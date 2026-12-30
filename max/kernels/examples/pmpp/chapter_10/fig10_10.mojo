@@ -13,7 +13,7 @@
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
+from std.memory import unsafe_stack_allocation
 from std.random import random_float64
 from std.math import abs
 from std.bit import log2_floor
@@ -24,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def shared_memory_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Shared memory sum reduction kernel.
 
@@ -34,13 +34,17 @@ def shared_memory_sum_reduction_kernel(
         output: Output scalar for the sum result.
     """
     # Allocate shared memory
-    @__address_space(.shared)
-    var input_s_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
-    var input_s = input_s_storage.unsafe_ptr()
+    var input_s = unsafe_stack_allocation[
+        BLOCK_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var t = thread_idx.x
     # Load data into shared memory with initial reduction
-    input_s[t] = input[t] + input[t + BLOCK_DIM]
+    input_s.unsafe_offset(t)[] = (
+        input.unsafe_offset(t)[] + input.unsafe_offset(t + BLOCK_DIM)[]
+    )
 
     # Unrolled reduction: strides 128, 64, 32, 16, 8, 4, 2, 1
     comptime NUM_ITERATIONS = log2_floor(BLOCK_DIM)  # log2(256) = 8
@@ -49,10 +53,10 @@ def shared_memory_sum_reduction_kernel(
         comptime stride = BLOCK_DIM >> (s + 1)
         barrier()
         if thread_idx.x < stride:
-            input_s[t] += input_s[t + stride]
+            input_s.unsafe_offset(t)[] += input_s.unsafe_offset(t + stride)[]
 
     if thread_idx.x == 0:
-        output[0] = input_s[0]
+        output[] = input_s[]
 
 
 # ========================== TEST CODE ==========================
@@ -70,8 +74,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:
@@ -79,9 +83,9 @@ def main() raises:
     comptime N = BLOCK_DIM * 2
 
     # Host memory allocation
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](1)
-    var h_ref = unsafe_alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
@@ -118,7 +122,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -137,8 +141,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()

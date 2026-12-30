@@ -130,6 +130,18 @@ static bool boolSummaryProvider(ValueObject &valobj, Stream &stream,
   return false;
 }
 
+/// An `i1` is the element type of a bool SIMD vector. It is rendered as True or
+/// False.
+static bool i1SummaryProvider(ValueObject &valobj, Stream &stream,
+                              const TypeSummaryOptions &summaryOptions) {
+  bool success = false;
+  uint64_t val = valobj.GetValueAsUnsigned(/*default=*/0, &success);
+  if (!success)
+    return false;
+  stream << (val ? "True" : "False");
+  return true;
+}
+
 /// Create a short summary for a vector-like object. It includes the size of the
 /// container and, if the children are scalars or have summaries of their own,
 /// they will be displayed as well.
@@ -178,29 +190,6 @@ vectorLikeSummaryProvider(ValueObject &valobj, Stream &stream,
     childrenSummary += "]";
     stream << childrenSummary;
   }
-  return true;
-}
-
-/// Format SIMD boolean vectors nicely, handling bit-packed values
-static bool
-simdBoolVectorSummaryProvider(ValueObject &valobj, Stream &stream,
-                              const TypeSummaryOptions &summaryOptions) {
-  ValueObjectSP dataVal = valobj.GetChildAtIndex(0);
-  bool success = false;
-  uint64_t packedData = dataVal ? dataVal->GetValueAsUnsigned(0, &success) : 0;
-
-  if (!dataVal || !success) {
-    stream.PutCString("<error>");
-    return true;
-  }
-
-  stream.PutCString("{\n");
-  auto numChildren = getExpectedValueOr(valobj.GetNumChildren(), 0u);
-  for (size_t i = 0; i < numChildren; ++i) {
-    const bool bit = (packedData >> i) & 1;
-    stream.Printf("  (bool) [%zu] = %s\n", i, bit ? "True" : "False");
-  }
-  stream.PutCString("}");
   return true;
 }
 
@@ -552,12 +541,11 @@ LoadLibMojoFormatters(const lldb::TypeCategoryImplSP &mojoCategorySP) {
                 "!kgen.none summary provider", "!kgen.none", summaryFlags,
                 /*regex=*/false);
 
-  AddCXXSummary(mojoCategorySP, simdBoolVectorSummaryProvider,
-                "SIMD bool vector summary provider", "!kgen.simd<[0-9]+, bool>",
-                summaryFlags, /*regex=*/true);
-
   AddCXXSummary(mojoCategorySP, boolSummaryProvider, "bool summary provider",
                 "!kgen.scalar<bool>", summaryFlags, /*regex=*/false);
+
+  AddCXXSummary(mojoCategorySP, i1SummaryProvider, "i1 summary provider", "i1",
+                summaryFlags, /*regex=*/false);
 
   AddCXXSummary(mojoCategorySP, scalarSummaryProvider,
                 "scalar summary provider", R"(!kgen\.scalar<[^>]+>)",

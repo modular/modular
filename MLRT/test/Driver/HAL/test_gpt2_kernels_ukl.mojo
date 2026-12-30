@@ -20,11 +20,11 @@ inline scalars between them and pointer outputs, reach the kernel intact on
 every HAL device.
 """
 
+from std.sys.info import CompilationTarget
 from std.math import exp, sqrt, tanh
 
 from layout import Idx, TensorLayout, TileTensor, row_major
 from max._driver import Driver, Context
-from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 
 from ukl_test_support import (
@@ -62,10 +62,10 @@ comptime GELU_ATOL = 2e-3
 def matmul_bias[
     InL: TensorLayout, WL: TensorLayout, BL: TensorLayout, OutL: TensorLayout
 ](
-    inp: TileTensor[F32, InL, ImmUntrackedOrigin],
-    weight: TileTensor[F32, WL, ImmUntrackedOrigin],
-    bias: TileTensor[F32, BL, ImmUntrackedOrigin],
-    output: TileTensor[F32, OutL, MutUntrackedOrigin],
+    inp: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    weight: TileTensor[F32, WL, ImmUnsafeUntrackedOrigin],
+    bias: TileTensor[F32, BL, ImmUnsafeUntrackedOrigin],
+    output: TileTensor[F32, OutL, MutUnsafeUntrackedOrigin],
 ):
     """Writes `inp @ weight + bias`, as GPT-2's QKV, attention output and MLP
     projections do."""
@@ -85,11 +85,11 @@ def matmul_bias[
 def layer_norm[
     InL: TensorLayout, ParamL: TensorLayout
 ](
-    src: TileTensor[F32, InL, ImmUntrackedOrigin],
-    gamma: TileTensor[F32, ParamL, ImmUntrackedOrigin],
-    beta: TileTensor[F32, ParamL, ImmUntrackedOrigin],
+    src: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    gamma: TileTensor[F32, ParamL, ImmUnsafeUntrackedOrigin],
+    beta: TileTensor[F32, ParamL, ImmUnsafeUntrackedOrigin],
     epsilon: Float32,
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     row_length: Int32,
 ):
     """Normalizes each row of `src` and scales and shifts it by `gamma` and
@@ -107,7 +107,7 @@ def layer_norm[
         var inv_std = Float32(1) / sqrt(variance / Float32(length) + epsilon)
         for c in range(length):
             var normed = (rebind[Float32](src[row, c]) - mean) * inv_std
-            output[unsafe_offset=row * length + c] = normed * rebind[Float32](
+            output.unsafe_offset(row * length + c)[] = normed * rebind[Float32](
                 gamma[c]
             ) + rebind[Float32](beta[c])
 
@@ -115,14 +115,14 @@ def layer_norm[
 def gelu[
     n: Int
 ](
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Applies GPT-2's tanh approximation of GELU to each of `x`'s `n`
     values."""
     for i in range(first_item(), n, item_stride()):
-        var v = x[unsafe_offset=i]
-        output[unsafe_offset=i] = (
+        var v = x.unsafe_offset(i)[]
+        output.unsafe_offset(i)[] = (
             0.5 * v * (1 + tanh(SQRT_2_OVER_PI * (v + 0.044715 * v * v * v)))
         )
 
@@ -130,8 +130,8 @@ def gelu[
 def softmax[
     InL: TensorLayout, OutL: TensorLayout
 ](
-    x: TileTensor[F32, InL, ImmUntrackedOrigin],
-    output: TileTensor[F32, OutL, MutUntrackedOrigin],
+    x: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    output: TileTensor[F32, OutL, MutUnsafeUntrackedOrigin],
 ):
     """Writes the softmax of each row of `x`."""
     var cols = Int(x.dim[1]())
@@ -154,9 +154,9 @@ def softmax[
 def _dot_rows[
     AL: TensorLayout, BL: TensorLayout
 ](
-    a: TileTensor[F32, AL, ImmUntrackedOrigin],
+    a: TileTensor[F32, AL, ImmUnsafeUntrackedOrigin],
     a_row: Int,
-    b: TileTensor[F32, BL, ImmUntrackedOrigin],
+    b: TileTensor[F32, BL, ImmUnsafeUntrackedOrigin],
     b_row: Int,
 ) -> Float32:
     var acc = Float32(0)
@@ -168,11 +168,11 @@ def _dot_rows[
 def attention[
     QL: TensorLayout, KL: TensorLayout, VL: TensorLayout, OL: TensorLayout
 ](
-    q: TileTensor[F32, QL, ImmUntrackedOrigin],
-    k: TileTensor[F32, KL, ImmUntrackedOrigin],
-    v: TileTensor[F32, VL, ImmUntrackedOrigin],
+    q: TileTensor[F32, QL, ImmUnsafeUntrackedOrigin],
+    k: TileTensor[F32, KL, ImmUnsafeUntrackedOrigin],
+    v: TileTensor[F32, VL, ImmUnsafeUntrackedOrigin],
     scale: Float32,
-    output: TileTensor[F32, OL, MutUntrackedOrigin],
+    output: TileTensor[F32, OL, MutUnsafeUntrackedOrigin],
 ):
     """Computes single-head causal attention, where each query attends to
     itself and the tokens before it.
@@ -316,8 +316,8 @@ def _attention_expected(
 
 
 def test_matmul_bias[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes four `TileTensor`s, the input and output with a row count known
     only at run time, so their dims travel with them."""
     print("matmul_bias")
@@ -367,8 +367,8 @@ def test_matmul_bias[
 
 
 def test_layer_norm[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes two inline scalars, a `Float32` epsilon and an `Int32` row
     length, among `TileTensor`s and a `Buffer` for the output pointer."""
     print("layer_norm")
@@ -414,7 +414,9 @@ def test_layer_norm[
     ctx.free_sync(src^)
 
 
-def test_gelu[spec: DeviceSpec](ctx: Context[spec], queue: Queue[spec]) raises:
+def test_gelu[
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Fills the pointers with a `Buffer` and a `BufferView`."""
     print("gelu")
     comptime n = ROWS * PROJ
@@ -432,8 +434,8 @@ def test_gelu[spec: DeviceSpec](ctx: Context[spec], queue: Queue[spec]) raises:
 
 
 def test_softmax[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes `TileTensor`s whose every dim is known only at run time."""
     print("softmax")
     var x_host = _values(ROWS * PROJ, 7, 9, 0.25)
@@ -465,8 +467,8 @@ def test_softmax[
 
 
 def test_attention[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes four `TileTensor`s with an inline `Float32` scale between
     them."""
     print("attention")
@@ -515,14 +517,15 @@ def test_attention[
     ctx.free_sync(q^)
 
 
-def main() raises:
+def run_gpt2_kernels_ukl_tests[target: CompilationTarget]() raises:
+    """Runs the GPT-2 kernel suites on the first device of `target`."""
     var driver = Driver.create(driver_plugins())
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
 
-    test_matmul_bias(ctx[], queue[])
-    test_layer_norm(ctx[], queue[])
-    test_gelu(ctx[], queue[])
-    test_softmax(ctx[], queue[])
-    test_attention(ctx[], queue[])
+    test_matmul_bias(ctx[], queue)
+    test_layer_norm(ctx[], queue)
+    test_gelu(ctx[], queue)
+    test_softmax(ctx[], queue)
+    test_attention(ctx[], queue)

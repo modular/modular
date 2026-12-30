@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from max.pipelines.lib._hf_config import register_config_generator
-from transformers import AutoConfig, DeepseekV3Config, PretrainedConfig
+from transformers import AutoConfig, DeepseekV3Config, PreTrainedConfig
 
 # Use the native Gemma4Config if available (transformers >= 5.5.0.dev0),
 # otherwise fall back to our shim for older versions.
@@ -30,7 +30,7 @@ try:
     from transformers import Gemma4Config as Gemma4HFConfig
 except ImportError:
 
-    class Gemma4HFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class Gemma4HFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Gemma 4 config for transformers releases that ship none."""
 
         model_type = "gemma4"
@@ -44,8 +44,8 @@ except ImportError:
         ):
             vision_config = vision_config if vision_config is not None else {}
             text_config = text_config if text_config is not None else {}
-            self.vision_config = PretrainedConfig(**vision_config)
-            self.text_config = PretrainedConfig(**text_config)
+            self.vision_config = PreTrainedConfig(**vision_config)
+            self.text_config = PreTrainedConfig(**text_config)
             super().__init__(*args, **kwargs)
 
     try:
@@ -72,7 +72,7 @@ except ValueError:
 
 # The gemma4_assistant MTP draft is registered lazily by its arch module,
 # too late for the gemma4 MTP recipe's draft config load; register it eagerly.
-class _Gemma4AssistantHFConfig(PretrainedConfig):
+class _Gemma4AssistantHFConfig(PreTrainedConfig):
     model_type = "gemma4_assistant"
 
 
@@ -83,8 +83,8 @@ except ValueError:
 
 
 # Register custom config since "step3p5" is not in the transformers library.
-class Step3p5PretrainedConfig(PretrainedConfig):
-    """Custom PretrainedConfig for Step-3.5 so AutoConfig.from_pretrained() works.
+class Step3p5PreTrainedConfig(PreTrainedConfig):
+    """Custom PreTrainedConfig for Step-3.5 so AutoConfig.from_pretrained() works.
 
     This is the primary location for mapping Step-3.5 field names to the
     standard HuggingFace fields that Llama3Config expects.  A subset of these
@@ -142,12 +142,12 @@ class Step3p5PretrainedConfig(PretrainedConfig):
 
 
 try:
-    AutoConfig.register("step3p5", Step3p5PretrainedConfig)
+    AutoConfig.register("step3p5", Step3p5PreTrainedConfig)
 except ValueError:
     pass  # Already registered
 
 
-class _KimiK2Config(PretrainedConfig):
+class _KimiK2Config(PreTrainedConfig):
     """Minimal config for the ``kimi_k2`` model type.
 
     The Eagle3 draft checkpoint (``nvidia/Kimi-K2.5-Thinking-Eagle3``)
@@ -210,7 +210,7 @@ except ValueError:
     pass
 
 
-class DeepseekV4HFConfig(PretrainedConfig):
+class DeepseekV4HFConfig(PreTrainedConfig):
     """HuggingFace configuration class for DeepSeek-V4-Flash models.
 
     ``deepseek_v4`` is not registered in transformers and the repo ships no
@@ -219,7 +219,7 @@ class DeepseekV4HFConfig(PretrainedConfig):
     (``kv_lora_rank``, ``qk_nope_head_dim``, ``v_head_dim``) and every dense-MLP
     field (``intermediate_size``, ``first_k_dense_replace``, ``moe_layer_freq``)
     -- every layer is MoE and KV is a single ``head_dim``-wide latent. So this
-    subclasses ``PretrainedConfig`` directly and preserves each field verbatim
+    subclasses ``PreTrainedConfig`` directly and preserves each field verbatim
     rather than inheriting ``DeepseekV3Config``'s shape.
     """
 
@@ -233,7 +233,7 @@ class DeepseekV4HFConfig(PretrainedConfig):
         # ships ``yarn``), eagerly reads ``self.max_position_embeddings`` as the
         # ``setdefault`` fallback for ``original_max_position_embeddings``. It
         # is not a declared field on the base config, so on a bare
-        # ``PretrainedConfig`` subclass it is never set before ``__post_init__``
+        # ``PreTrainedConfig`` subclass it is never set before ``__post_init__``
         # runs. Bind it before delegating.
         self.max_position_embeddings = max_position_embeddings
         super().__init__(**kwargs)
@@ -245,7 +245,7 @@ class DeepseekV4HFConfig(PretrainedConfig):
 AutoConfig.register("deepseek_v4", DeepseekV4HFConfig, exist_ok=True)
 
 
-class _DeepseekV41TextHFConfig(PretrainedConfig):
+class _DeepseekV41TextHFConfig(PreTrainedConfig):
     """The ``text_config`` half of a DeepSeek-V4.1-Flash config, verbatim.
 
     transformers >= 5.12 standardizes RoPE params in ``__post_init__`` and,
@@ -266,7 +266,7 @@ class _DeepseekV41TextHFConfig(PretrainedConfig):
                 setattr(self, key, value)
 
 
-class _DeepseekV41VisionHFConfig(PretrainedConfig):
+class _DeepseekV41VisionHFConfig(PreTrainedConfig):
     """The ``vision_config`` half of a DeepSeek-V4.1-Flash config, verbatim."""
 
     model_type = "deepseek_v41_vision"
@@ -278,7 +278,7 @@ class _DeepseekV41VisionHFConfig(PretrainedConfig):
                 setattr(self, key, value)
 
 
-class DeepseekV41HFConfig(PretrainedConfig):
+class DeepseekV41HFConfig(PreTrainedConfig):
     """HuggingFace configuration class for DeepSeek-V4.1-Flash models.
 
     ``deepseek_v41`` is not registered in transformers and the repo ships no
@@ -320,7 +320,7 @@ except ValueError:
     pass
 
 
-class LagunaHFConfig(PretrainedConfig):
+class LagunaHFConfig(PreTrainedConfig):
     """Local config class for poolside's Laguna models (``model_type: laguna``).
 
     Laguna repos point ``auto_map`` at a remote ``configuration_laguna.py`` that
@@ -329,9 +329,10 @@ class LagunaHFConfig(PretrainedConfig):
     ``auto_docstring``). Registering this minimal subclass lets
     ``AutoConfig.from_pretrained`` load the repo's ``config.json`` directly,
     without ``trust_remote_code`` and without executing the remote config code.
-    ``LagunaConfig`` (the MAX config) reads the raw fields off this object
-    (``rope_parameters``, ``mlp_layer_types``, ``num_experts``, ``gating``, ...),
-    so any field present in ``config.json`` is preserved as an attribute.
+    ``LagunaDecoderConfig`` (the MAX config) reads the raw fields off this
+    object (``rope_parameters``, ``mlp_layer_types``, ``num_experts``,
+    ``gating``, ...), so any field present in ``config.json`` is preserved as
+    an attribute.
     """
 
     model_type = "laguna"
@@ -373,7 +374,7 @@ class BeamHFConfig(LagunaHFConfig):
 AutoConfig.register("beam", BeamHFConfig, exist_ok=True)
 
 
-class _MiMoV2HFConfig(PretrainedConfig):
+class _MiMoV2HFConfig(PreTrainedConfig):
     """Local config class for MiMo-V2 (``model_type: mimo_v2``).
 
     MiMo-V2 repos point ``auto_map`` at ``configuration_mimo_v2.py``, so
@@ -395,7 +396,7 @@ class _MiMoV2HFConfig(PretrainedConfig):
 AutoConfig.register("mimo_v2", _MiMoV2HFConfig, exist_ok=True)
 
 
-class _Lfm3HFConfig(PretrainedConfig):
+class _Lfm3HFConfig(PreTrainedConfig):
     """Local config class for LiquidAI LFM3 (``model_type: lfm3``).
 
     LFM3 repos point ``auto_map`` at ``configuration_lfm3.py``, which the
@@ -421,7 +422,7 @@ class _Lfm3VlVisionHFConfig(_Lfm3HFConfig):
     model_type = "lfm3_vl_vision"
 
 
-class _Lfm3VlHFConfig(PretrainedConfig):
+class _Lfm3VlHFConfig(PreTrainedConfig):
     """Local config class for LiquidAI LFM3-VL (``model_type: lfm3_vl``).
 
     The repos point ``auto_map`` at remote configuration code, as LFM3's do.
@@ -488,7 +489,7 @@ class _Lfm3AudioEncoderHFConfig(_Lfm3HFConfig):
         super().__init__(**kwargs)
 
 
-class _Lfm3AudioHFConfig(PretrainedConfig):
+class _Lfm3AudioHFConfig(PreTrainedConfig):
     """Local config class for LiquidAI LFM3-Audio (``model_type: lfm3_audio``).
 
     The released ``config.json`` is the training export's: ``lfm`` holds the
@@ -587,12 +588,12 @@ class _Lfm3OmniHFConfig(_Lfm3AudioHFConfig):
 AutoConfig.register("lfm3_omni", _Lfm3OmniHFConfig, exist_ok=True)
 
 
-class _KimiK3SubHFConfig(PretrainedConfig):
+class _KimiK3SubHFConfig(PreTrainedConfig):
     """A Kimi K3 sub-config that preserves every field verbatim.
 
     ``KimiK3Config`` reads K3's own field names straight off these objects
     (``qk_nope_head_dim``, ``kv_lora_rank``, ``linear_attn_config``,
-    ``attn_res_block_size``, ...), none of which ``PretrainedConfig`` knows,
+    ``attn_res_block_size``, ...), none of which ``PreTrainedConfig`` knows,
     so anything not consumed by the base class is kept as an attribute.
     """
 
@@ -661,7 +662,7 @@ class _KimiK3TextHFConfig(_KimiK3SubHFConfig):
             self.head_dim = hidden // heads
 
 
-class KimiK3HFConfig(PretrainedConfig):
+class KimiK3HFConfig(PreTrainedConfig):
     """Local config class for Kimi K3 (``model_type: kimi_k3``).
 
     K3 repos point ``auto_map`` at ``configuration_kimi_k3.py``, so
@@ -705,6 +706,38 @@ except ValueError:
     pass
 
 
+class KimiK31HFConfig(KimiK3HFConfig):
+    """Local config class for Kimi K3.1 Pro (``model_type: kimi_k31``).
+
+    K3.1 ships no modeling code, and its ``auto_map.AutoConfig`` points at
+    ``configuration_kimi_k3.KimiK3Config``, so ``AutoConfig.from_pretrained``
+    otherwise demands ``trust_remote_code=True`` and executes repo code. Its
+    text sub-config is K3's field for field -- the checkpoint differs only in
+    adding ``dsa_config`` -- so this is K3's shim under K3.1's model type.
+    ``dsa_config`` stays the plain dict the checkpoint states it as; the
+    architecture's config parses it.
+    """
+
+    model_type = "kimi_k31"
+
+    # Declared, though it only forwards, because `PreTrainedConfig` replaces
+    # the init of a subclass that defines none with a dataclass init -- which
+    # would skip `KimiK3HFConfig.__init__`'s sub-config construction and leave
+    # `text_config` a plain dict.
+    def __init__(
+        self,
+        text_config: dict[str, Any] | _KimiK3TextHFConfig | None = None,
+        vision_config: dict[str, Any] | _KimiK3SubHFConfig | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            text_config=text_config, vision_config=vision_config, **kwargs
+        )
+
+
+AutoConfig.register("kimi_k31", KimiK31HFConfig, exist_ok=True)
+
+
 # Register Llama4 config shims if the installed transformers version does not
 # include native ``llama4``/``llama4_text`` support.
 try:
@@ -712,7 +745,7 @@ try:
     from transformers import Llama4TextConfig as _Llama4TextHFConfig
 except ImportError:
 
-    class _Llama4TextHFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class _Llama4TextHFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Minimal shim for the ``llama4_text`` model type.
 
         Llama4 stores its text-decoder config under the ``text_config`` key.
@@ -727,7 +760,7 @@ except ImportError:
             for k, v in kwargs.items():
                 if not hasattr(self, k):
                     setattr(self, k, v)
-            # Provide defaults for fields that PretrainedConfig expects.
+            # Provide defaults for fields that PreTrainedConfig expects.
             if not hasattr(self, "rope_scaling"):
                 self.rope_scaling = None
 
@@ -736,7 +769,7 @@ except ImportError:
     except ValueError:
         pass  # Already registered
 
-    class _Llama4HFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class _Llama4HFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Minimal shim for the top-level ``llama4`` model type.
 
         ``Llama4ForConditionalGeneration`` config.json files nest the text
@@ -767,11 +800,11 @@ except ImportError:
         pass  # Already registered
 
 
-class _InklingMMHFConfig(PretrainedConfig):
+class _InklingMMHFConfig(PreTrainedConfig):
     """Shim for the top-level ``inkling_mm_model`` model type.
 
     ``text_config`` and ``vision_config`` become nested
-    ``PretrainedConfig`` objects. Everything else, ``audio_config`` and
+    ``PreTrainedConfig`` objects. Everything else, ``audio_config`` and
     ``mtp_config`` included, stays a plain attribute.
     """
 
@@ -783,20 +816,20 @@ class _InklingMMHFConfig(PretrainedConfig):
         vision_config: Any = None,
         **kwargs: Any,
     ) -> None:
-        self.text_config = PretrainedConfig(**(text_config or {}))
-        self.vision_config = PretrainedConfig(**(vision_config or {}))
+        self.text_config = PreTrainedConfig(**(text_config or {}))
+        self.vision_config = PreTrainedConfig(**(vision_config or {}))
         super().__init__(**kwargs)
 
 
 AutoConfig.register("inkling_mm_model", _InklingMMHFConfig, exist_ok=True)
 
 
-class _Inkling2HFConfig(PretrainedConfig):
+class _Inkling2HFConfig(PreTrainedConfig):
     """Shim for the top-level ``inkling2`` model type.
 
     The pinned transformers predates the ``inkling2`` config class, so
     ``AutoConfig`` raises before MAX sees the checkpoint. ``text_config`` and
-    ``vision_config`` become nested ``PretrainedConfig`` objects carrying the
+    ``vision_config`` become nested ``PreTrainedConfig`` objects carrying the
     raw ``config.json`` keys.
     """
 
@@ -824,23 +857,23 @@ class _Inkling2HFConfig(PretrainedConfig):
         vision_config: Any = None,
         **kwargs: Any,
     ) -> None:
-        self.text_config = PretrainedConfig(
+        self.text_config = PreTrainedConfig(
             **_with_aliases(text_config, self.text_aliases)
         )
-        self.vision_config = PretrainedConfig(
+        self.vision_config = PreTrainedConfig(
             **_with_aliases(vision_config, self.vision_aliases)
         )
         super().__init__(**kwargs)
 
 
 def _with_aliases(
-    block: Mapping[str, Any] | PretrainedConfig | None,
+    block: Mapping[str, Any] | PreTrainedConfig | None,
     aliases: Mapping[str, str],
 ) -> dict[str, Any]:
     """Returns ``block`` with each reader name filled from its stored name."""
     if block is None:
         fields: dict[str, Any] = {}
-    elif isinstance(block, PretrainedConfig):
+    elif isinstance(block, PreTrainedConfig):
         fields = block.to_dict()
     else:
         fields = dict(block)
@@ -859,7 +892,7 @@ except ImportError:
     AutoConfig.register("inkling2", _Inkling2HFConfig, exist_ok=True)
 
 
-class _Glm5NextHFConfig(PretrainedConfig):
+class _Glm5NextHFConfig(PreTrainedConfig):
     """Shim for GLM-5.3-Flash's ``glm5_next`` model type.
 
     The enablement PR (huggingface/transformers#48342) is unmerged, so no
@@ -877,8 +910,8 @@ class _Glm5NextHFConfig(PretrainedConfig):
         vision_config: Any = None,
         **kwargs: Any,
     ) -> None:
-        self.text_config = PretrainedConfig(**(text_config or {}))
-        self.vision_config = PretrainedConfig(**(vision_config or {}))
+        self.text_config = PreTrainedConfig(**(text_config or {}))
+        self.vision_config = PreTrainedConfig(**(vision_config or {}))
         super().__init__(**kwargs)
 
     def __getattr__(self, key: str) -> Any:
@@ -905,7 +938,29 @@ class _Glm5NextHFConfig(PretrainedConfig):
 AutoConfig.register("glm5_next", _Glm5NextHFConfig, exist_ok=True)
 
 
-class _Qwen4ExpTextHFConfig(PretrainedConfig):
+class _Glm5NextTextHFConfig(PreTrainedConfig):
+    """Shim for the drafter checkpoint's ``glm5_next_text`` model type.
+
+    The DFly2 drafter (AngelSlim/GLM-5.3-Flash-DFly2-B6) declares
+    this top-level model type, which no released transformers
+    recognises, so ``AutoConfig`` raises before MAX sees the
+    config. Every field is forwarded verbatim, the file's own
+    text-decoder shim form.
+    """
+
+    model_type = "glm5_next_text"
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        for key, value in kwargs.items():
+            if not hasattr(self, key):
+                setattr(self, key, value)
+
+
+AutoConfig.register("glm5_next_text", _Glm5NextTextHFConfig, exist_ok=True)
+
+
+class _Qwen4ExpTextHFConfig(PreTrainedConfig):
     """Shim for the ``qwen4_exp_text`` decoder config.
 
     Every field is forwarded verbatim; only ``intermediate_size`` is
@@ -925,7 +980,7 @@ class _Qwen4ExpTextHFConfig(PretrainedConfig):
             self.intermediate_size = getattr(self, "moe_intermediate_size", 0)
 
 
-class _Qwen4ExpHFConfig(PretrainedConfig):
+class _Qwen4ExpHFConfig(PreTrainedConfig):
     """Shim for the top-level ``qwen4_exp`` model type."""
 
     model_type = "qwen4_exp"
@@ -938,7 +993,7 @@ class _Qwen4ExpHFConfig(PretrainedConfig):
         **kwargs: Any,
     ) -> None:
         self.text_config = _Qwen4ExpTextHFConfig(**(text_config or {}))
-        self.vision_config = PretrainedConfig(**(vision_config or {}))
+        self.vision_config = PreTrainedConfig(**(vision_config or {}))
         super().__init__(**kwargs)
 
 
@@ -952,7 +1007,7 @@ AutoConfig.register("qwen4_exp", _Qwen4ExpHFConfig, exist_ok=True)
 # overrides the checkpoint's "default"), which _rope_theta in
 # muse_glimmer/model_config.py rejects; and a text config without
 # rope_parameters defaults to theta 10000 there, 500000 here.
-class _MuseGlimmerSubHFConfig(PretrainedConfig):
+class _MuseGlimmerSubHFConfig(PreTrainedConfig):
     """A Muse Glimmer config that keeps every field and fills reference defaults.
 
     ``muse_glimmer`` landed in transformers 5.15.0; the defaults follow its
@@ -1079,7 +1134,7 @@ AutoConfig.register(
 
 # TODO: drop this shim once bazel pins transformers >= 5.16, which
 # ships native hy_v4 (huggingface/transformers#48473).
-class HYV4HFConfig(PretrainedConfig):
+class HYV4HFConfig(PreTrainedConfig):
     """Local config class for Hy4 (``model_type: hy_v4``).
 
     Defaults and derivations follow transformers 5.17.0's ``HYV4Config``, except
@@ -1168,7 +1223,7 @@ class HYV4HFConfig(PretrainedConfig):
 AutoConfig.register("hy_v4", HYV4HFConfig, exist_ok=True)
 
 
-class _HYV4VLVisionHFConfig(PretrainedConfig):
+class _HYV4VLVisionHFConfig(PreTrainedConfig):
     """The ``vision_config`` half of a Hy4 VL config, verbatim."""
 
     model_type = "hy_v4_vl_vision"
@@ -1176,7 +1231,7 @@ class _HYV4VLVisionHFConfig(PretrainedConfig):
 
 # TODO: drop this shim once bazel pins transformers >= 5.24, which ships
 # native hy_v4_vl.
-class HYV4VLHFConfig(PretrainedConfig):
+class HYV4VLHFConfig(PreTrainedConfig):
     """Local config class for Hy4 VL (``model_type: hy_v4_vl``).
 
     The text model reads ``text_config``, which is a :class:`HYV4HFConfig`.
@@ -1205,17 +1260,170 @@ class HYV4VLHFConfig(PretrainedConfig):
 
 AutoConfig.register("hy_v4_vl", HYV4VLHFConfig, exist_ok=True)
 
+
+# TODO(abduld): drop these shims once bazel pins a transformers release that
+# ships native hy_v4_flash (huggingface/transformers#50903).
+class _HYV4FlashTextHFConfig(PreTrainedConfig):
+    """Text config of Hy4-flash (``model_type: hy_v4_flash_text``).
+
+    Defaults and derivations follow ``HYV4FlashTextConfig`` of the pull
+    request above. The published ``text_config`` labels itself
+    ``hy_v4_flash``, which is dropped here. The ``compressed_indexer_*`` and
+    ``swa_*`` aliases of the checkpoint stay as stated, and the canonical
+    ``index_kpool`` and ``swa_*`` fields derive from them.
+    """
+
+    model_type = "hy_v4_flash_text"
+    attribute_map = {"num_local_experts": "n_routed_experts"}
+    _defaults: ClassVar[dict[str, Any]] = {
+        "vocab_size": 120832,
+        "hidden_size": 3072,
+        "intermediate_size": 13824,
+        "moe_intermediate_size": 1536,
+        "num_hidden_layers": 42,
+        "num_attention_heads": 32,
+        "head_dim": 256,
+        "hidden_act": "silu",
+        "max_position_embeddings": 1048576,
+        "initializer_range": 0.006,
+        "rms_norm_eps": 1e-5,
+        "use_cache": True,
+        "pad_token_id": 120002,
+        "bos_token_id": 120000,
+        "eos_token_id": 120025,
+        "tie_word_embeddings": False,
+        "attention_bias": False,
+        "attention_dropout": 0.0,
+        "n_routed_experts": 512,
+        "n_shared_experts": 1,
+        "num_experts_per_tok": 16,
+        "routed_scaling_factor": 3.998,
+        "norm_topk_prob": True,
+        "n_group": 1,
+        "topk_group": 1,
+        "q_lora_rank": 1024,
+        "kv_lora_rank": 512,
+        "qk_nope_head_dim": 192,
+        "qk_rope_head_dim": 64,
+        "v_head_dim": 256,
+        "mlp_layer_types": None,
+        "layer_types": None,
+        "index_topk": 2048,
+        "index_head_dim": 128,
+        "index_n_heads": 16,
+        "index_kpool": 4,
+        "hc_mult": 4,
+        "hc_magnitude": 2.0,
+        "hc_eps": 1e-6,
+        "learnable_sink_init": 0.0,
+        "swiglu_limit": 10.0,
+        "routed_expert_hidden_size": 1536,
+        "sliding_window": 512,
+        "swa_num_attention_heads": 64,
+        "engram_layer_ids": None,
+        "engram_max_ngram_size": 3,
+        "engram_n_head_per_ngram": 8,
+        "engram_n_embed_per_ngram": 768,
+        "engram_layer_head_vocab_sizes": None,
+        "engram_pad_id": 120002,
+        "engram_fp8_embedding": True,
+        "engram_seed": 0,
+        "engram_lookup_table_size": 120818,
+        "rope_parameters": None,
+    }
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.pop("model_type", None)
+        kwargs = {**copy.deepcopy(self._defaults), **kwargs}
+        n = kwargs["num_hidden_layers"]
+        if "compressed_indexer_compress_ratio" in kwargs:
+            kwargs["index_kpool"] = kwargs["compressed_indexer_compress_ratio"]
+        # `to_diff_dict` builds a default instance, whose validator needs both.
+        kwargs["layer_types"] = kwargs["layer_types"] or [
+            "deepseek_sparse_attention"
+            if i < 2 or (i - 1) % 4 == 0
+            else "sliding_attention"
+            for i in range(n)
+        ]
+        if kwargs["mlp_layer_types"] is None:
+            kwargs["mlp_layer_types"] = ["dense"] + ["sparse"] * (n - 1)
+        kwargs["num_key_value_heads"] = kwargs["num_attention_heads"]
+        kwargs["qk_head_dim"] = (
+            kwargs["qk_nope_head_dim"] + kwargs["qk_rope_head_dim"]
+        )
+        kwargs["head_dim"] = kwargs["qk_rope_head_dim"]
+        for name in ("qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim"):
+            kwargs.setdefault(f"swa_{name}", kwargs[name])
+        rope_parameters = kwargs.pop("rope_parameters") or {}
+        super().__init__(**kwargs)
+        self.use_cache = kwargs["use_cache"]
+        # Transformers >= 5.18 spells DSA layers "indexed_attention" and the
+        # base init rewrites the published spelling to it. Bound after the
+        # init so every reader sees the published one.
+        self.layer_types: list[str] = [
+            "deepseek_sparse_attention" if t == "indexed_attention" else t
+            for t in self.layer_types
+        ]
+        self.rope_parameters = {
+            "deepseek_sparse_attention"
+            if t == "indexed_attention"
+            else t: params
+            for t, params in rope_parameters.items()
+        }
+
+
+class _HYV4FlashVisionHFConfig(PreTrainedConfig):
+    """Vision config of Hy4-flash.
+
+    The published ``vision_config`` labels itself ``hy_v4_flash``, which
+    would resolve back to the top-level config.
+    """
+
+    model_type = "hy_v4_flash_vision"
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.pop("model_type", None)
+        super().__init__(**kwargs)
+
+
+class HYV4FlashHFConfig(PreTrainedConfig):
+    """Local config class for Hy4-flash (``model_type: hy_v4_flash``)."""
+
+    model_type = "hy_v4_flash"
+    sub_configs = {
+        "text_config": _HYV4FlashTextHFConfig,
+        "vision_config": _HYV4FlashVisionHFConfig,
+    }
+
+    def __init__(
+        self,
+        text_config: dict[str, Any] | _HYV4FlashTextHFConfig | None = None,
+        vision_config: dict[str, Any] | _HYV4FlashVisionHFConfig | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if isinstance(text_config, dict) or text_config is None:
+            text_config = _HYV4FlashTextHFConfig(**(text_config or {}))
+        if isinstance(vision_config, dict) or vision_config is None:
+            vision_config = _HYV4FlashVisionHFConfig(**(vision_config or {}))
+        self.text_config = text_config
+        self.vision_config = vision_config
+        super().__init__(**kwargs)
+
+
+AutoConfig.register("hy_v4_flash", HYV4FlashHFConfig, exist_ok=True)
+AutoConfig.register("hy_v4_flash_text", _HYV4FlashTextHFConfig, exist_ok=True)
+
 # Use the native FlintConfig if a transformers release ships one;
 # otherwise this passthrough shim covers the "flint" model_type.
 try:
     from transformers import FlintConfig as FlintHFConfig
 except ImportError:
 
-    class FlintHFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class FlintHFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Configuration shim for the ``flint`` model type.
 
         Every field comes from the repo's config.json, and unknown
-        keyword arguments become attributes on ``PretrainedConfig``, so
+        keyword arguments become attributes on ``PreTrainedConfig``, so
         no field mapping is needed.
         """
 
@@ -1223,6 +1431,52 @@ except ImportError:
 
 
 AutoConfig.register("flint", FlintHFConfig, exist_ok=True)
+
+
+class ErgoHFConfig(PreTrainedConfig):
+    """Local config class for Ergo (``model_type: ergo``).
+
+    The pinned transformers predates Ergo, which ships in 5.25. This derives
+    the fields the native ``ErgoConfig`` derives from the published ones: the
+    attention and MLP layer schedules, the window under its native name, and
+    the RoPE parameters keyed by attention type, ``None`` for the
+    full-attention layers, which have no positional encoding. It shadows the
+    native class, so delete it once the pin reaches 5.25.
+    """
+
+    model_type = "ergo"
+
+    def __init__(self, **kwargs: Any) -> None:
+        rope_theta = kwargs.pop("rope_theta", 1_000_000.0)
+        rope_parameters = kwargs.pop("rope_parameters", None)
+        super().__init__(**kwargs)
+        n_layers = kwargs.get("num_hidden_layers", 64)
+        if kwargs.get("layer_types") is None:
+            every = kwargs.get("global_attention_every_n_layers", 4)
+            self.layer_types = [
+                "sliding_attention" if (i + 1) % every else "full_attention"
+                for i in range(n_layers)
+            ]
+        if kwargs.get("mlp_layer_types") is None:
+            n_dense = kwargs.get("num_dense_blocks", 1)
+            self.mlp_layer_types = [
+                "dense" if i < n_dense else "sparse" for i in range(n_layers)
+            ]
+        self.sliding_window = kwargs.get(
+            "sliding_window", kwargs.get("local_attention_window", 512)
+        )
+        if rope_parameters is None:
+            rope_parameters = {
+                "sliding_attention": {
+                    "rope_type": "default",
+                    "rope_theta": rope_theta,
+                },
+                "full_attention": None,
+            }
+        self.rope_parameters = rope_parameters
+
+
+AutoConfig.register("ergo", ErgoHFConfig, exist_ok=True)
 
 
 # TODO: drop these shims once transformers >= 5.20, which ships native
@@ -1297,13 +1551,13 @@ class _MuseSparkVisionHFConfig(_MuseGlimmerVisionHFConfig):
         if k != "rope_parameters"
     }
 
-    # PretrainedConfig replaces the init of a subclass that defines none with
+    # PreTrainedConfig replaces the init of a subclass that defines none with
     # a dataclass init, which would skip the layer_types derivation.
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
 
 
-class _MuseSparkAudioHFConfig(PretrainedConfig):
+class _MuseSparkAudioHFConfig(PreTrainedConfig):
     """Keeps the audio tower's fields; MAX does not load the tower."""
 
     model_type = "muse_spark_audio"
@@ -1329,9 +1583,9 @@ class MuseSparkHFConfig(_MuseGlimmerSubHFConfig):
 
     def __init__(
         self,
-        text_config: dict[str, Any] | PretrainedConfig | None = None,
-        vision_config: dict[str, Any] | PretrainedConfig | None = None,
-        audio_config: dict[str, Any] | PretrainedConfig | None = None,
+        text_config: dict[str, Any] | PreTrainedConfig | None = None,
+        vision_config: dict[str, Any] | PreTrainedConfig | None = None,
+        audio_config: dict[str, Any] | PreTrainedConfig | None = None,
         **kwargs: Any,
     ) -> None:
         for name, value in (
@@ -1339,7 +1593,7 @@ class MuseSparkHFConfig(_MuseGlimmerSubHFConfig):
             ("vision_config", vision_config),
             ("audio_config", audio_config),
         ):
-            if not isinstance(value, PretrainedConfig):
+            if not isinstance(value, PreTrainedConfig):
                 value = self.sub_configs[name](**(value or {}))
             setattr(self, name, value)
         super().__init__(**kwargs)
@@ -1349,7 +1603,7 @@ AutoConfig.register("muse_spark", MuseSparkHFConfig, exist_ok=True)
 AutoConfig.register("muse_spark_text", _MuseSparkTextHFConfig, exist_ok=True)
 
 
-class _K3DSparkHFConfig(PretrainedConfig):
+class _K3DSparkHFConfig(PreTrainedConfig):
     """The Kimi K3 DSpark drafter's config (``model_type: k3_dspark``).
 
     The drafter's model type, which no transformers release ships. The
@@ -1365,7 +1619,7 @@ class _K3DSparkHFConfig(PretrainedConfig):
     ) -> None:
         self.max_position_embeddings = max_position_embeddings
         super().__init__(**kwargs)
-        # transformers 5's ``PretrainedConfig`` does not keep every unknown
+        # transformers 5's ``PreTrainedConfig`` does not keep every unknown
         # kwarg as an attribute, and the drafter reads its own fields off this
         # object.
         for key, value in kwargs.items():
@@ -1373,7 +1627,7 @@ class _K3DSparkHFConfig(PretrainedConfig):
                 setattr(self, key, value)
 
 
-class _MistralLarge4TextHFConfig(PretrainedConfig):
+class _MistralLarge4TextHFConfig(PreTrainedConfig):
     """The ``text_config`` half of a Mistral Large 4 config, verbatim.
 
     ``mistral_large4_text`` is not a transformers model type, and MAX reads
@@ -1385,7 +1639,7 @@ class _MistralLarge4TextHFConfig(PretrainedConfig):
     for a scaling rope type such as this checkpoint's ``yarn``, eagerly reads
     ``self.max_position_embeddings`` as the ``original_max_position_embeddings``
     fallback. That field is not a declared field on a bare
-    ``PretrainedConfig``, so it is bound before the base initializer runs.
+    ``PreTrainedConfig``, so it is bound before the base initializer runs.
 
     The same release validates ``layer_types`` against a closed enum
     (``ALLOWED_LAYER_TYPES``, which lists the sparse-attention spellings of
@@ -1422,7 +1676,7 @@ class _MistralLarge4TextHFConfig(PretrainedConfig):
 AutoConfig.register("k3_dspark", _K3DSparkHFConfig, exist_ok=True)
 
 
-class MuseSparkDSparkHFConfig(PretrainedConfig):
+class MuseSparkDSparkHFConfig(PreTrainedConfig):
     """Muse Spark's DSpark drafter (``model_type: muse_spark_dspark``).
 
     The published config is flat. The properties present it in the
@@ -1471,7 +1725,7 @@ class MuseSparkDSparkHFConfig(PretrainedConfig):
 AutoConfig.register("muse_spark_dspark", MuseSparkDSparkHFConfig, exist_ok=True)
 
 
-class _MistralLarge4VisionHFConfig(PretrainedConfig):
+class _MistralLarge4VisionHFConfig(PreTrainedConfig):
     """The ``vision_config`` half of a Mistral Large 4 config, verbatim.
 
     The Pixtral tower is deferred, but the multimodal wrapper still parses the
@@ -1488,7 +1742,7 @@ class _MistralLarge4VisionHFConfig(PretrainedConfig):
                 setattr(self, key, value)
 
 
-class MistralLarge4HFConfig(PretrainedConfig):
+class MistralLarge4HFConfig(PreTrainedConfig):
     """HuggingFace configuration class for Mistral Large 4 models.
 
     The checkpoint declares ``model_type: mistral_large4``, which no
@@ -1594,7 +1848,7 @@ class Inkling2LoopHFConfig(_Inkling2Base):
                 setattr(
                     config,
                     name,
-                    PretrainedConfig(**_with_aliases(block, aliases)),
+                    PreTrainedConfig(**_with_aliases(block, aliases)),
                 )
         return config
 

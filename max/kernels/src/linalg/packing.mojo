@@ -17,6 +17,7 @@ from std.math import align_down, align_up
 from std.sys import align_of, simd_width_of
 from std.sys.info import CompilationTarget
 from std.sys.intrinsics import PrefetchOptions
+from std.utils.numerics import get_accum_type
 
 from std.algorithm import unswitch
 from linalg.utils import partial_simd_load
@@ -222,7 +223,7 @@ struct PackMatrixRows[
                     # Not skipping col bound, need to do a partial fill of
                     #  the transpose buffer row.
                     row_data = partial_simd_load[Self.simd_size](
-                        self.original_matrix.ptr.unsafe_offset(
+                        self.original_matrix.unsafe_ptr().unsafe_offset(
                             self.original_matrix.layout(row_global_index)
                         ),
                         0,  # no left bound.
@@ -451,7 +452,7 @@ struct PackMatrixCols[
                 # Starting point within bound but cannot load a whole
                 #  vector. Do a partial load.
                 data = partial_simd_load[Self.simd_size](
-                    self.original_matrix.ptr.unsafe_offset(
+                    self.original_matrix.unsafe_ptr().unsafe_offset(
                         self.original_matrix.layout(global_idx)
                     ),
                     0,
@@ -485,7 +486,7 @@ struct PackMatrixCols[
             prefetch[
                 PrefetchOptions().for_read().high_locality().to_data_cache()
             ](
-                self.original_matrix.ptr.unsafe_offset(
+                self.original_matrix.unsafe_ptr().unsafe_offset(
                     self.original_matrix.layout(
                         Coord(global_row_idx, global_col_idx)
                     )
@@ -625,6 +626,15 @@ def _pack_matmul_b_shape_func_impl[
     comptime assert b_input.rank == 2, "b must be rank 2"
     comptime assert b_input.flat_rank == 2, "b must have a non-nested layout"
 
+    # The CPU matmul runs a low-precision C through an `accum_type` scratch
+    # (see `_matmul_cpu_dispatch`), so its kernel reads B packed for
+    # `accum_type`.
+    comptime accum_type = get_accum_type[c_type]()
+    comptime if accum_type != c_type:
+        return _pack_matmul_b_shape_func_impl[
+            a_type, accum_type, transpose_in_0
+        ](b_input, kernel_type_m)
+
     var dim0 = Int(b_input.dim[0]())
     var dim1 = Int(b_input.dim[1]())
     var n = dim0 if transpose_in_0 else dim1
@@ -694,9 +704,9 @@ def pack_b[
     var src_tt = src.reshape(src.layout)
     var dst_tt = dst.reshape(dst.layout)
     unsafe_memset_zero(
-        dst_tt.ptr, dst_tt.num_elements()
+        dst_tt.unsafe_ptr(), dst_tt.num_elements()
     )  # zero the padding to be safe
-    var dst_flat_ptr = dst_tt.ptr
+    var dst_flat_ptr = dst_tt.unsafe_ptr()
     var dst_offset: Int = 0
 
     comptime use_vnni = use_vnni_fn[a_type, b_type, c_type]()
@@ -810,13 +820,26 @@ def _pack_b_ndbuffer_impl[
         output_buffer.flat_rank == 2
     ), "output must have a non-nested layout"
 
+    # Packs for the C dtype the matmul kernel runs with, as the shape
+    # function does.
+    comptime accum_type = get_accum_type[c_type]()
+    comptime if accum_type != c_type:
+        _pack_b_ndbuffer_impl[a_type, accum_type, transposed](
+            b_input, output_buffer, kernel_type_m
+        )
+        return
+
     var dim0 = Int(b_input.dim[0]())
     var dim1 = Int(b_input.dim[1]())
 
     # Matrix by vector pattern -> use gemv
     if dim1 == 1:
         # For gemv no packing is necessary
-        unsafe_memcpy(dest=output_buffer.ptr, src=b_input.ptr, count=dim0)
+        unsafe_memcpy(
+            dest=output_buffer.unsafe_ptr(),
+            src=b_input.unsafe_ptr(),
+            count=dim0,
+        )
 
     else:
         var n = dim0 if transposed else dim1
@@ -824,15 +847,14 @@ def _pack_b_ndbuffer_impl[
 
         comptime if use_apple_accelerate_lib[c_type, a_type, b_type]():
             comptime if not transposed:
-                var perm_ptr = unsafe_stack_allocation[2, Int]()
-                perm_ptr[0] = 1
-                perm_ptr[1] = 0
-
-                transpose(output_buffer, b_input, perm_ptr)
+                var perm: Array[Int, 2] = [1, 0]
+                transpose(output_buffer, b_input, perm.ptr())
 
             else:
                 unsafe_memcpy(
-                    dest=output_buffer.ptr, src=b_input.ptr, count=n * k
+                    dest=output_buffer.unsafe_ptr(),
+                    src=b_input.unsafe_ptr(),
+                    count=n * k,
                 )
             return
 
@@ -994,7 +1016,9 @@ struct BTileGenerator[
     var b: TileTensor[
         Self.b_type, Self.b_layout, Self.origin, Engine=Self.b_engine
     ]  # packed layout if b_packed is True
-    var b_tile_stack_ptr: MutPointer[Scalar[Self.b_type], MutUntrackedOrigin]
+    var b_tile_stack_ptr: MutPointer[
+        Scalar[Self.b_type], MutUnsafeUntrackedOrigin
+    ]
     var tile_n_k: DynamicCoord[.int, 2]
 
     # needs to be always_inline so b_tile_stack_ptr gets allocated on caller's stack
@@ -1017,7 +1041,7 @@ struct BTileGenerator[
         Self.b_engine,
     ]:
         var b_tile_stack_ptr = MutPointer[
-            Scalar[Self.b_type], MutUntrackedOrigin
+            Scalar[Self.b_type], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
 
         assert not (
@@ -1057,7 +1081,7 @@ struct BTileGenerator[
     ) -> TileTensor[
         Self.b_type,
         Self.PackedTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=DefaultEngine[element_width=1],
     ]:
         """Get a packed matrix (B) tile.
@@ -1160,7 +1184,7 @@ struct BTileGenerator[
                 #   2. the n dimension of each thread's tile is guaranteed to be an
                 #       exact multiple of the inner size
                 #   3. each tile has dims [tile_n/inner, tile_k, inner]
-                self.b.ptr.unsafe_offset(
+                self.b.unsafe_ptr().unsafe_offset(
                     tile_k_idx * tile_k * n_padded + global_offset.N * tile_k2
                 ),
                 row_major(

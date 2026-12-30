@@ -23,7 +23,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from max.graph import BufferValue, DimLike, TensorValue, ops
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 
 from .driver import (
     CarryDimNames,
@@ -65,7 +65,7 @@ class SharedHeadMTPProposer:
     # One replica holds the whole batch, so the carry keeps the graph's own
     # ``batch_size``, which the concat inside the draft needs.
     carry_dim_names = CarryDimNames()
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = False
     takes_distributed_inputs = True
@@ -108,6 +108,7 @@ class SharedHeadMTPProposer:
             merged_offsets_per_dev=batch.merged_offsets_per_dev,
             num_accepted=batch.num_accepted,
             num_draft_tokens=batch.num_draft_tokens,
+            batch_size=batch.batch_size,
             data_parallel_degree=batch.data_parallel_degree,
             data_parallel_splits=batch.dist.data_parallel_splits,
             signal_buffers=batch.signal_buffers,

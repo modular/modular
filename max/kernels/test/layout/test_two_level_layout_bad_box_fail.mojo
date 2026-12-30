@@ -28,6 +28,6 @@ def main() raises:
         plain
     )
     # 3 is not a multiple of the 8-row footprint and not a power of two.
-    comptime box = Coord[ComptimeInt[3], ComptimeInt[64]].element_types
+    comptime box = Coord[ComptimeInt[3], ComptimeInt[64]].Ts
     # CHECK: TwoLevelLayout cannot tile mode 0 (footprint 8) with tile size 3
     assert_true(type_of(layout).require_tile_shape[box]())

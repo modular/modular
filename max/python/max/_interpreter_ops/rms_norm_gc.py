@@ -31,7 +31,7 @@ Two compile modes, selected by ``MAX_EAGER_OP_PRECOMPILE`` (see
 import struct
 
 from max import engine
-from max._core.dialects import builtin, kgen, mo
+from max._core.dialects import builtin, mo
 from max._interpreter_ops import gc_compile
 from max.driver import Device
 from max.dtype import DType
@@ -102,7 +102,6 @@ def _rms_norm_graph(
             epsilon=_float32_attr(epsilon),
             weight_offset=_float32_attr(weight_offset),
             multiply_before_cast=builtin.BoolAttr(multiply_before_cast),
-            output_param_decls=kgen.ParamDeclArrayAttr([]),
         )[0].tensor
         graph.output(result)
 

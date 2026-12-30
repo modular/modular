@@ -334,7 +334,7 @@ def _random_normal_values[
             shape,
             mean,
             stddev,
-            seeds.unsafe_ptr().as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+            seeds.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             store,
         )

@@ -1,12 +1,20 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
 # TODO(GEX-3342): Metal GPU execution not supported for state_space kernels
 _EXTRA_CONSTRAINTS = {
-    # The sm100 SSD kernels (tcgen05, TMA) run on B200 only.
-    "test_mamba2_ssd_sm100.mojo": ["//:b200_gpu"],
+    # The sm100 SSD kernels (tcgen05, TMA) run on SM10x datacenter GPUs.
+    "test_mamba2_ssd_sm100.mojo": select({
+        "//:sm10x_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # Covers the serial scan and the chunked scans of B200 and MI355.
+    "test_mamba2_ssd_checkpoints.mojo": select({
+        "//:b200_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_causal_conv1d.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -20,6 +28,10 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),
     "test_varlen_causal_conv1d.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    "test_varlen_causal_conv1d_checkpoints.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
@@ -43,6 +55,10 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    "test_gated_delta_checkpoints.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_gated_delta_conv1d.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -51,6 +67,10 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # The v2 arms diverge on AMD by design; the goldens are B200 bits.
+    "test_gated_delta_spec_ring_v2.mojo": ["//:b200_gpu"],
+    # The tiling bits are pinned to the measured B200 target (L15).
+    "test_gated_delta_fold_tiling.mojo": ["//:b200_gpu"],
     "test_mamba2_pdl_chain.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -63,6 +83,12 @@ _EXTRA_DEPS = {
     "test_mamba2_ssd_scan.mojo": ["//max/kernels/test/common/ssd_scan_test_utils:ssd_scan_test_utils"],
 }
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_mamba2_ssd_split_compile.mojo",
+]
+
 _GPU_MEMORY = {
     # These four each hold a ~4 GiB state or ring pool, to reach a row past a
     # 32-bit offset.
@@ -70,6 +96,8 @@ _GPU_MEMORY = {
     "test_gated_delta_conv1d.mojo": "6",
     "test_gated_delta_spec_ring.mojo": "6",
     "test_varlen_causal_conv1d.mojo": "6",
+    # The served-geometry case holds two fp32 pools of ~9.7 GB each.
+    "test_gated_delta_fold_tiling.mojo": "32",
 }
 
 [
@@ -77,11 +105,11 @@ _GPU_MEMORY = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         enable_assertions = True,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "2"),
         },
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [

@@ -23,7 +23,8 @@ from std.sys import get_defined_bool
 from std.sys.info import _accelerator_arch
 
 import linalg.matmul.vendor.blas as vendor_blas
-from max.gpu.host import DeviceContext
+from max.gpu import WARP_SIZE
+from max.gpu.host import DeviceContext, HostBuffer
 from layout import (
     Coord,
     Idx,
@@ -32,9 +33,16 @@ from layout import (
 )
 from layout._fillers import random
 from linalg.gemv import _amd_small_m_gemv_route
+from linalg.utils_gpu import MatmulConfig
 from linalg.matmul.gpu import (
     _amd_bm16_small_m_block_n,
+    _amd_k31_decode_warpk_tile,
+    _amd_k31_merged_entry_f32_tile,
+    _amd_k31_narrow_k,
+    _amd_k31_small_m_tile,
+    _amdgpu_get_mma_shape,
     _matmul_gpu,
+    multistage_gemm,
 )
 
 from std.testing import assert_true
@@ -233,6 +241,267 @@ def test_dispatch_fp32_narrow[
     assert_true(errors == 0, msg=String("FAILED:", errors, "errors"))
 
 
+def count_vendor_blas_mismatches[
+    c_type: DType,
+](
+    actual: HostBuffer[c_type],
+    reference: HostBuffer[c_type],
+    num_elems: Int,
+    rtol: Float32,
+    atol: Float32,
+    mut max_abs_err: Float32,
+    mut max_rel_err: Float32,
+) raises -> Int:
+    """Counts the elements of `actual` that differ from `reference` by more
+    than both `atol` and `rtol`, and records the worst-case errors.
+
+    `rel_err` divides by `max(|expected|, 1)`, so a near-zero reference is
+    judged on the absolute tolerance alone.
+    """
+    var errors = 0
+    max_abs_err = 0.0
+    max_rel_err = 0.0
+
+    for i in range(num_elems):
+        var got = actual[i].cast[.float32]()
+        var expected = reference[i].cast[.float32]()
+        assert_true(isfinite(got) and isfinite(expected))
+        var abs_err = abs(got - expected)
+        var ref_mag = max(abs(expected), Float32(1.0))
+        var rel_err = abs_err / ref_mag
+        if abs_err > max_abs_err:
+            max_abs_err = abs_err
+        if rel_err > max_rel_err:
+            max_rel_err = rel_err
+        if abs_err > atol and rel_err > rtol:
+            errors += 1
+    return errors
+
+
+def check_matches_vendor_blas[
+    c_type: DType,
+](
+    actual: HostBuffer[c_type],
+    reference: HostBuffer[c_type],
+    num_elems: Int,
+    arm_label: String,
+    rtol: Float32 = 0.01,
+    atol: Float32 = 1.0,
+) raises:
+    """Asserts `actual` matches the vendor BLAS `reference` within `rtol` and
+    `atol` and prints both worst-case errors, with `arm_label` naming the arm
+    under test.
+    """
+    var max_abs_err = Float32(0.0)
+    var max_rel_err = Float32(0.0)
+    var errors = count_vendor_blas_mismatches(
+        actual, reference, num_elems, rtol, atol, max_abs_err, max_rel_err
+    )
+
+    print(
+        t"  {arm_label}  errors= {errors} / {num_elems}  max_abs="
+        t" {max_abs_err}  max_rel= {max_rel_err}"
+    )
+
+    assert_true(errors == 0, msg=String(t"FAILED: {errors} errors"))
+
+
+def test_fp8_one_warp_wide_k_tile[
+    a_type: DType,
+    c_type: DType,
+    N: Int,
+    K: Int,
+](ctx: DeviceContext, m: Int) raises:
+    """Checks the partial-M tail of a one-warp fp8 tile with `BK = 256`.
+
+    `AMDMatmul._refuse_one_warp_wide_k` exempts fp8, so this launches the
+    exact one-warp config (block = warp = (16, 32, 256), one warp-k
+    partition) and compares against vendor BLAS.
+    """
+    comptime b_type = a_type
+    comptime config = MatmulConfig[a_type, b_type, c_type, True](
+        block_tile_shape=(16, 32, 256),
+        warp_tile_shape=(16, 32, 256),
+        mma_shape=_amdgpu_get_mma_shape[a_type, True](),
+        num_pipeline_stages=1,
+        num_warp_k_partitions=1,
+    )
+
+    # The exemption only matters while the tile is one warp wide.
+    comptime assert (
+        config.num_threads() == WARP_SIZE
+    ), "the fp8 exemption test must launch exactly one warp"
+
+    var a_shape = row_major(m, Idx[K])
+    var b_shape = row_major(Idx[N], Idx[K])
+    var c_shape = row_major(m, Idx[N])
+
+    var a_size = m * K
+    var b_size = N * K
+    var c_size = m * N
+
+    var a_host_ptr = ctx.enqueue_create_host_buffer[a_type](a_size)
+    var b_host_ptr = ctx.enqueue_create_host_buffer[b_type](b_size)
+    var c_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+    var c_ref_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+
+    random(TileTensor(a_host_ptr, a_shape), -1.0, 1.0)
+    random(TileTensor(b_host_ptr, b_shape), -1.0, 1.0)
+
+    var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
+    var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
+    var c_dev = ctx.enqueue_create_buffer[c_type](c_size)
+    var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
+
+    ctx.enqueue_copy(a_dev, a_host_ptr)
+    ctx.enqueue_copy(b_dev, b_host_ptr)
+    ctx.enqueue_copy(c_dev, c_host_ptr)
+    ctx.enqueue_copy(c_ref_dev, c_ref_host_ptr)
+
+    var a_tensor = TileTensor(a_dev, a_shape)
+    var b_tensor = TileTensor(b_dev, b_shape)
+    var c_tensor = TileTensor(c_dev, c_shape)
+    var c_ref_tensor = TileTensor(c_ref_dev, c_shape)
+
+    multistage_gemm[transpose_b=True, config=config](
+        c_tensor, a_tensor, b_tensor, ctx
+    )
+
+    vendor_blas.matmul(
+        ctx,
+        c_ref_tensor,
+        a_tensor,
+        b_tensor,
+        c_row_major=True,
+        transpose_b=True,
+    )
+
+    ctx.synchronize()
+
+    ctx.enqueue_copy(c_host_ptr, c_dev)
+    ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
+    ctx.synchronize()
+
+    check_matches_vendor_blas(
+        c_host_ptr,
+        c_ref_host_ptr,
+        c_size,
+        String(t"M={m}  fp8 one-warp tile 16x32x256"),
+    )
+
+    ctx.synchronize()
+    _ = a_dev^
+    _ = b_dev^
+    _ = c_dev^
+    _ = c_ref_dev^
+    ctx.synchronize()
+
+
+def test_dispatch_narrow_k_route[
+    a_type: DType,
+    c_type: DType,
+    N: Int,
+    K: Int,
+](ctx: DeviceContext, m: Int, expect_arm: Bool) raises:
+    """Tests one narrow-K arm point: asserts the routing table, then runs the
+    shape through the dispatcher and compares against vendor BLAS.
+
+    The table is the whole of the decision, so `expect_arm` is the assertion
+    that keeps the route firing: the arm dispatches only where
+    `_amd_k31_narrow_k` says so, and deleting the arm from the dispatcher (or
+    widening the band without measuring the new cells) shows up here as a
+    shape that should have taken the measured tile and does not, or the
+    reverse.
+    """
+    comptime b_type = a_type
+
+    var routed = _amd_k31_narrow_k[c_type, a_type, b_type, N, K](m)
+    assert_true(
+        routed == expect_arm,
+        msg=String(
+            "wrong narrow-K route at N=",
+            N,
+            " K=",
+            K,
+            " M=",
+            m,
+            ": got ",
+            routed,
+            " expected ",
+            expect_arm,
+        ),
+    )
+
+    # Only the admitted cell runs the GEMM: the rejection cells exist to pin
+    # the band's edges, and re-running the same shape through vendor BLAS for
+    # each edge costs more than it proves.
+    if not expect_arm:
+        return
+
+    var a_shape = row_major(m, Idx[K])
+    var b_shape = row_major(Idx[N], Idx[K])
+    var c_shape = row_major(m, Idx[N])
+
+    var a_size = m * K
+    var b_size = N * K
+    var c_size = m * N
+
+    var a_host_ptr = ctx.enqueue_create_host_buffer[a_type](a_size)
+    var b_host_ptr = ctx.enqueue_create_host_buffer[b_type](b_size)
+    var c_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+    var c_ref_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+
+    random(TileTensor(a_host_ptr, a_shape), -1.0, 1.0)
+    random(TileTensor(b_host_ptr, b_shape), -1.0, 1.0)
+
+    var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
+    var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
+    var c_dev = ctx.enqueue_create_buffer[c_type](c_size)
+    var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
+
+    ctx.enqueue_copy(a_dev, a_host_ptr)
+    ctx.enqueue_copy(b_dev, b_host_ptr)
+    ctx.enqueue_copy(c_dev, c_host_ptr)
+    ctx.enqueue_copy(c_ref_dev, c_ref_host_ptr)
+
+    var a_tensor = TileTensor(a_dev, a_shape)
+    var b_tensor = TileTensor(b_dev, b_shape)
+    var c_tensor = TileTensor(c_dev, c_shape)
+    var c_ref_tensor = TileTensor(c_ref_dev, c_shape)
+
+    _matmul_gpu[use_tensor_core=True, transpose_b=True](
+        c_tensor, a_tensor, b_tensor, ctx
+    )
+
+    vendor_blas.matmul(
+        ctx,
+        c_ref_tensor,
+        a_tensor,
+        b_tensor,
+        c_row_major=True,
+        transpose_b=True,
+    )
+
+    ctx.synchronize()
+
+    ctx.enqueue_copy(c_host_ptr, c_dev)
+    ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
+    ctx.synchronize()
+
+    check_matches_vendor_blas(
+        c_host_ptr,
+        c_ref_host_ptr,
+        c_size,
+        String("M= ", m, "  narrow-K routed"),
+    )
+
+    _ = a_dev^
+    _ = b_dev^
+    _ = c_dev^
+    _ = c_ref_dev^
+    ctx.synchronize()
+
+
 def test_dispatch_bm16_band[
     a_type: DType,
     c_type: DType,
@@ -343,10 +612,15 @@ def test_dispatch_bm16_bias_epilogue[
     c_type: DType,
     N: Int,
     K: Int,
-](ctx: DeviceContext, m: Int) raises:
+](ctx: DeviceContext, m: Int, blas_ref: Bool = False) raises:
     """Checks the compute epilogue through the BM16 band arm: computes
     out = acc + bias[n] and compares against the plain dispatch output
     plus the same bias (the plain arm is BLAS-checked by the band test).
+
+    With `blas_ref` the reference is vendor BLAS plus the bias, compared
+    within the BLAS tolerance, for cells where the plain dispatch takes the
+    same arm as the epilogue launch and would only check the arm against
+    itself.
     """
     comptime b_type = a_type
 
@@ -400,9 +674,19 @@ def test_dispatch_bm16_bias_epilogue[
         var bias = bias_tensor.load[width=width, alignment=1]((Int(idx[1]),))
         return val + rebind[SIMD[dtype, width]](bias)
 
-    _matmul_gpu[use_tensor_core=True, transpose_b=True](
-        c_ref_tensor, a_tensor, b_tensor, ctx
-    )
+    if blas_ref:
+        vendor_blas.matmul(
+            ctx,
+            c_ref_tensor,
+            a_tensor,
+            b_tensor,
+            c_row_major=True,
+            transpose_b=True,
+        )
+    else:
+        _matmul_gpu[use_tensor_core=True, transpose_b=True](
+            c_ref_tensor, a_tensor, b_tensor, ctx
+        )
     _matmul_gpu[use_tensor_core=True, transpose_b=True](
         c_tensor, a_tensor, b_tensor, add_bias, ctx
     )
@@ -411,6 +695,24 @@ def test_dispatch_bm16_bias_epilogue[
     ctx.enqueue_copy(c_host_ptr, c_dev)
     ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
     ctx.synchronize()
+
+    if blas_ref:
+        for i in range(c_size):
+            c_ref_host_ptr[i] = c_ref_host_ptr[i] + bias_host_ptr[i % N]
+        check_matches_vendor_blas(
+            c_host_ptr,
+            c_ref_host_ptr,
+            c_size,
+            String(t"bias-epilogue vs BLAS M={m}"),
+        )
+        ctx.synchronize()
+        _ = a_dev^
+        _ = b_dev^
+        _ = bias_dev^
+        _ = c_dev^
+        _ = c_ref_dev^
+        ctx.synchronize()
+        return
 
     var errors = 0
     for row in range(m):
@@ -429,6 +731,106 @@ def test_dispatch_bm16_bias_epilogue[
     _ = a_dev^
     _ = b_dev^
     _ = bias_dev^
+    _ = c_dev^
+    _ = c_ref_dev^
+    ctx.synchronize()
+
+
+def test_dispatch_k31_tile[
+    a_type: DType,
+    c_type: DType,
+    N: Int,
+    K: Int,
+](
+    ctx: DeviceContext,
+    m: Int,
+    expect_code: Int,
+    expect_warpk: Bool = False,
+) raises:
+    """Tests one K3.1 decode band point: asserts the measured-tile table,
+    then checks numerics against vendor BLAS on signed random data (partial
+    M tiles included).
+
+    The table is the whole of the change, so a wrong code here means the
+    dispatcher launches a different arm than the one that was measured;
+    `expect_code == 0` is the "auto-scored arm, unchanged" assertion that
+    keeps every other shape off the band. `expect_warpk` is the same
+    assertion for `_amd_k31_decode_warpk_tile`, whose route is checked
+    before the table above.
+    """
+    comptime b_type = a_type
+
+    var a_shape = row_major(m, Idx[K])
+    var b_shape = row_major(Idx[N], Idx[K])
+    var c_shape = row_major(m, Idx[N])
+
+    var a_size = m * K
+    var b_size = N * K
+    var c_size = m * N
+
+    var a_host_ptr = ctx.enqueue_create_host_buffer[a_type](a_size)
+    var b_host_ptr = ctx.enqueue_create_host_buffer[b_type](b_size)
+    var c_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+    var c_ref_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+
+    random(TileTensor(a_host_ptr, a_shape), -1.0, 1.0)
+    random(TileTensor(b_host_ptr, b_shape), -1.0, 1.0)
+
+    var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
+    var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
+    var c_dev = ctx.enqueue_create_buffer[c_type](c_size)
+    var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
+
+    ctx.enqueue_copy(a_dev, a_host_ptr)
+    ctx.enqueue_copy(b_dev, b_host_ptr)
+    ctx.enqueue_copy(c_dev, c_host_ptr)
+    ctx.enqueue_copy(c_ref_dev, c_ref_host_ptr)
+
+    var a_tensor = TileTensor(a_dev, a_shape)
+    var b_tensor = TileTensor(b_dev, b_shape)
+    var c_tensor = TileTensor(c_dev, c_shape)
+    var c_ref_tensor = TileTensor(c_ref_dev, c_shape)
+
+    var tile_code = _amd_k31_small_m_tile[c_type, a_type, b_type, N, K](m)
+    assert_true(
+        tile_code == expect_code,
+        msg=String("wrong K3.1 band arm at M=", m, ": code=", tile_code),
+    )
+    var warpk_tile = _amd_k31_decode_warpk_tile[c_type, a_type, b_type, N, K](m)
+    assert_true(
+        warpk_tile == expect_warpk,
+        msg=String(t"wrong K3.1 decode warp-K tile at M={m}: {warpk_tile}"),
+    )
+
+    _matmul_gpu[use_tensor_core=True, transpose_b=True](
+        c_tensor, a_tensor, b_tensor, ctx
+    )
+
+    vendor_blas.matmul(
+        ctx,
+        c_ref_tensor,
+        a_tensor,
+        b_tensor,
+        c_row_major=True,
+        transpose_b=True,
+    )
+
+    ctx.synchronize()
+
+    ctx.enqueue_copy(c_host_ptr, c_dev)
+    ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
+    ctx.synchronize()
+
+    check_matches_vendor_blas(
+        c_host_ptr,
+        c_ref_host_ptr,
+        c_size,
+        String("M= ", m, "  code= ", tile_code),
+    )
+
+    ctx.synchronize()
+    _ = a_dev^
+    _ = b_dev^
     _ = c_dev^
     _ = c_ref_dev^
     ctx.synchronize()
@@ -997,10 +1399,190 @@ def test_oob_epilogue_dynamic_m[
     ctx.synchronize()
 
 
+# Tolerances for the fp32-output merged entry. Observed worst error against
+# vendor BLAS is fp32 accumulation order only; bf16 rounding is ~2^-9 relative.
+comptime fp32_rtol = Float32(5e-4)
+comptime fp32_atol = Float32(5e-3)
+
+
+def test_dispatch_merged_entry_f32(
+    ctx: DeviceContext, m: Int, expect_code: Int
+) raises:
+    """Tests the K3.1 merged MoE entry fp32 band at (N=6016, K=7168).
+
+    Asserts the measured-table code first (a wrong code means the dispatcher
+    launches an arm that was never measured), then runs the production
+    dispatch and checks it against vendor BLAS.
+    """
+    comptime a_type = DType.bfloat16
+    comptime b_type = DType.bfloat16
+    comptime c_type = DType.float32
+    comptime N = 6016
+    comptime K = 7168
+
+    var a_shape = row_major(m, Idx[K])
+    var b_shape = row_major(Idx[N], Idx[K])
+    var c_shape = row_major(m, Idx[N])
+
+    var a_size = m * K
+    var b_size = N * K
+    var c_size = m * N
+
+    var a_host_ptr = ctx.enqueue_create_host_buffer[a_type](a_size)
+    var b_host_ptr = ctx.enqueue_create_host_buffer[b_type](b_size)
+    var c_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+    var c_ref_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+
+    random(TileTensor(a_host_ptr, a_shape), -1.0, 1.0)
+    random(TileTensor(b_host_ptr, b_shape), -1.0, 1.0)
+
+    var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
+    var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
+    var c_dev = ctx.enqueue_create_buffer[c_type](c_size)
+    var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
+
+    ctx.enqueue_copy(a_dev, a_host_ptr)
+    ctx.enqueue_copy(b_dev, b_host_ptr)
+    ctx.enqueue_copy(c_dev, c_host_ptr)
+    ctx.enqueue_copy(c_ref_dev, c_ref_host_ptr)
+
+    var a_tensor = TileTensor(a_dev, a_shape)
+    var b_tensor = TileTensor(b_dev, b_shape)
+    var c_tensor = TileTensor(c_dev, c_shape)
+    var c_ref_tensor = TileTensor(c_ref_dev, c_shape)
+
+    var tile_code = _amd_k31_merged_entry_f32_tile[
+        c_type, a_type, b_type, N, K
+    ](m)
+    assert_true(
+        tile_code == expect_code,
+        msg=String(
+            t"wrong merged-entry fp32 band arm at M={m}: code={tile_code}"
+        ),
+    )
+
+    _matmul_gpu[use_tensor_core=True, transpose_b=True](
+        c_tensor, a_tensor, b_tensor, ctx
+    )
+
+    vendor_blas.matmul(
+        ctx,
+        c_ref_tensor,
+        a_tensor,
+        b_tensor,
+        c_row_major=True,
+        transpose_b=True,
+    )
+
+    ctx.synchronize()
+
+    ctx.enqueue_copy(c_host_ptr, c_dev)
+    ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
+    ctx.synchronize()
+
+    # fp32 output must match vendor BLAS at fp32 accumulation error, far
+    # inside bf16 rounding. The bound is only meaningful if rounding the
+    # reference to bf16 would break it, so check that first.
+    var rounded = ctx.enqueue_create_host_buffer[c_type](c_size)
+    for i in range(c_size):
+        rounded[i] = c_ref_host_ptr[i].cast[.bfloat16]().cast[c_type]()
+    var rounded_abs = Float32(0.0)
+    var rounded_rel = Float32(0.0)
+    var rounded_errors = count_vendor_blas_mismatches(
+        rounded,
+        c_ref_host_ptr,
+        c_size,
+        fp32_rtol,
+        fp32_atol,
+        rounded_abs,
+        rounded_rel,
+    )
+    assert_true(
+        rounded_errors > 0,
+        msg="the fp32 bound passes bf16-rounded output, so it cannot test fp32",
+    )
+
+    check_matches_vendor_blas(
+        c_host_ptr,
+        c_ref_host_ptr,
+        c_size,
+        String(t"M={m}  code={tile_code}"),
+        fp32_rtol,
+        fp32_atol,
+    )
+
+    ctx.synchronize()
+    _ = a_dev^
+    _ = b_dev^
+    _ = c_dev^
+    _ = c_ref_dev^
+    ctx.synchronize()
+
+
+def check_merged_entry_f32_table() raises:
+    """The merged-entry fp32 band is pinned to the measured (N, K) family,
+    the measured M cells, the fp32 output and bf16 inputs."""
+    comptime gfx950 = _accelerator_arch() == "amdgpu:gfx950"
+    var checked = 0
+
+    comptime for nk in [
+        (6016, 7168),
+        (6016, 6144),
+        (5120, 7168),
+        (6016, 8192),
+        (8192, 7168),
+    ]:
+        comptime for m in [1, 3, 4, 6, 16, 17, 24]:
+            comptime expect = (
+                1 if (
+                    gfx950 and nk[0] == 6016 and nk[1] == 7168 and 4 <= m <= 16
+                ) else 0
+            )
+            var code = _amd_k31_merged_entry_f32_tile[
+                .float32, .bfloat16, .bfloat16, nk[0], nk[1]
+            ](m)
+            assert_true(
+                code == expect,
+                msg=String(
+                    t"wrong merged-entry fp32 band at N={nk[0]} K={nk[1]}"
+                    t" M={m}: code={code}"
+                ),
+            )
+            checked += 1
+
+    # A bf16 output keeps the default arm: the BM16 band owns that shape, and
+    # a non-bf16 `a_type` is a different kernel family entirely.
+    comptime for c in [DType.bfloat16, DType.float16]:
+        var code = _amd_k31_merged_entry_f32_tile[
+            c, .bfloat16, .bfloat16, 6016, 7168
+        ](6)
+        assert_true(
+            code == 0,
+            msg=String(t"merged-entry fp32 band fired for c_type={c}"),
+        )
+        checked += 1
+
+    print(t"  merged-entry fp32 band table: {checked} cells")
+
+
 def main() raises:
     with DeviceContext() as ctx:
         print("Testing _matmul_gpu AMD dispatch paths")
         print("=" * 60)
+
+        # K3.1's merged MoE entry (N=6016, K=7168, fp32 out): the measured
+        # band table first, then the dispatch itself against vendor BLAS
+        # below the band (M=3), at both measured cells (M=6, 16), and past
+        # the upper edge (M=17).
+        check_merged_entry_f32_table()
+        test_dispatch_merged_entry_f32(ctx, 3, 0)
+        # The tile is gfx950-only: other AMD targets keep the default arm.
+        comptime merged_code = (
+            1 if _accelerator_arch() == "amdgpu:gfx950" else 0
+        )
+        test_dispatch_merged_entry_f32(ctx, 6, merged_code)
+        test_dispatch_merged_entry_f32(ctx, 16, merged_code)
+        test_dispatch_merged_entry_f32(ctx, 17, 0)
 
         var router_m: List[Int] = [1, 2, 3, 4, 5, 8, 13, 16, 17, 32, 48, 64]
         for m in router_m:
@@ -1085,6 +1667,34 @@ def main() raises:
             ctx, 2, -1.0, 1.0
         )
 
+        # The narrow-K bf16 MoE-exit projection (N=7168, K=1216, 92 launches
+        # per decode step) takes the block (16, 16) / block_k 128 AMDMatmul
+        # arm on gfx950. Each cell asserts the route first, then numerics on
+        # partial M tiles.
+        var narrow_k_m: List[Int] = [6, 24, 48]
+        for m in narrow_k_m:
+            test_dispatch_narrow_k_route[.bfloat16, .bfloat16, 7168, 1216](
+                ctx, m, gfx950
+            )
+        # The band's edges: M=1 and M=65 stay on the default arm, and the
+        # o_proj (K=1536, parity at every tile tried) plus the wide-K
+        # entry shape stay out of the band entirely.
+        var narrow_k_edge_m: List[Int] = [1, 65]
+        for m in narrow_k_edge_m:
+            test_dispatch_narrow_k_route[.bfloat16, .bfloat16, 7168, 1216](
+                ctx, m, False
+            )
+        test_dispatch_narrow_k_route[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 24, False
+        )
+        test_dispatch_narrow_k_route[.bfloat16, .bfloat16, 6016, 7168](
+            ctx, 6, False
+        )
+        # fp32 output keeps the default arm, like the other measured bands.
+        test_dispatch_narrow_k_route[.bfloat16, .float32, 7168, 1216](
+            ctx, 24, False
+        )
+
         # bf16 128x7168 (the KDA f_a projection) and 576x7168 (the MLA kv_a
         # projection): K = 7 x 1024, so on gfx950 the static-K stage covers
         # them at 128 threads (M bands 2..8, plus the N=576 column at
@@ -1146,6 +1756,24 @@ def main() raises:
         # fp32 output keeps the default arm even in-band.
         test_dispatch_bm16_band[.bfloat16, .float32, 4608, 7168](ctx, 4, 0)
 
+        # The two shapes the K3.1 decode trace actually runs through this
+        # arm: `6288x7168` (KDA fused q|k|v|g|b|f_a, 69 layers) and
+        # `6016x7168` (merged MoE entry). These cells assert the band table
+        # only (`_amd_bm16_small_m_block_n`): for 6288x7168 at M=6 and M=12 the
+        # decode warp-K tile below is checked first and takes the launch, so
+        # the BM16 x BN16 x BK256 4-warp tile is what runs at 6016x7168.
+        test_dispatch_bm16_band[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 6, 16 if gfx950 else 0
+        )
+        test_dispatch_bm16_band[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 12, 16 if gfx950 else 0
+        )
+        test_dispatch_bm16_band[.bfloat16, .bfloat16, 6288, 7168](ctx, 24, 0)
+        test_dispatch_bm16_band[.bfloat16, .bfloat16, 6016, 7168](
+            ctx, 6, 16 if gfx950 else 0
+        )
+        test_dispatch_bm16_band[.bfloat16, .bfloat16, 6016, 7168](ctx, 24, 0)
+
         # N == 7168, 3584 <= K < 4096: M 24..48 -> BN32.
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 7168, 3584](ctx, 23, 0)
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 7168, 3584](
@@ -1177,6 +1805,173 @@ def main() raises:
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 7168, 768](ctx, 47, 0)
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 7168, 768](ctx, 48, 0)
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 7168, 768](ctx, 64, 0)
+        # ============================================================
+        # K3.1 decode bands (gfx950): the 7168x1536 `o_proj` and the
+        # 8448x7168 dense-MLP gate+up. Each cell asserts the table and
+        # checks numerics against vendor BLAS; code 0 cells are the
+        # "auto-scored arm untouched" assertions for nearby shapes.
+        # ============================================================
+        print("\nBF16 - K3.1 decode bands:")
+
+        # 7168x1536 o_proj: M 64 -> BM16 x BN64, M 128 -> BM64 x BN64,
+        # M 256 -> BM64 x BN128. M=32 keeps the auto-scored arm (within 1% of
+        # the best tile), M=47 sits between the two bands and M=48 takes the
+        # BM16 x BN32 band (see the bm16 cells above); the decode warp-K route
+        # is bounded to M <= 24 here, so it shadows none of them. M=512 keeps
+        # the auto-scored arm.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 32, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 47, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 64, 1 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 100, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 128, 2 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 256, 3 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 512, 0)
+        # Same N with a different K is outside the pinned family.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 768](ctx, 128, 0)
+
+        # Decode warp-K tiles (every band starts at M=6, the smallest measured
+        # M): `expect_code` stays 0 for these cells (the
+        # measured-tile table has no cell at decode M) while `expect_warpk`
+        # asserts the new arm, which the dispatcher checks before that table.
+        # The two 7168-K shapes take it only to M=16 (the arms they already
+        # had win again at M=24), the two 1536-K shapes to M=24 (the largest M
+        # they were measured at). M=1 never reaches the route in the dispatcher
+        # (the GEMV intercept takes it) and is asserted off here too.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 1, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 1, 0, False
+        )
+        # M=2 and M=5 were not measured, so every family keeps its prior arm.
+        comptime for nk in [
+            (6400, 1536),
+            (7168, 1536),
+            (7168, 3584),
+            (6288, 7168),
+        ]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, nk[0], nk[1]](
+                ctx, 2, 0, False
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, nk[0], nk[1]](
+                ctx, 5, 0, False
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 6, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 6, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 24, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 24, 0, gfx950
+        )
+        # Cells past each family's bound: the route must be off, so the
+        # launch keeps the arm it had before this route (M=48 on the o_proj is
+        # the BM16 x BN32 cell the bound exists to stop shadowing).
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 17, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 17, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 25, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 25, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 48, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 48, 0, False
+        )
+        # 7168x3584 (MoE exit) and 6288x7168 (packed KDA q|k|v|g|b): the tile
+        # wins at M 6, 12 and 16, so it must route there, and must not route at
+        # M=24 (3.7% and 28.2% slower) or beyond.
+        for m in [6, 12, 16]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+                ctx, m, 0, gfx950
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+                ctx, m, 0, gfx950
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 1, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 1, 0, False
+        )
+        for m in [17, 24, 48, 49, 64]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+                ctx, m, 0, False
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+                ctx, m, 0, False
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](ctx, 49, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 49, 0)
+        # fp32 output keeps the arm it had; fp32 input is not bf16 either.
+        test_dispatch_k31_tile[.bfloat16, .float32, 6288, 7168](
+            ctx, 6, 0, False
+        )
+        test_dispatch_k31_tile[.float32, .float32, 6288, 7168](ctx, 6, 0, False)
+        # N = 2112 K = 7168 (mla_q_b) is measured slower on this tile and
+        # stays out; 7168x2304 is not a pinned family either (only the four
+        # above route, and all of their K is 512-aligned).
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 2112, 7168](
+            ctx, 6, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 2304](
+            ctx, 6, 0, False
+        )
+        # fp32 output keeps the auto-scored arm even in-band.
+        test_dispatch_k31_tile[.bfloat16, .float32, 7168, 1536](ctx, 128, 0)
+
+        # 8448x7168 dense-MLP gate+up: M 17..64 -> split-K(4) 64x64,
+        # M 65..128 -> split-K(2) 128x128, M 129..256 -> split-K(4)
+        # 128x128 BK64. M=16 keeps the BM16 band, M=512 the auto arm.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](ctx, 16, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 32, 4 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 64, 4 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 65, 5 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 128, 5 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 129, 6 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](
+            ctx, 256, 6 if gfx950 else 0
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8448, 7168](ctx, 512, 0)
+        # Neighbouring shapes keep the auto-scored arm: 8192 sits inside
+        # the 4-wave gate, 20480 is the LM head, 4608 the KDA qkv.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 8192, 7168](ctx, 128, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 20480, 7168](ctx, 128, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 4608, 7168](ctx, 128, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 16384, 6656](ctx, 128, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 2304, 16384](ctx, 128, 0)
+
         # fp16 inputs keep the default arm.
         test_dispatch_bm16_band[.float16, .float16, 7168, 768](ctx, 48, 0)
 
@@ -1189,6 +1984,17 @@ def main() raises:
             test_dispatch_bm16_bias_epilogue[.bfloat16, .bfloat16, 7168, 3584](
                 ctx, m
             )
+        # The same epilogue at M=6, where the decode warp-K tile takes the
+        # launch; the reference is vendor BLAS plus the bias because the plain
+        # dispatch would take the same tile.
+        test_dispatch_bm16_bias_epilogue[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 6, True
+        )
+        # The merged MoE entry shape (fp32 out) with a closure: the tile is
+        # plain-launch only, so the closure launch takes the default arm.
+        test_dispatch_bm16_bias_epilogue[.bfloat16, .float32, 6016, 7168](
+            ctx, 6, True
+        )
 
         test_oob_epilogue_dynamic_m[.float32, .float32, 288, 4096](ctx, 8)
         test_oob_epilogue_dynamic_m[.bfloat16, .bfloat16, 32, 4096](ctx, 8)
@@ -1206,6 +2012,13 @@ def main() raises:
         # ============================================================
         # FP8 M=256, N=256, Test K % BK != 0
         # ============================================================
+
+        # One-warp fp8 tile with BK = 256 (exempt from the one-warp refusal).
+        var one_warp_wide_k_m: List[Int] = [6, 16, 40]
+        for m in one_warp_wide_k_m:
+            test_fp8_one_warp_wide_k_tile[.float8_e4m3fn, .float32, 1536, 2048](
+                ctx, m
+            )
 
         print("\nFP8 M=256, N=256, Test K % BK != 0")
         print("  K = 128,", end=" ")

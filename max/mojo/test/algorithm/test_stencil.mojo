@@ -21,7 +21,7 @@ from std.utils.numerics import min_or_neg_inf
 
 
 def _linear_index[rank: Int](coords: Coord, shape: IndexList[rank]) -> Int:
-    """Convert multi-dimensional coordinates to linear index (row-major)."""
+    """Converts multi-dimensional coordinates to linear index (row-major)."""
     var linear_idx = 0
     var stride = 1
 
@@ -58,7 +58,7 @@ def test_stencil_avg_pool() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())
@@ -146,7 +146,7 @@ def test_stencil_avg_pool() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -177,7 +177,7 @@ def test_stencil_avg_pool_padded() raises:
     comptime output_shape_dims = IndexList[4](1, output_height, output_width, 1)
 
     var input_stack = Array[Scalar[dtype], input_shape_dims.flattened_length()](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1
+        fill_with=lambda i: Scalar[dtype](i) + 1
     )
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
@@ -264,7 +264,7 @@ def test_stencil_avg_pool_padded() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -294,7 +294,7 @@ def test_stencil_avg_pool_stride_2() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())
@@ -379,7 +379,7 @@ def test_stencil_avg_pool_stride_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -413,7 +413,7 @@ def test_stencil_max_pool_dilation_2() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())
@@ -498,7 +498,7 @@ def test_stencil_max_pool_dilation_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 

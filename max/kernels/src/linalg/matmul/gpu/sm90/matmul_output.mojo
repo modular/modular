@@ -71,7 +71,7 @@ struct MatmulTileWriter[
     num_consumer: Int = 1,
     use_tma_store: Bool = False,
     swapAB: Bool = False,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Writes WGMMA accumulator register tiles to global memory for SM90 matmul.
 
     Provides two write paths: TMA store (shared memory → global via hardware
@@ -298,7 +298,7 @@ struct MatmulTileWriter[
             tile_slice_m, tile_slice_n
         ](Coord(coord_m, coord_n))
 
-        var tile_coords: OptionalReg[TileCoordinates] = None
+        var tile_coords: Optional[TileCoordinates] = None
         var max_row: OptionalReg[UInt32] = None
 
         comptime if has_epilogue_fn or has_compute_fn:
@@ -356,13 +356,13 @@ struct MatmulTileWriter[
         var max_row, max_col = self._calculate_output_bounds()
 
         comptime TMA_BN_regular = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )
 
         comptime TMA_BN_swapAB = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 0
             ].static_value if Self.use_tma_store else Self.WG_BM
         )
@@ -489,8 +489,8 @@ struct MatmulTileWriter[
                             Self.WG_BM * TMA_BN * self.local_thread_idx
                         )
                         comptime tma_smem_layout = row_major[
-                            tma_tile_shape.element_types[0].static_value,
-                            tma_tile_shape.element_types[1].static_value,
+                            tma_tile_shape.Ts[0].static_value,
+                            tma_tile_shape.Ts[1].static_value,
                         ]()
                         var tma_tile = TileTensor[
                             mut=True,
@@ -592,7 +592,7 @@ struct MatmulTileWriter[
         ](Coord(block_row, block_col))
 
         comptime TMA_BN = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )

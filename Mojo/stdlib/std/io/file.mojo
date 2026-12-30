@@ -123,7 +123,9 @@ def _platform_write(
     )
 
 
-def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
+def _open_file(
+    var path: String, mode: StringSpan
+) raises IOError -> RawFileDescriptor:
     """Open a file and return its file descriptor.
 
     This function implements the complex logic for opening files with proper
@@ -171,9 +173,8 @@ def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
     # int open(const char *path, int oflag, ...);
     # Mode 0o666 allows read/write for owner, group, and others (modified by
     # umask).
-    var path_str = path
     var fd = external_call["open", c_int, num_fixed_args=2](
-        path_str.as_c_string_span(), c_int(flags), c_int(0o666)
+        path.as_c_string_span(), c_int(flags), c_int(0o666)
     )
 
     if fd < 0:
@@ -200,8 +201,8 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
     var _fd: FileDescriptor
     """The owned descriptor."""
 
-    def __init__(out self, path: StringSpan, mode: StringSpan) raises IOError:
-        """Construct the FileHandle using the file path and mode.
+    def __init__(out self, var path: String, mode: StringSpan) raises IOError:
+        """Constructs the FileHandle using the file path and mode.
 
         Args:
             path: The file path.
@@ -211,9 +212,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
             If file open mode is not one of the supported modes.
             If there is an error when opening the file.
         """
-        self._fd = FileDescriptor(
-            unsafe_raw_fd=_open_file(String(path), String(mode))
-        )
+        self._fd = FileDescriptor(unsafe_raw_fd=_open_file(path^, mode))
 
     def __deinit__(deinit self):
         """Closes the file, ignoring any error."""
@@ -231,9 +230,9 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         """
         self._fd^.close()
 
-    comptime _KgenNichedFieldName = "_fd".value
+    comptime _kgen_niched_field_name = "_fd".value
 
-    def read(self, size: Int = -1) raises -> String:
+    def read(self, size: Int = -1) raises IOError -> String:
         """Reads data from a file and sets the file handle seek position. If
         size is left as the default of -1, it will read to the end of the file.
         Setting size to a number larger than what's in the file will set
@@ -246,8 +245,8 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
           The contents of the file.
 
         Raises:
-            An error if this file handle is invalid, or if the file read
-            returned a failure.
+            `IOError` if the read fails, or with kind `invalid_data` if the
+            bytes read aren't valid UTF-8.
 
         Examples:
 
@@ -285,12 +284,15 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         """
 
         var bytes = self.read_bytes(size)
-        return String(from_utf8=bytes)
+        try:
+            return String(from_utf8=bytes)
+        except e:
+            raise IOError(utf8_error=e, operation="read")
 
     def read[
         dtype: DType, origin: MutOrigin
     ](self, buffer: Span[Scalar[dtype], origin]) raises IOError -> Int:
-        """Read data from the file into the Span.
+        """Reads data from the file into the Span.
 
         This will read n bytes from the file into the input Span where
         `0 <= n <= len(buffer)`.
@@ -481,7 +483,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return UInt64(pos)
 
     def write_once(mut self, bytes: Span[Byte, _]) raises IOError -> Int:
-        """Attempt to write bytes to the file, returning the number of bytes written.
+        """Attempts to write bytes to the file, returning the number of bytes written.
 
         This is a low-level method that performs a single write syscall. It may
         write fewer bytes than requested (partial write), which is not an error.
@@ -523,7 +525,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return bytes_written
 
     def write_all(mut self, bytes: Span[Byte, _]) raises IOError:
-        """Write all bytes to the file, handling partial writes automatically.
+        """Writes all bytes to the file, handling partial writes automatically.
 
         This method guarantees that all bytes are written by looping until
         complete or an error occurs. This is equivalent to Rust's `write_all()`.
@@ -566,7 +568,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
-        """Write a span of bytes to the file.
+        """Writes a span of bytes to the file.
 
         This method is required by the Writer trait and handles partial writes
         automatically by looping until all bytes are written. On write failure,
@@ -612,7 +614,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
     def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSpan` to this `FileHandle`.
+        Writes a `StringSpan` to this `FileHandle`.
 
         This method is required by the `Writer` trait.
 
@@ -622,7 +624,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         self.write_bytes(string.as_bytes())
 
     def write[*Ts: Writable](mut self, *args: *Ts):
-        """Write a sequence of Writable arguments to the provided Writer.
+        """Writes a sequence of Writable arguments to the provided Writer.
 
         Parameters:
             Ts: Types of the provided argument sequence.
@@ -644,7 +646,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         ptr: ImmPointer[UInt8, _, address_space=_],
         len: Int,
     ) raises IOError:
-        """Write the data to the file, handling partial writes automatically.
+        """Writes the data to the file, handling partial writes automatically.
 
         Args:
           ptr: The pointer to the data to write.
@@ -685,7 +687,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return self^
 
     def _get_raw_fd(self) -> RawFileDescriptor:
-        """Get the raw Unix file descriptor.
+        """Gets the raw Unix file descriptor.
 
         Returns:
             The file descriptor as an Int.

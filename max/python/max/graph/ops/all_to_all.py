@@ -14,16 +14,44 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from max._core.dialects import mo
 from max._core.dialects.builtin import IntegerAttr, IntegerType
 
-from ..dim import StaticDim
+from ..dim import Dim, DimLike, StaticDim
 from ..graph import Graph
 from ..type import _ChainType
 from ..value import BufferValueLike, TensorType, TensorValue, TensorValueLike
 from .utils import _buffer_values, _tensor_values
+
+
+def check_split_sizes(
+    sizes: Sequence[Dim], split: Dim, split_axis: int
+) -> None:
+    """Checks that one group's chunk sizes tile its inputs' split axis.
+
+    Only static values are checked: a negative size, or static sizes that do
+    not sum to a static ``split``.
+
+    Args:
+        sizes: The size of each chunk of the group, in rank order.
+        split: The size of the group's inputs along ``split_axis``.
+        split_axis: The axis the inputs split along, for the message.
+
+    Raises:
+        ValueError: If the sizes cannot tile the axis.
+    """
+    static = [int(s) for s in sizes if isinstance(s, StaticDim)]
+    if any(s < 0 for s in static) or (
+        isinstance(split, StaticDim)
+        and len(static) == len(sizes)
+        and sum(static) != int(split)
+    ):
+        raise ValueError(
+            f"all_to_all split sizes {[str(s) for s in sizes]} do not "
+            f"tile axis {split_axis} of size {split}"
+        )
 
 
 def all_to_all(
@@ -32,10 +60,11 @@ def all_to_all(
     split_axis: int = 0,
     concat_axis: int = 0,
     group_size: int | None = None,
+    split_sizes: Sequence[DimLike] | None = None,
 ) -> list[TensorValue]:
     """Collective all-to-all: each device sends one chunk to every peer.
 
-    Each device splits its input into ``group_size`` equal chunks along
+    Each device splits its input into ``group_size`` chunks along
     ``split_axis`` and sends chunk ``j`` to rank ``j`` of its group. Each
     device's output concatenates the chunks it receives, in source rank
     order, along ``concat_axis``. With both axes ``0`` this is
@@ -44,18 +73,29 @@ def all_to_all(
     ``split_axis``. It is one launch: every device reads its chunks from its
     peers' inputs directly.
 
+    The chunks are equal unless ``split_sizes`` gives their sizes. Every
+    input of a group splits the same way, so each device receives one size
+    of chunk from every peer. For example, logits that every device scores
+    for the whole batch go back to the data-parallel replica that owns each
+    row, however unevenly the replicas split the batch.
+
     Args:
         inputs: The input tensors, one per device. Shapes must match within
-            a group, and ``split_axis`` must divide by the group size.
+            a group.
         signal_buffers: Device buffer values used for synchronization.
         split_axis: The input axis split into one chunk per peer.
         concat_axis: The output axis the received chunks concatenate along.
         group_size: The number of contiguous devices per independent group.
             Defaults to all devices.
+        split_sizes: The size along ``split_axis`` of the chunk each device
+            receives, one per device. Within a group, the sizes must sum to
+            the inputs' size along ``split_axis``. Defaults to equal chunks,
+            which needs ``split_axis`` to divide by the group size.
 
     Returns:
-        One output per device: its input's shape with ``split_axis`` divided
-        by the group size and ``concat_axis`` multiplied by it.
+        One output per device: its input's shape with ``split_axis`` set to
+        the size of the chunk it receives and ``concat_axis`` multiplied by
+        the group size.
     """
     inputs = _tensor_values(inputs)
     signal_buffers = _buffer_values(signal_buffers)
@@ -104,16 +144,35 @@ def all_to_all(
                 f"each group. Got: {inputs=}"
             )
 
-    output_types = []
-    for input in inputs:
-        shape = list(input.shape)
-        split = shape[split_axis]
-        if isinstance(split, StaticDim) and int(split) % group_size != 0:
+    sizes: list[Dim]
+    if split_sizes is None:
+        sizes = []
+        for input in inputs:
+            split = input.shape[split_axis]
+            if isinstance(split, StaticDim) and int(split) % group_size != 0:
+                raise ValueError(
+                    f"all_to_all cannot split axis {split_axis} of size "
+                    f"{int(split)} into {group_size} chunks"
+                )
+            sizes.append(split // group_size)
+    else:
+        sizes = [Dim(size) for size in split_sizes]
+        if len(sizes) != num_devices:
             raise ValueError(
-                f"all_to_all cannot split axis {split_axis} of size "
-                f"{int(split)} into {group_size} chunks"
+                f"all_to_all needs one split size per input. Got "
+                f"{len(sizes)} for {num_devices} inputs"
             )
-        shape[split_axis] = split // group_size
+        for group_start in range(0, num_devices, group_size):
+            check_split_sizes(
+                sizes[group_start : group_start + group_size],
+                inputs[group_start].shape[split_axis],
+                split_axis,
+            )
+
+    output_types = []
+    for input, size in zip(inputs, sizes, strict=True):
+        shape = list(input.shape)
+        shape[split_axis] = size
         shape[concat_axis] = shape[concat_axis] * group_size
         output_types.append(
             TensorType(dtype=dtype, shape=shape, device=input.device)

@@ -15,7 +15,7 @@
 
 
 struct WeirdArray(Movable where False):
-    # expected-note @+1 {{function declared here}}
+    # expected-note @+1 @times(2) {{function declared here}}
     def __getitem__(self, x: Int) -> Int:
         return x
 

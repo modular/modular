@@ -18,21 +18,30 @@ from __future__ import annotations
 import functools
 
 from max import functional as F
-from max.dtype import DType
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
+from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.rotary_embedding import (
     YarnRotaryEmbedding,
     YarnScalingParams,
 )
-from max.nn.embedding import Embedding
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.linear import Linear
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import (
+    BroadcastsVerifyRange,
+    RowDecoderInputs,
+)
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 
 from .layers.attention import GptOssAttention
 from .layers.moe import GptOssMoE
@@ -43,8 +52,8 @@ from .model_config import GptOssConfig
 
 class GptOssTextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ]
 ):
     """The GPT OSS language model.
@@ -53,9 +62,11 @@ class GptOssTextModel(
     and mixed attention (full + sliding window).
     """
 
-    def __init__(self, config: GptOssConfig) -> None:
+    def __init__(self, config: GptOssConfig, mesh: DeviceMesh) -> None:
         super().__init__()
         self.devices = config.devices
+        self.mesh = mesh
+        self.dtype = config.dtype
 
         # Create YARN scaling params if configured
         assert config.rope_scaling is not None, (
@@ -67,36 +78,35 @@ class GptOssTextModel(
         yarn_scaling_params: YarnScalingParams = config.rope_scaling
 
         # RoPE with YARN scaling for full and window attention layers
-        rope = YarnRotaryEmbedding(
+        self.rope = YarnRotaryEmbedding(
             dim=config.hidden_size,
             n_heads=config.num_attention_heads,
             theta=config.rope_theta,
             max_seq_len=config.max_position_embeddings,
-            device=config.devices[0].to_device(),
+            device=self.mesh.devices[0],
             head_dim=config.head_dim,
             interleaved=False,
             scaling_params=yarn_scaling_params,
         )
-        self.embed_tokens = Embedding(
+        self.embed_tokens = VocabParallelEmbedding(
             config.vocab_size,
             dim=config.hidden_size,
         )
 
-        self.norm = GptOssRMSNorm(
-            config.hidden_size,
-            config.rms_norm_eps,
-        )
-
-        self.lm_head = Linear(
-            in_dim=config.hidden_size,
-            out_dim=config.vocab_size,
-            bias=False,
-        )
-
+        # rms_norm(c * x, c**2 * eps) == rms_norm(x, eps), so every norm
+        # cancels the residual scale exactly.
+        self.residual_scale = config.residual_scale
         create_norm = functools.partial(
             GptOssRMSNorm,
             config.hidden_size,
-            eps=config.rms_norm_eps,
+            eps=config.rms_norm_eps * self.residual_scale**2,
+        )
+        self.norm = create_norm()
+
+        self.lm_head = ColumnParallelLinear(
+            in_dim=config.hidden_size,
+            out_dim=config.vocab_size,
+            bias=False,
         )
 
         assert isinstance(config.kv_params, MultiKVCacheParams)
@@ -122,7 +132,7 @@ class GptOssTextModel(
             layers.append(
                 GptOssTransformerBlock(
                     attention=GptOssAttention(
-                        rope=rope,
+                        rope=self.rope,
                         num_attention_heads=config.num_attention_heads,
                         num_key_value_heads=config.num_key_value_heads,
                         hidden_size=config.hidden_size,
@@ -135,6 +145,7 @@ class GptOssTextModel(
                     mlp=GptOssMoE(config),
                     input_layernorm=create_norm(),
                     post_attention_layernorm=create_norm(),
+                    residual_scale=self.residual_scale,
                 )
             )
 
@@ -149,47 +160,63 @@ class GptOssTextModel(
         self.n_heads = config.num_attention_heads
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
 
     def forward(
         self,
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the tokens."""
+        # One collective per input instead of a transfer per device: the
+        # transfers wait across device streams from the host, which device
+        # graph capture rejects.
+        tokens = F.distributed_broadcast(tokens, self.mesh)
+        input_row_offsets = F.distributed_broadcast(
+            input_row_offsets, self.mesh
+        )
+        self.rope.freqs_cis = self.rope.freqs_cis.cast(self.dtype).to(self.mesh)
+
         h = self.embed_tokens(tokens)
+        if self.residual_scale != 1.0:
+            h = h * self.residual_scale
         kv_by_type = {
             "sliding_attention": sliding_kv,
             "full_attention": global_kv,
         }
         # Run through transformer layers
         for idx, layer in enumerate(self.layers):
-            layer_idx_tensor = F.constant(idx, DType.uint32, device=h.device)
             h = layer(
-                layer_idx_tensor,
                 h,
                 kv_by_type[self._layer_kv_key[idx]],
                 input_row_offsets=input_row_offsets,
             )
 
-        # Get last token logits only (no variable logits support).
-        last_token_indices = input_row_offsets[1:] - 1
-        last_token_h = F.gather(h, last_token_indices, axis=0)
-        last_logits = F.cast(
-            # Take only the device 0 logits to device-to-host transfer.
-            self.lm_head(self.norm(last_token_h)),
-            DType.float32,
+        head = LogitsHead(
+            norm=self.norm,
+            project=self._compute_logits,
+        )
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            head,
+            input_row_offsets=input_row_offsets,
         )
 
-        # For now, simplified to return last token only
-        # TODO: Handle VARIABLE and ALL logits cases for distributed processing
-        return ModuleV3Outputs(next_token_logits=last_logits)
+    def _compute_logits(self, h: Tensor) -> Tensor:
+        """Returns the gathered logits of the normed rows ``h``.
+
+        The LM head shards the vocabulary across the TP mesh, so the
+        allgather leaves every device with the full rows; the tail returns
+        only the first device's copy.
+        """
+        return F.allgather(self.lm_head(h), tensor_axis=-1)
 
 
-class GptOss(Module[[DecoderInputs], DecoderOutputs]):
+class GptOss(Module[[RowDecoderInputs], TailOutputs], BroadcastsVerifyRange):
     """The GPT OSS decoder, registered for the ``DECODER`` role.
 
     Unflattens the hybrid KV inputs and delegates to
@@ -198,27 +225,28 @@ class GptOss(Module[[DecoderInputs], DecoderOutputs]):
 
     def __init__(self, config: GptOssConfig) -> None:
         super().__init__()
-        self.language_model = GptOssTextModel(config)
+        assert config.runtime is not None
+        self.mesh = config.runtime.mesh
+        self.language_model = GptOssTextModel(config, self.mesh)
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model."""
         kv_inputs = iter(kv_input_values(inputs.kv))
         assert isinstance(self.kv_params, MultiKVCacheParams)
         sliding_inputs, global_inputs = self.kv_params.unflatten_basic_kv_tree(
             kv_inputs
         )
-        sliding_kv = PagedCacheValues.from_upstream(
-            sliding_inputs, inputs.tokens.mapping
-        )
-        global_kv = PagedCacheValues.from_upstream(
-            global_inputs, inputs.tokens.mapping
-        )
+        # Every device holds its own heads' cache, but tokens arrive on the
+        # first device only, so the mapping comes from the mesh.
+        kv_mapping = DeviceMapping.replicated(self.mesh)
+        sliding_kv = PagedCacheValues.from_upstream(sliding_inputs, kv_mapping)
+        global_kv = PagedCacheValues.from_upstream(global_inputs, kv_mapping)
         return self.language_model(
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

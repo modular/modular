@@ -15,8 +15,8 @@
 ``poolside/Laguna-S-2.1`` ships ``e_score_correction_bias`` in bfloat16. In
 bfloat16, sigmoid scores across 256 experts collapse into tie groups and top-k
 fills its last slots arbitrarily. The logits below are three distinct
-bfloat16 values whose float32 sigmoids are distinct and whose bfloat16 sigmoids
-are one value; see ``laguna/test_moe_gate.py`` for the derivation.
+bfloat16 values whose float32 sigmoids are distinct and whose bfloat16
+sigmoids are one value.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ NUM_EXPERTS = 256
 TOP_K = 10
 ROUTED_SCALING_FACTOR = 2.5
 
+# Each of these is bfloat16-exact. In float32 their sigmoids are 0.282196,
+# 0.281406 and 0.280616; in bfloat16 all three are 0.281250.
 _HIGH_LOGIT = -0.933594
 _MID_LOGIT = -0.937500
 _LOW_LOGIT = -0.941406

@@ -57,9 +57,9 @@ def sgemm_double_buffer[
     TN: Int,
     NUM_THREADS: Int,
 ](
-    c: TileTensor[c_type, CLayoutType, MutUntrackedOrigin],
-    a: TileTensor[a_type, ALayoutType, ImmUntrackedOrigin],
-    b: TileTensor[b_type, BLayoutType, ImmUntrackedOrigin],
+    c: TileTensor[c_type, CLayoutType, MutUnsafeUntrackedOrigin],
+    a: TileTensor[a_type, ALayoutType, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[b_type, BLayoutType, ImmUnsafeUntrackedOrigin],
 ):
     comptime assert a.rank == 2 and b.rank == 2 and c.rank == 2
     comptime assert a.all_dims_known and b.all_dims_known and c.all_dims_known
@@ -114,13 +114,15 @@ def sgemm_double_buffer[
         TileTensor[
             a_type,
             type_of(a_smem_layout),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(a_smem.ptr, a_smem_layout),
-        TileTensor(a_smem.ptr.unsafe_offset(BK * BM_padded), a_smem_layout),
+        TileTensor(a_smem.unsafe_ptr(), a_smem_layout),
+        TileTensor(
+            a_smem.unsafe_ptr().unsafe_offset(BK * BM_padded), a_smem_layout
+        ),
     ]
 
     var b_smem = stack_allocation[
@@ -130,13 +132,15 @@ def sgemm_double_buffer[
         TileTensor[
             b_type,
             type_of(row_major[BK, BN]()),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(b_smem.ptr, row_major[BK, BN]()),
-        TileTensor(b_smem.ptr.unsafe_offset(BK * BN), row_major[BK, BN]()),
+        TileTensor(b_smem.unsafe_ptr(), row_major[BK, BN]()),
+        TileTensor(
+            b_smem.unsafe_ptr().unsafe_offset(BK * BN), row_major[BK, BN]()
+        ),
     ]
 
     # Row major thread layout over the [BM, BK] global tile for coalesced
@@ -170,7 +174,7 @@ def sgemm_double_buffer[
         TileTensor[
             a_type,
             type_of(row_major[TM]()),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.local,
         ],
         2,
@@ -186,7 +190,7 @@ def sgemm_double_buffer[
         TileTensor[
             b_type,
             type_of(row_major[TN]()),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.local,
         ],
         2,

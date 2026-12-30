@@ -20,6 +20,7 @@ all that happens here is a mapping onto OpenAI's wire schema -- plus the
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import Literal
 
@@ -27,8 +28,13 @@ from max.experimental.cascade.core import Worker, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAIToolCall,
+)
+from max.experimental.cascade.serve._request_metrics import (
+    ConversationTurn,
+    finish_request,
 )
 from max.serve.schemas.openai import (
     ChatCompletionMessageToolCall,
@@ -37,15 +43,21 @@ from max.serve.schemas.openai import (
     ChatCompletionResponseMessage,
     ChatCompletionStreamResponseChoice,
     ChatCompletionStreamResponseDelta,
+    CompletionUsage,
     CreateChatCompletionResponse,
     CreateChatCompletionStreamResponse,
 )
+from openai.types.chat.chat_completion import ChoiceLogprobs
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDeltaToolCall,
     ChoiceDeltaToolCallFunction,
 )
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageToolCallUnion,
+)
+from openai.types.completion_usage import (
+    CompletionTokensDetails,
+    PromptTokensDetails,
 )
 
 # OpenAI's chat-completion ``finish_reason`` value set.
@@ -56,6 +68,65 @@ FinishReason = Literal[
 # Terminal frame of an OpenAI streaming response. Pre-encoded because it never
 # varies per request.
 DONE_SSE: bytes = b"data: [DONE]\n\n"
+
+
+def _finish_reason(
+    saw_tool_call: bool,
+    completion_tokens: int,
+    requested_tokens: int | None,
+    reported: Literal["stop", "length"] | None,
+) -> FinishReason:
+    """Report the same terminal reason the standard server derives.
+
+    The model worker's *reported* reason wins. Without one, a response that
+    consumed its whole token budget stopped for ``length``, and anything
+    shorter for ``stop``. A tool call turns ``stop`` into ``tool_calls`` but
+    leaves ``length``, so a client can tell a call cut off by the budget.
+    """
+    reason = reported or (
+        "length"
+        if requested_tokens and completion_tokens >= requested_tokens
+        else "stop"
+    )
+    if reason == "stop" and saw_tool_call:
+        return "tool_calls"
+    return reason
+
+
+def _usage(
+    prompt_tokens: int,
+    cached_tokens: int,
+    completion_tokens: int,
+    reasoning_tokens: int,
+) -> CompletionUsage:
+    """Build the OpenAI usage block for a finished response."""
+    return CompletionUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
+        completion_tokens_details=CompletionTokensDetails(
+            reasoning_tokens=reasoning_tokens
+        ),
+    )
+
+
+def _usage_frame(
+    usage: CompletionUsage,
+    model: str,
+    request_id: str,
+    created: int,
+) -> bytes:
+    """Wrap a final usage block in a choice-less chat-completion frame."""
+    chunk = CreateChatCompletionStreamResponse(
+        id=request_id,
+        created=created,
+        model=model,
+        object="chat.completion.chunk",
+        choices=[],
+        usage=usage,
+    )
+    return b"data: " + chunk.model_dump_json().encode("utf-8") + b"\n\n"
 
 
 def _frame(
@@ -136,6 +207,48 @@ def chunk_to_delta(
     )
 
 
+async def _coalesce(
+    chunk_iter: AsyncIterable[GenAIChunk], min_tokens: int
+) -> AsyncIterator[GenAIChunk]:
+    """Merge adjacent text chunks until ``min_tokens`` accumulate.
+
+    Matches ``MAX_SERVE_STREAM_MIN_CHUNK_TOKENS`` on the standard server, which
+    coalesces scheduler responses so a client sees fewer, larger frames. Token
+    counts and prompt tokens are summed onto the merged chunk, so usage and the
+    token-rate metrics stay exact. A non-text chunk flushes first, preserving
+    order.
+    """
+    if min_tokens <= 1:
+        async for chunk in chunk_iter:
+            yield chunk
+        return
+
+    text = ""
+    tokens = 0
+    prompt_tokens = 0
+
+    def merged() -> GenAITextChunk:
+        return GenAITextChunk(
+            text=text, num_tokens=tokens, prompt_tokens=prompt_tokens
+        )
+
+    async for chunk in chunk_iter:
+        if isinstance(chunk, GenAITextChunk):
+            text += chunk.text
+            tokens += chunk.num_tokens
+            prompt_tokens = chunk.prompt_tokens or prompt_tokens
+            if tokens >= min_tokens and text:
+                yield merged()
+                text, tokens = "", 0
+            continue
+        if text or tokens:
+            yield merged()
+            text, tokens = "", 0
+        yield chunk
+    if text or tokens:
+        yield merged()
+
+
 class _ChatAccumulator:
     """Collect a chunk stream into the parts of a non-streaming response."""
 
@@ -184,8 +297,10 @@ class _ChatAccumulator:
         self, emit_reasoning_content: bool
     ) -> ChatCompletionResponseMessage:
         """Assemble the assistant message this stream added up to."""
+        # Empty content is "", not null, as the standard server returns it:
+        # clients that read content without a null check break otherwise.
         message = ChatCompletionResponseMessage(
-            role="assistant", content=self.text or None
+            role="assistant", content=self.text, refusal=""
         )
         if self.reasoning:
             field = (
@@ -209,7 +324,11 @@ class OpenAIChatFormatter(Worker):
     worker-to-worker; the API process only forwards finished bytes.
     """
 
-    def __init__(self, emit_reasoning_content: bool = False) -> None:
+    def __init__(
+        self,
+        emit_reasoning_content: bool = False,
+        min_chunk_tokens: int = 1,
+    ) -> None:
         """Build the formatter.
 
         Args:
@@ -218,9 +337,12 @@ class OpenAIChatFormatter(Worker):
                 rather than ``reasoning`` (the OpenAI Responses naming, and the
                 default). A server-wide choice, so it is fixed here rather than
                 travelling with each request.
+            min_chunk_tokens: Minimum generated tokens merged into one
+                streamed frame, from ``MAX_SERVE_STREAM_MIN_CHUNK_TOKENS``.
         """
         super().__init__(deploy_hints=["cpu"])
         self.emit_reasoning_content = emit_reasoning_content
+        self.min_chunk_tokens = min_chunk_tokens
 
     @worker_method()
     async def format_stream(
@@ -229,11 +351,46 @@ class OpenAIChatFormatter(Worker):
         model: str,
         request_id: str,
         created: int,
+        include_usage: bool,
+        requested_tokens: int | None,
+        route_path: str,
+        started: float,
+        turn: ConversationTurn,
     ) -> AsyncIterator[bytes]:
-        """Forward a chunk stream as OpenAI SSE frame bytes."""
+        """Forward a chunk stream as OpenAI SSE frame bytes.
+
+        When *include_usage* is set, the terminal frame carries the token
+        counts the stream accumulated, as OpenAI's ``stream_options`` asks.
+        *route_path*, *started*, and *turn* feed the request-level metrics the
+        standard server records around its own stream.
+        """
+        first_token_at: float | None = None
+        chunk_times: list[float] = []
+        # OpenAI names the speaker on the stream's first delta only.
+        role: Literal["assistant"] | None = "assistant"
         saw_tool_call = False
-        async for chunk in chunk_iter:
+        prompt_tokens = 0
+        cached_tokens = 0
+        completion_tokens = 0
+        reasoning_tokens = 0
+        reported: Literal["stop", "length"] | None = None
+        async for chunk in _coalesce(chunk_iter, self.min_chunk_tokens):
+            if isinstance(chunk, GenAIStreamMetadata):
+                cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                reported = chunk.finish_reason or reported
+                continue
             saw_tool_call |= isinstance(chunk, GenAIToolCall)
+            prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
+            completion_tokens += getattr(chunk, "num_tokens", 0)
+            if isinstance(chunk, GenAIReasoningChunk):
+                reasoning_tokens += chunk.num_tokens
+            content = getattr(chunk, "text", "")
+            if content:
+                now = time.monotonic()
+                if first_token_at is None:
+                    first_token_at = now
+                else:
+                    chunk_times.append(now)
             # A text-free chunk carries only a token count, which usage reads
             # off the chunk stream; there is no delta to send for it.
             if (
@@ -241,19 +398,39 @@ class OpenAIChatFormatter(Worker):
                 and not chunk.text
             ):
                 continue
-            yield _frame(
-                chunk_to_delta(chunk, self.emit_reasoning_content),
-                model,
-                request_id,
-                created,
-                None,
-            )
+            delta = chunk_to_delta(chunk, self.emit_reasoning_content)
+            delta.role = role
+            role = None
+            yield _frame(delta, model, request_id, created, None)
         yield _frame(
-            ChatCompletionStreamResponseDelta(),
+            ChatCompletionStreamResponseDelta(role=role),
             model,
             request_id,
             created,
-            "tool_calls" if saw_tool_call else "stop",
+            _finish_reason(
+                saw_tool_call, completion_tokens, requested_tokens, reported
+            ),
+        )
+        if include_usage:
+            yield _usage_frame(
+                _usage(
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                ),
+                model,
+                request_id,
+                created,
+            )
+        finish_request(
+            path=route_path,
+            started=started,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            turn=turn,
+            first_token_at=first_token_at,
+            chunk_times=chunk_times,
         )
         yield DONE_SSE
 
@@ -264,11 +441,37 @@ class OpenAIChatFormatter(Worker):
         model: str,
         request_id: str,
         created: int,
+        requested_tokens: int | None,
+        route_path: str,
+        started: float,
+        turn: ConversationTurn,
     ) -> bytes:
         """Collect a chunk stream and serialize the OpenAI chat JSON body."""
         accumulator = _ChatAccumulator()
+        prompt_tokens = 0
+        cached_tokens = 0
+        completion_tokens = 0
+        reasoning_tokens = 0
+        reported: Literal["stop", "length"] | None = None
         async for chunk in chunk_iter:
+            if isinstance(chunk, GenAIStreamMetadata):
+                cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                reported = chunk.finish_reason or reported
+                continue
+            prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
+            completion_tokens += getattr(chunk, "num_tokens", 0)
+            if isinstance(chunk, GenAIReasoningChunk):
+                reasoning_tokens += chunk.num_tokens
             accumulator.add(chunk)
+        finish_request(
+            path=route_path,
+            started=started,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            turn=turn,
+            first_token_at=None,
+            chunk_times=[],
+        )
         response = CreateChatCompletionResponse(
             id=request_id,
             created=created,
@@ -278,10 +481,20 @@ class OpenAIChatFormatter(Worker):
                 ChatCompletionResponseChoice(
                     index=0,
                     message=accumulator.message(self.emit_reasoning_content),
-                    finish_reason=(
-                        "tool_calls" if accumulator.tool_calls else "stop"
+                    finish_reason=_finish_reason(
+                        bool(accumulator.tool_calls),
+                        completion_tokens,
+                        requested_tokens,
+                        reported,
                     ),
+                    logprobs=ChoiceLogprobs(content=[], refusal=[]),
                 )
             ],
+            usage=_usage(
+                prompt_tokens,
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            ),
         )
         return response.model_dump_json().encode("utf-8")

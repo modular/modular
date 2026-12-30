@@ -30,7 +30,7 @@ def to_llvm_shared_cluster_mem_ptr[
 ](
     ptr: Pointer[type, address_space=.shared_cluster, ...]
 ) -> __mlir_type.`!llvm.ptr<7>`:
-    """Cast shared cluster memory pointer to LLVMPointer Type.
+    """Casts shared cluster memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Shared cluster memory pointer.
@@ -44,7 +44,7 @@ def to_llvm_shared_cluster_mem_ptr[
 def to_llvm_global_mem_ptr[
     type: AnyType
 ](ptr: Pointer[type, address_space=.global, ...]) -> __mlir_type.`!llvm.ptr<1>`:
-    """Cast global memory pointer to LLVMPointer Type.
+    """Casts global memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Global memory pointer.
@@ -61,7 +61,7 @@ def to_llvm_global_mem_ptr[
 def to_llvm_shared_mem_ptr[
     type: AnyType
 ](ptr: Pointer[type, address_space=.shared, ...]) -> __mlir_type.`!llvm.ptr<3>`:
-    """Cast shared memory pointer to LLVMPointer Type.
+    """Casts shared memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Shared memory pointer.
@@ -78,7 +78,7 @@ def to_llvm_shared_mem_ptr[
 def to_llvm_ptr[
     type: AnyType
 ](ptr: Pointer[type, ...]) -> __mlir_type.`!llvm.ptr`:
-    """Cast a pointer to LLVMPointer Type.
+    """Casts a pointer to LLVMPointer Type.
 
     Args:
         ptr: A pointer.
@@ -93,7 +93,7 @@ def to_llvm_ptr[
 
 @inline(.always)
 def to_i32(val: Int32) -> __mlir_type.i32:
-    """Cast Scalar I32 value into MLIR i32.
+    """Casts Scalar I32 value into MLIR i32.
 
     Args:
         val: Scalar I32 value.
@@ -108,7 +108,7 @@ def to_i32(val: Int32) -> __mlir_type.i32:
 
 @inline(.always)
 def to_i16(val: UInt16) -> __mlir_type.i16:
-    """Cast a scalar UInt16 value into MLIR i16.
+    """Casts a scalar UInt16 value into MLIR i16.
 
     Args:
         val: Scalar I16 value.
@@ -123,7 +123,7 @@ def to_i16(val: UInt16) -> __mlir_type.i16:
 
 @inline(.always)
 def to_i64(val: Int64) -> __mlir_type.i64:
-    """Cast Scalar I64 value into MLIR i64.
+    """Casts Scalar I64 value into MLIR i64.
 
     Args:
         val: Scalar I64 value.
@@ -242,7 +242,7 @@ def simd_to_llvm_struct[
                 +_get_kgen_string[_get_kgen_struct_fields[n, dtype]()](),
                 `)>`,
             ],
-            index=__mlir_attr[i.__mlir_index__(), `:index`],
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`],
         ](e, st)
 
     return rebind[llvm_struct_dtype_splat_type[dtype, n]](
@@ -313,12 +313,12 @@ def _get_kgen_struct_fields[n: Int, dtype: DType]() -> StaticString:
 
 
 # `!kgen.struct` of N copies of `Scalar[dtype]`, built natively via
-# `TypeList.splat`; extracts work through `kgen.pack.extract` without a
+# `TypeList.Splat`; extracts work through `kgen.pack.extract` without a
 # deferred type.
 comptime _kgen_pack_splat_type[dtype: DType, n: Int] = __mlir_type[
     `!kgen.struct<`,
-    ~TypeList.splat[
-        Trait=TrivialRegisterPassable, count=n, type=Scalar[dtype]
+    ~TypeList.Splat[
+        Trait=TrivialRegisterPassable, count=n, T=Scalar[dtype]
     ]().values,
     `>`,
 ]
@@ -346,7 +346,11 @@ def llvm_struct_to_simd[
         # unrealized_conversion_cast retypes it to `!kgen.scalar<dtype>`.
         var e = __mlir_op.`builtin.unrealized_conversion_cast`[
             _type=Scalar[dtype]._mlir_type
-        ](__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](pack))
+        ](
+            __mlir_op.`kgen.struct.extract`[
+                indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+            ](pack)
+        )
         simd[i] = Scalar[dtype](mlir_value=e)
     return simd
 
@@ -389,7 +393,7 @@ def array_to_llvm_struct[
                 +_get_kgen_string[_get_kgen_struct_fields[n, dtype]()](),
                 `)>`,
             ],
-            index=__mlir_attr[i.__mlir_index__(), `:index`],
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`],
         ](e, st)
 
     return rebind[llvm_struct_dtype_splat_type[dtype, n]](
@@ -425,6 +429,10 @@ def llvm_struct_to_array[
     comptime for i in range(n):
         var e = __mlir_op.`builtin.unrealized_conversion_cast`[
             _type=Scalar[dtype]._mlir_type
-        ](__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](pack))
+        ](
+            __mlir_op.`kgen.struct.extract`[
+                indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+            ](pack)
+        )
         array[i] = Scalar[dtype](mlir_value=e)
     return array

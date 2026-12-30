@@ -64,14 +64,14 @@ def _hash(i: Int, stream: UInt32) -> UInt32:
 
 
 def fill_e4m3_kernel(
-    ptr: MutPointer[UInt8, MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin], n: Int64, stream: UInt32
 ):
     """Fills E4M3 bytes with finite values of magnitude 2**-3 to 2**1."""
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
         var x = _hash(i, stream)
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             UInt8((x >> 31) & 1) << 7
             | UInt8(4 + ((x >> 8) % 4)) << 3
             | UInt8((x >> 16) & 7)
@@ -80,13 +80,13 @@ def fill_e4m3_kernel(
 
 
 def fill_scale_kernel(
-    ptr: MutPointer[Float32, MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin], n: Int64, stream: UInt32
 ):
     """Fills scales in [0.5, 1.5)."""
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        ptr[unsafe_offset=i] = Float32(0.5) + Float32(
+        ptr.unsafe_offset(i)[] = Float32(0.5) + Float32(
             _hash(i, stream) >> 8
         ) / Float32(1 << 24)
         i += stride
@@ -200,7 +200,7 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, tokens: Int) raises:
     ctx.enqueue_function[fill_e4m3_kernel](
         a_buf.unsafe_ptr()
         .unsafe_bitcast[UInt8]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(buf_rows * K),
         UInt32(1),
         grid_dim=4096,
@@ -209,21 +209,23 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, tokens: Int) raises:
     ctx.enqueue_function[fill_e4m3_kernel](
         b_buf.unsafe_ptr()
         .unsafe_bitcast[UInt8]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(weight_elems),
         UInt32(2),
         grid_dim=4096,
         block_dim=256,
     )
     ctx.enqueue_function[fill_scale_kernel](
-        a_scales_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        a_scales_buf.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
         Int64(k_blocks * buf_rows),
         UInt32(3),
         grid_dim=1024,
         block_dim=256,
     )
     ctx.enqueue_function[fill_scale_kernel](
-        bs_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        bs_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(scale_elems),
         UInt32(4),
         grid_dim=1024,

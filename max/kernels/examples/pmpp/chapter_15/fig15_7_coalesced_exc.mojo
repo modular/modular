@@ -50,20 +50,20 @@ def writeTile(
 
             if 3 < maxCol:
                 # Full vector store possible - threads in same warp will coalesce
-                c[row * ldc + 0] = data[0]
-                c[row * ldc + 1] = data[1]
-                c[row * ldc + 2] = data[2]
-                c[row * ldc + 3] = data[3]
+                c.unsafe_offset(row * ldc + 0)[] = data[0]
+                c.unsafe_offset(row * ldc + 1)[] = data[1]
+                c.unsafe_offset(row * ldc + 2)[] = data[2]
+                c.unsafe_offset(row * ldc + 3)[] = data[3]
             else:
                 # Partial store near boundaries (fallback to scalar stores)
                 if 0 < maxCol:
-                    c[row * ldc + 0] = data[0]
+                    c.unsafe_offset(row * ldc + 0)[] = data[0]
                 if 1 < maxCol:
-                    c[row * ldc + 1] = data[1]
+                    c.unsafe_offset(row * ldc + 1)[] = data[1]
                 if 2 < maxCol:
-                    c[row * ldc + 2] = data[2]
+                    c.unsafe_offset(row * ldc + 2)[] = data[2]
                 if 3 < maxCol:
-                    c[row * ldc + 3] = data[3]
+                    c.unsafe_offset(row * ldc + 3)[] = data[3]
 
 
 def main():

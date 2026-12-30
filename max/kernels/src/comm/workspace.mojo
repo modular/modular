@@ -45,6 +45,7 @@ of its own: nothing here detects that.
 """
 
 from std.ffi import _get_global_or_null, external_call
+from std.memory import alloc
 from std.memory.alloc import Layout as AllocLayout
 from std.sys import size_of
 
@@ -66,7 +67,7 @@ struct StagingSlot(ImplicitlyCopyable):
 def staging_workspace[
     dtype: DType
 ](ctx: DeviceContext, elements: Int) raises -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     """Returns this device's staging workspace, holding at least `elements`.
 
@@ -94,12 +95,12 @@ def staging_workspace[
     var needed = elements * size_of[dtype]()
     var name = String(t"COMM_STAGING_WORKSPACE_", ctx.device().id)
 
-    var slot: Optional[Pointer[StagingSlot, MutUntrackedOrigin]]
+    var slot: Optional[Pointer[StagingSlot, MutUnsafeUntrackedOrigin]]
     var grown = needed
-    if case .Some(cached) = _get_global_or_null(name):
+    if case .some(cached) = _get_global_or_null(name):
         var published = cached.unsafe_bitcast[StagingSlot]()
         if Int(published[].bytes) >= needed:
-            return MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            return MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(published[].address)
             )
         grown = max(needed, 2 * Int(published[].bytes))
@@ -122,9 +123,9 @@ def staging_workspace[
     # handle is parked where no destructor reaches it.
     var park = alloc(AllocLayout[DeviceBuffer[dtype]].single()).unsafe_leak()
     park.unsafe_write(buf^)
-    if case .Some(published) = slot:
+    if case .some(published) = slot:
         published[].address = address
         published[].bytes = grown_elements * size_of[dtype]()
-    return MutPointer[Scalar[dtype], MutUntrackedOrigin](
+    return MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
         unsafe_from_address=address
     )

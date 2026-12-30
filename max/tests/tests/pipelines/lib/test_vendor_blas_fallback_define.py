@@ -40,7 +40,6 @@ def _defines_passed(
     monkeypatch.setattr(
         "max.pipelines.lib.config.config.accelerator_api", lambda: api
     )
-    monkeypatch.delenv("ENABLE_BLASST", raising=False)
     if env is None:
         monkeypatch.delenv(_DEFINE, raising=False)
     else:

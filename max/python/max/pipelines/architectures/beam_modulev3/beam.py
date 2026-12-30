@@ -37,12 +37,17 @@ from max.nn.kv_cache import (
     KVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.architectures.gemma4_modulev3.layers.rms_norm import (
     Gemma4RMSNorm,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import DeviceMapping
 
@@ -75,7 +80,7 @@ def nope_query_scale(
     return F.exp(0.1 * F.log1p((positions.cast(DType.float32) + 1.0) / 2048.0))
 
 
-class Beam(Module[[DecoderInputs], DecoderOutputs]):
+class Beam(Module[[RowDecoderInputs], TailOutputs]):
     """The Beam decoder stack, embeddings and LM head.
 
     Attention heads are tensor parallel over the mesh, and with more than
@@ -91,6 +96,7 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "kv",
         "ep",
@@ -102,20 +108,8 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
         super().__init__()
         if config.mesh is None:
             raise ValueError("Beam needs a mesh: apply the runtime first")
-        return_logits = config.return_logits
-        # A speculative target scores variable logits in its verify, which
-        # calls `run_layers` rather than `forward`.
-        if return_logits not in (
-            ReturnLogits.LAST_TOKEN,
-            ReturnLogits.ALL,
-            ReturnLogits.VARIABLE,
-        ):
-            raise NotImplementedError(
-                f"Beam does not return {return_logits} logits."
-            )
         kv_params = config.kv_params
         assert isinstance(kv_params, MultiKVCacheParams)
-        self.return_logits = return_logits
         self.kv_params = kv_params
         self.mesh = config.mesh
         self.ep_config = config.ep_config
@@ -168,12 +162,8 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
             self.layers = ModuleList(layers)
         self._layer_types = list(config.layer_types)
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the model and returns float32 logits."""
-        if self.return_logits == ReturnLogits.VARIABLE:
-            raise NotImplementedError(
-                "Beam scores variable logits only in a speculative verify."
-            )
         kv_inputs = iter(kv_input_values(inputs.kv))
         h, input_row_offsets, _ = self.run_layers(
             inputs.tokens,
@@ -181,19 +171,13 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
             self.kv_params.unflatten_basic_kv_tree(kv_inputs),
             inputs.ep,
         )
-
-        # The logits are replicated after the vocabulary gather, and the
-        # sampler reads device 0's copy.
-        last_logits = self._logits(
-            F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        ).local_shards[0]
-        if self.return_logits == ReturnLogits.ALL:
-            return DecoderOutputs(
-                next_token_logits=last_logits,
-                logits=self._logits(h).local_shards[0],
-                logit_offsets=input_row_offsets.local_shards[0],
-            )
-        return DecoderOutputs(next_token_logits=last_logits)
+        return unified_tail(
+            h,
+            inputs.logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self.norm, project=self._project),
+            input_row_offsets=input_row_offsets,
+        )
 
     def run_layers(
         self,
@@ -209,7 +193,8 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
 
         Args:
             tokens: The ragged tokens, on one device.
-            input_row_offsets: Their row offsets, on one device.
+            input_row_offsets: Their row offsets, on one device or already
+                placed on the mesh.
             kv_leaves: Each KV child's per-device caches, in the order of
                 ``kv_params.children``.
             ep: The exchange's buffers, for expert-parallel experts.
@@ -230,9 +215,10 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
             )
         }
         tokens = F.distributed_broadcast(tokens, self.mesh)
-        input_row_offsets = F.distributed_broadcast(
-            input_row_offsets, self.mesh
-        )
+        if not input_row_offsets.is_distributed:
+            input_row_offsets = F.distributed_broadcast(
+                input_row_offsets, self.mesh
+            )
 
         h = self.embed_tokens(tokens)
         position_inputs = {
@@ -276,7 +262,10 @@ class Beam(Module[[DecoderInputs], DecoderOutputs]):
         return h, input_row_offsets, tapped
 
     def _logits(self, h: Tensor) -> Tensor:
-        logits = F.allgather(self.lm_head(self.norm(h)), tensor_axis=-1)
+        return self._project(self.norm(h))
+
+    def _project(self, normed: Tensor) -> Tensor:
+        logits = F.allgather(self.lm_head(normed), tensor_axis=-1)
         logits = logits.cast(DType.float32)
         if self.logit_softcapping:
             cap = self.logit_softcapping

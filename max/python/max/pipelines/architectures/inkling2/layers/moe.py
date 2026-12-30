@@ -20,13 +20,19 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn import Module
-from max.nn._graph_ops import grouped_quantize_nvfp4_row_scaled
+from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    grouped_quantize_nvfp4_row_scaled,
+    moe_sigmoid_gemv_router_supports,
+)
+from max.nn._graph_ops.state_space import has_blackwell_tcgen05
 from max.nn.activation import GatedActivation
 from max.nn.kernels import (
     block_scales_interleave,
     fused_silu,
     grouped_matmul_block_scaled,
     grouped_matmul_ragged,
+    grouped_matmul_weight_only,
     grouped_quantize_dynamic_block_scaled,
     moe_create_indices,
     moe_finalize,
@@ -70,12 +76,14 @@ class Inkling2Gate(Module[[Tensor], tuple[Tensor, Tensor]]):
         route_scale: float,
         device: DeviceRef,
     ) -> None:
+        self.hidden_size = hidden_size
+        self.num_experts = num_experts
         self.top_k = top_k
         self.route_scale = route_scale
         self.weight = Tensor.zeros([num_experts, hidden_size])
         self.bias = Tensor.zeros([num_experts], dtype=DType.float32)
         # The fused kernel accumulates the gate GEMV in float32, as the
-        # reference does. A matmul would run float32 as TF32 on GPU.
+        # reference does.
         self.fused = (
             device.is_gpu()
             and num_experts % _ROUTER_WARP == 0
@@ -84,20 +92,36 @@ class Inkling2Gate(Module[[Tensor], tuple[Tensor, Tensor]]):
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
         """Returns ``[tokens, top_k]`` float32 weights and int32 expert ids."""
-        weight = self.weight.cast(DType.float32)
         if self.fused:
-            # The kernel widens the bfloat16 rows to the gate's float32 as it
-            # loads them, which is exact, so widening them first would only
-            # cost a launch per layer.
+            # A bfloat16 gate takes the op's tensor-core GEMV; measured on
+            # B200 only.
+            gate = self.weight.cast(DType.float32)
+            if (
+                _is_sm10x_gpu()
+                and x.dtype == DType.bfloat16
+                and self.weight.dtype == DType.bfloat16
+                and moe_sigmoid_gemv_router_supports(
+                    self.num_experts,
+                    self.top_k,
+                    self.hidden_size,
+                    hidden_dtype=DType.bfloat16,
+                    weight_dtype=DType.bfloat16,
+                    scores_dtype=DType.float32,
+                    tensor_cores=True,
+                )
+            ):
+                gate = self.weight
             indices, weights = moe_sigmoid_gemv_router(
                 x,
-                weight,
+                gate,
                 self.bias,
                 n_experts_per_tok=self.top_k,
                 norm_weights=True,
                 routed_scaling_factor=self.route_scale,
+                scores_dtype=DType.float32,
             )
             return weights, indices.cast(DType.int32)
+        weight = self.weight.cast(DType.float32)
         # Serves expert counts that are not a multiple of 32, as in the
         # minimized fixture, with an exact float32 product: a float32 matmul
         # would round its operands to TF32 on GPU.
@@ -160,7 +184,9 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
       times ``amax / denominator``.
     - MXFP8: ``float8_e4m3fn`` elements with ue8m0 scales per 32 inputs.
 
-    Activations quantize on the fly into the weights' format.
+    Activations quantize on the fly into the weights' format, except on a
+    device whose grouped matmul cannot read that format: there the weights
+    dequantize to bfloat16 once per forward instead.
 
     Under tensor parallelism each device holds a run of whole experts, since
     an expert's activation scale covers its full input width. Every device
@@ -175,6 +201,14 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
         self, text_config: Inkling2TextConfig, expert_format: ExpertFormat
     ) -> None:
         self.format = expert_format
+        # The block-scaled grouped matmul needs tensor-core block scaling, which
+        # these devices lack even though they report a Blackwell capability.
+        # TODO(sm121): drop this and its call sites once
+        # grouped_matmul_block_scaled_dispatch.mojo covers them.
+        self.weight_only = (
+            expert_format in (ExpertFormat.NVFP4, ExpertFormat.MXFP8)
+            and not has_blackwell_tcgen05()
+        )
         self.num_experts = text_config.n_routed_experts
         self.top_k = text_config.num_experts_per_tok
         self.activation = GatedActivation(
@@ -305,6 +339,40 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
         )
         return data, scales, None
 
+    def _dense_matmul(
+        self,
+        name: str,
+        rows: Tensor,
+        starts: Tensor,
+        expert_ids: Tensor,
+        usage: Tensor,
+    ) -> Tensor:
+        """Multiplies sorted rows by one weight stack.
+
+        A device that reads the packed checkpoint multiplies it in place;
+        any other dequantizes the stack to bfloat16. Only the ragged matmul
+        takes ``usage``.
+        """
+        if self.weight_only:
+            # Only NVFP4 carries a per-expert outer scale.
+            return grouped_matmul_weight_only(
+                rows,
+                getattr(self, f"{name}_weight"),
+                getattr(self, f"{name}_weight_scale"),
+                starts,
+                expert_ids,
+                self._expert_scales(name)
+                if self.format == ExpertFormat.NVFP4
+                else None,
+            )
+        return grouped_matmul_ragged(
+            rows,
+            getattr(self, f"{name}_weight"),
+            starts,
+            expert_ids,
+            usage,
+        )
+
     def forward(
         self, x: Tensor, weights: Tensor, indices: Tensor, first: int
     ) -> Tensor:
@@ -314,7 +382,7 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
         by global id. A slot routed to another device's expert adds nothing,
         so the devices' results sum to the whole.
         """
-        quantized = self.format != ExpertFormat.BF16
+        quantized = self.format != ExpertFormat.BF16 and not self.weight_only
         n_local = int(self.w13_weight.shape[0])
         flat = indices.reshape([-1])
         masked = n_local < self.num_experts
@@ -339,7 +407,9 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
             starts = starts[: n_local + 1]
             expert_ids = expert_ids[:n_local]
         if not quantized:
-            if masked:
+            # Only the ragged matmul orders by slot count, so the packed one
+            # takes the group order `moe_create_indices` already returned.
+            if masked and not self.weight_only:
                 usage = F.concat(
                     [
                         usage[:1],
@@ -351,19 +421,12 @@ class RoutedExperts(Module[[Tensor, Tensor, Tensor, int], Tensor]):
                     ],
                     axis=0,
                 )
-            gate_up = grouped_matmul_ragged(
-                F.gather(x, (order // self.top_k).cast(DType.int32), axis=0),
-                self.w13_weight,
-                starts,
-                expert_ids,
-                usage,
-            )
+            rows = F.gather(x, (order // self.top_k).cast(DType.int32), axis=0)
+            gate_up = self._dense_matmul("w13", rows, starts, expert_ids, usage)
             hidden = fused_silu(
                 gate_up, starts, activation=self.activation, interleaved=True
             )
-            down = grouped_matmul_ragged(
-                hidden, self.w2_weight, starts, expert_ids, usage
-            )
+            down = self._dense_matmul("w2", hidden, starts, expert_ids, usage)
             return moe_finalize(down, restore, weights, x.dtype, valid_rows)
 
         scale_offsets = sorted_slots[5]

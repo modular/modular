@@ -52,7 +52,12 @@ from std.collections import Array, Optional
 from comm import Signal, MAX_GPUS
 from comm.sync import enable_p2p, init_signal_buffer
 from comm.reducescatter import reducescatter, ReduceScatterConfig
-from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer, get_gpu_target
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    HostBuffer,
+    default_accelerator,
+)
 from std.testing import assert_true
 from std.utils.numerics import get_accum_type
 
@@ -95,7 +100,7 @@ def shard_invariance_test[
     cols: Int,
 ](list_of_ctx: List[DeviceContext[]]) raises:
     """Runs the collective and gates the bit-exactness oracle."""
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime accum_t = get_accum_type[dtype]()
 
     print(
@@ -134,10 +139,8 @@ def shard_invariance_test[
         list_of_ctx[gpu_idx].enqueue_copy(in_bufs_list[gpu_idx], h)
         host_in.append(h^)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime for i in range(ngpus):
@@ -161,7 +164,7 @@ def shard_invariance_test[
         )
     )
     var in_bufs = Array[InputTileType, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: InputTileType(
+        fill_with=lambda i: InputTileType(
             in_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(rows, cols),
         )
@@ -173,17 +176,19 @@ def shard_invariance_test[
             row_major(shape_type()),
         )
     )
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
-    for i in range(ngpus):
+
+    def make_out_buf(i: Int) {ref out_bufs_list, imm} -> OutputTileType:
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(i)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](cols)
-        out_bufs[i] = OutputTileType(
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](cols)
+        return OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
         )
+
+    var out_bufs = Array[OutputTileType, ngpus](fill_with=make_out_buf)
 
     for i in range(ngpus):
         reducescatter[dtype=dtype, ngpus=ngpus, axis=0](

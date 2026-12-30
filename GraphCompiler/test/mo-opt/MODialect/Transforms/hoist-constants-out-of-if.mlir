@@ -1,7 +1,7 @@
-// RUN: mo-opt --pass-pipeline="builtin.module(mo.graph(mo-hoist-constants-out-of-if))" --split-input-file %s | FileCheck %s
+// RUN: mo-opt --pass-pipeline="builtin.module(mo.graph(mo-hoist-constants-out-of-if,cse))" --split-input-file %s | FileCheck %s
 
-// Both branches transform the same weight the same way: one transform moves
-// in front of the if, and both branches use it.
+// Both branches apply the same transform to the weight: it ends up in front
+// of the if once, and both branches use it.
 // CHECK-LABEL: mo.graph @same_transform
 mo.graph @same_transform(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
   // CHECK: %[[W:.+]] = mo.constant.external [name = "w"
@@ -27,8 +27,8 @@ mo.graph @same_transform(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) 
 
 // -----
 
-// Each branch declares the weight itself: the declarations match, so one
-// declaration and one transform move out.
+// Each branch declares the weight itself: one declaration and one transform
+// end up in front of the if.
 // CHECK-LABEL: mo.graph @weight_declared_in_each_branch
 mo.graph @weight_declared_in_each_branch(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
   // CHECK: %[[W:.+]] = mo.constant.external [name = "w"
@@ -53,11 +53,12 @@ mo.graph @weight_declared_in_each_branch(%x: !mo.tensor<[4], f32>, %cond: !mo.te
 
 // -----
 
-// Only one branch transforms the weight: the transform stays in that branch.
+// Only one branch transforms the weight: the transform moves out.
 // CHECK-LABEL: mo.graph @one_branch
 mo.graph @one_branch(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
+  // CHECK: %[[WN:.+]] = mo.negative
   // CHECK: mo.if
-  // CHECK-NEXT: mo.negative
+  // CHECK-NEXT: mo.add(%{{.+}}, %[[WN]])
   // CHECK: } else {
   %w = mo.constant.external [name = "w", align = 1, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[4], f32>
   %r = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[4], f32> {
@@ -72,14 +73,15 @@ mo.graph @one_branch(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (
 
 // -----
 
-// The branches transform the weight differently: each branch keeps its own
-// transform.
+// The branches transform the weight differently: both transforms move out.
 // CHECK-LABEL: mo.graph @different_transforms
 mo.graph @different_transforms(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
+  // CHECK-DAG: %[[WN:.+]] = mo.negative
+  // CHECK-DAG: %[[WR:.+]] = mo.relu
   // CHECK: mo.if
-  // CHECK-NEXT: mo.negative
+  // CHECK-NEXT: mo.add(%{{.+}}, %[[WN]])
   // CHECK: } else {
-  // CHECK-NEXT: mo.relu
+  // CHECK-NEXT: mo.add(%{{.+}}, %[[WR]])
   %w = mo.constant.external [name = "w", align = 1, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[4], f32>
   %r = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[4], f32> {
     %wn = mo.negative(%w) : !mo.tensor<[4], f32>
@@ -95,15 +97,16 @@ mo.graph @different_transforms(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], b
 
 // -----
 
-// The branches share the first transform of a chain: it moves out, and the
-// transform that only one branch applies to its result stays.
+// The branches share the first transform of a chain: it ends up in front of
+// the if once, followed by the transform one branch applies to its result.
 // CHECK-LABEL: mo.graph @shared_prefix
 mo.graph @shared_prefix(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
   // CHECK: %[[WN:.+]] = mo.negative
+  // CHECK-NOT: mo.negative
+  // CHECK: %[[WR:.+]] = mo.relu(%[[WN]])
   // CHECK: mo.if
   // CHECK-NEXT: mo.add(%{{.+}}, %[[WN]])
   // CHECK: } else {
-  // CHECK-NEXT: %[[WR:.+]] = mo.relu(%[[WN]])
   // CHECK-NEXT: mo.add(%{{.+}}, %[[WR]])
   %w = mo.constant.external [name = "w", align = 1, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[4], f32>
   %r = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[4], f32> {
@@ -121,8 +124,7 @@ mo.graph @shared_prefix(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -
 
 // -----
 
-// Ops on a graph input stay in their branch, even when both branches have
-// them.
+// Ops on a graph input stay in their branch.
 // CHECK-LABEL: mo.graph @input_derived
 mo.graph @input_derived(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
   // CHECK: mo.if
@@ -142,8 +144,7 @@ mo.graph @input_derived(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -
 
 // -----
 
-// A transform that every branch of a chain of ifs computes moves out of all
-// of them.
+// Transforms in nested ifs move out of all of them and end up as one op.
 // CHECK-LABEL: mo.graph @nested
 mo.graph @nested(%x: !mo.tensor<[4], f32>, %c0: !mo.tensor<[], bool>, %c1: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
   // CHECK: %[[W:.+]] = mo.constant.external [name = "w"
@@ -177,15 +178,17 @@ mo.graph @nested(%x: !mo.tensor<[4], f32>, %c0: !mo.tensor<[], bool>, %c1: !mo.t
 
 // -----
 
-// The inner if computes the transform in only one of its branches, so the
-// transform stays in both ifs.
+// A transform in one branch of the inner if moves out of both ifs, and ends
+// up as one op with the outer if's equal transform.
 // CHECK-LABEL: mo.graph @nested_one_inner_branch
 mo.graph @nested_one_inner_branch(%x: !mo.tensor<[4], f32>, %c0: !mo.tensor<[], bool>, %c1: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
+  // CHECK: %[[WN:.+]] = mo.negative
   // CHECK: mo.if
-  // CHECK-NEXT: mo.negative
+  // CHECK-NEXT: mo.add(%{{.+}}, %[[WN]])
   // CHECK: } else {
   // CHECK-NEXT: mo.if
-  // CHECK-NEXT: mo.negative
+  // CHECK-NEXT: mo.mul(%{{.+}}, %[[WN]])
+  // CHECK-NOT: mo.negative
   %w = mo.constant.external [name = "w", align = 1, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[4], f32>
   %r = mo.if(%c0 : !mo.tensor<[], bool>) -> !mo.tensor<[4], f32> {
     %wn = mo.negative(%w) : !mo.tensor<[4], f32>
@@ -233,7 +236,7 @@ mo.graph @duplicate_in_branch(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bo
 // -----
 
 // A broadcast stays in its branch, next to its user, and so do the ops on its
-// result, even when both branches have them.
+// result.
 // CHECK-LABEL: mo.graph @broadcast_stays
 mo.graph @broadcast_stays(%x: !mo.tensor<[2, 4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[2, 4], f32>) {
   // CHECK: %[[W:.+]] = mo.constant.external [name = "w"
@@ -290,15 +293,15 @@ mo.graph @weight_with_branch_constant(%x: !mo.tensor<[2], f32>, %cond: !mo.tenso
 
 // -----
 
-// A weight transfer ordered on a root chain moves out when both branches make
-// it; an op on the transferred value that one branch adds stays there.
+// A weight transfer ordered on a root chain moves out as one op, and so does
+// the op that one branch applies to the transferred value.
 // CHECK-LABEL: mo.graph @chained_transfer
 mo.graph @chained_transfer(%cond: !mo.tensor<[], bool>) -> (!mo.tensor<[2], f32, gpu:0>) {
   // CHECK: %[[W:.+]] = mo.constant.external [name = "w"
   // CHECK: %[[CH:.+]] = mo.chain.create()
   // CHECK: %[[T:.+]], %{{.+}} = mo.transfer[%[[CH]]] %[[W]]
+  // CHECK: %[[N:.+]] = mo.negative(%[[T]])
   // CHECK: mo.if
-  // CHECK-NEXT: %[[N:.+]] = mo.negative(%[[T]])
   // CHECK-NEXT: mo.yield %[[N]]
   // CHECK: } else {
   // CHECK-NEXT: mo.yield %[[T]]
@@ -366,4 +369,34 @@ mo.graph @broadcast_through_transfer(%x: !mo.tensor<[2, 4], f32, gpu:0>, %cond: 
     mo.yield %m : !mo.tensor<[2, 4], f32, gpu:0>
   }
   mo.output %r : !mo.tensor<[2, 4], f32, gpu:0>
+}
+
+// -----
+
+// An if in a loop keeps its transforms: in front of the if they would still
+// run on every iteration.
+// CHECK-LABEL: mo.graph @if_in_loop
+mo.graph @if_in_loop(%x: !mo.tensor<[4], f32>, %cond: !mo.tensor<[], bool>) -> (!mo.tensor<[4], f32>) {
+  // CHECK: mo.while
+  // CHECK: } do {
+  // CHECK-NEXT: mo.if
+  // CHECK-NEXT: mo.negative
+  // CHECK: } else {
+  // CHECK-NEXT: mo.negative
+  %w = mo.constant.external [name = "w", align = 1, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[4], f32>
+  %r = mo.while (%x as %xi: !mo.tensor<[4], f32>) {
+    mo.while.condition(%cond) %xi : !mo.tensor<[4], f32>
+  } do {
+    %y = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[4], f32> {
+      %wn = mo.negative(%w) : !mo.tensor<[4], f32>
+      %a = mo.add(%xi, %wn) : !mo.tensor<[4], f32>
+      mo.yield %a : !mo.tensor<[4], f32>
+    } else {
+      %wn = mo.negative(%w) : !mo.tensor<[4], f32>
+      %b = mo.mul(%xi, %wn) : !mo.tensor<[4], f32>
+      mo.yield %b : !mo.tensor<[4], f32>
+    }
+    mo.yield %y : !mo.tensor<[4], f32>
+  }
+  mo.output %r : !mo.tensor<[4], f32>
 }

@@ -40,4 +40,21 @@
 MODULAR_API_EXPORT M_DriverBuffer *
 M_getTensorDriverBuffer(const M_AsyncTensor *tensor);
 
+/// Makes a tensor over the memory of a driver buffer, the reverse of
+/// `M_getTensorDriverBuffer`. The tensor holds its own reference to the
+/// buffer, so releasing `buffer` with `M_DriverBufferDestroy` afterwards is
+/// fine: the memory stays while the tensor or any other reference holds it.
+/// The tensor's bytes are the buffer's first `spec` bytes, uncopied.
+///
+/// @param buffer A buffer from the driver C API of this library, such as a
+/// reserved buffer from `M_DriverBufferCreateReserved`.
+/// @param spec The tensor's shape and dtype, and its device, which must be
+/// the buffer's. The spec must be statically shaped and fit in the buffer.
+/// @param status Set to an error, with the reason, when this returns `NULL`.
+///
+/// @return The tensor, or `NULL` on error. Free it with `M_freeTensor`.
+MODULAR_API_EXPORT M_AsyncTensor *
+M_tensorFromDriverBuffer(const M_DriverBuffer *buffer, const M_TensorSpec *spec,
+                         M_Status *status);
+
 #endif // MAX_API_C_TENSORDRIVERBUFFER_H

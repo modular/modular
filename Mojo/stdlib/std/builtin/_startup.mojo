@@ -13,23 +13,23 @@
 """Implements functionality to start a mojo execution."""
 
 from std.ffi import external_call, _get_global
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 from std.sys import stderr
 
 
 def _init_global_runtime() -> (
-    Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+    Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
 ):
     return external_call[
         "KGEN_CompilerRT_AsyncRT_GetOrCreateCPUDevice",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ]()
 
 
 def _destroy_global_runtime(
-    ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+    ptr: Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
 ):
-    """Destroy the global runtime if ever used."""
+    """Destroys the global runtime if ever used."""
     external_call["KGEN_CompilerRT_AsyncRT_ReleaseCPUDevice", NoneType](ptr)
 
 
@@ -37,7 +37,7 @@ def _destroy_global_runtime(
 def _ensure_runtime_init():
     var current_runtime = external_call[
         "KGEN_CompilerRT_AsyncRT_GetCurrentCPUDevice",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ]()
     if current_runtime:
         return
@@ -50,12 +50,12 @@ def __wrap_and_execute_main[
     argc: Int32,
     argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
 ) -> Int32:
-    """Define a C-ABI compatible entry point for non-raising main function."""
+    """Defines a C-ABI compatible entry point for non-raising main function."""
 
     # Initialize the global runtime.
     _ensure_runtime_init()
 
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         external_call["KGEN_CompilerRT_SetAsanAllocators", NoneType]()
 
     # Initialize the mojo argv with those provided.
@@ -84,12 +84,12 @@ def __wrap_and_execute_raising_main[
     argc: Int32,
     argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
 ) -> Int32:
-    """Define a C-ABI compatible entry point for a raising main function."""
+    """Defines a C-ABI compatible entry point for a raising main function."""
 
     # Initialize the global runtime.
     _ensure_runtime_init()
 
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         external_call["KGEN_CompilerRT_SetAsanAllocators", NoneType]()
 
     # Initialize the mojo argv with those provided.
@@ -107,7 +107,7 @@ def __wrap_and_execute_raising_main[
         main_func()
     except e:
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace, file=stderr)
         else:
             print(

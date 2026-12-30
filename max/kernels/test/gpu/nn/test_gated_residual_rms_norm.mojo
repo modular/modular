@@ -49,11 +49,11 @@ comptime SENTINEL = Float32(-12288.0)
 
 
 def _in[T: DType](b: DeviceBuffer[T]) -> In[T]:
-    return b.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
+    return b.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 def _out[T: DType](mut b: DeviceBuffer[T]) -> Out[T]:
-    return b.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    return b.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def _bf16(x: Float64) -> Float64:

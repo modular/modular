@@ -118,18 +118,14 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     "size_t":$numImplicitOriginDecls,
     "TypedAttr":$captureOrigins,
     OptionalParameter<"bool">:$definesInteriorOrigins,
-    // TODO: Generalize this to a set of origin parameters that are guaranteed
-    // to not be dereferenced.
-    OptionalParameter<"bool">:$isUnsafeNestedOriginsReadOnly,
-    OptionalParameter<"bool">:$isEnforcedNestedOriginsReadOnly,
+    OptionalParameter<"NestedOriginAccess">:$nestedOriginAccess,
     OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
     (`,` $definesInteriorOrigins^
-      (`,` $isUnsafeNestedOriginsReadOnly^
-        (`,` $isEnforcedNestedOriginsReadOnly^)? )? )?
+      (`,` $nestedOriginAccess^)? )?
     (`:` `accesses` `=` `[` $accessSets^ `]`)?
     `>`
   }];
@@ -140,19 +136,11 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
-                     "bool":$isUnsafeNestedOriginsReadOnly,
-                     CArg<"bool", "false">:$isEnforcedNestedOriginsReadOnly,
+                     "NestedOriginAccess":$nestedOriginAccess,
                      CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
-    /// Return whether either the checked or legacy promise makes nested-origin
-    /// accesses read-only for call-site semantics.
-    bool getIsNestedOriginsReadOnly() const {
-      return getIsUnsafeNestedOriginsReadOnly() ||
-             getIsEnforcedNestedOriginsReadOnly();
-    }
-
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
     FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);
@@ -659,6 +647,44 @@ def OriginFieldAttr : LITTypedAttr<"OriginField", "origin.field", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+def OriginElementAttr : LITTypedAttr<"OriginElement", "origin.element", [
+          DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>
+  ]> {
+  let summary = "Get an element-sensitive projection of another origin";
+  let description = [{
+    This attribute refines a larger origin to that of an indexed element. The
+    element is known to alias the larger origin. Elements with provably
+    different indices are disjoint.
+  }];
+
+  let parameters = (ins "TypedAttr":$base, "TypedAttr":$index,
+                        AttributeSelfTypeParameter<"", "OriginType">:$type);
+
+  let assemblyFormat = "`<` $base `,` $index `>`";
+
+  let skipDefaultBuilders = 1;
+  let genVerifyDecl = 1;
+  let builders = [
+    // These builders fold the request automatically.
+    AttrBuilderWithInferredContext<(ins
+      "TypedAttr":$base, "TypedAttr":$index), "", "TypedAttr">,
+    AttrBuilder<(ins "TypedAttr":$base, "TypedAttr":$index,
+                "OriginType":$type), [{
+      return get(base, index);
+    }], "TypedAttr">,
+  ];
+
+  let extraClassDeclaration = [{
+    /// A specific builder used to build the attribute from a bytecode context,
+    /// providing a slightly different context from the normal builder.
+    static OriginElementAttr getFromBytecode(TypedAttr base,
+        TypedAttr index, OriginType type);
+  }];
+}
 
 //===----------------------------------------------------------------------===//
 // InteriorOriginAttr
@@ -1055,11 +1081,92 @@ def LIT_TypeConventionAttr : EnumAttr<LITDialect, LIT_TypeConvention,
 def LIT_VarDeclKindAttr : EnumAttr<LITDialect, LIT_VarDeclKind,
     "var.decl.kind">;
 
+def LIT_ReferentLifetimeModeAttr : EnumAttr<LITDialect, LIT_ReferentLifetimeMode,
+    "referent_lifetime_mode">;
+
 //===----------------------------------------------------------------------===//
 // ImplicitConversionKindAttr
 //===----------------------------------------------------------------------===//
 
 def LIT_ImplicitConversionKindAttr : EnumAttr<LITDialect,
     LIT_ImplicitConversionKind, "implicit_conversion">;
+
+//===----------------------------------------------------------------------===//
+// BindDeviceFnFromHostTypesAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_BindDeviceFnFromHostTypesAttr : LITTypedAttr<
+    "BindDeviceFnFromHostTypes", "bind_device_fn_from_host_types", [
+      DeclareAttrInterfaceMethods<ParameterAttrInterface>,
+      ContextuallyEvaluatedAttrInterface
+    ]> {
+  let summary = "Experimental: infer a concrete device function from host type";
+  let description = [{
+    The `#lit.bind_device_fn_from_host_types` attribute names the device
+    function that a kernel launch calls when the host passes arguments of the
+    given types. `func` is a type-erased thin function and `hostArgTypes` is a
+    `param_list` of the host argument types. The result is also a type-erased
+    thin function.
+
+    Example:
+
+    ```mlir
+    #lit.bind_device_fn_from_host_types<
+      #kgen.param.decl.ref<"func"> : !kgen.any_fn_ptr,
+      #kgen.param.decl.ref<"host_arg_types"> : !kgen.param_list<!lit.anytrait<AnyType>>
+    > : !kgen.any_fn_ptr
+    ```
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$func,
+    "TypedAttr":$hostArgTypes,
+    AttributeSelfTypeParameter<"", "AnyFnPtrType">:$type
+  );
+
+  let assemblyFormat = "`<` $func `,` $hostArgTypes `>`";
+
+  let builders = [
+    AttrBuilderWithInferredContext<(ins "TypedAttr":$func,
+                                        "TypedAttr":$hostArgTypes), [{
+      return $_get(func.getContext(), func, hostArgTypes,
+                   AnyFnPtrType::get(func.getContext()));
+    }]>,
+  ];
+
+  let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// FnArgTypesAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_FnArgTypesAttr : LITTypedAttr<"FnArgTypes", "fn_arg_types", [
+      DeclareAttrInterfaceMethods<ParameterAttrInterface>,
+      ContextuallyEvaluatedAttrInterface
+    ]> {
+  let summary = "Experimental: the argument types of a thin function";
+  let description = [{
+    The `#lit.fn_arg_types` attribute is the `param_list` of the argument
+    types of `func`, a type-erased thin function.
+
+    Example:
+
+    ```mlir
+    #lit.fn_arg_types<
+      #kgen.param.decl.ref<"func"> : !kgen.any_fn_ptr
+    > : !kgen.param_list<!lit.anytrait<AnyType>>
+    ```
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$func,
+    AttributeSelfTypeParameter<"", "ParamListType">:$type
+  );
+
+  let assemblyFormat = "`<` $func `>`";
+
+  let genVerifyDecl = 1;
+}
 
 #endif // KGEN_LITDIALECT_LITATTRS_TD

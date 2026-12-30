@@ -52,8 +52,8 @@ def test_tma_load_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     comptime __tile_layout = row_major[tileM, tileN]()
@@ -69,16 +69,16 @@ def test_tma_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy(
             tile,
-            mbar[0],
+            mbar[],
             (block_idx.x * tileN, block_idx.y * tileM),
         )
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[tileM, tileN](Coord(block_idx.y, block_idx.x))
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -100,8 +100,8 @@ def test_tma_multiple_loads_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     comptime N = layout.static_shape[1]
@@ -120,21 +120,21 @@ def test_tma_multiple_loads_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes))
+            mbar[].expect_bytes(Int32(expected_bytes))
             tma_tile.async_copy(
                 tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
         # Ensure all threads sees initialized mbarrier
         barrier()
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         var dst_tile = dst.tile[tileM, tileN](Coord(block_idx.y, i))
@@ -173,10 +173,10 @@ def test_tma_load_row_major[
     ctx.synchronize()
 
     comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime if load_along_last_dim:
@@ -337,10 +337,10 @@ def test_tma_async_store[
     ctx.synchronize()
 
     comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime if load_along_last_dim:
@@ -457,28 +457,28 @@ def test_tma_loads_two_buffers_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes * 2))
+            mbar[].expect_bytes(Int32(expected_bytes * 2))
             a_tma_tile.async_copy(
                 a_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
             b_tma_tile.async_copy(
                 b_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
 
         # Ensure all threads sees initialized mbarrier
         barrier()
 
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         var a_dst_tile = a_dst.tile[tileM, tileN](Coord(block_idx.y, i))
@@ -524,16 +524,16 @@ def test_tma_load_two_buffers_row_major[
     ctx.synchronize()
 
     comptime __a_tileM = Int(
-        type_of(a_tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(a_tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __a_tileN = Int(
-        type_of(a_tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(a_tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __b_tileM = Int(
-        type_of(b_tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(b_tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __b_tileN = Int(
-        type_of(b_tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(b_tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime kernel = test_tma_loads_two_buffers_kernel[
         type_of(a_tma_tensor).dtype,
@@ -645,28 +645,28 @@ def test_tma_loads_and_store_two_buffers_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes * 2))
+            mbar[].expect_bytes(Int32(expected_bytes * 2))
             a_tma_src_tile.async_copy(
                 a_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
             b_tma_src_tile.async_copy(
                 b_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
 
         # Ensure all threads sees initialized mbarrier
         barrier()
 
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         fence_async_view_proxy()

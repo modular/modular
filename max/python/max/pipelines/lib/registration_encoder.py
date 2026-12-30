@@ -61,7 +61,7 @@ from max.graph import Module as GraphModule
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn import Module
 from max.nn.legacy.layer import Module as GraphApiModule
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache.config import KVCacheConfig
 from max.tensor import Tensor, default_dtype
@@ -344,7 +344,7 @@ class EncoderPipelineModel(
         kv_cache_config: KVCacheConfig,
         weights: Weights,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.ALL,
+        logit_row_kind: LogitRows = LogitRows.ALL,
         *,
         memory_plan: MemoryPlan,
         max_batch_size: int = 1,
@@ -357,7 +357,7 @@ class EncoderPipelineModel(
             kv_cache_config,
             weights,
             adapter,
-            return_logits,
+            logit_row_kind,
             memory_plan=memory_plan,
             max_batch_size=max_batch_size,
         )
@@ -383,7 +383,7 @@ class EncoderPipelineModel(
             self.arch_config,
             self.huggingface_config,
             state_dict,
-            ModelOutputConfig(return_logits=self.return_logits),
+            ModelOutputConfig(logit_row_kind=self.logit_row_kind),
         )
 
     def execute(self, model_inputs: ModelInputs) -> ModelOutputs:

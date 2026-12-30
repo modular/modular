@@ -1,0 +1,42 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "MINIMAX_M3_TEST_DATA", "MINIMAX_M3_TEST_ENV")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+
+# gazelle:default_visibility //formatspec:__subpackages__
+
+package(default_visibility = ["//formatspec:__subpackages__"])
+
+exports_files(["clippy.toml"])
+
+_DEPS = [
+    "//formatspec/crates/formatspec",
+    "//formatspec/crates/formatspec-engine",
+    "//tokenizer/crates/tokenizer-core",
+    "//tokenizer/crates/tokenizer-models",
+]
+
+rust_library(
+    name = "formatspec-serve",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    visibility = [
+        "//formatspec:__subpackages__",
+        "//max/python/max/experimental/cascade/rust_runtime:__pkg__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = _DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "formatspec-serve_test",
+    crate = ":formatspec-serve",
+    data = MINIMAX_M3_TEST_DATA,
+    env = MINIMAX_M3_TEST_ENV,
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)

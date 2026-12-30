@@ -27,6 +27,7 @@ public:
     kKernelLibrary,
     kDevice,
     kTileBasedFusion,
+    kKMajorMatmulWeights,
   };
 
   DriverConfig(OptionKind kind, llvm::StringLiteral name)
@@ -112,6 +113,29 @@ public:
 
 private:
   bool tileBasedFusion;
+};
+
+/// Whether fusion may store a constant matmul weight on an accelerator as
+/// `[N, K]`. See `k_major_matmul_weights` on `#M.device_info`.
+class KMajorMatmulWeightsDriverConfig : public DriverConfig {
+public:
+  KMajorMatmulWeightsDriverConfig(bool kMajorMatmulWeights)
+      : DriverConfig(OptionKind::kKMajorMatmulWeights,
+                     "k-major-matmul-weights"),
+        kMajorMatmulWeights(kMajorMatmulWeights) {}
+
+  static bool classof(const DriverConfig *config) {
+    return config->getKind() == OptionKind::kKMajorMatmulWeights;
+  }
+
+  bool getKMajorMatmulWeights() const { return kMajorMatmulWeights; }
+
+  std::unique_ptr<DriverConfig> clone() override {
+    return std::make_unique<KMajorMatmulWeightsDriverConfig>(*this);
+  }
+
+private:
+  bool kMajorMatmulWeights;
 };
 
 } // namespace M

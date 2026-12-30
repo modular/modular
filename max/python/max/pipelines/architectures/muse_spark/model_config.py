@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -24,11 +23,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import NVFP4_BLOCK_SIZE, QuantConfig
-from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
-    hybrid_swa_full_kv_params,
-)
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
 )
@@ -36,11 +31,15 @@ from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.graph_specs import GraphRole
+from max.pipelines.lib.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
+)
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_runtime import (
@@ -53,13 +52,11 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .mesh import bf16_dispatch, device_mesh, ep_config
 from .vision.vision_model import parse_vision_config
-
-logger = logging.getLogger("max.pipelines")
 
 _EXCLUDED_LAYER = re.compile(r"layers\.(\d+)\.")
 _LANGUAGE_MODULE = re.compile(r"model\.language_model\.layers\.(\d+)\.(.+)")
@@ -86,7 +83,7 @@ def unpadded_vocab_size(pipeline_config: PipelineConfig) -> int:
     return len(tokenizer)
 
 
-def _rope_theta(hf_config: AutoConfig) -> float:
+def _rope_theta(hf_config: PreTrainedConfig) -> float:
     rope_params = hf_config.rope_parameters
     if rope_params.get("rope_type") != "default":
         raise ValueError(f"Rope parameters {rope_params} not supported")
@@ -169,37 +166,6 @@ def parse_nvfp4(
     )
 
 
-def reconcile_expert_dtypes(
-    quant_config: QuantConfig, expert_dtypes: Mapping[int, DType]
-) -> QuantConfig:
-    """Makes the quantized expert layers match the checkpoint's tensors.
-
-    The config's exclude lists are a claim about the weights; the tensor
-    dtypes are what the kernels read, so they win.
-
-    Args:
-        quant_config: The config parsed from ``quantization_config``.
-        expert_dtypes: Each layer's routed-expert weight dtype, ``uint8`` for
-            packed NVFP4.
-
-    Returns:
-        ``quant_config``, with ``mlp_quantized_layers`` replaced when the
-        tensors disagree with it.
-    """
-    quantized = {
-        i for i, dtype in expert_dtypes.items() if dtype == DType.uint8
-    }
-    if quantized == quant_config.mlp_quantized_layers:
-        return quant_config
-    logger.warning(
-        "Muse Spark quantization_config marks expert layers %s NVFP4, but the"
-        " checkpoint packs layers %s; following the checkpoint",
-        sorted(quant_config.mlp_quantized_layers),
-        sorted(quantized),
-    )
-    return replace(quant_config, mlp_quantized_layers=quantized)
-
-
 @dataclass(kw_only=True)
 class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     """Text decoder configuration for Muse Spark."""
@@ -243,8 +209,6 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     kv_params: MultiKVCacheParams
     nvfp4: MuseSparkNVFP4 | None = None
     """``None`` for a bfloat16 checkpoint."""
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     use_rope: list[bool] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -275,7 +239,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -289,6 +253,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
             devices=devices,
             kv_cache_config=kv_cache_config,
             cache_dtype=cache_dtype,
+            mha_num_q_heads=huggingface_config.num_attention_heads,
             n_kv_heads=huggingface_config.num_key_value_heads,
             head_dim=huggingface_config.head_dim,
         )
@@ -297,7 +262,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
         dtype: DType,
@@ -380,6 +345,7 @@ class MuseSparkConfig(
         "bfloat16",
         "float4_e2m1fnx2",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     devices: list[DeviceRef]
     dtype: DType
@@ -395,10 +361,6 @@ class MuseSparkConfig(
     """The layers whose outputs a drafter reads, as a speculative target."""
     ep: EPConfig | None = None
     """The NVFP4 experts' exchange, under expert parallelism."""
-
-    # Each MoE block dispatches only its own slice of the rows (P2P), so
-    # exporters must not pick the allreduce EP backend.
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
 
     weight_prefixes: ClassVar[Mapping[str, str]] = {
         GraphRole.DECODER: "decoder.",
@@ -441,7 +403,7 @@ class MuseSparkConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes of one max-resolution image's embeddings."""
         hidden, dtype = cls.get_vision_cache_row_spec(huggingface_config)
@@ -449,14 +411,14 @@ class MuseSparkConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """One bfloat16 row of the text hidden size per merged image token."""
         return (huggingface_config.text_config.hidden_size, DType.bfloat16)
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -474,7 +436,7 @@ class MuseSparkConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by the text decoder's context."""
@@ -518,7 +480,7 @@ class MuseSparkConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -583,27 +545,9 @@ class MuseSparkConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
-        """Resolves output modes and checkpoint expert dtypes for registration."""
-        self.text_config = replace(
-            self.text_config, return_logits=outputs.return_logits
-        )
-        nvfp4 = self.text_config.nvfp4
-        if nvfp4 is not None:
-            expert_gate_up = re.compile(
-                r"decoder\.language_model\.layers\.(\d+)\.mlp\.experts\.gate_up_proj(\.weight)?"
-            )
-            expert_dtypes = {
-                int(match[1]): data.dtype
-                for name, data in state_dict.items()
-                if (match := expert_gate_up.fullmatch(name))
-            }
-            self.text_config.nvfp4 = replace(
-                nvfp4,
-                quant_config=reconcile_expert_dtypes(
-                    nvfp4.quant_config, expert_dtypes
-                ),
-            )
+        """Resolves the output modes for registration."""
+        del huggingface_config, state_dict, outputs

@@ -112,7 +112,7 @@ def test_concat_d2d_copy_path(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             3,
@@ -233,7 +233,7 @@ def test_concat_non_last_axis(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -338,7 +338,7 @@ def test_concat_last_axis_vectorized(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -442,7 +442,7 @@ def test_concat_last_axis_unaligned(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -637,7 +637,7 @@ def test_concat_with_epilogue(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -741,7 +741,7 @@ def test_concat_different_dtypes(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -843,7 +843,7 @@ def test_concat_high_rank(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,

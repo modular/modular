@@ -204,7 +204,9 @@ def swizzled_vectorized_sram_to_dram_kernel[
 
     if thread_idx.x == 0:
         for i in range(_V_ROWS * _V_COLS):
-            smem.reshape[_V_ROWS * _V_COLS]()[swizzle(i)] = src_ptr[i]
+            smem.reshape[_V_ROWS * _V_COLS]()[
+                swizzle(i)
+            ] = src_ptr.unsafe_offset(i)[]
     barrier()
     copy_sram_to_dram[thread_layout, swizzle=swizzle](
         dst.vectorize[1, _V_WIDTH](), smem.vectorize[1, _V_WIDTH]()
@@ -244,7 +246,7 @@ def swizzled_vectorized_local_to_shared_kernel[
     var row = thread_idx.x // threads_per_row
     var col = (thread_idx.x % threads_per_row) * _V_WIDTH
     for j in range(_V_WIDTH):
-        local[0, j] = src_ptr[row * _V_COLS + col + j]
+        local[0, j] = src_ptr.unsafe_offset(row * _V_COLS + col + j)[]
     copy_local_to_shared[thread_layout, swizzle=swizzle](
         smem.vectorize[1, _V_WIDTH](), local.vectorize[1, _V_WIDTH]()
     )
@@ -252,7 +254,9 @@ def swizzled_vectorized_local_to_shared_kernel[
 
     if thread_idx.x == 0:
         for i in range(_V_ROWS * _V_COLS):
-            dst_ptr[i] = smem.reshape[_V_ROWS * _V_COLS]()[swizzle(i)]
+            dst_ptr.unsafe_offset(i)[] = smem.reshape[_V_ROWS * _V_COLS]()[
+                swizzle(i)
+            ]
 
 
 def async_dram_to_sram_to_dram_kernel[
@@ -402,7 +406,7 @@ def _bounded_local_to_dram_kernel[
         valid_rows,
     )
     comptime for i in range(ROWS + 2):
-        after_ptr[worker * (ROWS + 2) + i] = owner[i]
+        after_ptr.unsafe_offset(worker * (ROWS + 2) + i)[] = owner[i]
 
 
 def _check_bounded_local_to_dram[

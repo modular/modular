@@ -19,14 +19,13 @@ memory specifications, thread organization, and performance characteristics.
 
 
 from std.sys import CompilationTarget
-from std.sys.info import _TargetType, _accelerator_arch, _current_target
+from std.sys.info import _TargetType, _accelerator_arch
 
 
 @__doc_inline
 from std._gpu.host.info import (
     AcceleratorArchitectureFamily,
     GPUInfo,
-    NoGPU,
     TargetAccelerator,
     is_accelerator,
     is_cpu,
@@ -65,6 +64,7 @@ from max._plugin.cuda.targets import (
     RTX4090,
     RTX4090m,
     RTX5090,
+    Rubin,
     TeslaP100,
 )
 
@@ -111,16 +111,18 @@ from max._plugin.metal.targets import (
     MetalM6Metal4,
 )
 
-from std._gpu.host.info import TargetAcceleratorCollection
+from std._gpu.host.info import (
+    TargetAcceleratorCollection,
+    _LookupTargetAccelerator,
+)
 
 from max._plugin.cuda.targets import (
-    _a100_target,
-    _h100_target,
+    _gpc_layout_sm_total,
+    _gpc_sm_counts,
     _is_sm10x_gpu,
     _is_sm12x_gpu,
+    _max_resident_clusters,
 )
-from max._plugin.hip.targets import _mi300x_target, _mi355x_target
-from max._plugin.metal.targets import _metal_m1_target, _metal_m2_target
 
 from max._plugin._overlay import TARGETS
 
@@ -148,13 +150,12 @@ Returns:
 
 
 def get_gpu_target[
-    # TODO: Ideally this is an Optional[StaticString] but blocked by MOCO-1039
-    target_arch: StaticString = _accelerator_arch(),
+    target_arch: StaticString,
 ]() -> CompilationTarget[_mlir_value=_gpu_mlir_target[target_arch]()]:
     """Gets the GPU target information for the specified architecture.
 
     Parameters:
-        target_arch: GPU architecture name (defaults to current accelerator architecture).
+        target_arch: GPU architecture name.
 
     Returns:
         Target type information for the specified GPU architecture.
@@ -208,24 +209,55 @@ def get_gpu_target[
 # can't fold while types are parsed; inlining it would embed the whole
 # accelerator table in every type and symbol name that mentions the target.
 def _gpu_mlir_target[target_arch: StaticString]() -> _TargetType:
-    return TargetAccelerator.from_arch[target_arch, TARGETS].mlir_target
+    return TargetAccelerator.FromArch[target_arch, TARGETS].mlir_target
 
 
-def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
-    """Gets `GPUInfo` for a specific target architecture.
+def try_default_accelerator_succeeds() -> Bool:
+    """Returns whether `default_accelerator()` finds an accelerator.
 
-    Maps target architecture strings to corresponding `GPUInfo` instances.
+    The default accelerator is looked up in the built-in target table. A plugin
+    target that is not in the table is not found, and `default_accelerator()`
+    fails to compile for it. A build with no accelerator finds no entry
+    either. Guard its use with this function to take another path instead:
 
-    Parameters:
-        target_arch: Target architecture name (e.g., "sm_80", "gfx942").
-          Defaults to the current accelerator architecture.
+    ```mojo
+    comptime if try_default_accelerator_succeeds():
+        comptime default = default_accelerator()
+        ...
+    else:
+        abort("no default accelerator")
+    ```
 
     Returns:
-        `GPUInfo` instance for the specified target architecture.
+        True if the table has exactly one entry for the default accelerator.
     """
-    comptime result = TargetAccelerator.from_arch[target_arch, TARGETS]
+    comptime lookup = _LookupTargetAccelerator[_, TARGETS].ByTargetArch[
+        _accelerator_arch()
+    ]
+    return lookup.results.length == 1
 
-    return materialize[result.gpu_info]()
+
+def default_accelerator_or_unknown() -> (
+    CompilationTarget[
+        _mlir_value=(
+            default_accelerator()
+            ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+            ._mlir_value
+        )
+    ]
+):
+    """Gets the default accelerator's target, or the unknown target.
+
+    A build whose default accelerator is not in the built-in target table, such
+    as a build with no accelerator or one for a plugin target, has no
+    `default_accelerator()`. This returns the unknown target for it instead, so
+    code that reads only a context's runtime properties still compiles.
+
+    Returns:
+        The target of `default_accelerator()` if
+        `try_default_accelerator_succeeds()`, and the unknown target otherwise.
+    """
+    return {}
 
 
 # ===----------------------------------------------------------------------=== #
@@ -264,35 +296,3 @@ def _target_accelerator_values[
         list.extend(materialize[entry.target_accelerator_values]())
 
     return list^
-
-
-# ===----------------------------------------------------------------------=== #
-# Other
-# ===----------------------------------------------------------------------=== #
-
-
-comptime _encodes_with_host_layout[C: TargetAcceleratorCollection]: Bool = (
-    C.encode_device_types_with_host_layout
-)
-
-# TODO(DRIV-154): Decide this per target rather than for the whole build.
-comptime _encode_device_types_with_host_layout: Bool = TARGETS.any[
-    _encodes_with_host_layout
-]()
-
-
-@inline(.always)
-def _device_type_encoder_target() -> _TargetType:
-    """Returns the target a `DeviceTypeEncoder` encodes for.
-
-    Encoded field offsets have to match the layout the device reads them with.
-
-    Returns:
-        The target to compute device type layout with.
-    """
-    comptime if _accelerator_arch() == "":
-        return _current_target()
-    elif _encode_device_types_with_host_layout:
-        return _current_target()
-    else:
-        return get_gpu_target()._mlir_value

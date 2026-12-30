@@ -18,13 +18,13 @@
 # constraint fails and hands the node a second error; the first one is what
 # explains the failure and has to survive to be reported.
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 
 
 struct Name(EnumLike, TrivialRegisterPassable):
-    comptime _enum_case_names = ParameterList.of["A".value].values
-    comptime _enum_case_types = TypeList.of[NoneType].values
+    comptime _enum_case_names = ParameterList.Of["A".value].values
+    comptime _enum_case_types = TypeList.Of[NoneType].values
     var tag: Int
 
     def __init__(out self, tag: Int):

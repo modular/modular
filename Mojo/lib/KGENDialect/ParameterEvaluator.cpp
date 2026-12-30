@@ -148,6 +148,24 @@ bool KGEN::isParameterizedType(Type type) {
       [&] { return isParameterizedTypeUncached(type); });
 }
 
+static bool isParameterizedAttrUncached(Attribute attr) {
+  SmallVector<ParamDeclRefAttr> paramDecls;
+  bool hasCtxEvalExpr = false;
+  size_t requiredSignatureDepth = 0;
+  collectParameterReferences(attr, paramDecls, hasCtxEvalExpr,
+                             requiredSignatureDepth);
+  return !paramDecls.empty() || hasCtxEvalExpr || requiredSignatureDepth != 0;
+}
+
+bool KGEN::isParameterizedAttr(Attribute attr) {
+  if (ParameterAttr::isSimpleConstant(attr))
+    return false;
+  return CompilerCaches::getOrCompute(
+      attr.getContext(), &CompilerCaches::parameterized,
+      attr.getAsOpaquePointer(),
+      [&] { return isParameterizedAttrUncached(attr); });
+}
+
 //===----------------------------------------------------------------------===//
 // ParameterEvaluationContext
 //===----------------------------------------------------------------------===//
@@ -196,6 +214,29 @@ void ParameterEvaluationContext::emitMaterializationError(
 
 bool ParameterEvaluationContext::isMaterializationContext() const {
   return false;
+}
+
+/// Read the default from the IR declaration. A null result means no default;
+/// failure means the index did not name a field.
+FailureOr<TypedAttr> ParameterEvaluationContext::resolveStructFieldDefault(
+    ResolvedStructHandle resolved, size_t index) {
+  auto result = resolved.decl.getFieldDefault(index);
+  if (failed(result))
+    emitMaterializationError("struct field index " + Twine(index) +
+                             " is out of bounds");
+  return result;
+}
+
+/// The IR is already resolved in the base context. Inspect it directly so
+/// this query cannot dispatch to the parser's lazy initializer resolution.
+FailureOr<bool>
+ParameterEvaluationContext::hasStructFieldDefault(ResolvedStructHandle resolved,
+                                                  size_t index) {
+  auto result =
+      ParameterEvaluationContext::resolveStructFieldDefault(resolved, index);
+  if (failed(result))
+    return failure();
+  return static_cast<bool>(*result);
 }
 
 Operation *ParameterEvaluationContext::resolveConformanceForStruct(
@@ -554,6 +595,18 @@ Attribute ParameterEvaluator::doReplace(Attribute attr, size_t depth) {
       result = replaceImpl(op.getOperands()[1], depth);
     if (!result)
       return nullptr;
+  } else if (auto chain = dyn_cast<PropositionChainAttr>(attr)) {
+    // Like `cond`, stop at a deciding operand and leave the rest unevaluated.
+    SmallVector<TypedAttr> operands;
+    for (TypedAttr operand : chain.getOperands()) {
+      auto newOperand = cast_if_present<TypedAttr>(replaceImpl(operand, depth));
+      if (!newOperand)
+        return nullptr;
+      if (PropositionChainAttr::isDecidingConstant(chain.getKind(), newOperand))
+        return newOperand;
+      operands.push_back(newOperand);
+    }
+    result = PropositionChainAttr::get(chain.getKind(), operands);
   } else if (auto bindParams = dyn_cast<BindParamsAttr>(attr)) {
     bool changed = false;
     // BindParamsAttr must always be re-created using an Evaluation Context.
@@ -669,15 +722,28 @@ Type ParameterEvaluator::doReplace(Type type, size_t depth) {
       });
   if (failed)
     return nullptr;
+  if (changed && isa<FuncType>(type)) {
+    auto metadata = cast<FnMetadataAttr>(newAttrs.front());
+    if (auto dialectMetadata = metadata.getMetadata()) {
+      auto rebound = dialectMetadata.rebindFuncMetadata(cast<FuncType>(type),
+                                                        *this, depth);
+      if (!rebound)
+        return nullptr;
+      if (rebound != dialectMetadata)
+        newAttrs.front() = metadata.getWithMetadata(rebound);
+    }
+  }
   if (changed)
     result = type.replaceImmediateSubElements(newAttrs, newTypes);
 
   result = tryConcretizeDeferredType(result, evaluationContext);
 
   // If an evaluatable type persists, try to simplify it with additional
-  // context.
+  // context. A type with an escaping parameter reference is still abstract, so
+  // do not evaluate it until that parameter is bound.
   if (evaluationContext) {
-    if (auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result)) {
+    auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result);
+    if (evalType && !EscapingReferenceFinder::check(result)) {
       FailureOr<Type> foldedType =
           evalType.evaluateWithContext(*evaluationContext);
       if (succeeded(foldedType))

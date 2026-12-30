@@ -22,7 +22,7 @@ defaults to M=128 N=512 K=512.
   mojo -D M=128 -D N=4096 -D K=4096 test_4wave_matmul.mojo
 """
 
-from std.sys import get_defined_int, get_defined_string
+from std.sys import get_defined_int
 
 from layout import TileTensor, row_major
 from max.gpu.host import DeviceContext
@@ -34,7 +34,6 @@ from linalg.matmul.gpu.amd.amd_4wave_matmul import structured_4wave_matmul
 comptime TEST_M = get_defined_int["M", 128]()
 comptime TEST_N = get_defined_int["N", 512]()
 comptime TEST_K = get_defined_int["K", 512]()
-comptime DUMP_GPU_ASM = get_defined_string["DUMP_GPU_ASM", ""]()
 # Number of times to repeat each shape. Use `-D REPEAT=100` to catch
 # sporadic failures. Each repetition reseeds the RNG with a different
 # value, so we exercise distinct input patterns each pass.
@@ -84,9 +83,7 @@ def test_4wave_matmul[
 
     ctx.enqueue_memset(device_c, 0)
 
-    structured_4wave_matmul[
-        enable_swizzle=enable_swizzle, dump_asm_path=DUMP_GPU_ASM
-    ](
+    structured_4wave_matmul[enable_swizzle=enable_swizzle](
         a_tt,
         b_tt,
         c_tt,

@@ -82,7 +82,7 @@ def max(
     out result: TileTensor[
         x.dtype,
         x.LayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=DefaultEngine[element_width=x.element_size],
         address_space=x.address_space,
     ],
@@ -182,7 +182,7 @@ comptime _TileReductionResult[
 ] = TileTensor[
     dtype,
     type_of(row_major[size * width]()),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     address_space=address_space,
 ].VectorizedType[
     width

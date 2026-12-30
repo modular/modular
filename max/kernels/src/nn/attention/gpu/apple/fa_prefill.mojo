@@ -37,8 +37,6 @@ Q, K, and V load from memory each tile.
 `flash_attention_dispatch` selects `fa_prefill_apple` for Apple prefill by
 default; set `MODULAR_ENABLE_APPLE_FA_PREFILL=0` to fall back to `mha_gpu_naive`.
 """
-
-from std.collections import OptionalReg
 from max.gpu import (
     WARP_SIZE,
     block_idx,
@@ -72,7 +70,7 @@ from linalg.arch.apple.mma import MmaOpApple
 
 from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
 )
 
@@ -217,16 +215,14 @@ def _softmax_update[
       5. `output *= alpha`
     """
     var m_tile = _softmax_row_max[num_n_mmas](scores)
-    var m_new = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: max(sm_m[i], m_tile[i])
+    var m_new = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): max(sm_m[i], m_tile[i])
     )
     # A still-fully-masked row keeps its running max at the finite NEG_INF floor
     # (finite, so the subtraction never NaNs), and resolves once its first real
     # key arrives in a later tile.
-    var alpha = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: exp2(
-            sm_m[i] - m_new[i]
-        )
+    var alpha = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): exp2(sm_m[i] - m_new[i])
     )
 
     # Accumulate `l` from each P fragment while it is still register-live (vs a
@@ -273,8 +269,8 @@ def _softmax_normalize[
     window and the key range; causal always attends its own position and the sink
     seed keeps `l >= 1`, so the guard is a no-op there.
     """
-    var inv = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: (
+    var inv = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): (
             Float32(1) / sm_l[i] if sm_l[i] > Float32(0) else Float32(0)
         )
     )
@@ -316,15 +312,15 @@ def fa_prefill_apple_core[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=output_engine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=q_engine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=q_engine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=valid_length_engine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=valid_length_engine
     ],
-    sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=sink_engine]
+    sink_weights: Optional[
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=sink_engine]
     ],
     scale: Float32,
     batch_size: Int32,
@@ -498,7 +494,7 @@ def fa_prefill_apple_core[
     # Offsetting through the engine keeps `q`'s engine on the view; the `ptr=`
     # constructor would pin this tile to `DefaultEngine`.
     var q_tile = q.OffsetViewType[
-        TypeList.of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
+        TypeList.Of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
     ](
         q._offset_storage(
             Scalar[q.linear_idx_type](q_offset + q_load_row0 * q_row_stride)
@@ -567,7 +563,7 @@ def fa_prefill_apple_core[
         # post-scale row max, so seed the raw weight (no `scale`) in base-2 units
         # (`* log2e`) to match the log2e-folded scores. The deref is comptime-gated
         # on `sink`, so None is never reached.
-        var sw = rebind[Scalar[q_type]](sink_weights.value()[head_id])
+        var sw = rebind[Scalar[q_type]](sink_weights.unsafe_value()[head_id])
         _softmax_seed_sink(sm_m, sm_l, sw.cast[.float32]() * Float32(log2e))
 
     # Fold log2e into the scale so per-element scaling lands scores directly in
@@ -843,7 +839,7 @@ def fa_prefill_apple_core[
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     var out_tile = output.OffsetViewType[
-        TypeList.of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
+        TypeList.Of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
     ](
         output._offset_storage(
             Scalar[output.linear_idx_type](out_offset + q_row0 * q_row_stride)
@@ -903,7 +899,7 @@ def fa_prefill_apple[
     depth: Int,
     group: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[q.dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[q.dtype]] = None,
 ) raises:
     """Host launcher for the Apple M5 flash-attention prefill kernel.
 

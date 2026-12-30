@@ -23,7 +23,7 @@ def test_argn() raises:
 
     comptime vector_shape = row_major[size]()
     var vector_stack = Array[Int32, vector_shape.product()](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
+        fill_with=lambda i: Int32(i)
     )
     var vector = TileTensor(vector_stack, vector_shape)
 
@@ -50,7 +50,7 @@ def test_argn_2() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: Float32(idx % size)
+        fill_with=lambda idx: Float32(idx % size)
     )
     var vector = TileTensor(vector_stack, vector_shape)
 
@@ -81,7 +81,7 @@ def test_argn_2_test_2() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: (
+        fill_with=lambda idx: (
             Float32(idx) if (idx // size) % 2 == 0 else Float32(-idx)
         )
     )
@@ -112,7 +112,7 @@ def test_argn_2_neg_axis() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: (
+        fill_with=lambda idx: (
             Float32(idx) if (idx // size) % 2 == 0 else Float32(-idx)
         )
     )

@@ -18,6 +18,7 @@
 # have no-op bodies, so they must not be mixed into the general kernel package.
 #
 from std.collections.string import StaticString
+from std.utils.coord import Coord
 from max.gpu.host import DeviceContext
 
 
@@ -358,6 +359,21 @@ struct TraitNonFusedLoadStoreCapability:
         ctx: DeviceContext,
     ) raises:
         pass
+
+
+# `Tensor`, `Loadable`, and `Storable` each refine the private parent `_Typed`,
+# so the composition sees one `dtype`: the body type-checks `load`, `store`, and
+# `rank` together. Distills like `trait_nonfused_load_store_capability`.
+@extensibility.register("trait_tensor_load_store")
+struct TraitTensorLoadStore:
+    @staticmethod
+    def execute(
+        x: Some[MutableInput & Tensor & Loadable & Storable],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert type_of(x).rank > 0
+        var value: SIMD[type_of(x).dtype, 1] = x.load[1](Coord(0))
+        x.store[1](Coord(0), value)
 
 
 # The bare-`Tensor` bound: shape only, no layout/alignment. Distills to the

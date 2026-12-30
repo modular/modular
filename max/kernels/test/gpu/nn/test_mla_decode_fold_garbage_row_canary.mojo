@@ -52,9 +52,9 @@ defect dtype-independent -- do not assume bf16 is safe from one clean run.
 
 This is NVIDIA SM100 vendor-specialized code
 (`nn/attention/gpu/nvidia/sm100/mla_decode_dispatch.mojo`), reachable by ANY
-MLA model doing speculative decoding (DeepSeek-V3/V3.1, Kimi-K2, GLM-4.6,
-and MiniMax-M2 if configured for MLA) -- not specific to MiniMax-M3, which
-uses dense (non-MLA) attention and the already-fixed kernel.
+MLA model doing speculative decoding (DeepSeek-V3/V3.1, Kimi-K2, GLM-4.6)
+-- not specific to MiniMax-M3, which uses dense (non-MLA) attention and the
+already-fixed kernel.
 """
 
 from std.random import randn, seed
@@ -73,7 +73,7 @@ from std.utils.numerics import nan
 
 def _fill_randn_fp8[
     dtype: DType
-](buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
+](mut buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
     """Fills `buf` with standard normals, going through bf16 for fp8."""
     var tmp = ctx.enqueue_create_host_buffer[.bfloat16](n)
     ctx.synchronize()

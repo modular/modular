@@ -99,8 +99,8 @@ def test_kv_cache_radd[
         KVCacheStaticParams(num_heads=num_heads, head_size=head_dim),
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_device = Collection(

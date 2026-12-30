@@ -18,6 +18,8 @@
 #include "AsyncRT/Runtime/AnyAsyncValueRef.h"
 #include "AsyncRT/Runtime/AsyncValue.h"
 #include "AsyncRT/Runtime/CPUDevice.h"
+#include "MLRT/Core/Tensor/Tensor.h"
+#include "MLRT/Core/Tensor/TensorBufferRef.h"
 #include "MLRT/Driver/DeviceContext/BinaryID.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 
@@ -205,17 +207,26 @@ AsyncRT_DeviceContext_createHostBuffer(DeviceBuffer **result, void **devicePtr,
   return errMsg;
 }
 
-MODULAR_EXPORT const char *
-AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
-                                     DeviceContext *ctx, void *hostPtr,
-                                     size_t len, size_t elemSize) {
+MODULAR_EXPORT const char *AsyncRT_DeviceContext_wrapHostMemory_v2(
+    DeviceBuffer **result, void **devicePtr, DeviceContext *ctx, void *hostPtr,
+    size_t len, size_t elemSize, uint32_t flags) {
   M_PROFILE_SPAN("AsyncRT_DeviceContext_wrapHostMemory", M_PROFILE_COLOR_GRAY);
-  const char *errMsg =
-      checkRef(result, ctx->wrapHostMemory(hostPtr, len * elemSize));
+  const char *errMsg = checkRef(
+      result, ctx->wrapHostMemory(hostPtr, len * elemSize,
+                                  static_cast<HostRegisterFlags>(flags)));
   if (errMsg == nullptr) {
     *devicePtr = (*result)->ptr();
   }
   return errMsg;
+}
+
+// Previously compiled Mojo callers pass no registration mode.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
+                                     DeviceContext *ctx, void *hostPtr,
+                                     size_t len, size_t elemSize) {
+  return AsyncRT_DeviceContext_wrapHostMemory_v2(
+      result, devicePtr, ctx, hostPtr, len, elemSize, /*flags=*/0);
 }
 
 // TODO: Remove the V1 compatibility.
@@ -296,6 +307,19 @@ MODULAR_EXPORT const char *AsyncRT_DeviceBuffer_hostPtr(void **result,
   M_PROFILE_TRACY_ZONE("AsyncRT_DeviceBuffer_hostPtr", M_PROFILE_COLOR_GRAY);
   return checkVal(result, static_cast<void *>(nullptr),
                   buffer->context().getHostAccessiblePointer(buffer->ptr()));
+}
+
+// Leaves `*result` at -1, with no error, where the device cannot export.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceBuffer_exportDmaBuf(int *result, DeviceBuffer *buffer) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_DeviceBuffer_exportDmaBuf",
+                       M_PROFILE_COLOR_GRAY);
+  ErrorOr<std::optional<int>> exported =
+      buffer->context().exportDmaBuf(*buffer);
+  if (exported.isError())
+    return raiseError(exported.getError());
+  *result = exported.get().value_or(-1);
+  return nullptr;
 }
 
 MODULAR_EXPORT const char *AsyncRT_DeviceContext_stream(DeviceStream **result,
@@ -1122,9 +1146,9 @@ llvm::ArrayRef<DeviceGraphNode> makeDepsArrayRef(const int32_t *depIds,
 // The first 14 parameters mirror AsyncRT_DeviceContext_enqueueFunctionDirect
 // and AsyncRT_DeviceStream_enqueueFunctionDirect because the Mojo
 // `_FunctionEnqueuer` trait routes all three through the same arg-packing
-// path (`DeviceFunction._call_with_pack[_checked]`). argSizes is accepted
-// to keep that shared parameter layout but is unused by the graph builder
-// (the CUDA/HIP graph APIs do not require it).
+// path (`LegacyDeviceFunction._legacy_call_with_pack_checked`). argSizes is
+// accepted to keep that shared parameter layout but is unused by the graph
+// builder (the CUDA/HIP graph APIs do not require it).
 //
 // The trailing (depIds, numDeps) pair carries the explicit dependency list
 // from Mojo into the C++ graph builder; see `makeDepsArrayRef` for the
@@ -1214,6 +1238,53 @@ MODULAR_EXPORT const char *AsyncRT_DeviceGraphBuilder_addSetMemory(
   return nullptr;
 }
 
+// The caller releases both with AsyncRT_SMPartition_release. May return a
+// null remainder.
+MODULAR_EXPORT const char *AsyncRT_DeviceGraphBuilder_splitSMs(
+    SMPartition **partition, SMPartition **remainder,
+    DeviceGraphBuilder *builder, uint32_t smCount) {
+  M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_splitSMs", M_PROFILE_COLOR_GRAY);
+  *partition = nullptr;
+  *remainder = nullptr;
+  ErrorOr<SMPartitionSplit> split = builder->splitSMs(smCount);
+  if (split.isError())
+    return raiseError(split.getError());
+  SMPartitionSplit value = split.takeValue();
+  *partition = value.partition.release();
+  if (value.remainder)
+    *remainder = value.remainder.release();
+  return nullptr;
+}
+
+// `partition` is borrowed; null restores the whole device.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceGraphBuilder_setPartition(DeviceGraphBuilder *builder,
+                                        SMPartition *partition) {
+  M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_setPartition",
+                 M_PROFILE_COLOR_GRAY);
+  return checkSuccess(builder->setPartition(
+      partition ? SMPartitionRef::copy(partition) : SMPartitionRef()));
+}
+
+MODULAR_EXPORT bool
+AsyncRT_DeviceGraphBuilder_supportsSMPartitions(DeviceGraphBuilder *builder) {
+  return builder->supportsSMPartitions();
+}
+
+MODULAR_EXPORT uint32_t AsyncRT_SMPartition_smCount(SMPartition *partition) {
+  return partition->smCount();
+}
+
+MODULAR_EXPORT void AsyncRT_SMPartition_retain(SMPartition *partition) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_SMPartition_retain", M_PROFILE_COLOR_GRAY);
+  SMPartitionRef::lowLevelAddRef(partition);
+}
+
+MODULAR_EXPORT void AsyncRT_SMPartition_release(SMPartition *partition) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_SMPartition_release", M_PROFILE_COLOR_GRAY);
+  SMPartitionRef::lowLevelDropRef(partition);
+}
+
 MODULAR_EXPORT const char *
 AsyncRT_DeviceGraphBuilder_addEmpty(DeviceGraphBuilder *builder,
                                     const int32_t *depIds, int64_t numDeps) {
@@ -1225,12 +1296,51 @@ AsyncRT_DeviceGraphBuilder_addEmpty(DeviceGraphBuilder *builder,
   return nullptr;
 }
 
+// Rebuilds a tensor output over a non-owning alias of its device buffer, so
+// the graph keeps the output's address without holding its pool block. Any
+// other value is returned unchanged.
+static AnyAsyncValueRef borrowOutput(AnyAsyncValueRef output) {
+  if (!output.isValueAvailable())
+    return output;
+  bool isTensor = output.isType<MLRT::Tensor>();
+  if (!isTensor && !output.isType<MLRT::TensorBufferRef>())
+    return output;
+  MLRT::TensorBufferRef &ref = isTensor
+                                   ? output.get<MLRT::Tensor>().getBufferRef()
+                                   : output.get<MLRT::TensorBufferRef>();
+  AnyAsyncValueRef storage = ref.getMemStorageHandle();
+  if (!storage.isValueAvailable() || !storage.isType<DeviceBufferRef>())
+    return output;
+
+  const DeviceBufferRef &owner = storage.get<DeviceBufferRef>();
+  DeviceContext &ctx = owner->context();
+  DeviceBufferRef alias =
+      owner->isHost() ? ctx.createHostBufferOwning(
+                            owner->ptr(), owner->byteSize(), /*owning=*/false)
+                      : ctx.createBufferOwning(owner->ptr(), owner->byteSize(),
+                                               /*owning=*/false);
+  CPUDevice &cpuDevice = *CPUDevice::getCurrentCPUDeviceOrNull();
+  MLRT::TensorBufferRef aliasRef = MLRT::TensorBufferRef::create(
+      ref.getBuffer(), ref.getSize(),
+      AnyAsyncValueRef::createReady<DeviceBufferRef>(cpuDevice,
+                                                     std::move(alias)));
+  if (!isTensor)
+    return AnyAsyncValueRef::createReady<MLRT::TensorBufferRef>(
+        cpuDevice, std::move(aliasRef));
+  TensorSpec spec = output.get<MLRT::Tensor>().getSpec();
+  return AnyAsyncValueRef::createReady<MLRT::Tensor>(
+      cpuDevice, std::move(aliasRef), std::move(spec));
+}
+
+// A device graph's outputs alias memory the graph does not own: replay writes
+// the same addresses, but the blocks return to the graph memory pool once the
+// recording releases them, so other graphs that share the pool can reuse them.
 MODULAR_EXPORT void
 AsyncRT_DeviceGraphBuilder_addOutput(DeviceGraphBuilder *builder,
                                      AsyncRT::AsyncValue *output) {
   M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_addOutput", M_PROFILE_COLOR_GRAY);
   // Adopt the reference the Mojo `AnyAsyncValueRef` surrendered net-zero.
-  builder->addOutput(AnyAsyncValueRef::take(output));
+  builder->addOutput(borrowOutput(AnyAsyncValueRef::take(output)));
 }
 
 // Returns the number of outputs registered on the device graph. Cannot fail.

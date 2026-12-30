@@ -19,7 +19,7 @@
 def mayalias(
     a: Pointer[Float32, ImmUnsafeAnyOrigin],
     b: Pointer[Float32, MutAnyOrigin],
-) abi("Mojo") -> Float32:
+) abi(.mojo) -> Float32:
     # CHECK: store
     b[] += a[] * b[]
     # CHECK-NEXT: load
@@ -32,7 +32,7 @@ def mayalias(
 def noalias(
     a0: Pointer[Float32, ImmUnsafeAnyOrigin],
     b: Pointer[Float32, MutAnyOrigin],
-) abi("Mojo") -> Float32:
+) abi(.mojo) -> Float32:
     var a = a0.unsafe_as_noalias()
 
     # CHECK: store
@@ -46,7 +46,7 @@ def noalias(
 # CHECK-SAME: ptr noalias nofree noundef nonnull readnone captures(none) %0,
 # CHECK-SAME: ptr noalias nofree noundef nonnull readnone captures(none) %1)
 @export
-def any_life(ref[MutAnyOrigin] r: Int, mut x: Int) abi("Mojo"):
+def any_life(ref[MutAnyOrigin] r: Int, mut x: Int) abi(.mojo):
     pass
 
 
@@ -54,5 +54,5 @@ def any_life(ref[MutAnyOrigin] r: Int, mut x: Int) abi("Mojo"):
 # CHECK-SAME: ptr nofree noundef nonnull readnone captures(none) %0,
 # CHECK-SAME: ptr noalias nofree noundef nonnull readnone captures(none) %1)
 @export
-def imm_life(ref[ImmUnsafeAnyOrigin] r: Int, mut x: Int) abi("Mojo"):
+def imm_life(ref[ImmUnsafeAnyOrigin] r: Int, mut x: Int) abi(.mojo):
     pass

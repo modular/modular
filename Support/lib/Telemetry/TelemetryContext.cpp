@@ -306,6 +306,18 @@ bool M::Telemetry::isTelemetryEnabled(Config &settings) {
   );
 }
 
+StringRef M::Telemetry::getLogsEndpoint(Config &settings) {
+  return settings.getValueOr("telemetry.exporters.logs.http_endpoint",
+                             MODULAR_TELEMETRY_URL);
+}
+
+std::vector<std::pair<std::string, std::string>>
+M::Telemetry::getLogsHeaders(StringRef endpoint) {
+  opentelemetry::exporter::otlp::OtlpHttpLogRecordExporterOptions options;
+  dropHeadersForModular(options, endpoint);
+  return {options.http_headers.begin(), options.http_headers.end()};
+}
+
 bool M::Telemetry::isCrashReportingEnabled(Config &settings) {
   return settings.getValueAsBool("crash_reporting.enabled",
                                  isTelemetryEnabled(settings));
@@ -426,6 +438,11 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
     attrs.SetAttribute("machineid", localIDs.machine);
     attrs.SetAttribute("sessionid", localIDs.session);
     attrs.SetAttribute("machineid.source", localIDs.machineSource);
+    // A run id has the install id's format; anything else is dropped so a
+    // free-form value can't leave the machine.
+    if (auto runId = llvm::sys::Process::GetEnv(kRunIdEnvVar);
+        runId && isValidInstallId(*runId))
+      attrs.SetAttribute("telemetry.run_id", *runId);
   }
 
   auto webId = settings.getValue("web.id");
@@ -560,9 +577,7 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
 
   // -------- Logs --------
   // Get logs exporter config.
-  httpEndpoint = settings.getValue("telemetry.exporters.logs.http_endpoint");
-  if (httpEndpoint.empty())
-    httpEndpoint = MODULAR_TELEMETRY_URL;
+  httpEndpoint = getLogsEndpoint(settings);
   filePath = settings.getValue("telemetry.exporters.logs.file_path").str();
 
   // Create log processors for each exporter.

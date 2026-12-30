@@ -32,6 +32,16 @@ def needs_default[
 
 
 def main() raises:
+    # CHECK: 1 Jan
+    # CHECK: 2 Feb
+    var months: List[Tuple[Int, StaticString]] = [(1, "Jan"), (2, "Feb")]
+    for number, name in months:
+        print(number, name)
+    # CHECK: 3 Mar
+    var more_months: Array[Tuple[Int, StaticString], _] = [(3, "Mar")]
+    for number, name in more_months:
+        print(number, name)
+
     # COM: The motivating bug. Ensure no regression.
     # CHECK: 77 88
     # CHECK: 99 66

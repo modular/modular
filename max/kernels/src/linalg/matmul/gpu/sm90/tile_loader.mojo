@@ -50,7 +50,7 @@ from std.sys import simd_width_of, size_of
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 
 
-trait TileLoader(TrivialRegisterPassable):
+trait TileLoader(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Base trait for tile loading mechanisms in matrix multiplication.
 
     This trait defines the interface for loading tiles from global memory
@@ -289,7 +289,7 @@ struct TileLoaderTMA[
         )  # (m/n, k) -> (k, m/n)
 
         comptime tma_load_size = _idx_product[Self.desc_shape]()
-        comptime tma_rows = Self.desc_shape.element_types[0].static_value
+        comptime tma_rows = Self.desc_shape.Ts[0].static_value
 
         comptime if Self.cluster_size > 1:
             # Multi-block cluster: Use multicast to share data across blocks
@@ -357,7 +357,7 @@ struct TileLoaderCPAsync[
         mut=False,
         Self.dtype,
         LayoutType=Self.src_layout,
-        origin=ImmutAnyOrigin,
+        origin=ImmAnyOrigin,
         address_space=.generic,
         Engine=Self.src_engine,
     ]
@@ -369,7 +369,7 @@ struct TileLoaderCPAsync[
             mut=False,
             Self.dtype,
             LayoutType=Self.src_layout,
-            origin=ImmutAnyOrigin,
+            origin=ImmAnyOrigin,
             address_space=.generic,
             Engine=Self.src_engine,
         ],
@@ -462,7 +462,7 @@ def async_copy_with_bound_check[
         mut=False,
         dtype,
         LayoutType=src_layout,
-        origin=ImmutAnyOrigin,
+        origin=ImmAnyOrigin,
         address_space=.generic,
         Engine=DefaultEngine[element_width=src_element_width],
         ...,

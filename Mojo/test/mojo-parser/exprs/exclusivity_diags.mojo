@@ -76,6 +76,51 @@ def mutate_pack[*Ts: AnyType](mut *values: *Ts):
     pass
 
 
+struct RegisterResource(RegisterPassable):
+    var value: Int
+
+    def __deinit__(deinit self):
+        pass
+
+
+def take_then_borrow(var a: RegisterResource, b: RegisterResource):
+    pass
+
+
+def borrow_then_take(a: RegisterResource, var b: RegisterResource):
+    pass
+
+
+def test_owned_register_exclusivity(mut resource: RegisterResource):
+    # expected-error @below {{aliasing values passed}}
+    # expected-note @below {{value is passed through aliasing}}
+    take_then_borrow(resource^, resource)
+
+    # expected-error @below {{aliasing values passed}}
+    # expected-note @below {{value is passed through aliasing}}
+    borrow_then_take(resource, resource^)
+
+
+# MOCO-5807: Distinct parameter expressions can select the same element.
+def test_symbolic_element_exclusivity[i: Int, j: Int](mut t: Tuple[Int, Int]):
+    # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
+    # expected-note @below {{value is passed through aliasing 'mut' argument 'b'}}
+    mutate_two(t[i], t[j])
+
+
+def test_disjoint_elements[i: Int, j: Int](
+    mut t: Tuple[Int, Int],
+) where i != j:
+    mutate_two(t[i], t[j])
+
+
+def test_nested_disjoint_elements[i: Int, j: Int, k: Int](
+    mut t: Tuple[Tuple[Int, Int], Tuple[Int, Int]],
+) where i != k or j != 0:
+    read_two(t[i], t[k])
+    mutate_two(t[i][j], t[k][0])
+
+
 def test_argument_exclusivity(mut a: Int, mut b: Int, mut s: MyStruct):
     mutate_two(a, b)
 
@@ -88,6 +133,13 @@ def test_argument_exclusivity(mut a: Int, mut b: Int, mut s: MyStruct):
     # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
     # expected-note @below {{'origin_of(s.a)' value is passed through aliasing 'mut' argument}}
     mutate_two(s.a, s.a)
+
+    var tuple = (1, 2)
+    mutate_two(tuple[0], tuple[1])
+
+    # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
+    # expected-note @below {{'origin_of(tuple[0])' value is passed through aliasing 'mut' argument 'b'}}
+    mutate_two(tuple[0], tuple[0])
 
     # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
     # expected-note @below {{'origin_of(s)' value is passed through aliasing 'mut' argument}}
@@ -223,6 +275,20 @@ def nested_mutability_disabled2(mut a: String, b: String):
     pass
 
 
+@__unsafe_nested_origins_read_only
+def read_pointer_and_mutate_value[origin: MutOrigin](
+    ptr: Pointer[Int, origin], mut value: Int
+):
+    pass
+
+
+@__unsafe_nested_origins_read_none
+def ignore_pointer_and_mutate_value[origin: MutOrigin](
+    ptr: Pointer[Int, origin], mut value: Int
+):
+    pass
+
+
 def test_nested_mutability_disabled():
     var value: String
     nested_mutability_disabled1(value, value)
@@ -230,6 +296,13 @@ def test_nested_mutability_disabled():
     # expected-error @below {{aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'nested_mutability_disabled2' call}}
     # expected-note @below {{'origin_of(value)' value is passed through aliasing 'imm' argument}}
     nested_mutability_disabled2(value, value)
+
+    var pointee = 0
+    var ptr = Pointer(to=pointee)
+    # expected-error @below {{aliasing values passed immutably to 'ptr' argument and passed mutably to 'value' argument in 'read_pointer_and_mutate_value' call}}
+    # expected-note @below {{'origin_of(pointee)' value is passed through aliasing 'mut' argument 'value'}}
+    read_pointer_and_mutate_value(ptr, pointee)
+    ignore_pointer_and_mutate_value(ptr, pointee)
 
 
 @__unsafe_nested_origins_read_only
@@ -373,11 +446,11 @@ def test_mut_pack_aliasing[*Ts: AnyType](mut *values: *Ts):
 # ===----------------------------------------------------------------------=== #
 
 struct CaptureList[T: AnyType](Movable where False):
-    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self):
         self.data = Pointer[
-            Self.T, UntrackedOrigin[mut=True]
+            Self.T, UnsafeUntrackedOrigin[mut=True]
         ].unsafe_dangling()
 
     def __deinit__(deinit self):
@@ -414,7 +487,7 @@ def test_array_pointer_exclusivity():
 
     # FIXME: This should work after exclusivity checking understands that each
     # loop iteration accesses only one element of the union.
-    # expected-error @below {{aliasing values passed mutably to 'elements' argument and passed mutably to 'elements' argument in 'Array[Pointer[Int, origin_of(lhs, rhs)], Int(2)]' initializer call}}
+    # expected-error @below @times(2) {{aliasing values passed mutably to 'elements' argument and passed mutably to 'elements' argument in 'Array[Pointer[Int, origin_of(lhs, rhs)], Int(2)]' initializer call}}
     # expected-note @below {{'origin_of(lhs)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(lhs, rhs)]'}}
     # expected-note @below {{'origin_of(rhs)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(lhs, rhs)]'}}
     for element in [Pointer(to=lhs), Pointer(to=rhs)]:
@@ -441,6 +514,78 @@ def no_pointee_access_with_aliasing_args[origin: MutOrigin](
     pass
 
 
+def refine_one_pointee[ignored: MutOrigin, written: MutOrigin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, written],
+    mut value: Int,
+) __accesses(none ignored):
+    rhs[] = 1
+
+
+def refine_both_pointees[ignored: MutOrigin, written: MutOrigin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, written],
+) __accesses(none ignored, mut written):
+    rhs[] = 1
+
+
+def refine_parametric_pointee[ignored: MutOrigin, inferred: Origin](
+    lhs: Pointer[Int, ignored],
+    rhs: Pointer[Int, inferred],
+    mut value: Int,
+) __accesses(none ignored):
+    pass
+
+
+def read_and_write[reader: MutOrigin, writer: MutOrigin](
+    lhs: Pointer[Int, reader], rhs: Pointer[Int, writer]
+) __accesses(imm reader, mut writer):
+    pass
+
+
+struct GenericOriginPair[origin: MutOrigin, T: Copyable & Deinitable](Copyable):
+    var first: Pointer[Int, Self.origin]
+    var second: Self.T
+
+    @__unsafe_nested_origins_read_none
+    def __init__(
+        out self, first: Pointer[Int, Self.origin], var second: Self.T
+    ):
+        self.first = first
+        self.second = second^
+
+
+def refine_generic_pair[ignored: MutOrigin, T: Copyable & Deinitable](
+    pair: GenericOriginPair[ignored, T],
+    mut value: Int,
+) __accesses(none ignored):
+    pass
+
+
+struct WithCallback[callback: def[o: MutOrigin](ref[o] x: Int) thin -> None]:
+    pass
+
+
+def callback[o: MutOrigin](ref[o] x: Int):
+    pass
+
+
+def inspect_callback(
+    mut x: Int, value: WithCallback[callback]
+) __accesses(none x):
+    pass
+
+
+# The callback's origin index belongs to its own signature, not to either callee.
+def test_callback_origin_scope(
+    f: def(mut x: Int, value: WithCallback[callback]) thin __accesses(none x),
+    value: WithCallback[callback],
+):
+    var x = 0
+    f(x, value)
+    inspect_callback(x, value)
+
+
 def immutable_pointer_storage[origin: MutOrigin](
     mut ptr: Pointer[Int, origin],
     mut value: Int,
@@ -458,6 +603,28 @@ def read_first_field(
 def test_refined_exclusivity():
     var value = 0
     no_pointee_access(Pointer(to=value), Pointer(to=value), value)
+
+    var other = 0
+    refine_one_pointee(Pointer(to=value), Pointer(to=value), other)
+    refine_both_pointees(Pointer(to=value), Pointer(to=value))
+    # Binding a parametric origin to mutable storage still only grants a read.
+    # expected-error @below {{aliasing values passed immutably to 'rhs' argument and passed mutably to 'value' argument in 'refine_parametric_pointee' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_parametric_pointee(Pointer(to=value), Pointer(to=value), value)
+    # expected-error @below {{aliasing values passed mutably to 'rhs' argument and passed mutably to 'value' argument in 'refine_one_pointee' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_one_pointee(Pointer(to=value), Pointer(to=value), value)
+
+    # Merging permissions for the bound type must not hide a conflict
+    # between separate arguments of the same call.
+    # expected-error @below {{aliasing values passed immutably to 'lhs' argument and passed mutably to 'rhs' argument in 'read_and_write' call}}
+    # expected-note @below {{'origin_of(value)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(value)]'}}
+    read_and_write(Pointer(to=value), Pointer(to=value))
+
+    var pair = GenericOriginPair(Pointer(to=value), Pointer(to=value))
+    # expected-error @below {{aliasing values passed mutably to 'pair' argument and passed mutably to 'value' argument in 'refine_generic_pair' call}}
+    # expected-note @below {{'origin_of(value)' value is passed through aliasing 'mut' argument 'value'}}
+    refine_generic_pair(pair, value)
 
     # Refining the pointee origin does not refine either argument's storage.
     # expected-error @below {{aliasing values passed mutably to 'lhs' argument and passed mutably to 'rhs' argument in 'no_pointee_access_with_aliasing_args' call}}

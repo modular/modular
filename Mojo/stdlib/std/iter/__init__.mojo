@@ -46,7 +46,7 @@ for num, letter in zip(numbers, letters):
 
 # Map a function over an iterable
 var values = [1, 2, 3, 4]
-for squared in map[lambda (x: Int) -> Int: x * x](values):
+for squared in map(values, lambda (x: Int) -> Int: x * x):
     print(squared)
 ```
 """
@@ -263,6 +263,150 @@ trait Iterator(Deinitable, Movable):
             pass
         return n
 
+    def last(var self) -> Optional[Self.Element]:
+        """Consumes the iterator and returns its last element.
+
+        Each element before the last is advanced past and destroyed, so the
+        iterator is exhausted afterwards. An iterator that can reach its last
+        element directly, such as one over a contiguous buffer, can override
+        this method.
+
+        Returns:
+            The last element, or `None` if the iterator is empty.
+
+        Constraints:
+            `Self.Element` must conform to `Deinitable` so the earlier
+            elements can be discarded.
+
+        Performance:
+            O(n), where n is the number of remaining elements.
+
+        Examples:
+
+        ```mojo
+        var nums = [10, 20, 30]
+        if case .some(value) = iter(nums).last():
+            print(value)  # 30
+        ```
+        """
+        # Same workaround as `nth`: drop it once MOCO-3947 lets us put the
+        # bound in a `where` clause on the method.
+        comptime assert conforms_to(Self.Element, Deinitable)
+
+        # TODO(MOCO-2664): Pass a closure written here once a default trait
+        # method can define one over `Self.Element`.
+        return _last(self^)
+
+    def fold[
+        E: AnyType, //, Accumulator: Movable
+    ](
+        var self,
+        var initial: Accumulator,
+        folder: Some[
+            def(var Accumulator, var Self.Element) raises E -> Accumulator
+        ],
+    ) raises E -> Accumulator:
+        """Combines the elements into one value, starting from `initial`.
+
+        Consumes the iterator. Calls `folder(accumulator, element)` once per
+        element, in order, and uses each result as the accumulator for the
+        next call. If `folder` raises, `fold()` stops and propagates the
+        error. If `folder` doesn't raise, neither does `fold()`.
+
+        Parameters:
+            E: The type of error that `folder` raises, inferred from
+                `folder`.
+            Accumulator: The type of the accumulated value.
+
+        Args:
+            initial: The starting value of the accumulator.
+            folder: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `initial` if the iterator is empty.
+
+        Raises:
+            E: If `folder` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [1, 2, 3, 4]
+        var product = iter(nums).fold(1, Int.__mul__)
+        print(product)  # 24
+        ```
+        """
+        var acc = initial^
+        while True:
+            var element: Self.Element
+            try:
+                element = self.__next__()
+            except StopIteration:
+                return acc^
+            acc = folder(acc^, element^)
+
+    def reduce[
+        E: AnyType, //
+    ](
+        var self,
+        reducer: Some[
+            def(var Self.Element, var Self.Element) raises E -> Self.Element
+        ],
+    ) raises E -> Optional[Self.Element]:
+        """Combines the elements into one value, starting from the first one.
+
+        Consumes the iterator. Behaves like `fold()` with the first element
+        as the initial accumulator. If `reducer` raises, `reduce()` stops and
+        propagates the error. If `reducer` doesn't raise, neither does
+        `reduce()`.
+
+        Parameters:
+            E: The type of error that `reducer` raises, inferred from
+                `reducer`.
+
+        Args:
+            reducer: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `None` if the iterator is empty.
+
+        Raises:
+            E: If `reducer` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [3, 1, 4, 1, 5]
+        var largest = iter(nums).reduce(
+            lambda (a: Int, b: Int) -> Int: max(a, b)
+        )
+        if case .Some(value) = largest:
+            print(value)  # 5
+        ```
+        """
+        var first: Self.Element
+        try:
+            first = self.__next__()
+        except StopIteration:
+            return None
+        return self^.fold(first^, reducer)
+
+
+@inline(.always)
+def _last[
+    I: Iterator
+](var iterator: I) -> Optional[I.Element] where conforms_to(
+    I.Element, Deinitable
+):
+    return iterator^.reduce(_keep_newer[I.Element])
+
+
+@inline(.always)
+def _keep_newer[T: Movable & Deinitable](var _older: T, var newer: T) -> T:
+    return newer^
+
 
 @inline(.always)
 def iter(
@@ -325,7 +469,7 @@ def next[
 
 @fieldwise_init
 struct _Empty[T: Movable](
-    ImplicitlyCopyable,
+    Copyable,
     Iterable,
     IterableOwned,
     Iterator,
@@ -466,6 +610,10 @@ struct _Enumerate[InnerIteratorType: Iterator](
     def __iter__(var self) -> Self.IteratorOwnedType:
         return self^
 
+    # Inlined so an `enumerate` loop compiles like an index loop. Otherwise the
+    # loop can call `__next__` per element or keep testing a `StopIteration`
+    # flag. `.nodebug` because `.always` keeps that flag with debug info.
+    @inline(.nodebug)
     def __next__(mut self) raises StopIteration -> Self.Element:
         # This raises on error.
         var elt = next(self._inner)
@@ -546,7 +694,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         origin: The origin from which the inner iterators were produced.
             Used by the `zip()` factory overloads to thread lifetime info
             into the borrowed iterator types in `Ts`, and set to
-            `MutUntrackedOrigin` by the owning overload since its iterators
+            `MutUnsafeUntrackedOrigin` by the owning overload since its iterators
             own their data.
         Ts: The inner iterator types being zipped. Each must conform to
             `Iterator` and its `Element` must be `Deinitable`.
@@ -559,9 +707,9 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
     comptime IteratorOwnedType: Iterator = Self
-    comptime _mapper[T: Iterator] = T.Element
+    comptime _Mapper[T: Iterator] = T.Element
     comptime Element = Tuple[
-        *TypeList[Trait=Iterator, Self.Ts.values]().map[Self._mapper]()
+        *TypeList[Trait=Iterator, Self.Ts.values]().Map[Self._Mapper]()
     ]
 
     @inline(.always)
@@ -593,7 +741,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
                 if i < initialized:
                     Pointer(to=res[i]).unsafe_deinit_pointee()
 
-            std.memory.forget_deinit(res^)
+            std.memory.unsafe_forget_deinit(res^)
             raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
@@ -602,7 +750,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         comptime for i in range(Self._InjectedValues.__len__()):
             var lower, upper = self._values[i].bounds()
             res_lower = min(res_lower, lower)
-            if case .Some(upper) = upper:
+            if case .some(upper) = upper:
                 res_upper = min(res_upper.or_else(Int.max), upper)
 
         return (res_lower, res_upper)
@@ -650,7 +798,7 @@ def zip[
 ](
     var *iterables: *Ts,
     out res: _ZipIterator[
-        MutUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
+        MutUnsafeUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
     ],
 ) where res.Ts.all_conforms_to[Deinitable]():
     """Returns an iterator that yields tuples of the elements of the original
@@ -971,7 +1119,7 @@ struct _PeekableIterator[InnerIterator: Iterator](
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         var peek_len = 1 if self._next else 0
         var lower, upper = self._inner.bounds()
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower + peek_len, upper + peek_len)
         else:
             return (lower + peek_len, None)
@@ -1092,7 +1240,7 @@ struct _ChainedIterator[*Ts: Iterator](
             var lb, ub = self._iterators[i].bounds()
             final_lb = final_lb + min(lb, Int.max - final_lb)
             match (final_ub, ub):
-                case (.Some(total), .Some(upper)):
+                case (.some(total), .some(upper)):
                     final_ub = total + min(upper, Int.max - total)
                 case _:
                     final_ub = None
@@ -1105,7 +1253,7 @@ def chain[
     *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_to_iterator[iterables.origin, *Ts]],
 ) where _all_yield_same_ref[iterables.origin, *Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.
@@ -1131,7 +1279,7 @@ def chain[
     var *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_owned_to_iterator[*Ts]],
 ) where _all_yield_same_owned[*Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.
@@ -1158,14 +1306,14 @@ def chain[
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _map_iterable_iterator[origin: Origin, T: Iterable] = T.IteratorType[
+comptime _MapIterableIterator[origin: Origin, T: Iterable] = T.IteratorType[
     origin
 ]
 comptime _iterable_to_iterator[origin: Origin, *Ts: Iterable] = TypeList[
     Trait=Iterable, Ts.values
-]().map[_map_iterable_iterator[origin, ...]]()
+]().Map[_MapIterableIterator[origin, ...]]()
 
-comptime _map_iterable_owned_iterator[T: IterableOwned] = T.IteratorOwnedType
+comptime _MapIterableOwnedIterator[T: IterableOwned] = T.IteratorOwnedType
 comptime _iterable_owned_to_iterator[*Ts: IterableOwned] = TypeList[
     Trait=IterableOwned, Ts.values
-]().map[_map_iterable_owned_iterator]()
+]().Map[_MapIterableOwnedIterator]()

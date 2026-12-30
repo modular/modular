@@ -89,7 +89,7 @@ trait Fused:
     pass
 
 
-trait UnsafeFusedView(Fused, TrivialRegisterPassable):
+trait UnsafeFusedView(Deinitable, Fused, ImplicitlyCopyable, RegisterPassable):
     """Flags a fused trait argument whose host and device views share a
     byte-identical layout.
 
@@ -115,7 +115,7 @@ trait UnsafeFusedView(Fused, TrivialRegisterPassable):
     and the free function routes through it.
     """
 
-    comptime FusedViewType: TrivialRegisterPassable
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable
 
 
 @inline(.always)
@@ -168,11 +168,23 @@ trait Stable:
 # ===----------------------------------------------------------------------=== #
 
 
-trait Tensor:
-    """Metadata trait exposing a tensor's element type, known rank, and shape.
+# TODO(MOCO-4931): Inline `dtype` into each trait that refines `_Typed` and
+# delete `_Typed` once same-named associated comptimes unify across a trait
+# composition.
+trait _Typed:
+    """Private parent that declares `dtype` once for the tensor-argument traits.
+
+    A kernel signature binds a public trait that refines `_Typed`, never
+    `_Typed` on its own; the graph compiler rejects that bound.
     """
 
     comptime dtype: DType
+
+
+trait Tensor(_Typed):
+    """Metadata trait exposing a tensor's element type, known rank, and shape.
+    """
+
     comptime rank: Int
 
     # The shape is a `Coord` over these element types, not an opaque
@@ -208,10 +220,7 @@ trait LoadAccess:
     pass
 
 
-# TODO(MOCO-4931): Refine only `LoadAccess` and declare `dtype` here. `Loadable`
-# refines `Tensor` only for `dtype`; a second `dtype` declaration doesn't unify
-# with `Tensor`'s in a composition.
-trait Loadable(LoadAccess, Tensor):
+trait Loadable(LoadAccess, _Typed):
     """`LoadAccess` refined with the callable `load` method."""
 
     def load[
@@ -245,10 +254,7 @@ trait StoreAccess:
     pass
 
 
-# TODO(MOCO-4931): Refine only `StoreAccess` and declare `dtype` here.
-# `Storable` refines `Tensor` only for `dtype`; a second `dtype` declaration
-# doesn't unify with `Tensor`'s in a composition.
-trait Storable(StoreAccess, Tensor):
+trait Storable(StoreAccess, _Typed):
     """`StoreAccess` refined with the callable `store` method."""
 
     def store[
@@ -275,9 +281,6 @@ trait _LegacyComputeOutput:
     single callable refinement. The argument arrives as either
     `_LegacyComputable` or `Storable`, depending on the fused epilogue, and the
     kernel must handle both.
-
-    It is the trait-lane counterpart of the legacy `_FusedComputeOutputTensor`
-    and follows the same rules.
 
     This trait and `_LegacyComputable` are slated for deprecation and will be
     removed once more principled epilogue forms are available. They couple the
@@ -316,10 +319,7 @@ trait _LegacyComputeOutput:
     pass
 
 
-# TODO(MOCO-4931): Refine only `_LegacyComputeOutput` and declare `dtype` here.
-# `_LegacyComputable` refines `Tensor` only for `dtype`; a second `dtype`
-# declaration doesn't unify with `Tensor`'s in a composition.
-trait _LegacyComputable(Tensor, _LegacyComputeOutput):
+trait _LegacyComputable(_LegacyComputeOutput, _Typed):
     """`_LegacyComputeOutput` refined with the callable `compute` method.
 
     Only refine to it in the kernel body, after checking `conforms_to`; the
@@ -366,10 +366,10 @@ trait TileTensorable(Tensor):
     projects the argument on every target it supports, or refine to it in the
     body with `conforms_to` when that varies by target.
 
-    The projection's origin is `UntrackedOrigin` because the backing memory
-    belongs to the graph executor: its liveness guarantee is invisible to the
-    origin system, and the generated argument has no call-site origin it could
-    name instead.
+    The projection's origin is `UnsafeUntrackedOrigin` because the backing
+    memory belongs to the graph executor: its liveness guarantee is invisible to
+    the origin system, and the generated argument has no call-site origin it
+    could name instead.
     """
 
     comptime LayoutType: TensorLayout
@@ -397,7 +397,7 @@ trait TileTensorable(Tensor):
     ) -> TileTensor[
         Self.dtype,
         LayoutType=Self.LayoutType,
-        origin=UntrackedOrigin[mut=Self.mut],
+        origin=UnsafeUntrackedOrigin[mut=Self.mut],
         Engine=Self.Engine,
     ]:
         """Projects the argument to a `TileTensor` over its storage.
@@ -430,7 +430,7 @@ trait TileTensorable(Tensor):
             mut=mut,
             dtype,
             LayoutType=Self.LayoutType,
-            origin=UntrackedOrigin[mut=mut],
+            origin=UnsafeUntrackedOrigin[mut=mut],
             Engine=Self.Engine,
         ],
     ):

@@ -28,7 +28,7 @@ reserves a small frame for the failing path's message, which is the only
 allowance made. Runs on a CPU-only machine; nothing is launched.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI455X
 from max.gpu.host.compile import _compile_code
 from max.gpu.sync import (
     AMDScheduleBarrierMask,
@@ -47,7 +47,6 @@ from std.sys import get_defined_string
 from std.sys._build import is_debug_build
 from std.testing import assert_equal, assert_true
 
-comptime MI455X_TARGET = get_gpu_target["mi455x"]()
 
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The `-D ASSERT=` level this test was compiled with; `safe` when unset."""
@@ -119,7 +118,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
         ".sgpr_spill_count",
         ".private_segment_fixed_size",
     ]:
-        guard case .Some(at) = asm.find(directive + ":") else:
+        guard case .some(at) = asm.find(directive + ":") else:
             raise Error(t"assembly metadata is missing {directive}")
         var rest = asm[byte = at + directive.byte_length() + 1 :]
         var line_end = rest.find("\n").or_else(rest.byte_length())
@@ -136,7 +135,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
         ),
     )
     # The kernel is the one non-local function whose body holds `marker`.
-    var lines = asm.splitlines()
+    var lines = List(asm.split_lines())
     var body = String("")
     var start = -1
     for index in range(len(lines)):
@@ -168,17 +167,13 @@ def _assert_wrapper[
     The operand is part of `call` (`"s.wait.loadcnt(i16 1)"`), so the check pins
     the width and value of the immediate and not just the intrinsic's name.
     """
-    var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
-    ]().asm
+    var ir = _compile_code[kernel, target=MI455X, emission_kind=.llvm]().asm
     assert_true(
         String(t"call void @llvm.amdgcn.{call}") in ir,
         String(t"expected the LLVM IR to call llvm.amdgcn.{call}"),
     )
 
-    var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
-    ]().asm
+    var asm = _compile_code[kernel, target=MI455X, emission_kind=.asm]().asm
     assert_true(
         String(t"\t{text}") in asm,
         String(t"expected the assembly to contain `{text}`"),

@@ -72,7 +72,8 @@ def CO_SuspendOp : COOp<"suspend", [
 
     ```mlir
     co.suspend (%hdl) {
-      co.resume %hdl
+      %fn = co.resume %hdl : <(!co.routine) -> ()>
+      kgen.call_indirect %fn(%hdl) : (!co.routine) -> ()
       co.suspend.end
     } <state = 1>
     ```
@@ -123,7 +124,7 @@ def CO_InvokeOp : COOp<"invoke", [
     Example:
 
     ```mlir
-    %coro = co.invoke[:() -> index: @foo]()
+    %coro = co.invoke[() async -> index: @foo]()
     ```
   }];
 
@@ -340,7 +341,7 @@ def CO_SetByRefErrorAndResultOp : COOp<"set_byref_error_result"> {
 
     ```mlir
     co.set_byref_error_result %hdl(%0, %1) :
-      !kgen.pointer<index>, !kgen.pointer<index>
+      !co.routine, !kgen.pointer<index>, !kgen.pointer<index>
     ```
   }];
 

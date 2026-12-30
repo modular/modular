@@ -68,6 +68,8 @@ def _to_device(arr: np.ndarray, dtype: DType, device: Device) -> Buffer:
 
 
 def _from_device(buf: Buffer, dtype: DType) -> np.ndarray:
+    # The graph may still be writing `buf` in place; wait before copying it.
+    buf.device.synchronize()
     out = buf.copy(device=CPU())
     if dtype == DType.bfloat16:
         return (

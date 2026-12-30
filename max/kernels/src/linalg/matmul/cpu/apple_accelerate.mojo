@@ -49,9 +49,9 @@ comptime cblas_gemm_type = def(
     Int32,
     Int32,
     Float32,
-    ImmPointer[Float32, ImmutAnyOrigin],
+    ImmPointer[Float32, ImmAnyOrigin],
     Int32,
-    ImmPointer[Float32, ImmutAnyOrigin],
+    ImmPointer[Float32, ImmAnyOrigin],
     Int32,
     Float32,
     MutPointer[Float32, MutAnyOrigin],
@@ -205,9 +205,9 @@ def _cblas_f32[
         n,
         k,
         alpha,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](a_ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](a_ptr),
         lda,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](b_ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](b_ptr),
         ldb,
         beta,
         rebind[MutPointer[Float32, MutAnyOrigin]](c_ptr),
@@ -315,7 +315,7 @@ def apple_gemv[
 
     var transposed_b_alloc = Optional[ManagedAllocation[Scalar[b.dtype]]]()
     var transposed_b = TileTensor(
-        MutPointer[Scalar[b.dtype], MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Scalar[b.dtype], MutUnsafeUntrackedOrigin].unsafe_dangling(),
         row_major(Int(0), Int(0)),
     )
 
@@ -327,7 +327,7 @@ def apple_gemv[
             {length = b.num_elements()}
         ).into_managed()
         transposed_b = TileTensor(
-            managed.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            managed.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             row_major(transposed_b_shape[0], transposed_b_shape[1]),
         )
         transposed_b_alloc = managed^
@@ -475,9 +475,9 @@ def apple_matmul[
         ldc,
         alpha,
         beta,
-        rebind[MutPointer[Float32, MutAnyOrigin]](c.ptr),
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](a.ptr),
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](b.ptr),
+        rebind[MutPointer[Float32, MutAnyOrigin]](c.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](a.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](b.unsafe_ptr()),
     )
 
     comptime if has_epilogue_fn or has_compute_fn:
@@ -741,7 +741,7 @@ def _apple_batched_matmul_impl[
         var b2 = b3[batch, :, :]
 
         var batch_coords = _start_indices_of_nth_element[
-            rank, type_of(c_shape).element_types, False, subvolume_rank=2
+            rank, type_of(c_shape).Ts, False, subvolume_rank=2
         ](batch, c_shape)
 
         @inline(.always)

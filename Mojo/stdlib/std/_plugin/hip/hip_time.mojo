@@ -25,7 +25,7 @@ def _amd_gpu_realtime() -> UInt64:
 
     The counter frequency is 100 MHz (10ns per tick) on MI355 (gfx950) and
     likely other modern AMD GPUs, though this may vary by architecture.
-    Use _AMD_GPU_REALTIME_FREQ_HZ for conversions.
+    Use _amd_gpu_realtime_freq_hz for conversions.
     """
     return llvm_intrinsic["llvm.readsteadycounter", UInt64]()
 
@@ -33,7 +33,7 @@ def _amd_gpu_realtime() -> UInt64:
 # AMD GPU real-time counter frequency in Hz.
 # MI355 (gfx950) and likely other modern AMD GPUs use 100 MHz.
 # This can be queried at runtime via hipDeviceAttributeWallClockRate if needed.
-comptime _AMD_GPU_REALTIME_FREQ_HZ: UInt64 = 100_000_000
+comptime _amd_gpu_realtime_freq_hz: UInt64 = 100_000_000
 
 
 @inline(.always)
@@ -41,7 +41,7 @@ def _global_perf_counter_ns() -> UInt64:
     """Converts the realtime counter's ticks to nanoseconds."""
     # At 100 MHz, each tick is 10ns (1e9 / 100e6 = 10).
     var ticks = _amd_gpu_realtime()
-    return (ticks * 1_000_000_000) // _AMD_GPU_REALTIME_FREQ_HZ
+    return (ticks * 1_000_000_000) // _amd_gpu_realtime_freq_hz
 
 
 @inline(.always)
@@ -56,7 +56,7 @@ def _sleep(sec: Float64):
     # The tiered approach (127 -> 15 -> 1) balances power efficiency
     # (longer sleeps when far from target) with timing accuracy
     # (shorter sleeps as we approach the target).
-    var total_ticks = UInt64(sec * Float64(_AMD_GPU_REALTIME_FREQ_HZ))
+    var total_ticks = UInt64(sec * Float64(_amd_gpu_realtime_freq_hz))
     var start = _amd_gpu_realtime()
     var end = start + total_ticks
     var now = start

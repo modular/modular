@@ -179,14 +179,14 @@ def check_no_forbidden_tokens(text: str, tokens: list[str]) -> list[str]:
 # regression). When adding a tool-calling architecture, add its markers
 # here (sourced from its ``tool_parser.py`` / ``reasoning.py``).
 STRUCTURAL_LEAK_MARKERS: tuple[str, ...] = (
-    # Kimi K2.5 — architectures/kimik2_5/{tool_parser,reasoning}.py
+    # Kimi K2.5 — architectures/kimik2_5_modulev3/{tool_parser,reasoning}.py
     "<|tool_calls_section_begin|>",
     "<|tool_calls_section_end|>",
     "<|tool_call_begin|>",
     "<|tool_call_end|>",
     "<|tool_call_argument_begin|>",
     "<|im_end|>",
-    # Gemma 4 — architectures/gemma4/{tokenizer,reasoning}.py (SpecialToken)
+    # Gemma 4 — architectures/gemma4_modulev3/{tokenizer,reasoning}.py (SpecialToken)
     "<|tool_call>",
     "<tool_call|>",
     "<|tool>",
@@ -197,17 +197,14 @@ STRUCTURAL_LEAK_MARKERS: tuple[str, ...] = (
     "<turn|>",
     "<|channel>",
     "<channel|>",
-    # MiniMax M2 — architectures/minimax_m2/tool_parser.py
-    "<minimax:tool_call>",
-    "</minimax:tool_call>",
-    # GLM-4.5+ (GLM-5.1 / GLM-5.2) — architectures/glm5_1/tool_parser.py
+    # GLM-4.5+ (GLM-5.1 / GLM-5.2) — architectures/glm5_1_modulev3/tool_parser.py
     "<tool_call>",
     "</tool_call>",
     "<arg_key>",
     "</arg_key>",
     "<arg_value>",
     "</arg_value>",
-    # Shared reasoning delimiters (Kimi K2.5, MiniMax M2).
+    # Shared reasoning delimiters (Kimi K2.5, GLM-4.5+).
     "<think>",
     "</think>",
 )

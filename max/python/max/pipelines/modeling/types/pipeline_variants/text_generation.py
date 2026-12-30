@@ -437,14 +437,6 @@ class TextGenerationRequest:
     sampling_params: SamplingParams = field(default_factory=SamplingParams)
     """Token sampling configuration parameters for the request."""
 
-    target_endpoint: str | None = None
-    """
-    Optional target endpoint identifier for routing the request to a specific
-    service or model instance. This should be used in disaggregate serving
-    scenarios, when you want to dynamically route to a specific instance.
-    If not specified, the request will be routed to the default endpoint.
-    """
-
     dkv_cache_hint: dict[str, Any] | None = None
     """Cache hint from the Orchestrator for distributed KV cache.
 

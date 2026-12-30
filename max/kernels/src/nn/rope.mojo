@@ -96,7 +96,7 @@ def apply_rope[
     comptime width_2 = width // 2
     # `aligned_loads` promises that each load starts at a whole vector.
     comptime load_alignment = align_of[
-        SIMD[dtype, Int(width) if interleaved else width_2]
+        SIMD[dtype, width if interleaved else width_2]
     ]() if aligned_loads else 1
 
     var val: SIMD[dtype, width]
@@ -132,12 +132,12 @@ def rope_ragged[
         idx: Coord, val: SIMD[dtype, width]
     ) -> None,
     rope_first: Bool = False,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
     # `position_ids` is optional, so its engine cannot be inferred.
     PositionIdsEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -148,11 +148,11 @@ def rope_ragged[
     freqs_cis: TileTensor[freq_dtype, ...],
     context: DeviceContext,
     output_fn: OutputFn,
-    position_ids: OptionalReg[
+    position_ids: Optional[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=PositionIdsEngine,
         ]
     ] = None,
@@ -185,7 +185,7 @@ def rope_ragged[
 
     # Extract the position_ids raw pointer + row stride into primitive locals so
     # they can be copy-captured (`{var}`) into the device kernel closure. Capturing
-    # the `OptionalReg[TileTensor]` directly does not marshal its device pointer
+    # the `Optional[TileTensor]` directly does not marshal its device pointer
     # into the Metal kernel arg struct -- the closure then reads a null/stale
     # pointer, so every token reads freqs row 0 and RoPE collapses to identity
     # (producing incoherent FLUX latents -> noise). Mirrors the validated
@@ -194,18 +194,20 @@ def rope_ragged[
     # start_pos' (uint32) storage so the captured value has the same type in
     # both branches.
     var has_position_ids: Bool = Bool(position_ids)
-    comptime PtrType = type_of(position_ids.value().ptr.as_imm())
+    comptime PtrType = type_of(
+        position_ids.unsafe_value().unsafe_ptr().as_imm()
+    )
     var pos_ids_ptr: PtrType
     var pos_ids_stride: Int
-    if case .Some(pos_ids) = position_ids:
-        pos_ids_ptr = rebind[PtrType](pos_ids.ptr.as_imm())
+    if case .some(pos_ids) = position_ids:
+        pos_ids_ptr = rebind[PtrType](pos_ids.unsafe_ptr().as_imm())
         # Row stride from the layout, not `dim[1]()`: the kernel steps whole
         # position_ids rows (`section_idx * pos_ids_stride`), so use the actual
         # dim-0 stride rather than assuming a row-major-contiguous layout where
         # it happens to equal `dim[1]`.
         pos_ids_stride = Int(pos_ids.dynamic_stride(0))
     else:
-        pos_ids_ptr = rebind[PtrType](start_pos.ptr.as_imm())
+        pos_ids_ptr = rebind[PtrType](start_pos.unsafe_ptr().as_imm())
         pos_ids_stride = 0
 
     comptime target_simd_width = simd_width_of[dtype, target=context.target]()
@@ -216,11 +218,14 @@ def rope_ragged[
     # vector. Views into a larger buffer need not.
     var aligned_loads = (
         head_size % kernel_simd_width == 0
-        and Int(x.ptr) % align_of[SIMD[dtype, kernel_simd_width]]() == 0
+        and x.unsafe_ptr().is_aligned_to[
+            .of[SIMD[dtype, kernel_simd_width]]()
+        ]()
         and Int(x.dynamic_stride(0)) % kernel_simd_width == 0
         and Int(x.dynamic_stride(1)) % kernel_simd_width == 0
-        and Int(freqs_cis.ptr) % align_of[SIMD[freq_dtype, kernel_simd_width]]()
-        == 0
+        and freqs_cis.unsafe_ptr().is_aligned_to[
+            .of[SIMD[freq_dtype, kernel_simd_width]]()
+        ]()
         and Int(freqs_cis.dynamic_stride(0)) % kernel_simd_width == 0
     )
 
@@ -283,7 +288,7 @@ def rope_ragged[
 
                 var position_ids_idx = Int(post_seq_idx)
                 if has_position_ids:
-                    comptime if case .Some(sections) = mrope_section:
+                    comptime if case .some(sections) = mrope_section:
                         var section_idx = 0
 
                         comptime for i in range(len(sections)):
@@ -292,12 +297,14 @@ def rope_ragged[
                                 section_idx = i
                                 break
                         position_ids_idx = Int(
-                            pos_ids_ptr[
+                            pos_ids_ptr.unsafe_offset(
                                 section_idx * pos_ids_stride + global_token_idx
-                            ]
+                            )[]
                         )
                     else:
-                        position_ids_idx = Int(pos_ids_ptr[global_token_idx])
+                        position_ids_idx = Int(
+                            pos_ids_ptr.unsafe_offset(global_token_idx)[]
+                        )
 
                 var f_idx = (
                     Scalar[freqs_cis.linear_idx_type](position_ids_idx),
@@ -324,7 +331,7 @@ def rope_ragged[
                     alignment=alignment,
                 ](x, idx_arg, f_c_temp, output_fn)
 
-    comptime if case .Some(sections) = mrope_section:
+    comptime if case .some(sections) = mrope_section:
         comptime for i in range(len(sections)):
             comptime assert (
                 sections[i].static_value % kernel_simd_width == 0

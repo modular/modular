@@ -75,9 +75,8 @@ the drafter off the arithmetic its goldens pin.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TypeVar
 
 import numpy as np
 from max import functional as F
@@ -87,7 +86,11 @@ from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib import KVCacheConfig
-from max.pipelines.speculative import SpeculativeConfig, SpeculativeMethod
+from max.pipelines.speculative import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+    artifact_draft_window,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import Sharded
 from numpy.typing import NDArray
@@ -115,113 +118,19 @@ from .model_config import (
 __all__ = [
     "BLOCK_POSITION_OFFSET_TRTLLM",
     "BLOCK_POSITION_OFFSET_VLLM",
-    "DSPARK_BORROWED_TENSORS",
     "DSPARK_MODULE_PREFIX",
     "DSparkDrafter",
     "DSparkDrafterConfig",
     "block_mask",
     "build_dspark_kv_params",
-    "convert_dspark_state_dict",
     "dspark_speculative_slots",
-    "dspark_tensor_names",
     "head_from_weight",
     "window_start",
 ]
 
 DSPARK_MODULE_PREFIX = "mtp_dspark."
-"""The drafter's block in the target checkpoint, and its module's root name."""
-
-DSPARK_BORROWED_TENSORS: tuple[str, ...] = (
-    "tok_embeddings.weight",
-    "output.weight",
-)
-"""The target's token embedding and LM head, which the drafter borrows.
-
-The drafter ships no LM head of its own: it scores with the target's. Neither
-name is a drafter parameter, so neither appears in
-:func:`dspark_tensor_names`.
-"""
-
-_PER_LAYER_TENSORS: tuple[str, ...] = (
-    "attention.wq.weight",
-    "attention.wkv_a_with_mqa.weight",
-    "attention.kv_a_norm.weight",
-    "attention.wkv_b.weight",
-    "attention.wo.weight",
-    "attention_norm.weight",
-    "ffn_norm.weight",
-    "feed_forward.w1.weight",
-    "feed_forward.w3.weight",
-    "feed_forward.w2.weight",
-)
-
-_GLOBAL_TENSORS: tuple[str, ...] = (
-    "backbone.target_projection.weight",
-    "backbone.target_norm.weight",
-    "backbone.final_norm.weight",
-    "backbone.mask_embedding",
-    "autoregressive_head.embedding.weight",
-    "autoregressive_head.output.weight",
-    "autoregressive_head.joint_proj.weight",
-    "autoregressive_head.joint_proj.bias",
-)
-
-
-def dspark_tensor_names(num_layers: int) -> list[str]:
-    """Returns the ``mtp_dspark.*`` names a complete drafter needs.
-
-    Args:
-        num_layers: Depth of the drafter's layer stack.
-
-    Returns:
-        Every name, in the checkpoint's own spelling.
-    """
-    names = [
-        f"{DSPARK_MODULE_PREFIX}backbone.layers.{layer}.{suffix}"
-        for layer in range(num_layers)
-        for suffix in _PER_LAYER_TENSORS
-    ]
-    names += [f"{DSPARK_MODULE_PREFIX}{name}" for name in _GLOBAL_TENSORS]
-    return names
-
-
-_TensorT = TypeVar("_TensorT")
-
-
-def convert_dspark_state_dict(
-    state_dict: Mapping[str, _TensorT], num_layers: int
-) -> dict[str, _TensorT]:
-    """Renames the checkpoint's ``mtp_dspark.*`` block to the module's names.
-
-    The module mirrors the checkpoint's layout, so the conversion is the prefix
-    strip; :func:`dspark_tensor_names` is what makes a partial checkpoint fail
-    here rather than at the first matmul.
-
-    Args:
-        state_dict: The target checkpoint's tensors, keyed by name.
-        num_layers: Depth of the drafter's layer stack.
-
-    Returns:
-        The drafter's tensors, keyed as its module names them.
-
-    Raises:
-        ValueError: If a tensor the drafter needs is missing.
-    """
-    missing = [
-        name
-        for name in dspark_tensor_names(num_layers)
-        if name not in state_dict
-    ]
-    if missing:
-        raise ValueError(
-            f"the checkpoint is missing {len(missing)} DSpark tensor(s):"
-            f" {missing[:4]}"
-        )
-    return {
-        name.removeprefix(DSPARK_MODULE_PREFIX): value
-        for name, value in state_dict.items()
-        if name.startswith(DSPARK_MODULE_PREFIX)
-    }
+"""The prefix of the drafter's block in the target checkpoint, which the
+drafter's rules strip."""
 
 
 @dataclass(frozen=True)
@@ -423,7 +332,11 @@ def head_from_weight(head_weight: Tensor) -> Callable[[Tensor], Tensor]:
     Returns:
         ``[rows, hidden] -> [rows, vocab]``, in the weight's dtype.
     """
-    return lambda hidden: F.matmul(hidden, head_weight.T)
+
+    def project(hidden: Tensor) -> Tensor:
+        return F.matmul(hidden, head_weight.T)
+
+    return project
 
 
 def window_start(anchor_position: int, window: int) -> int:
@@ -559,6 +472,7 @@ def build_dspark_kv_params(
     speculative: SpeculativeConfig | None = None,
     dtype: DType = DType.bfloat16,
     data_parallel_degree: int = 1,
+    artifact_export: bool = False,
 ) -> KVCacheParams:
     """Builds the drafter's own one-plane latent cache.
 
@@ -604,6 +518,14 @@ def build_dspark_kv_params(
         data_parallel_degree: Attention replicas, from
             ``pipeline_config.model.data_parallel_degree`` -- the target's own
             value, for the same reason as the config.
+        artifact_export: Whether the pipeline is built for a pipeline
+            artifact, whose leaf keeps only ``config.window`` positions
+            (:func:`~max.pipelines.speculative.artifact_draft_window`). That
+            window is enough. Each block reads the ``config.window`` slots
+            that end at its anchor. The anchor is the last row that the
+            step's materialize wrote, so it is never below the step's first
+            query, and the cache keeps every position within the window of
+            that query.
 
     Returns:
         The drafter's cache leaf.
@@ -630,9 +552,9 @@ def build_dspark_kv_params(
         data_parallel_degree=data_parallel_degree,
         speculative_method=method,
         num_draft_tokens=drafts,
-        # No ``window_size``: the window is a read policy (which slots a block
-        # gathers), and a windowed leaf would evict pages the block window of a
-        # later step still reads.
+        window_size=artifact_draft_window(
+            config.window, artifact_export=artifact_export
+        ),
     )
     assert isinstance(leaf, KVCacheParams)
     return leaf
@@ -643,7 +565,7 @@ class DSparkDrafter(Module[..., tuple[Tensor, ...]]):
 
     Parameters are named ``backbone.*`` and ``autoregressive_head.*``, exactly
     as the checkpoint's ``mtp_dspark.*`` block names them below the prefix, so
-    :func:`convert_dspark_state_dict` is a prefix strip.
+    the draft's weight rules only strip the prefix.
     """
 
     def __init__(
@@ -972,7 +894,7 @@ class DSparkDrafter(Module[..., tuple[Tensor, ...]]):
         the tensor-parallel ranks: its projection returns a rank's columns of
         the vocabulary, which has to be gathered back before anything reads a
         row's full logit vector. The all-gather is the same collective the
-        target's own logit projection runs (:func:`project_to_logits`), and
+        target's own logit projection runs (:func:`gather_vocabulary`), and
         every rank holds the whole vocabulary afterwards -- the recurrent head
         and the argmax below both read it on every rank.
 

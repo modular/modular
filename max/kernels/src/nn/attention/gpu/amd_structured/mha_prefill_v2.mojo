@@ -414,8 +414,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # plane. Layout VALUES are constructed at the call site because the
     # `seq_len` / `num_keys` dim is runtime.
     comptime _QPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # Per-tile K/V layout (valid_rows x DEPTH) used by the DMA loaders.
     # `dim[0]` is a RUNTIME row count (Int32): KV_BLOCK for a full tile,
@@ -427,8 +427,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # stride matches `_KV_ROW_STRIDE` (NUM_KV_HEADS * DEPTH); strides and
     # DEPTH stay comptime so only the per-tile row count costs a register.
     comptime _KvPerTileLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # IGLP `sched_group` IDs — one per scheduling-distinct cluster. The
     # numbers must be unique within the kernel; names document which
@@ -454,7 +454,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ](
         q_warp_2d: TileTensor[Self.config.dtype, layout, ...],
     ) -> RegTile[
-        Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+        Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
     ]:
         """Loads the warp's Q sub-tile from gmem into a row_l register
         tile via `RegTileLoader`.
@@ -556,7 +556,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ](
         q_warp_2d: TileTensor[Self.config.dtype, layout, ...],
         scale_log2e: Float32,
-    ) -> RegTile[Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin]:
+    ) -> RegTile[Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin]:
         """Loads Q from gmem and (when `Self.prescale_q` is True) prescales
         it by `scale * log2e`.
 
@@ -603,7 +603,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ) -> TileTensor[
         Self.config.dtype,
         Self._KvPerTileLayoutT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=k_t.Engine,
     ]:
         """Builds the per-tile K gmem TileTensor at `(batch, t*KV_BLOCK,
@@ -626,7 +626,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             TileTensor[
                 Self.config.dtype,
                 Self._KvPerTileLayoutT,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=k_t.Engine,
             ]
         ](
@@ -655,7 +655,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ) -> TileTensor[
         Self.config.dtype,
         Self._KvPerTileLayoutT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=v_t.Engine,
     ]:
         """Builds the per-tile V gmem TileTensor (see `_make_k_tile`).
@@ -671,7 +671,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             TileTensor[
                 Self.config.dtype,
                 Self._KvPerTileLayoutT,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=v_t.Engine,
             ]
         ](
@@ -750,7 +750,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
                 _rows_per_warp, _K_SUB_COLS
             ](row_strip, 0),
             k_src,
-            scalar_offset=Int(k_src.ptr) - k_loader.bc.get_base_ptr(),
+            scalar_offset=Int(k_src.unsafe_ptr()) - k_loader.bc.get_base_ptr(),
         )
 
     @staticmethod
@@ -759,7 +759,9 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         v_t: MHAOperand,
         //,
     ](
-        v_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        v_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
         v_op: v_t,
         batch_idx: UInt32,
         kv_head_idx: UInt32,
@@ -785,7 +787,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             v_gmem_tile,
             w_id,
             l_id,
-            scalar_offset=Int(v_gmem_tile.ptr) - v_loader.bc.get_base_ptr(),
+            scalar_offset=Int(v_gmem_tile.unsafe_ptr())
+            - v_loader.bc.get_base_ptr(),
         )
 
     # Whole-tile K pre-load + consumer-side waitcnt drain. `_load_k_reg`
@@ -796,9 +799,11 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _load_k_reg(
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        k_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        k_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
     ):
         Self._MmaOp.load_K(k_reg, k_smem_slot)
 
@@ -806,13 +811,13 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _qk_with_kreg(
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut q_reg: RegTile[
-            Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         scale_log2e: Float32,
     ):
@@ -873,9 +878,11 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _load_v_reg(
         mut v_reg: RegTile[
-            Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        v_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        v_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
     ):
         """LDS→register V load. No waitcnt: the consumer PV cluster
         drains LDS via its own `s_waitcnt[lgkmcnt=0]()`."""
@@ -887,10 +894,10 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         subtile_idx: Int,
     ](
         att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ) -> RegTile[
-        Self.config.dtype, Self._ATT_BF16_SUB_LAYOUT_T, MutUntrackedOrigin
+        Self.config.dtype, Self._ATT_BF16_SUB_LAYOUT_T, MutUnsafeUntrackedOrigin
     ]:
         """JIT-cast one PV-A subtile (MMA_K-row strip) from `att_block`.
         The narrow lifetime lets RA fold the cast registers into the
@@ -942,10 +949,12 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _att_bf16_full(
         mut dst: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
         ],
         att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ):
         """Bulk-casts `att_block` to the PV-A input dtype, writing into
@@ -1000,11 +1009,17 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @staticmethod
     @inline(.always)
     def _pv_whole(
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Whole-V PV MFMA over a pre-cast `att_bf16_full`. No fused
         softmax; used by the epilogue PV clusters."""
@@ -1021,14 +1036,20 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     def _pv_strip_with_partial_softmax[
         sched_group: Int,
     ](
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        mut att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        mut att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ) -> Bool:
         """Main-loop C2/C6 body: strip-interleaved PV (using pre-loaded
@@ -1096,14 +1117,20 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     def _pv_whole_with_partial_softmax[
         sched_group: Int,
     ](
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ):
         """Epilogue C2/C6 body: whole-V PV then UNCONDITIONAL rescale +
@@ -1138,7 +1165,9 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         output_dtype: DType,
         epilogue_chunk_width: Int = 1,
     ](
-        o_reg_t: RegTile[.float32, Self._O_T_LAYOUT_T, MutUntrackedOrigin],
+        o_reg_t: RegTile[
+            .float32, Self._O_T_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         epilogue_writer: RegTileEpilogue[output_dtype, epilogue_chunk_width],
         l_id: Int,
         valid_q_rows_in_warp: Int,
@@ -1173,7 +1202,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.ptr[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr().unsafe_offset(k_local)[])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -1194,7 +1223,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
     ):
@@ -1225,19 +1254,21 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut att_block_softmax: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut att_block_bf16: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
         ],
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut q_reg: RegTile[
-            Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         pending_scale: Bool,
@@ -1275,7 +1306,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
     ):
@@ -1334,7 +1365,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         ragged: Bool = False,
         sink: Bool = False,
     ](
-        q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin, Engine=q_engine],
+        q: TileTensor[q_dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         k: k_t,
         v: v_t,
         o: TileTensor[output_dtype, o_layout, MutAnyOrigin, Engine=o_engine],
@@ -1342,7 +1373,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         scale: Float32,
         num_keys: Int32,
         start_pos: Int32,
-        sink_weights_ptr: ImmPointer[Scalar[q_dtype], ImmutAnyOrigin],
+        sink_weights_ptr: ImmPointer[Scalar[q_dtype], ImmAnyOrigin],
     ):
         """Multi-block 8-warp MHA forward (inference-only).
 
@@ -1432,7 +1463,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         ), "MhaPrefillV2.run: `o.dtype` must equal `config.output_dtype`"
         var q_bf16 = rebind[
             TileTensor[
-                Self.config.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
+                Self.config.dtype, q_layout, ImmAnyOrigin, Engine=q_engine
             ]
         ](q)
         # `seq_len` from the layout's runtime dim and `num_tiles` from
@@ -1696,7 +1727,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # to the single-element row state. `1.4426950408889634` is
             # `log2(e)` (same constant used for Q prescale at line
             # `scale_log2e = scale * 1.4426950408889634`).
-            var sw_raw = sink_weights_ptr[head_idx]
+            var sw_raw = sink_weights_ptr.unsafe_offset(head_idx)[]
             var sw_log2 = sw_raw.cast[.float32]() * 1.4426950408889634
             softmax.reseed_with_sink(sw_log2)
 
@@ -2250,15 +2281,15 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         cross_attention: Bool = False,
         sink: Bool = False,
     ](
-        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
         k: k_t,
         v: v_t,
         output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
         mask_functor: mask_t,
         scale: Float32,
-        input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-        kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-        sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+        kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+        sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     ):
         """Ragged-batch GPU kernel entry: per-sequence setup + `run`.
 
@@ -2318,8 +2349,10 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         # TileTensor layout abstraction; ISA + bench confirmed no
         # effect.
         var batch_idx = block_idx.z
-        var start_of_seq = Int(input_row_offsets_ptr[batch_idx])
-        var end_of_seq = Int(input_row_offsets_ptr[batch_idx + 1])
+        var start_of_seq = Int(input_row_offsets_ptr.unsafe_offset(batch_idx)[])
+        var end_of_seq = Int(
+            input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+        )
         var seq_len = end_of_seq - start_of_seq
 
         # Out-of-range block guard: grid is sized by max_prompt_len;
@@ -2334,8 +2367,12 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # Encoder/decoder cross-attention: K/V length is independent
             # of the Q-side seq_len and comes from a separate
             # kv-side input_row_offsets table.
-            var kv_start = Int(kv_input_row_offsets_ptr[batch_idx])
-            var kv_end = Int(kv_input_row_offsets_ptr[batch_idx + 1])
+            var kv_start = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx)[]
+            )
+            var kv_end = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+            )
             num_keys = (kv_end - kv_start) + start_pos
         else:
             num_keys = start_pos + seq_len
@@ -2397,20 +2434,20 @@ def mha_prefill_v2_ragged[
         DeviceContext[].target.default_compile_options()
     ),
 ](
-    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
     mask_functor: mask_t,
     scale: Float32,
-    input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-    kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+    input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+    kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     max_prompt_len: Int,
     batch_size: Int,
     ctx: DeviceContext,
-    sink_weights_ptr: ImmPointer[
-        Scalar[qkv_dtype], ImmutAnyOrigin
-    ] = ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin].unsafe_dangling(),
+    sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin] = ImmPointer[
+        Scalar[qkv_dtype], ImmAnyOrigin
+    ].unsafe_dangling(),
 ) raises:
     """Host launcher for ragged `MhaPrefillV2` prefill.
 
@@ -2526,8 +2563,8 @@ def mha_prefill_v2[
     num_keys: Int,
     start_pos: Int,
     ctx: DeviceContext,
-    sink_weights_ptr: ImmPointer[Scalar[q.dtype], ImmutAnyOrigin] = ImmPointer[
-        Scalar[q.dtype], ImmutAnyOrigin
+    sink_weights_ptr: ImmPointer[Scalar[q.dtype], ImmAnyOrigin] = ImmPointer[
+        Scalar[q.dtype], ImmAnyOrigin
     ].unsafe_dangling(),
 ) raises:
     """Host launcher for `MhaPrefillV2`.

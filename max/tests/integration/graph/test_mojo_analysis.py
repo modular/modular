@@ -29,7 +29,6 @@ from max.graph import (
     Graph,
     TensorType,
     TensorValue,
-    _OpaqueType,
     ops,
 )
 
@@ -40,13 +39,13 @@ def kernel_verification_ops_path() -> Path:
 
 
 def test_kernel_library(
-    counter_mojoc: Path, kernel_verification_ops_path: Path
+    custom_ops_mojoc: Path, kernel_verification_ops_path: Path
 ) -> None:
     with Graph("test_kernel_library") as graph:
         kernels = graph._kernel_library
-        kernels.add_path(counter_mojoc)
+        kernels.add_path(custom_ops_mojoc)
 
-        assert "make_counter" in kernels
+        assert "reduce_buffers" in kernels
         assert "my_add" not in kernels
 
         with pytest.raises(ValueError) as err:
@@ -54,7 +53,7 @@ def test_kernel_library(
         assert "failed to import kernels" in str(err.value)
 
         kernels.add_path(kernel_verification_ops_path)
-        assert "make_counter" in kernels
+        assert "reduce_buffers" in kernels
         assert "my_add" in kernels
 
 
@@ -354,56 +353,6 @@ def test_op_without_outputs_invalid_outputs_count(
         )
 
 
-def test_return_opaque_mem_type(
-    session: InferenceSession, kernel_verification_ops_path: Path
-) -> None:
-    tensor_type = TensorType(DType.int32, [1], device=DeviceRef.CPU())
-    opaque_type = _OpaqueType("MyIntMemory")
-    graph = Graph(
-        "test_return_opaque_mem_type",
-        input_types=[tensor_type],
-        output_types=[opaque_type],
-    )
-    with graph:
-        graph._import_kernels([kernel_verification_ops_path])
-        graph.output(
-            ops.custom(
-                "make_my_int_memory",
-                device=DeviceRef.CPU(),
-                values=[graph.inputs[0]],
-                out_types=[opaque_type],
-            )[0]
-        )
-
-    # Compile the model
-    session.load(graph)
-
-
-def test_return_opaque_reg_type(
-    session: InferenceSession, kernel_verification_ops_path: Path
-) -> None:
-    tensor_type = TensorType(DType.int32, [1], device=DeviceRef.CPU())
-    opaque_type = _OpaqueType("MyIntReg")
-    graph = Graph(
-        "test_return_opaque_reg_type",
-        input_types=[tensor_type],
-        output_types=[opaque_type],
-    )
-    with graph:
-        graph._import_kernels([kernel_verification_ops_path])
-        graph.output(
-            ops.custom(
-                "make_my_int_reg",
-                device=DeviceRef.CPU(),
-                values=[graph.inputs[0]],
-                out_types=[opaque_type],
-            )[0]
-        )
-
-    # Compile the model
-    session.load(graph)
-
-
 def test_variadic_ins_outs_valid(
     session: InferenceSession, kernel_verification_ops_path: Path
 ) -> None:
@@ -521,7 +470,7 @@ def test_reduction_valid() -> None:
             "takes one input, got 2",
         ),
         (
-            "reduction.arg_max.tmp",
+            "mo.reduce.arg_max",
             [[8, 128]],
             [(DType.float32, [8, 1])],
             "has 2 output fields, but the op has 1 results",
@@ -551,7 +500,7 @@ def test_reduction_valid() -> None:
             "results must be tensors of the input's rank",
         ),
         (
-            "reduction.arg_max.tmp",
+            "mo.reduce.arg_max",
             [[4, 16]],
             [(DType.float32, [4, 1]), (DType.int64, [1, 16])],
             "results reduce different axes",

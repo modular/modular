@@ -25,11 +25,10 @@ from max.pipelines.lib import SamplingConfig, token_sampler
 def fused_sampling_model(session: InferenceSession) -> Model:
     """Compile token_sampler graph once for the module."""
     device_ref = DeviceRef.from_device(session.devices[0])
-    sampling_config = SamplingConfig(
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
+    sampling_config = SamplingConfig()
+    graph = token_sampler(
+        sampling_config, device=device_ref, logits_dtype=DType.float32
     )
-    graph = token_sampler(sampling_config, device=device_ref)
     return session.load(graph)
 
 

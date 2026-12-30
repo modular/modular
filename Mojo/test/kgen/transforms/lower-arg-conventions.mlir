@@ -572,3 +572,31 @@ kgen.func @call_remove_never_error_slot(%err: !kgen.pointer<!kgen.never>,
   // CHECK-NEXT: hlcf.return [[FALSE]] : !kgen.scalar<bool>
   hlcf.return %0 : !kgen.scalar<bool>
 }
+
+// A Mojo `enum` or `union` without cases, such as `Never`, lowers to an empty
+// untagged union, or to a struct holding one when it is memory-only. Neither
+// has values, so the error slot goes.
+// CHECK-LABEL: kgen.func @remove_empty_union_error_slot(%arg0: !kgen.pointer<struct<() memoryOnly>> byref_result) throws
+kgen.func @remove_empty_union_error_slot(%err: !kgen.pointer<!kgen.untagged_union<>> byref_error,
+                                         %arg0: !kgen.pointer<struct<() memoryOnly>> byref_result) throws -> !kgen.scalar<bool> {
+  %1 = kgen.param.constant: scalar<bool> = <false>
+  // CHECK: hlcf.return{{$}}
+  hlcf.return %1 : !kgen.scalar<bool>
+}
+
+// CHECK-LABEL: kgen.func @remove_struct_of_empty_union_error_slot(%arg0: !kgen.pointer<struct<() memoryOnly>> byref_result) throws
+kgen.func @remove_struct_of_empty_union_error_slot(%err: !kgen.pointer<!kgen.struct<(!kgen.untagged_union<>) memoryOnly>> byref_error,
+                                                   %arg0: !kgen.pointer<struct<() memoryOnly>> byref_result) throws -> !kgen.scalar<bool> {
+  %1 = kgen.param.constant: scalar<bool> = <false>
+  // CHECK: hlcf.return{{$}}
+  hlcf.return %1 : !kgen.scalar<bool>
+}
+
+// An untagged union with a member has values, so its error slot stays.
+// CHECK-LABEL: kgen.func @keep_union_error_slot(
+// CHECK-SAME: untagged_union<scalar<si32>>
+kgen.func @keep_union_error_slot(%err: !kgen.pointer<!kgen.untagged_union<scalar<si32>>> byref_error,
+                                 %arg0: !kgen.pointer<struct<() memoryOnly>> byref_result) throws -> !kgen.scalar<bool> {
+  %1 = kgen.param.constant: scalar<bool> = <false>
+  hlcf.return %1 : !kgen.scalar<bool>
+}

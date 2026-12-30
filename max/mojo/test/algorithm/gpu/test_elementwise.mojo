@@ -25,7 +25,7 @@ from std.utils.index import Index
 def _linear_index[
     rank: Int
 ](coords: IndexList[rank], shape: IndexList[rank]) -> Int:
-    """Convert multi-dimensional coordinates to linear index (row-major)."""
+    """Converts multi-dimensional coordinates to linear index (row-major)."""
     var linear_idx = 0
     var stride = 1
 
@@ -38,7 +38,7 @@ def _linear_index[
 def _strided_index[
     rank: Int
 ](coords: IndexList[rank], strides: IndexList[rank]) -> Int:
-    """Convert multi-dimensional coordinates to linear index using explicit strides.
+    """Converts multi-dimensional coordinates to linear index using explicit strides.
     """
     var linear_idx = 0
 

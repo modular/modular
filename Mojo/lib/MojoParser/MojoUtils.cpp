@@ -91,61 +91,21 @@ ASTType LIT::specializeStruct(const ParamBindings &bindings,
   return verified.specializeStructType(structOp);
 }
 
-ASTType LIT::getBoundCoroutineType(ASTDecl &declScope, const ExprNode *expr,
-                                   FnTypeGeneratorType sig, TypedAttr origin) {
-  auto &shared = declScope.getShared();
-  SMLoc loc = expr->getLoc();
-  ASTDecl *decl = sig.isThrows() ? shared.getBuiltinRaisingCoroutineType(loc)
-                                 : shared.getBuiltinCoroutineType(loc);
-  if (!decl) {
-    shared.emitError(loc,
-                     "internal error: could not find builtin 'Coroutine' type");
-    return {};
-  }
-  ASTType resultType = ASTType(sig.getUserResultType());
-  ParamBindings paramBinds(declScope, expr);
-  paramBinds.add(expr, PValue(resultType));
-  paramBinds.add(expr, origin);
-
-  return specializeStruct(paramBinds, cast<StructASTDecl>(decl)->getOp(), decl);
-}
-
-CValue LIT::materializeAsyncCallAsCoroutine(IREmitter &emitter,
-                                            AsyncCallOp call,
-                                            const ExprNode *expr,
-                                            FnTypeGeneratorType sig,
-                                            ExprDest &dest) {
-  // Collect any origins uttered in any operands or the capture set.
-  SmallVector<Type> operandTypes;
-  for (Value value : call.getOperands())
-    operandTypes.push_back(value.getType());
-  SmallVector<TypedAttr> origins =
-      emitter.shared.cachedOriginFinder.findOriginsIn(
-          operandTypes, call.getCalleeType().getBody().getCaptureOrigins());
-  auto argumentsOrigin = OriginSetAttr::get(call.getContext(), origins);
-
-  ASTType coroutineType =
-      getBoundCoroutineType(emitter.getDeclScope(), expr, sig, argumentsOrigin);
-  if (!coroutineType) {
-    dest.resetForError(emitter);
-    return {};
-  }
-
-  return emitter.emitConstructorCall(
-      coroutineType, CallOperands(CallSyntax::kImplicitConvert, expr,
-                                  std::move(dest), {{SRValue(call), expr}}));
-}
-
 CValue LIT::getFunctionArgumentValue(Value bbArg, ArgConvention convention) {
   if (convention == ArgConvention::ByRefResult)
     return MLValue(bbArg);
-  if (convention == ArgConvention::ImmReg)
+  if (convention == ArgConvention::ImmReg ||
+      isOwnedRegisterArgument(convention))
     return SRValue(bbArg);
   // Everything else is passed in memory.
   return CValue::getMValueForRef(bbArg);
 }
 
-void LIT::markRegionUnreachable(Region *deadRegion, Location unreachableLoc) {
+void LIT::markRegionUnreachable(Region *deadRegion, Location unreachableLoc,
+                                RaiseContext *raiseContext) {
+  if (raiseContext)
+    raiseContext->forgetRaiseSitesIn(*deadRegion);
+
   // Erase bottom up to avoid deleting an op while something uses its results.
   for (Operation &op :
        llvm::make_early_inc_range(llvm::reverse(deadRegion->front()))) {
@@ -173,6 +133,13 @@ bool LIT::typeHasAnyOrigin(SharedState &shared, Type type) {
 //===----------------------------------------------------------------------===//
 
 bool LIT::isInternalName(StringRef name) { return name.starts_with('_'); }
+
+bool LIT::usesClosurePipeline(DefASTDecl &def) {
+  if (def.isClosureStorageMethod())
+    return true;
+  FnOp fn = def.getOp();
+  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
+}
 
 StringRef LIT::getEnumOrUnionNoun(StructDeclOp structOp) {
   return structOp.isEnum() ? "enum" : "union";

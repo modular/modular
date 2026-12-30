@@ -27,6 +27,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 from std.utils.coord import Coord, CoordLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer, OpaquePointer
 
 from max.gpu._utils import to_llvm_ptr
 
@@ -395,18 +396,20 @@ def create_tma_descriptor[
     var tma_descriptor = TMADescriptor()
     var tensor_map_ptr = Pointer(to=tma_descriptor).unsafe_bitcast[NoneType]()
 
-    # NOTE: These are initialized in the comptime loop below.
-    var global_dim_arg = Array[Int64, rank](uninitialized=True)
-    var global_strides_arg = Array[Int64, rank](uninitialized=True)
-    var box_dim_arg = Array[Int32, rank](uninitialized=True)
-    var element_stride_arg = Array[Int32, rank](fill=1)
-
-    comptime for i in range(rank):
-        global_dim_arg[i] = Int64(Int(global_shape[rank - i - 1]))
-        global_strides_arg[i] = Int64(
+    var global_dim_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(Int(global_shape[rank - i - 1]))
+    )
+    var global_strides_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(
             Int(global_strides[rank - i - 1]) * size_of[dtype]()
         )
-        box_dim_arg[i] = Int32(Int(shared_mem_shape[rank - i - 1]))
+    )
+    var box_dim_arg = Array[Int32, rank](
+        fill_with_unrolled=lambda [i](): Int32(
+            Int(shared_mem_shape[rank - i - 1])
+        )
+    )
+    var element_stride_arg = Array[Int32, rank](fill=1)
 
     debug_assert(
         global_strides_arg[0] == Int64(size_of[dtype]()),
@@ -420,7 +423,9 @@ def create_tma_descriptor[
     # PACKED_FP4_ALIGN16B and 16 bytes otherwise.
     comptime required_addr_align = 32 if unpack_fp4 else 16
     debug_assert(
-        Int(global_buf.unsafe_ptr()) % required_addr_align == 0,
+        global_buf.unsafe_ptr().is_aligned_to[
+            .of_bytes[required_addr_align]()
+        ](),
         "TMA globalAddress must be ",
         required_addr_align,
         "-byte aligned, but is: ",

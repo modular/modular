@@ -71,16 +71,16 @@ mo.graph @sliceDynamicBounds(
 
 // CHECK-LABEL: mo.graph @sliceNegativeStartDynamicInDim
 // CHECK: mogg.tensor.create.slice(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) {{.*}}staticStart = array<i64: -9223372036854775808, 0>{{.*}}staticStep = array<i64: 1, 1>{{.*}}
-mo.graph @sliceNegativeStartDynamicInDim(
-    %input: !mo.tensor<[?, 64], f32>,
+mo.graph @sliceNegativeStartDynamicInDim<D -> R>(
+    %input: !mo.tensor<[D, 64], f32>,
     %stop: !mo.tensor<[2], si64>)
-    -> !mo.tensor<[?, 64], f32> {
+    -> !mo.tensor<[R, 64], f32> {
   %start = mo.constant <#M.dense_array<-8, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %res = mo.slice(%input, %start, %stop, %step) : (
-    !mo.tensor<[?, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
-  ) -> !mo.tensor<[?, 64], f32>
-  mo.output %res : !mo.tensor<[?, 64], f32>
+  %res = mo.slice<() -> S>(%input, %start, %stop, %step) : (
+    !mo.tensor<[D, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[S, 64], f32>
+  mo.output<S> %res : !mo.tensor<[S, 64], f32>
 }
 
 // A NON-negative constant start indexing a DYNAMIC input dim: `2` is already an
@@ -90,14 +90,40 @@ mo.graph @sliceNegativeStartDynamicInDim(
 
 // CHECK-LABEL: mo.graph @slicePositiveStartDynamicInDim
 // CHECK: mogg.tensor.create.slice(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) {{.*}}staticStart = array<i64: 2, 0>{{.*}}staticStep = array<i64: 1, 1>{{.*}}
-mo.graph @slicePositiveStartDynamicInDim(
-    %input: !mo.tensor<[?, 64], f32>,
+mo.graph @slicePositiveStartDynamicInDim<D -> R>(
+    %input: !mo.tensor<[D, 64], f32>,
     %stop: !mo.tensor<[2], si64>)
-    -> !mo.tensor<[?, 64], f32> {
+    -> !mo.tensor<[R, 64], f32> {
   %start = mo.constant <#M.dense_array<2, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %res = mo.slice(%input, %start, %stop, %step) : (
-    !mo.tensor<[?, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
-  ) -> !mo.tensor<[?, 64], f32>
-  mo.output %res : !mo.tensor<[?, 64], f32>
+  %res = mo.slice<() -> S>(%input, %start, %stop, %step) : (
+    !mo.tensor<[D, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[S, 64], f32>
+  mo.output<S> %res : !mo.tensor<[S, 64], f32>
+}
+
+// mo.static.slice: map.index.static.slice.stride lowers to
+// mogg.tensor.create.static_slice, which takes the sliced tensor and the
+// output shape, so the routine takes no bounds.
+
+// CHECK-LABEL: mo.graph @staticSlice
+// CHECK:       mogg.routine ({{.*}} : !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32>
+// CHECK:         [[SIT:%[^ ]+]] = mogg.tensor.create({{.*}}io = Input{{.*}} : !mogg.tensor
+// CHECK:         [[SVIEW:%[^ ]+]] = mogg.tensor.create.static_slice([[SIT]], %{{.*}}) {{.*}}staticOutShape = #mosh<ape[3, 32]>{{.*}}staticStart = array<i64: 1, 32>{{.*}}staticStep = array<i64: 1, 1>{{.*}} : !mogg.tensor
+// CHECK:         mogg.call.foreach {{.*}} = [[SVIEW]] : !mogg.tensor}
+mo.graph @staticSlice(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %res = mo.static.slice[starts = [1, 32], steps = [1, 1]](%input)
+    : !mo.tensor<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+  mo.output %res : !mo.tensor<[3, 32], f32>
+}
+
+// A negative start on a DYNAMIC input dim stays as written, for the primitive
+// to resolve against the runtime extent.
+
+// CHECK-LABEL: mo.graph @staticSliceNegativeStartDynamicInDim
+// CHECK: mogg.tensor.create.static_slice(%{{.*}}, %{{.*}}) {{.*}}staticOutShape = #mosh<ape[8, 64]>{{.*}}staticStart = array<i64: -8, 0>{{.*}}staticStep = array<i64: 1, 1>{{.*}}
+mo.graph @staticSliceNegativeStartDynamicInDim<D>(%input: !mo.tensor<[D, 64], f32>) -> !mo.tensor<[8, 64], f32> {
+  %res = mo.static.slice[starts = [-8, 0], steps = [1, 1]](%input)
+    : !mo.tensor<[D, 64], f32> -> !mo.tensor<[8, 64], f32>
+  mo.output %res : !mo.tensor<[8, 64], f32>
 }

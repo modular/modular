@@ -27,6 +27,12 @@ namespace M::MOGG {
 DenseResourceElementsAttr createArchiveAttr(MLIRContext *ctx, BufferRef buffer,
                                             StringRef name);
 
+/// The Mojo function that the driver plugin for `api` names as its default
+/// accelerator target, for example "my_plugin.target.default_target", or ""
+/// for the CPU and for a plugin that does not name one. The generated code
+/// then falls back to `default_accelerator()`.
+std::string getMojoTargetForApi(StringRef api);
+
 /// Returns the host target info, or the `set_virtual_cpu_target` override
 /// when set.
 ///

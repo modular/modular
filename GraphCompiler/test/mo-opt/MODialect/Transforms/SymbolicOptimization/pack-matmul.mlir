@@ -56,18 +56,18 @@ mo.graph @pack_matmul_cached(
   // CHECK-NEXT: %[[WEIGHTS:.*]] = mo.constant <#M.dense_array<0.000000e+00, 1.000000e+00, 2.000000e+00, 3.000000e+00, 4.000000e+00, 5.000000e+00> : tensor<2x3xf32>> : !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}>
   %weights = mo.constant <#M.dense_array<0., 1., 2., 3., 4., 5.> : tensor<2x3xf32>> : !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}>
 
+  // CHECK-NEXT: mo.invoke_shape_func["pack_matmul_b_shape_func"]<() -> [[D0:.*]], [[D1:.*]]>(%0)
+  // CHECK-SAME:   [kgenParams = {a_shape = dense<[40000, 2]> : vector<2xi64>, a_type = f32, b_shape = dense<[2, 3]> : vector<2xi64>, b_type = f32, c_shape = dense<[40000, 3]> : vector<2xi64>, c_type = f32, transpose_in_0 = false}]
+  // CHECK-SAME:   : (!mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}>)
+  //
   // CHECK-NEXT: %[[PACKED_WEIGHTS:.*]] = mo.layout.transform(%[[WEIGHTS]])
   // CHECK-SAME:   [kgenParams = {a_shape = dense<[40000, 2]> : vector<2xi64>, a_type = f32, b_shape = dense<[2, 3]> : vector<2xi64>, b_type = f32, c_shape = dense<[40000, 3]> : vector<2xi64>, c_type = f32}]
-  // CHECK-SAME:   : !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}> -> !mo.tensor<[[[D0:.*]], [[D1:.*]]], f32, {layout = #mo.layout<KNkni>}>
+  // CHECK-SAME:   : !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}> -> !mo.tensor<[[[D0]], [[D1]]], f32, {layout = #mo.layout<KNkni>}>
   //
   // CHECK-NEXT: %[[MM1:.*]] = mo.matmul(%[[INPUT1]], %[[PACKED_WEIGHTS]])
   // CHECK-SAME:   : (!mo.tensor<[40000, 2], f32>, !mo.tensor<[[[D0]], [[D1]]], f32, {layout = #mo.layout<KNkni>}>) -> !mo.tensor<[40000, 3], f32>
   %mm1 = mo.matmul(%input1, %weights) : (!mo.tensor<[40000, 2], f32>, !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}>) -> !mo.tensor<[40000, 3], f32>
 
-  // CHECK-NEXT: mo.invoke_shape_func["pack_matmul_b_shape_func"]<() -> [[D0]], [[D1]]>(%0)
-  // CHECK-SAME:   [kgenParams = {a_shape = dense<[40000, 2]> : vector<2xi64>, a_type = f32, b_shape = dense<[2, 3]> : vector<2xi64>, b_type = f32, c_shape = dense<[40000, 3]> : vector<2xi64>, c_type = f32, transpose_in_0 = false}]
-  // CHECK-SAME:   : (!mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}>)
-  //
   // CHECK-NEXT: %[[PACKED_WEIGHTS:.*]] = mo.layout.transform(%[[WEIGHTS]])
   // CHECK-SAME:   [kgenParams = {a_shape = dense<[40000, 2]> : vector<2xi64>, a_type = f32, b_shape = dense<[2, 3]> : vector<2xi64>, b_type = f32, c_shape = dense<[40000, 3]> : vector<2xi64>, c_type = f32}]
   // CHECK-SAME:   : !mo.tensor<[2, 3], f32, {layout = #mo.layout<KN>}> -> !mo.tensor<[[[D0]], [[D1]]], f32, {layout = #mo.layout<KNkni>}>

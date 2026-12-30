@@ -350,7 +350,7 @@ def test_print_layout() raises:
 
 
 comptime _Leaf[s: Int, d: Int] = Layout[
-    Coord[ComptimeInt[s]].element_types, Coord[ComptimeInt[d]].element_types
+    Coord[ComptimeInt[s]].Ts, Coord[ComptimeInt[d]].Ts
 ]
 
 
@@ -378,8 +378,8 @@ def test_composition_splits_across_modes() raises:
 
 def test_composition_broadcast() raises:
     comptime B = Layout[
-        Coord[ComptimeInt[4], ComptimeInt[4]].element_types,
-        Coord[ComptimeInt[0], ComptimeInt[4]].element_types,
+        Coord[ComptimeInt[4], ComptimeInt[4]].Ts,
+        Coord[ComptimeInt[0], ComptimeInt[4]].Ts,
     ]
     assert_equal(
         _leaves[ComposedLayout[type_of(row_major[4, 4]()), B]](), [4, 0, 4, 1]
@@ -393,16 +393,59 @@ def test_composition_thread_value() raises:
         Coord[
             Coord[ComptimeInt[4], ComptimeInt[8]],
             Coord[ComptimeInt[2], ComptimeInt[2], ComptimeInt[2]],
-        ].element_types,
+        ].Ts,
         Coord[
             Coord[ComptimeInt[32], ComptimeInt[1]],
             Coord[ComptimeInt[16], ComptimeInt[8], ComptimeInt[128]],
-        ].element_types,
+        ].Ts,
     ]
     comptime RowMajorTV = type_of(composition(row_major[16, 16](), TV()))
     assert_equal(_leaves[RowMajorTV](), [4, 2, 8, 16, 2, 1, 2, 128, 2, 8])
     comptime ColMajorTV = type_of(composition(col_major[16, 16](), TV()))
     assert_equal(_leaves[ColMajorTV](), [4, 32, 8, 1, 2, 16, 2, 8, 2, 128])
+
+
+comptime _CuteA = Layout[
+    Coord[ComptimeInt[6], ComptimeInt[2]].Ts,
+    Coord[ComptimeInt[8], ComptimeInt[2]].Ts,
+]
+
+
+def test_composition_keeps_b_nesting() raises:
+    # CuTe's example: (6, 2):(8, 2) after (4, 3):(3, 1) is
+    # ((2, 2), 3):((24, 2), 8). The first leaf of B splits; the second does
+    # not, so it stays a scalar mode.
+    comptime B = Layout[
+        Coord[ComptimeInt[4], ComptimeInt[3]].Ts,
+        Coord[ComptimeInt[3], ComptimeInt[1]].Ts,
+    ]
+    comptime R = ComposedLayout[_CuteA, B]
+    comptime assert R._shape_types[0].is_tuple
+    comptime assert not R._shape_types[1].is_tuple
+    assert_equal(_leaves[R](), [2, 24, 2, 2, 3, 8])
+
+    # A nested B keeps its profile: ((2, 2), 3) in, ((2, 2), 3) out.
+    comptime NestedB = Layout[
+        Coord[Coord[ComptimeInt[2], ComptimeInt[2]], ComptimeInt[3]].Ts,
+        Coord[Coord[ComptimeInt[3], ComptimeInt[6]], ComptimeInt[1]].Ts,
+    ]
+    comptime N = ComposedLayout[_CuteA, NestedB]
+    comptime assert N._shape_types[0].is_tuple
+    comptime assert not N._shape_types[0].ParamListType[0].is_tuple
+    comptime assert not N._shape_types[0].ParamListType[1].is_tuple
+    assert_equal(_leaves[N](), [2, 24, 2, 2, 3, 8])
+
+
+def test_composition_coalesces_a() raises:
+    # (2, 2):(1, 2) is contiguous, so it coalesces to 4:1 and a 4:1 leaf of B
+    # does not split.
+    comptime A = Layout[
+        Coord[ComptimeInt[2], ComptimeInt[2]].Ts,
+        Coord[ComptimeInt[1], ComptimeInt[2]].Ts,
+    ]
+    comptime R = ComposedLayout[A, _Leaf[4, 1]]
+    comptime assert not R._shape_types[0].is_tuple
+    assert_equal(_leaves[R](), [4, 1])
 
 
 def main() raises:

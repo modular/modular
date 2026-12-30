@@ -130,9 +130,10 @@ class KVConnectorConfig(ConfigFileModel):
     """KV cache connector configuration: the connector type and its settings.
 
     The type travels with its settings so the two are configured as one
-    object::
-
-        --kv-connector-config '{"type": "rust_tiered"}'
+    object. MAX currently supports only the ``null`` connector type, the
+    default, so the fields after ``type`` configure connector types that MAX
+    doesn't support yet. See :class:`~max.nn.kv_cache.KVConnectorType` for
+    each type.
 
     Common fields are typed. Additional connector-specific fields pass through
     via ``extra="allow"`` and are accessible via ``model_extra``.
@@ -143,8 +144,8 @@ class KVConnectorConfig(ConfigFileModel):
     type: KVConnectorType = Field(
         default=KVConnectorType.null,
         description=(
-            "Type of KV cache connector to use. "
-            "Defaults to ``null`` (no external caching)."
+            "Type of KV cache connector to use. MAX currently supports only "
+            "``null`` (no external caching), the default."
         ),
     )
     """Type of KV cache connector to use."""
@@ -163,12 +164,10 @@ class KVConnectorConfig(ConfigFileModel):
         default=None,
         description=(
             "Maximum host memory (GiB) for KV cache offloading, used by the "
-            "tiered connector. When unset, sized to hold 1.5 times the device "
-            "page pool."
+            "tiered connector."
         ),
     )
-    """Maximum host memory in GiB for KV cache offloading. ``None`` sizes it to
-    1.5 times the device page pool."""
+    """Maximum host memory in GiB for KV cache offloading."""
 
     host_staging_alloc: HostStagingAlloc = Field(
         default="registered",
@@ -268,6 +267,15 @@ class KVConnectorConfig(ConfigFileModel):
         ),
     )
     """Whether the disk tier's reads and writes bypass the page cache (O_DIRECT)."""
+    use_disk_encryption: bool = Field(
+        default=False,
+        description=(
+            "Encrypt the rust_tiered disk tier with AES-256-GCM under a "
+            "per-process key that is held only in memory, so no KV cache "
+            "bytes reach the disk in the clear."
+        ),
+    )
+    """Whether the disk tier encrypts the blocks it writes."""
 
     sequence_major_striping: bool = Field(
         default=False,
@@ -282,17 +290,11 @@ class KVConnectorConfig(ConfigFileModel):
     block_store_endpoint: str | None = Field(
         default=None,
         description=(
-            "Endpoint for the co-located dKV service. Supports IPC "
-            "(ipc:///path) or TCP (tcp://host:port). "
-            "Required when the connector type is 'dkv'."
+            "Endpoint for the co-located dKV service that the ``dkv`` "
+            "connector uses."
         ),
     )
-    """Endpoint for the co-located dKV service.
-
-    Remote dKV endpoints are discovered at runtime from the Orchestrator's
-    per-request ``dkv_cache_hint``, not configured statically. The connector
-    parses the hint in Rust and dials each named instance itself.
-    """
+    """Endpoint for the co-located dKV service."""
 
 
 class KVCacheConfig(ConfigModel):
@@ -303,14 +305,19 @@ class KVCacheConfig(ConfigModel):
     kv_cache_page_size: int = Field(
         default=128,
         description=(
-            "The number of tokens in a single page in the paged KVCache."
+            "The number of tokens in a single page in the paged KV cache. "
+            "Defaults to ``128``."
         ),
     )
     """The number of tokens in a single page in the paged KV cache."""
 
     enable_prefix_caching: bool = Field(
         default=True,
-        description="Whether to enable prefix caching for the paged KVCache.",
+        description=(
+            "Whether to enable prefix caching for the paged KV cache. "
+            "Enabled by default, except on architectures that don't "
+            "support it."
+        ),
     )
     """Whether to enable prefix caching for the paged KV cache."""
 
@@ -322,7 +329,8 @@ class KVCacheConfig(ConfigModel):
             "request's replica to serve a cache hit. When disabled, "
             "cross-replica reuse is only served from the shared host/disk "
             "tier via the KV connector (or recomputed). Only relevant when "
-            "``data_parallel_degree > 1`` and prefix caching is enabled."
+            "``data_parallel_degree > 1`` and prefix caching is enabled. "
+            "Enabled by default."
         ),
     )
     """Whether DP cross-replica prefix-cache hits may be served by
@@ -332,12 +340,10 @@ class KVCacheConfig(ConfigModel):
         default_factory=KVConnectorConfig,
         description=(
             "KV cache connector configuration as inline JSON or a path to a "
-            "YAML/JSON file. The connector type is the ``type`` field, e.g. "
-            '``\'{"type": "rust_tiered"}\'``. Defaults to the ``null`` '
-            "connector (no external caching); each type has sensible defaults "
-            "for its remaining fields. Merges field-wise over a config file's "
-            "value, so overriding one field on the command line preserves the "
-            "rest."
+            "YAML or JSON file. The ``type`` field picks the connector. MAX "
+            "currently supports only ``null`` (no external caching), the "
+            "default. Merges field-wise over a config file's value, so "
+            "overriding one field on the command line preserves the rest."
         ),
     )
     """KV cache connector configuration, including the connector ``type``."""
@@ -347,7 +353,8 @@ class KVCacheConfig(ConfigModel):
         description=(
             "The fraction of device memory the process may use. The KV "
             "cache gets what is left of it after the weights, the measured "
-            "warmup peaks, graph capture and a fixed margin."
+            "warmup peaks, graph capture and a fixed margin. Defaults to "
+            "``0.95``."
         ),
     )
     """The fraction of available device memory the process should consume."""
@@ -355,16 +362,20 @@ class KVCacheConfig(ConfigModel):
     kv_cache_format: str | None = Field(
         default=None,
         description=(
-            "Override the default data type for the KV cache. "
+            "Override the default data type for the KV cache. By default, "
+            "the KV cache matches a ``float32``, ``float16`` or ``bfloat16`` "
+            "model's weight dtype, and uses ``bfloat16`` for FP8, FP6, FP4 "
+            "and GPTQ weights and ``float32`` for GGUF ``q4_k``, ``q4_0`` "
+            "and ``q6_k`` weights. "
             "Supported values: ``float32``, ``bfloat16``, ``float16``, "
             "``float8_e4m3fn``, ``float4_e2m1fn`` (alias ``float4_e2m1``). "
             "``float4_e2m1fn`` "
             "is NVFP4: two E2M1 values per byte with an E4M3 scale per 16 "
             "values. It is supported only by architectures that implement "
-            "it (MiniMax-M3 sparse attention on NVIDIA SM100 and AMD "
-            "MI355X/gfx950), and there it "
-            "also puts the indexer cache in NVFP4 unless "
-            "``indexer_kv_cache_format`` says otherwise."
+            "it, on NVIDIA SM100 and AMD MI355X (gfx950) GPUs. For an "
+            "architecture with a sparse-attention indexer, it also puts the "
+            "indexer cache in NVFP4 unless ``indexer_kv_cache_format`` says "
+            "otherwise."
         ),
     )
     """An override for the default data type of the KV cache."""
@@ -372,7 +383,7 @@ class KVCacheConfig(ConfigModel):
     indexer_kv_cache_format: str | None = Field(
         default=None,
         description=(
-            "Override the MiniMax sparse-indexer (IndexK) cache dtype, "
+            "Override the sparse-attention indexer (IndexK) cache dtype, "
             "independent of ``kv_cache_format``. "
             "Supported values: ``bfloat16``, ``float8_e4m3fn``, "
             "``float4_e2m1fn`` (alias ``float4_e2m1``). ``None`` (default) "
@@ -385,14 +396,15 @@ class KVCacheConfig(ConfigModel):
             "``--kv-cache-format=float4_e2m1fn``."
         ),
     )
-    """Independent IndexK cache dtype for MiniMax sparse attention."""
+    """Independent IndexK cache dtype for sparse-attention indexers."""
 
     state_pool_dtype: str | None = Field(
         default=None,
         description=(
             "Override the storage dtype of a hybrid model's recurrent state "
             "pools (SSM/linear-attention conv and recurrent state). The "
-            "architecture determines the default. An architecture that keeps "
+            "architecture, and for some pairings the selected speculative "
+            "method, determines the default. An architecture that keeps "
             "convolution history and recurrence in separate pools applies "
             "the override to recurrence only; one with a shared pool dtype "
             "applies it to both. Float32 storage preserves recurrent "
@@ -407,10 +419,8 @@ class KVCacheConfig(ConfigModel):
         description=(
             "Hash algorithm used for KV-cache block identity. "
             "``ahash64`` (default) is fast and non-cryptographic; "
-            "``sha256`` is a cryptographic 256-bit hasher (the dKV "
-            "external tier keys blocks by the first 64 bits of the "
-            "digest); both support an optional seed/salt for "
-            "prefix-cache isolation."
+            "``sha256`` is a cryptographic 256-bit hasher. Both "
+            "support an optional seed for prefix-cache isolation."
         ),
     )
     """Hash algorithm used for KV-cache block identity."""
@@ -426,21 +436,39 @@ class KVCacheConfig(ConfigModel):
     )
     """Optional 32-byte hex seed for KV-cache hashing."""
 
-    sparse_offload: bool = Field(
+    hisparse_offload: bool = Field(
         default=False,
         description=(
             "Build the graph for Hybrid HiSparse, which lets a decoding "
             "request give up the GPU copy of its older latent pages to a "
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
-            "ModuleV3 architecture reads it, and only with an FP8 latent "
-            "at data-parallel degree 1; everything else ignores it."
+            "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
+            "latent and no context parallelism. ``max serve`` takes it with "
+            "``--hisparse-host-gb``, and ``max generate`` refuses it. "
+            "Disabled by default."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
 
-    The exporter's ``--hisparse`` sets it; the sizes it implies are recorded
-    in the export's input-spec sidecar, which the engine checks at boot.
+    ``max export --hisparse-offload`` and gen-mef's ``--hisparse`` set it.
+    gen-mef records the sizes it implies in the input-spec sidecar; a
+    pipeline artifact marks the offloaded pool leaf, and its hot table's
+    width carries the hot pages.
+    """
+
+    hisparse_host_gb: float | None = Field(
+        default=None,
+        description=(
+            "The GiB of pinned host memory Hybrid HiSparse offloads latent "
+            "pages to, which ``--hisparse-offload`` needs on ``max serve``. "
+            "``max serve`` pins it at startup."
+        ),
+    )
+    """The size of Hybrid HiSparse's pinned host mirror, in GiB.
+
+    Read at engine boot, not by the graph, so it is no part of an exported
+    artifact.
     """
 
     _config_file_section_name: str = PrivateAttr(default="kv_cache_config")
@@ -468,6 +496,12 @@ class KVCacheConfig(ConfigModel):
         stride_alignment: int | None = None,
         scratch: bool = False,
         v_head_dim: int | None = None,
+        int32_value_row_ids: bool = True,
+        *,
+        request_private: bool = False,
+        replayed_window: bool = False,
+        mha_num_q_heads: int | None = None,
+        mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
         """Returns :class:`~max.nn.kv_cache.cache_params.KVCacheParams` built from this config.
 
@@ -486,6 +520,13 @@ class KVCacheConfig(ConfigModel):
             is_mla: Whether the model uses Multi-Latent Attention.
             num_q_heads: Number of query attention heads. Required when
                 ``is_mla`` is True.
+            mha_num_q_heads: The global query heads of the attention that
+                reads an MHA cache, recorded on its params. Ignored when
+                ``is_mla`` is set.
+            mha_attention_mask_window: The causal mask window in tokens of
+                the attention that reads an MHA cache, which can differ
+                from ``window_size``, recorded on its params. Ignored when
+                ``is_mla`` is set.
             kvcache_quant_config: KV cache quantization configuration.
             speculative_method: Speculative decoding method propagated from
                 :class:`~max.pipelines.speculative.SpeculativeConfig`.
@@ -515,6 +556,15 @@ class KVCacheConfig(ConfigModel):
             v_head_dim: Dimension of each value head, when it differs from
                 ``head_dim``. Defaults to ``None``, the same as ``head_dim``.
                 See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.v_head_dim`.
+            int32_value_row_ids: Whether the cache's kernels fold a value row
+                into an int32 id, which caps the pages the pool holds. See
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.int32_value_row_ids`.
+            request_private: Whether a prefix hit rebuilds the window cache's
+                pages instead of sharing them (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
+            replayed_window: Whether the window cache is a drafter's, which a
+                prefix hit needs only from the prompt end on (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`).
 
         Returns:
             The constructed KV cache parameters.
@@ -546,12 +596,17 @@ class KVCacheConfig(ConfigModel):
             stride_alignment=stride_alignment,
             scratch=scratch,
             v_head_dim=v_head_dim,
+            int32_value_row_ids=int32_value_row_ids,
+            request_private=request_private,
+            replayed_window=replayed_window,
         )
         if is_mla:
             if num_q_heads is None:
                 raise ValueError("num_q_heads is required when is_mla=True.")
             return MLAKVCacheParams(num_q_heads=num_q_heads, **shared_kwargs)
         return MHAKVCacheParams(
+            num_q_heads=mha_num_q_heads,
+            attention_mask_window=mha_attention_mask_window,
             n_kv_heads=n_kv_heads,
             allow_kv_head_replication=allow_kv_head_replication,
             **shared_kwargs,

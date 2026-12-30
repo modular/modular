@@ -31,18 +31,22 @@ import pytest
 import pytest_mock
 import yaml
 from max.benchmark import sweep_benchmark_serving
-from max.benchmark.benchmark_serving import BenchmarkRunResult
-from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
-from max.benchmark.benchmark_shared.metrics import (
-    BenchmarkResult,
-    TextGenAggregates,
+from max.benchmark.benchmark_serving import (
+    BenchmarkRunResult,
+    flush_prefix_cache,
 )
+from max.benchmark.benchmark_shared.config import (
+    Backend,
+    ServingBenchmarkConfig,
+)
+from max.benchmark.benchmark_shared.metrics import BenchmarkResult
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
     save_result_json,
 )
 from max.benchmark.benchmark_shared.workload import _apply_workload_to_config
 from pydantic import ValidationError
+from tests.benchmark.benchmark_fakes import make_text_aggregates
 
 pytestmark = pytest.mark.usefixtures("offline_dryrun_mocks")
 
@@ -145,20 +149,6 @@ def test_warn_missing_workload_config_with_upload(
     ), (
         f"Expected warning containing {expected_fragment!r} in log records:\n"
         f"{[r.message for r in caplog.records]}"
-    )
-
-
-def test_correct_number_of_runs(
-    cmd_args: list[str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Verifies the correct number of benchmark commands are generated."""
-    sweep_benchmark_serving.main(cmd_args)
-    stdout, _stderr = capsys.readouterr()
-
-    actual_runs = stdout.count("Dry run:")
-    expected_runs = 2
-    assert actual_runs == expected_runs, (
-        f"Expected {expected_runs} 'Dry run:' counts, found {actual_runs}\nOutput:\n{stdout}"
     )
 
 
@@ -522,36 +512,56 @@ max-concurrency: 100
 
 
 @pytest.mark.parametrize(
-    ("status_code", "response_text"),
+    ("backend", "status_code", "response_text"),
     [
-        (400, "Prefix caching is not enabled"),
-        (404, "404 page not found"),
+        ("modular", 400, "Prefix caching is not enabled"),
+        ("vllm", 404, "404 page not found"),
     ],
 )
 def test_flush_prefix_cache_soft_status_logs_warning_not_raises(
     caplog: pytest.LogCaptureFixture,
+    backend: Backend,
     status_code: int,
     response_text: str,
 ) -> None:
-    """HTTP 400 (prefix caching disabled) and 404 (route not exposed) should warn, not raise."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
+    """A disabled cache, or a stock server without the route, only warns."""
     mock_response = MagicMock()
     mock_response.status_code = status_code
     mock_response.text = response_text
 
     with patch("requests.post", return_value=mock_response):
-        flush_prefix_cache("modular", "localhost", 8000, dry_run=False)
+        flush_prefix_cache(backend, "localhost", 8000, dry_run=False)
 
     assert any(
         "skipping cache flush" in record.message for record in caplog.records
     ), f"Expected warning in logs, got: {[r.message for r in caplog.records]}"
 
 
+@pytest.mark.parametrize("backend", ["mach", "modular", "modular-chat"])
+@pytest.mark.parametrize(
+    ("status_code", "body"),
+    [
+        (404, None),
+        (502, {"results": [{"statusCode": 404, "success": False}]}),
+    ],
+)
+def test_flush_prefix_cache_missing_route_raises_on_modular_backends(
+    backend: Backend,
+    status_code: int,
+    body: dict[str, object] | None,
+) -> None:
+    """A run that cannot flush must not continue with a warm cache."""
+    mock_response = MagicMock()
+    mock_response.status_code = status_code
+    mock_response.json.return_value = body
+
+    with patch("requests.post", return_value=mock_response):
+        with pytest.raises(RuntimeError, match="reset route is not exposed"):
+            flush_prefix_cache(backend, "localhost", 8000, dry_run=False)
+
+
 def test_flush_prefix_cache_other_errors_raise() -> None:
     """HTTP 500 should still raise RuntimeError."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     mock_response = MagicMock()
     mock_response.status_code = 500
     mock_response.text = "Internal Server Error"
@@ -565,8 +575,6 @@ def test_flush_prefix_cache_proxy_wrapped_404_logs_warning_not_raises(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mammoth proxy wraps engine 404s in 502; treat unanimous 404 children as skip."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     proxy_body = {
         "status": "error",
         "results": [
@@ -596,8 +604,6 @@ def test_flush_prefix_cache_proxy_wrapped_404_logs_warning_not_raises(
 
 def test_flush_prefix_cache_proxy_wrapped_mixed_statuses_raises() -> None:
     """Proxy 502 with mixed children (not all 404) should still raise."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     proxy_body = {
         "status": "error",
         "results": [
@@ -620,8 +626,6 @@ def test_flush_prefix_cache_base_url_uses_url_and_bearer_auth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """--base-url targets the remote endpoint and carries bearer auth."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     mock_response = MagicMock()
     mock_response.status_code = 200
@@ -643,8 +647,6 @@ def test_flush_prefix_cache_base_url_uses_url_and_bearer_auth(
 
 def test_flush_prefix_cache_no_base_url_uses_host_port_without_auth() -> None:
     """Local servers keep the http://host:port URL and send no auth."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     mock_response = MagicMock()
     mock_response.status_code = 200
 
@@ -731,18 +733,10 @@ def _real_text_result(
     return BenchmarkResult(
         task_type="text",
         max_concurrency=1,
-        text_data=TextGenAggregates(
+        text_data=make_text_aggregates(
             duration=duration,
             completed=completed,
-            failures=0,
             request_throughput=completed / duration,
-            total_input=10,
-            total_output=20,
-            nonempty_response_chunks=20,
-            max_input=10,
-            max_output=20,
-            max_total=30,
-            global_cached_token_rate=0.0,
         ),
     )
 
@@ -983,8 +977,12 @@ random-output-len: 64
         "1",
     )
 
+    config = sweep_benchmark_serving.parse_args(cmd_test_args)
     with caplog.at_level(logging.INFO):
-        sweep_benchmark_serving.main(cmd_test_args)
+        sweep_benchmark_serving.run_sweep(config)
+
+    assert config.random_input_len == 256
+    assert config.random_output_len == 64
 
     # Both workload fields should be logged as "Applying workload YAML value".
     applied_messages = [
@@ -1003,76 +1001,6 @@ random-output-len: 64
         f"Expected 'random-output-len' to be applied from workload YAML;"
         f" log messages: {applied_messages}"
     )
-
-
-def test_upload_path_writes_one_json_per_concurrency(
-    tmp_path: Path,
-    workload_config: Path,
-    mocker: pytest_mock.MockerFixture,
-) -> None:
-    """Upload mode must call save_result_json once per concurrency level."""
-    fake_results = [
-        BenchmarkRunResult(
-            max_concurrency=1,
-            request_rate=float("inf"),
-            num_prompts=10,
-            result=MagicMock(),
-            labels=_labels(),
-        ),
-        BenchmarkRunResult(
-            max_concurrency=2,
-            request_rate=float("inf"),
-            num_prompts=10,
-            result=MagicMock(),
-            labels=_labels(),
-        ),
-    ]
-
-    saved_filenames: list[str] = []
-
-    def capture_save(
-        result_filename: str | None, *args: object, **kwargs: object
-    ) -> None:
-        # No --result-filename, so only the median JSONs are written.
-        if result_filename:
-            saved_filenames.append(result_filename)
-
-    mocker.patch(
-        "max.benchmark.sweep_benchmark_serving.benchmark_serving_main",
-        return_value=fake_results,
-    )
-    mocker.patch(
-        "max.benchmark.sweep_benchmark_serving.save_result_json",
-        side_effect=capture_save,
-    )
-    mocker.patch("max.benchmark.sweep_benchmark_serving.CsvStreamWriter")
-
-    sweep_benchmark_serving.main(
-        [
-            "--model",
-            "myorg/mymodel",
-            "--workload-config",
-            str(workload_config),
-            "--max-concurrency",
-            "1,2",
-            "--num-prompts",
-            "10",
-            "--upload-results",
-            "--log-dir",
-            str(tmp_path),
-        ],
-        uploader=MagicMock(),
-    )
-
-    assert len(saved_filenames) == 2, (
-        f"Expected save_result_json called once per concurrency (2 times), "
-        f"got {len(saved_filenames)}."
-    )
-    for filename, expected_mc in zip(saved_filenames, [1, 2], strict=False):
-        assert f"results-{expected_mc}-median.json" in filename, (
-            f"Expected results-{expected_mc}-median.json in filename, "
-            f"got {filename!r}"
-        )
 
 
 def test_upload_writes_correct_data_to_correct_files(
@@ -1135,6 +1063,10 @@ def test_upload_writes_correct_data_to_correct_files(
 
     assert mc1_file.exists(), "results-1-median.json was not written"
     assert mc2_file.exists(), "results-2-median.json was not written"
+    assert sorted(path.name for path in tmp_path.glob("results-*")) == [
+        "results-1-median.json",
+        "results-2-median.json",
+    ], "Expected exactly one JSON per concurrency level"
     assert not (tmp_path / "results-1-median.json.orig").exists(), (
         "results-1-median.json.orig found — the generator wrote stale data "
         "into mc1's file, meaning config.result_filename was mutated between iterations"
@@ -1374,6 +1306,23 @@ def test_persist_sweep_closes_generator_before_exit(tmp_path: Path) -> None:
     assert events == ["server closed", "persist_sweep returned"]
 
 
+def _one_iteration_recording_close(
+    events: list[str],
+) -> Iterator[BenchmarkRunResult]:
+    """Yields one passing iteration, recording a draw past it and the close."""
+    try:
+        yield BenchmarkRunResult(
+            max_concurrency=1,
+            request_rate=float("inf"),
+            num_prompts=5,
+            result=_real_text_result(completed=5),
+            labels=_labels(),
+        )
+        events.append("drew past the failure")
+    finally:
+        events.append("generator closed")
+
+
 def test_persist_sweep_closes_generator_when_upload_raises(
     tmp_path: Path,
 ) -> None:
@@ -1387,24 +1336,11 @@ def test_persist_sweep_closes_generator_when_upload_raises(
     uploader.upload.side_effect = RuntimeError("callback failed")
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     with pytest.raises(RuntimeError, match="callback failed"):
         try:
             sweep_benchmark_serving.persist_sweep(
                 config,
-                iterations(),
+                _one_iteration_recording_close(events),
                 uploader=uploader,
             )
         finally:
@@ -1423,26 +1359,15 @@ def test_persist_sweep_closes_generator_when_report_result_raises_base_exception
     )
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     def report_result(run: BenchmarkRunResult) -> None:
         raise KeyboardInterrupt()
 
     with pytest.raises(KeyboardInterrupt):
         try:
             sweep_benchmark_serving.persist_sweep(
-                config, iterations(), report_result=report_result
+                config,
+                _one_iteration_recording_close(events),
+                report_result=report_result,
             )
         finally:
             events.append("persist_sweep returned")

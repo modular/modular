@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Test pipelines ragged attention layer."""
 
+import itertools
 import math
 from collections.abc import Callable
 from functools import partial
@@ -435,6 +436,264 @@ def test_segment_flash_attention_ragged_gpu(
         torch.testing.assert_close(
             out_ragged[start:end], expected, rtol=1e-2, atol=2e-2
         )
+
+
+def _band_attention_reference(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    window: int,
+    scale: float,
+    sinks: torch.Tensor | None,
+) -> torch.Tensor:
+    """Band attention of one sequence; each head's sink is a zero-valued key.
+
+    The sink adds ``exp(sink)`` to the softmax denominator and nothing to the
+    output, so the reference appends one logit column per head and a zero
+    value row, in fp32.
+    """
+    group = q.shape[1] // k.shape[1]
+    positions = torch.arange(q.shape[0], device=q.device)
+    visible = (positions[:, None] - positions[None, :]).abs() < window
+    k = k.repeat_interleave(group, 1).float()
+    v = v.repeat_interleave(group, 1).float()
+    scores = torch.einsum("qhd,khd->hqk", q.float(), k) * scale
+    scores = scores.masked_fill(~visible, float("-inf"))
+    if sinks is not None:
+        sink_col = sinks.float()[:, None, None].expand(-1, q.shape[0], 1)
+        scores = torch.cat([scores, sink_col], dim=-1)
+        v = torch.cat([v, torch.zeros_like(v[:1])], dim=0)
+    probs = scores.softmax(dim=-1)
+    if sinks is not None:
+        probs = probs[..., :-1]
+        v = v[:-1]
+    return torch.einsum("hqk,khd->qhd", probs, v)
+
+
+@pytest.mark.parametrize("use_sink", [False, True])
+@pytest.mark.parametrize("head_dim", [64, 128])
+def test_band_flash_attention_ragged_gpu(
+    gpu_session: InferenceSession, head_dim: int, use_sink: bool
+) -> None:
+    n_heads, n_kv_heads = 32, 8
+    # A query sees keys with |q - k| <= 64. The lengths put sequence ends
+    # just inside, on and just past that band, and across the 128-key tile
+    # boundary, and the batch holds a lone token.
+    window = 65
+    lengths = [130, 1, 257, 66, 65, 200]
+    offsets = [0] + torch.cumsum(torch.tensor(lengths), 0).tolist()
+    total = offsets[-1]
+    scale = math.sqrt(1.0 / head_dim)
+    # Sinks from below the typical logit to well above it, so a kernel that
+    # drops the sink, or reads another head's, fails the tolerance below.
+    sinks = torch.linspace(-1.0, 5.0, n_heads).to(TORCH_DTYPE).cuda()
+
+    dtype = torch_dtype_to_max(TORCH_DTYPE)
+    q_type = TensorType(dtype, ["total", n_heads, head_dim], DeviceRef.GPU())
+    kv_type = TensorType(
+        dtype, ["total", n_kv_heads, head_dim], DeviceRef.GPU()
+    )
+    input_types = [
+        q_type,
+        kv_type,
+        kv_type,
+        TensorType(DType.uint32, ["offsets"], DeviceRef.GPU()),
+        TensorType(DType.uint32, [1], DeviceRef.CPU()),
+    ]
+    if use_sink:
+        input_types.append(TensorType(dtype, [n_heads], DeviceRef.GPU()))
+    with Graph("band_flash_attn", input_types=input_types) as g:
+        assert are_all_tensor_values(g.inputs)
+        q, k, v, row_offsets, max_seq_len, *sink_input = g.inputs
+        g.output(
+            flash_attention_ragged_gpu(
+                q,
+                k,
+                v,
+                row_offsets,
+                max_seq_len,
+                mask_variant=MHAMaskVariant.SLIDING_WINDOW_BAND_MASK,
+                scale=scale,
+                local_window_size=window,
+                sink_weights=sink_input[0] if use_sink else None,
+            )
+        )
+    model = gpu_session.load(g)
+
+    q_ragged = torch.randn(total, n_heads, head_dim, dtype=TORCH_DTYPE).cuda()
+    k_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    v_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    k_ragged, v_ragged = k_ragged.cuda(), v_ragged.cuda()
+    inputs = [
+        q_ragged,
+        k_ragged,
+        v_ragged,
+        torch.tensor(offsets, dtype=torch.uint32).cuda(),
+        torch.tensor([max(lengths)], dtype=torch.uint32),
+    ]
+    if use_sink:
+        inputs.append(sinks)
+    output = model.execute(*inputs)[0]
+    assert isinstance(output, Buffer)
+    out_ragged = torch.from_dlpack(output)
+
+    if use_sink:
+        # The sinks move the reference by more than the tolerance, so an op
+        # that ignores them cannot pass.
+        with_sinks = _band_attention_reference(
+            q_ragged[:130],
+            k_ragged[:130],
+            v_ragged[:130],
+            window,
+            scale,
+            sinks=sinks,
+        )
+        ignored = _band_attention_reference(
+            q_ragged[:130],
+            k_ragged[:130],
+            v_ragged[:130],
+            window,
+            scale,
+            sinks=None,
+        )
+        with pytest.raises(AssertionError):
+            torch.testing.assert_close(
+                ignored, with_sinks, rtol=1e-2, atol=2e-2
+            )
+
+    for start, end in itertools.pairwise(offsets):
+        expected = _band_attention_reference(
+            q_ragged[start:end],
+            k_ragged[start:end],
+            v_ragged[start:end],
+            window,
+            scale,
+            sinks=sinks if use_sink else None,
+        )
+        torch.testing.assert_close(
+            out_ragged[start:end].float(), expected, rtol=1e-2, atol=2e-2
+        )
+
+
+@pytest.mark.parametrize("head_dim", [64, 128])
+def test_null_mask_sink_flash_attention_ragged_gpu(
+    gpu_session: InferenceSession, head_dim: int
+) -> None:
+    """Sinks without a window: the op claims sinks work with every mask."""
+    n_heads, n_kv_heads = 32, 8
+    lengths = [130, 1, 257, 66]
+    offsets = [0] + torch.cumsum(torch.tensor(lengths), 0).tolist()
+    total = offsets[-1]
+    scale = math.sqrt(1.0 / head_dim)
+    sinks = torch.linspace(-1.0, 5.0, n_heads).to(TORCH_DTYPE).cuda()
+
+    dtype = torch_dtype_to_max(TORCH_DTYPE)
+    q_type = TensorType(dtype, ["total", n_heads, head_dim], DeviceRef.GPU())
+    kv_type = TensorType(
+        dtype, ["total", n_kv_heads, head_dim], DeviceRef.GPU()
+    )
+    with Graph(
+        "null_mask_sink_flash_attn",
+        input_types=[
+            q_type,
+            kv_type,
+            kv_type,
+            TensorType(DType.uint32, ["offsets"], DeviceRef.GPU()),
+            TensorType(DType.uint32, [1], DeviceRef.CPU()),
+            TensorType(dtype, [n_heads], DeviceRef.GPU()),
+        ],
+    ) as g:
+        assert are_all_tensor_values(g.inputs)
+        q, k, v, row_offsets, max_seq_len, sink_input = g.inputs
+        g.output(
+            flash_attention_ragged_gpu(
+                q,
+                k,
+                v,
+                row_offsets,
+                max_seq_len,
+                mask_variant=MHAMaskVariant.NULL_MASK,
+                scale=scale,
+                sink_weights=sink_input,
+            )
+        )
+    model = gpu_session.load(g)
+
+    q_ragged = torch.randn(total, n_heads, head_dim, dtype=TORCH_DTYPE).cuda()
+    k_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    v_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    k_ragged, v_ragged = k_ragged.cuda(), v_ragged.cuda()
+    output = model.execute(
+        q_ragged,
+        k_ragged,
+        v_ragged,
+        torch.tensor(offsets, dtype=torch.uint32).cuda(),
+        torch.tensor([max(lengths)], dtype=torch.uint32),
+        sinks,
+    )[0]
+    assert isinstance(output, Buffer)
+    out_ragged = torch.from_dlpack(output)
+
+    for start, end in itertools.pairwise(offsets):
+        # A window wider than the sequence makes every key visible.
+        expected = _band_attention_reference(
+            q_ragged[start:end],
+            k_ragged[start:end],
+            v_ragged[start:end],
+            end - start + 1,
+            scale,
+            sinks=sinks,
+        )
+        torch.testing.assert_close(
+            out_ragged[start:end].float(), expected, rtol=1e-2, atol=2e-2
+        )
+
+
+def test_flash_attention_ragged_gpu_rejects_bad_sink_weights() -> None:
+    qkv_type = TensorType(DType.bfloat16, [8, 4, 64], DeviceRef.GPU())
+    with Graph(
+        "bad_sink_weights",
+        input_types=[
+            qkv_type,
+            qkv_type,
+            qkv_type,
+            TensorType(DType.uint32, ["offsets"], DeviceRef.GPU()),
+            TensorType(DType.uint32, [1], DeviceRef.CPU()),
+            TensorType(DType.bfloat16, [3], DeviceRef.GPU()),
+            TensorType(DType.float32, [4], DeviceRef.GPU()),
+            TensorType(DType.bfloat16, [4], DeviceRef.GPU()),
+            TensorType(DType.int32, [8], DeviceRef.GPU()),
+        ],
+    ) as g:
+        assert are_all_tensor_values(g.inputs)
+        (
+            q,
+            k,
+            v,
+            row_offsets,
+            max_seq_len,
+            short_sinks,
+            fp32_sinks,
+            sinks,
+            segment_ids,
+        ) = g.inputs
+        attend = partial(
+            flash_attention_ragged_gpu,
+            q,
+            k,
+            v,
+            row_offsets,
+            max_seq_len,
+            mask_variant=MHAMaskVariant.NULL_MASK,
+            scale=0.125,
+        )
+        with pytest.raises(ValueError, match="sink_weights to have shape"):
+            attend(sink_weights=short_sinks)
+        with pytest.raises(ValueError):
+            attend(sink_weights=fp32_sinks)
+        with pytest.raises(ValueError, match="together with segment_ids"):
+            attend(sink_weights=sinks, segment_ids=segment_ids)
+        g.output(q)
 
 
 def test_segment_flash_attention_ragged_gpu_rejects_short_ids() -> None:

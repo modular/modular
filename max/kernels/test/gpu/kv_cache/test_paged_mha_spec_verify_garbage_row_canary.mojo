@@ -85,7 +85,7 @@ comptime LAYER_IDX = 0
 
 def _fill_randn[
     dtype: DType
-](buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
+](mut buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
     """Fills `buf` with standard normals, going through bf16 for narrow dtypes.
     """
     var tmp = ctx.enqueue_create_host_buffer[.bfloat16](n)
@@ -191,8 +191,8 @@ def _run_paged_mha[
         KVCacheStaticParams(num_heads=head_kv, head_size=head_dim),
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout

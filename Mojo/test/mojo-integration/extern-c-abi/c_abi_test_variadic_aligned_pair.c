@@ -10,7 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// Mojo test: test_variadic_aligned_pair.mojo
 
 #include <stdarg.h>
 

@@ -28,10 +28,11 @@ reads each device's memory manager:
   pool the captured graphs keep for good beside the eager forwards.
 
 The cache gets, on the device with the least left, ``total *
-device_memory_utilization - resident - eager - capture - margin``; ``max_length``
-is clamped to what that cache holds, and an unset ``max_batch_size`` is
-halved while the warmups run out of memory or leave no room for one prefill
-chunk. The pipeline then swaps the null cache for the real one. Graph
+device_memory_utilization - resident - eager - capture - margin``, less a
+host reserve on unified memory; ``max_length`` is clamped to what that cache
+holds, and an unset ``max_batch_size`` is halved while the warmups run out of
+memory or leave no room for one prefill chunk. The pipeline then swaps the
+null cache for the real one. Graph
 capture runs after, against the real cache's addresses, and
 :func:`check_capture` holds it to its share: the graphs a model captures
 share one memory pool and replay one at a time, so they keep about what
@@ -49,7 +50,7 @@ import gc
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +73,7 @@ __all__ = [
     "run_warmups",
     "size_kv_cache",
     "sizes_after_load",
+    "unified_manager_budget",
     "unmeasured_budget",
 ]
 
@@ -85,6 +87,9 @@ DEFAULT_MARGIN_BYTES = GIB
 UNMEASURED_TRANSIENT_BYTES = 6 * GIB
 """Held back per device when nothing can be measured (no memory manager, a
 host-only pipeline, or measuring turned off)."""
+
+_UNIFIED_HOST_RESERVE_BYTES = 8 * GIB
+"""Held back for the host on a GPU that shares its memory."""
 
 MARGIN_ENV = "MAX_MEMORY_LEDGER_MARGIN_BYTES"
 DISABLE_ENV = "MAX_MEMORY_MEASURE_DISABLE"
@@ -102,7 +107,7 @@ def measuring_disabled() -> bool:
 
 
 @contextlib.contextmanager
-def measuring_off() -> Iterator[None]:
+def measuring_off() -> Generator[None]:
     """Turns measuring off for a block.
 
     A tool that builds a pipeline only to record its graphs sizes the cache
@@ -122,16 +127,17 @@ def measuring_off() -> Iterator[None]:
 def sizes_after_load(devices: Sequence[Device]) -> bool:
     """Whether the planner leaves the budget until the weights are resident.
 
-    True on GPUs. The pipeline then builds against the null cache and
-    :func:`size_kv_cache` sizes the real one from what is resident: from the
-    warmups' peaks when it :func:`measures`, else with the fixed transient
-    reserve. Before loading, the checkpoint's bytes split evenly undercount
-    what each GPU holds (replicated weights, buffers allocated at load).
+    True on GPUs and on devices that ``budgets_from_free_memory``. The
+    pipeline then builds against the null cache and :func:`size_kv_cache`
+    sizes the real one from what is resident: from the warmups' peaks when
+    it :func:`measures`, else from :func:`unmeasured_budget`. Before
+    loading, the checkpoint's bytes split evenly undercount what each device
+    holds (replicated weights, buffers and programs allocated at load).
     """
     return (
         not is_virtual_device_mode()
         and bool(devices)
-        and all(_is_gpu(d) for d in devices)
+        and all(_is_gpu(d) or d.budgets_from_free_memory for d in devices)
     )
 
 
@@ -140,11 +146,37 @@ def measures(devices: Sequence[Device]) -> bool:
 
     Read before any device memory is touched, so it cannot ask the memory
     manager; :func:`measurable` asks once the pipeline holds its weights.
-    Only GPUs measure. An accelerator that compiles its programs ahead
-    allocates their memory as it loads, so the planner sizes its cache from
-    what is free before loading, as :func:`unmeasured_budget` describes.
+    Only GPUs measure. A device that ``budgets_from_free_memory`` gives its
+    cache a share of what is free once loaded. Any other accelerator
+    compiles its programs ahead and allocates their memory as it loads, so
+    the planner sizes its cache from what is free before loading. Both are
+    as :func:`unmeasured_budget` describes.
     """
-    return not measuring_disabled() and sizes_after_load(devices)
+    return (
+        not measuring_disabled()
+        and sizes_after_load(devices)
+        and not any(d.budgets_from_free_memory for d in devices)
+    )
+
+
+def _host_reserve_bytes(device: Device) -> int:
+    """Bytes a GPU that shares its memory with the host holds back for it."""
+    if _is_gpu(device) and device.is_host_unified:
+        return _UNIFIED_HOST_RESERVE_BYTES
+    return 0
+
+
+def unified_manager_budget(device: Device, utilization: float) -> int | None:
+    """The memory manager budget for a unified-memory GPU, else ``None``.
+
+    It matches what the ledger can hand out: ``total * utilization`` less
+    what is in use and the host reserve.
+    """
+    reserve = _host_reserve_bytes(device)
+    if not reserve:
+        return None
+    total = int(device.stats["total_memory"])
+    return int(total * utilization) - _used_bytes(device) - reserve
 
 
 def _is_gpu(device: Device) -> bool:
@@ -168,6 +200,7 @@ class DeviceLedger:
     """What captured graphs keep for good: the decode warmup's peak when
     graph capture is on, since every captured graph shares one pool."""
     driver_fallbacks: int = 0
+    host_reserve_bytes: int = 0
 
     @property
     def transient_bytes(self) -> int:
@@ -176,7 +209,11 @@ class DeviceLedger:
 
     def usable_bytes(self, utilization: float) -> int:
         """Memory this device may give the KV cache under ``utilization``."""
-        return int(self.total_bytes * utilization) - self.resident_bytes
+        return (
+            int(self.total_bytes * utilization)
+            - self.resident_bytes
+            - self.host_reserve_bytes
+        )
 
     def cache_bytes(self, utilization: float, margin: int) -> int:
         """What this device leaves for the cache once every claim is paid."""
@@ -240,9 +277,9 @@ def _unmeasured_share(device: Device, utilization: float) -> int:
 
     A GPU allocates its transients per step: it gets its share of
     ``total * utilization`` less what it holds and a fixed transient reserve.
-    An accelerator that compiles its programs ahead allocated their memory at
-    load, outside any budget, so it gets ``utilization`` of what is free
-    (before weights load, exactly what the per-model estimators gave it).
+    Any other accelerator gets ``utilization`` of what is free: before weights
+    load, exactly what the per-model estimators gave it; after, on a device
+    that ``budgets_from_free_memory``, what its weights and programs left.
     One that cannot report what is free (a plugin HAL's ``None``) gets
     ``utilization`` of its total, the most that could be free.
     """
@@ -252,6 +289,7 @@ def _unmeasured_share(device: Device, utilization: float) -> int:
             int(total * utilization)
             - _used_bytes(device)
             - UNMEASURED_TRANSIENT_BYTES
+            - _host_reserve_bytes(device)
         )
     free = device.stats.get("free_memory")
     return int((int(free) if free is not None else total) * utilization)
@@ -589,7 +627,13 @@ def _serves_images(config: Any) -> bool:
 
 
 def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
-    """Prefills ``contexts`` and decodes ``steps - 1`` more tokens."""
+    """Prefills ``contexts`` and runs up to ``steps - 1`` more steps.
+
+    A finished request leaves the batch, as the scheduler drops it. A step
+    can add more than one token (a block-diffusion canvas), and a request
+    stepped past its ``max_length`` reaches more KV pages than the graph's
+    lookup tables are sized for.
+    """
     from max.pipelines.modeling.types.pipeline_variants.text_generation import (
         TextGenerationInputs,
     )
@@ -600,9 +644,13 @@ def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
         for _ in range(steps):
             batches: list[list[Any]] = [[] for _ in range(dp)]
             for ctx, r in zip(contexts, replicas, strict=True):
+                if ctx.is_done:
+                    continue
                 if not kv.contains(ctx):
                     kv.alloc_dummy(ctx, replica_idx=r)
                 batches[r].append(ctx)
+            if not any(batches):
+                break
             pipeline.execute(TextGenerationInputs(batches=batches))
         # An overlapped pipeline returns a step late: one more drains it.
         if type(pipeline).__name__.startswith("Overlap"):
@@ -774,9 +822,20 @@ def run_warmups(
     return peaks
 
 
+_MANAGER_BUDGET_MISSES = (
+    "request exceeds memory manager chunk size",
+    "remaining memory manager capacity is insufficient",
+)
+"""Memory manager misses that a smaller batch can avoid, unlike its setup
+failures."""
+
+
 def _is_oom(e: BaseException) -> bool:
+    message = str(e).lower()
     return (
-        "out of memory" in str(e).lower() or "oom" in type(e).__name__.lower()
+        "out of memory" in message
+        or any(reason in message for reason in _MANAGER_BUDGET_MISSES)
+        or "oom" in type(e).__name__.lower()
     )
 
 
@@ -818,6 +877,7 @@ def _measure(
                 if captures
                 else 0,
                 driver_fallbacks=stats["driver_fallbacks"],
+                host_reserve_bytes=_host_reserve_bytes(d),
             )
         )
     return out
@@ -844,14 +904,13 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         max_seq_len_fitting_in_cache,
     )
 
-    from .memory_plan import vision_cache_plan
+    from .memory_plan import apply_single_alloc_cap, vision_cache_plan
 
     config = pipeline.pipeline_config
     devices: list[Device] = list(pipeline._devices)
     model = pipeline._pipeline_model
     params = model.kv_params
     utilization = config.model.kv_cache.device_memory_utilization
-    is_di = config.runtime.is_disaggregated
     model_name = config.model.model_name
     max_length = plan.planned_max_length
     assert max_length is not None
@@ -868,7 +927,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         available_cache_memory=1 << 50,
         max_batch_size=1,
         max_seq_len=chunk,
-        is_di_enabled=is_di,
         model_name=model_name,
     )
 
@@ -900,7 +958,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
                 max_seq_len=length,
                 session=pipeline.session,
                 available_cache_memory=cache_bytes,
-                is_di_enabled=is_di,
                 model_name=model_name,
                 max_num_input_tokens=config.runtime.max_num_input_tokens,
             ),
@@ -910,10 +967,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
 
     def carve(cache_bytes: int) -> tuple[int, Any]:
         """The KV bytes and vision cache plan ``cache_bytes`` leaves."""
-        # One buffer per device; a device caps its largest allocation.
-        cache_bytes = min(
-            cache_bytes, sum(d.max_single_alloc_size for d in devices)
-        )
+        cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
         vision_bytes, vision = vision_cache_plan(
             config, plan.vision_cache_plan, cache_bytes, len(devices)
         )
@@ -941,8 +995,10 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         capacity = max_seq_len_fitting_in_cache(
             params=params,
             available_cache_memory=kv_bytes,
-            is_di_enabled=is_di,
             model_name=model_name,
+            # The manager prefills in chunks of this length, or
+            # encodes a prompt whole when it is None.
+            max_num_input_tokens=config.runtime.max_num_input_tokens,
         )
         length = max_length
         if capacity is not None and capacity < max_length:
@@ -957,24 +1013,37 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         logger.info("cache_memory: %s", to_human_readable_bytes(kv_bytes))
         return install(kv_bytes, batch_size, length, vision)
 
-    if measuring_disabled():
-        unmeasured = "measuring is off"
-    elif config.runtime.eager:
-        # Warmups at the largest shapes would run the decoder op by op, which
-        # can take hours on a big model.
-        unmeasured = "eager mode would run the warmups op by op"
-    elif not measurable(devices):
-        unmeasured = "the memory manager reports no statistics"
+    if all(d.budgets_from_free_memory for d in devices):
+        unmeasured = "the devices budget from free memory"
+        sized_with = f"{utilization} of what is free"
+        level = logging.INFO
     else:
-        unmeasured = None
+        sized_with = (
+            f"a fixed {to_human_readable_bytes(UNMEASURED_TRANSIENT_BYTES)} "
+            "transient reserve per GPU"
+        )
+        level = logging.WARNING
+        if measuring_disabled():
+            unmeasured = "measuring is off"
+        elif config.runtime.eager:
+            # Warmups at the largest shapes would run the decoder op by op,
+            # which can take hours on a big model.
+            unmeasured = "eager mode would run the warmups op by op"
+        elif not measurable(devices):
+            unmeasured = "the memory manager reports no statistics"
+        else:
+            unmeasured = None
     if unmeasured is not None:
-        # What the weights left, less the fixed transient reserve.
-        cache_bytes = unmeasured_budget(devices, utilization)
-        logger.warning(
-            "memory ledger: %s, so the KV cache is sized with a fixed %s "
-            "transient reserve per GPU",
+        # What the weights left, less a GPU's fixed transient reserve. The
+        # null slab is still allocated, but the real cache takes its place.
+        cache_bytes = unmeasured_budget(devices, utilization) + (
+            null_slab_bytes * len(devices)
+        )
+        logger.log(
+            level,
+            "memory ledger: %s, so the KV cache is sized with %s",
             unmeasured,
-            to_human_readable_bytes(UNMEASURED_TRANSIENT_BYTES),
+            sized_with,
         )
         if cache_bytes <= 0:
             raise RuntimeError(
@@ -1027,7 +1096,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
             raise RuntimeError(
                 f"The model does not fit at max_batch_size={batch}: {detail}. "
                 "Try a smaller --max-batch-size, a smaller "
-                "--max-batch-input-tokens, a higher "
+                "--max-batch-input-tokens, a smaller --max-length, a higher "
                 "--device-memory-utilization, or more devices."
             )
         logger.warning(
@@ -1045,7 +1114,10 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
                 max_seq_len=max_length,
                 max_num_input_tokens=config.runtime.max_num_input_tokens,
             ),
-            dataclasses.replace(plan, planned_max_batch_size=batch),
+            # The planned vision row has no bytes until finish() carves them.
+            dataclasses.replace(
+                plan, planned_max_batch_size=batch, vision_cache_plan=None
+            ),
         )
     for i, m in enumerate(ledgers):
         if m.driver_fallbacks:

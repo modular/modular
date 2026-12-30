@@ -18,8 +18,9 @@ to shared memory. `CpAsyncEngine` completes the copies two ways. Its
 `Groups` route is `cp.async.commit_group`, which closes a group of the
 thread's copies, and `cp.async.wait_group`, which waits until at most a
 given number of groups are outstanding. Its `Barrier` route is
-`cp.async.mbarrier.arrive`, which seals the thread's copies onto an
-mbarrier that any thread can wait on.
+`cp.async.mbarrier.arrive.noinc`, which seals the thread's copies onto an
+mbarrier that any thread can wait on, as one of the arrivals the barrier
+expects.
 
 The bulk copy, `cp.async.bulk`, is B200-specific and lives in
 `layout.atoms.b200.cp_async`.
@@ -105,8 +106,11 @@ struct CpAsyncGroups(Grouped):
 
 @fieldwise_init
 struct CpAsyncMBarrierArrive[origin: MutOrigin](CommitAtom, not Deinitable):
-    """`cp.async.mbarrier.arrive`: arrives on an mbarrier once every
+    """`cp.async.mbarrier.arrive.noinc`: arrives on an mbarrier once every
     `cp.async` the thread issued before it has completed.
+
+    The seal is one of the arrivals the barrier's phase expects, so the
+    barrier's arrival count includes one for each seal in a phase.
 
     Parameters:
         origin: The origin of the barrier.
@@ -118,14 +122,16 @@ struct CpAsyncMBarrierArrive[origin: MutOrigin](CommitAtom, not Deinitable):
     @always_inline
     def __call__(deinit self):
         """Seals the thread's earlier copies onto `barrier`."""
-        async_copy_arrive(self.barrier)
+        # Without `.noinc` the instruction adds a pending arrival before its
+        # asynchronous arrive-on, so the seal would not count as an arrival.
+        async_copy_arrive[noinc=True](self.barrier)
 
 
 struct CpAsyncArrivals(SealsToBarrier):
     """`cp.async` copies sealed onto an mbarrier: any thread waits on it."""
 
     comptime Seal[origin: MutOrigin] = CpAsyncMBarrierArrive[origin]
-    """`cp.async.mbarrier.arrive`, built with its barrier.
+    """`cp.async.mbarrier.arrive.noinc`, built with its barrier.
 
     Parameters:
         origin: The barrier's origin.
@@ -159,7 +165,7 @@ struct CpAsync[dt: DType, bytes: Int](TransferAtom):
         bytes: The bytes one issue copies: 4, 8 or 16.
     """
 
-    comptime shape_values = ParameterList.of[
+    comptime shape_values = ParameterList.Of[
         Self.bytes // size_of[Self.dt]()
     ]().values
     """One issue moves `bytes` bytes of elements."""

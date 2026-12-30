@@ -14,10 +14,16 @@
 #ifndef KGEN_TOOL_COMMON_DEBUG_H
 #define KGEN_TOOL_COMMON_DEBUG_H
 
+#include "Support/SymbolExport.h"
+
+// The debug state lives in a shared library, so a `dlopen`'d compiler plugin
+// reads the `-kgen-debug-only` value the host parsed.
+
 namespace M::KGEN {
 
 #ifndef NDEBUG
-bool isCurrentDebugTypeLevel(const char *Type, unsigned level);
+MODULAR_CXX_EXPORT bool isCurrentDebugTypeLevel(const char *Type,
+                                                unsigned level);
 
 /// KGEN_DEBUG_WITH_TYPE_LEVEL macro - This macro should be used by passes to
 /// emit debug information.  If the '-kgen-debug-only' option is specified on
@@ -62,9 +68,9 @@ bool isCurrentDebugTypeLevel(const char *Type, unsigned level);
 #define KGEN_DEBUG(LEVEL, ...)                                                 \
   KGEN_DEBUG_WITH_TYPE_LEVEL(KGEN_DEBUG_TYPE, LEVEL, __VA_ARGS__)
 
-extern bool debugFlag;
+MODULAR_CXX_EXPORT extern bool debugFlag;
 
-void initializeDebugOptions();
+MODULAR_CXX_EXPORT void initializeDebugOptions();
 
 } // namespace M::KGEN
 #endif // KGEN_TOOL_COMMON_DEBUG_H

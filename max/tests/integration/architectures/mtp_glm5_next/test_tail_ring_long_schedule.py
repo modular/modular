@@ -141,13 +141,13 @@ def _compile(defer: bool) -> _Rig:
                     KpoolTailReplayInputs(
                         k=Tensor.from_graph_value(k),
                         gate=Tensor.from_graph_value(gate),
-                        tail=Tensor.from_graph_value(tail),
                         slot_idx=Tensor.from_graph_value(slots),
                         cache_lengths=Tensor.from_graph_value(clen),
                         kpool=KPOOL,
                     )
                 ]
             ],
+            Tensor.from_graph_value(tail),
             Tensor.from_graph_value(row_indices),
             Tensor.from_graph_value(replay_offsets),
             Tensor.from_graph_value(k_scalar),

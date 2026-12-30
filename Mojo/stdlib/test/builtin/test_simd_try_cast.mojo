@@ -13,6 +13,7 @@
 
 from std.iter import filter
 from std.itertools import product
+from std.simd import TryCastSIMDError
 from std.testing import assert_equal, assert_raises, TestSuite
 from test_utils import check_write_to
 
@@ -59,11 +60,11 @@ def check_try_cast[src: DType, dst: DType, width: Int](value: Int256) raises:
         var actual = cast_or_none[dst](input)
         var correct: Bool
         match actual:
-            case .Some(result):
+            case .some(result):
                 correct = (
                     expected and result.cast[.int256]() == input.cast[.int256]()
                 )
-            case .None:
+            case .none:
                 correct = not expected
         if not correct:
             var outcome = String(t"return {input}") if expected else "raise"
@@ -107,21 +108,21 @@ def test_try_cast_256_bit() raises:
     assert_equal(UInt128.max.try_cast[.int256](), Int256(UInt128.max))
     assert_equal(Int256(-128).try_cast[.int8](), -128)
     assert_equal(UInt256(UInt64.max).try_cast[.uint64](), UInt64.max)
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = UInt256.max.try_cast[.int256]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = (UInt256(Int256.max) + 1).try_cast[.int256]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = Int256(-1).try_cast[.uint256]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = (UInt256(UInt64.max) + 1).try_cast[.uint64]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = Int256(128).try_cast[.int8]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = Int256(-129).try_cast[.int8]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = UInt256.max.try_cast[.int8]()
-    with assert_raises():
+    with assert_raises[TryCastSIMDError]():
         _ = Int8(-1).try_cast[.uint256]()
 
 

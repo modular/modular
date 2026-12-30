@@ -50,4 +50,4 @@ def use() -> Int:
 # CHECK: kgen.conformance @std::@builtin::@stubs::@ImplicitlyCopyable
 # CHECK: kgen.conformance @std::@builtin::@stubs::@TrivialRegisterPassable
 # CHECK: kgen.conformance @std::@builtin::@stubs::@RegisterPassable
-# CHECK: kgen.conformance @"##__mojo_closure__##"
+# CHECK: kgen.conformance @"##__mojo_closure_mut__##"

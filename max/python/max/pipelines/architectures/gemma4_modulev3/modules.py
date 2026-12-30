@@ -27,15 +27,11 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
 )
-from max.pipelines.architectures.gemma4.vision_model.vision_spec import (
-    gemma4_checkpoint_vision_metadata,
-    gemma4_vision_preprocess_spec,
-)
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -44,16 +40,25 @@ from max.tensor.sharding import DeviceMesh
 from .gemma4 import Gemma4
 from .model_config import Gemma4Config
 from .vision_model.vision_model import Gemma4VisionModel
+from .vision_model.vision_spec import (
+    gemma4_checkpoint_vision_metadata,
+    gemma4_vision_preprocess_spec,
+)
 
 
-class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Gemma4Decoder(
+    Module[[RowDecoderInputs[Tensor]], TailOutputs | tuple[Tensor, ...]]
+):
     """Runs the existing language tower with the shared semantic input tree."""
 
     graph_name = "Gemma4"
     consumes_vision = True
+    supports_device_graph_synthesis = True
+    supports_pipeline_stages = True
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -74,8 +79,14 @@ class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     @classmethod
     def vision_input_types(
         cls, config: Gemma4Config, mesh: DeviceMesh
-    ) -> VisionInputs[TensorType]:
-        """Declares device-zero image inputs even for text-only checkpoints."""
+    ) -> VisionInputs[TensorType] | None:
+        """Declares device-zero image inputs, or none without a vision tower.
+
+        Without a tower, the pipeline encodes no images,
+        so it has no image buffers to pass.
+        """
+        if config.vision_config is None:
+            return None
         device = DeviceRef.from_device(mesh.devices[0])
         return VisionInputs(
             embeddings=TensorType(
@@ -88,24 +99,27 @@ class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
-        """Runs text and image rows, retaining the existing KV layout."""
-        assert inputs.vision is not None
-        output = self.model(
+    def forward(
+        self, inputs: RowDecoderInputs[Tensor]
+    ) -> TailOutputs | tuple[Tensor, ...]:
+        """Runs text and image rows, retaining the existing KV layout.
+
+        A pipeline stage before the last returns each device's hidden
+        states, which the next stage takes as its stage boundary.
+        """
+        vision = inputs.vision
+        return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
-            inputs.vision.embeddings,
-            inputs.vision.scatter_indices,
+            vision.embeddings if vision is not None else None,
+            vision.scatter_indices if vision is not None else None,
             *tree.leaves(inputs.kv),
-        )
-        # The outputs are replicated, and a serving engine reads them from one
-        # device.
-        output = tuple(t.local_shards[0] for t in output)
-        return DecoderOutputs(
-            next_token_logits=output[0],
-            logits=output[1] if len(output) == 3 else None,
-            logit_offsets=output[2] if len(output) == 3 else None,
+            boundary=(
+                None
+                if inputs.stage_boundary is None
+                else list(inputs.stage_boundary)
+            ),
         )
 
 
@@ -176,7 +190,7 @@ class Gemma4Vision(Gemma4VisionModel):
     def vision_preprocess_spec(
         cls, pipeline_config: PipelineConfig, config: Gemma4Config
     ) -> GraphSpec:
-        """Returns the graph-API Gemma 4's image preprocessing graph."""
+        """Returns the graph that preprocesses one image for the tower."""
         return gemma4_vision_preprocess_spec(
             pipeline_config, config.unquantized_dtype
         )

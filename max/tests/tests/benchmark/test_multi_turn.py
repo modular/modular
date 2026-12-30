@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import random
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Generic, TypedDict, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import msgspec
 import pytest
-from max.benchmark.benchmark_shared.config import SamplingConfig
+from max.benchmark.benchmark_shared.config import (
+    SamplingConfig,
+    ServingBenchmarkConfig,
+)
 from max.benchmark.benchmark_shared.datasets.response_format_augmentation import (
     move_first_turn_response_format,
 )
@@ -33,6 +36,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     ChatSession,
     ImageContentBlock,
+    IndexedChatSession,
     OpenAIImage,
     ReasoningField,
     RequestSamples,
@@ -60,18 +64,52 @@ from max.benchmark.benchmark_shared.request import (
     RequestFuncOutput,
     ServerTokenStats,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import prime_shared_contexts
 from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import (
     CapturingDriver,
     FakeDriver,
-    StreamBody,
     make_request_input,
     make_session,
     mock_chat_stream,
+    mock_chat_turns,
     sent_bodies,
     sent_json,
 )
+
+_Snapshot = TypeVar("_Snapshot")
+
+
+class _SnapshottingDriver(FakeDriver, Generic[_Snapshot]):
+    """Driver that records ``snapshot(request)`` for each request it sends.
+
+    The session reuses one ``RequestFuncInput``, so ``snapshot`` must copy any
+    field that later turns mutate; a stored reference would alias that
+    instance.
+    """
+
+    def __init__(
+        self, snapshot: Callable[[RequestFuncInput], _Snapshot]
+    ) -> None:
+        super().__init__()
+        self._snapshot = snapshot
+        self.sent: list[_Snapshot] = []
+
+    async def request(
+        self, request_func_input: BaseRequestFuncInput
+    ) -> RequestFuncOutput:
+        assert isinstance(request_func_input, RequestFuncInput)
+        self.sent.append(self._snapshot(request_func_input))
+        return RequestFuncOutput(
+            success=True, latency=0.1, ttft=0.05, generated_text="ok"
+        )
+
+
+def _response_format_and_ignore_eos(
+    request_func_input: RequestFuncInput,
+) -> tuple[ResponseFormat | None, bool]:
+    return (request_func_input.response_format, request_func_input.ignore_eos)
 
 
 def _make_4turn_session(
@@ -114,61 +152,73 @@ def _make_4turn_session(
     )
 
 
+class _SessionArguments(TypedDict):
+    model_id: str
+    api_url: str
+    request_driver: RequestDriver
+    request_counter: RequestCounter
+    indexed: IndexedChatSession
+    max_chat_len: int
+    sampling: SamplingConfig
+    seeds: Seeds
+
+
+def _session_arguments(
+    session: ChatSession,
+    driver: RequestDriver,
+    *,
+    index: int = 0,
+    request_counter: RequestCounter | None = None,
+    max_chat_len: int = 4096,
+    sampling: SamplingConfig | None = None,
+    model_id: str = "test-model",
+) -> _SessionArguments:
+    """The required ``chat_session_driver`` arguments for one test session."""
+    return _SessionArguments(
+        model_id=model_id,
+        api_url="http://localhost:8000/v1/chat/completions",
+        request_driver=driver,
+        request_counter=request_counter or RequestCounter(max_requests=10),
+        indexed=IndexedChatSession(index, session),
+        max_chat_len=max_chat_len,
+        sampling=sampling or SamplingConfig(),
+        seeds=Seeds(0),
+    )
+
+
+def _run_session(
+    session: ChatSession, driver: RequestDriver
+) -> list[RequestFuncOutput]:
+    return asyncio.run(
+        chat_session_driver(**_session_arguments(session, driver))
+    )
+
+
 def test_chat_session_driver_constrains_only_the_marked_turns() -> None:
     """A per-turn constraint applies to its own turn and no other.
 
     The marked turn sits between two unmarked ones, so a leak in either
-    direction fails. The driver snapshots rather than records: the session
-    reuses one ``RequestFuncInput``, so a stored reference would alias a
-    single mutating instance.
+    direction fails.
     """
     response_format: ResponseFormat = {"type": "json_object"}
-    sent: list[tuple[ResponseFormat | None, bool]] = []
+    driver = _SnapshottingDriver(_response_format_and_ignore_eos)
 
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (
-                    request_func_input.response_format,
-                    request_func_input.ignore_eos,
-                )
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    messages = [
+        SessionMessage(source="user", content="one", num_tokens=5),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+        SessionMessage(
+            source="user",
+            content="two",
+            num_tokens=5,
+            response_format=response_format,
+        ),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+        SessionMessage(source="user", content="three", num_tokens=5),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+    ]
+    _run_session(ChatSession(id=0, messages=messages), driver)
 
-    async def run_test() -> None:
-        messages = [
-            SessionMessage(source="user", content="one", num_tokens=5),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-            SessionMessage(
-                source="user",
-                content="two",
-                num_tokens=5,
-                response_format=response_format,
-            ),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-            SessionMessage(source="user", content="three", num_tokens=5),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-        ]
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    asyncio.run(run_test())
-
-    assert sent == [
+    assert driver.sent == [
         (None, True),
         (response_format, False),
         (None, True),
@@ -179,44 +229,17 @@ def test_moved_first_turn_constraint_is_sent_on_the_first_sent_turn() -> None:
     """A replayed prefix never sends `response_format`, so a moved constraint
     must sit on the first turn past the prefix, and only there."""
     response_format: ResponseFormat = {"type": "json_object"}
-    sent: list[tuple[ResponseFormat | None, bool]] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (
-                    request_func_input.response_format,
-                    request_func_input.ignore_eos,
-                )
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    driver = _SnapshottingDriver(_response_format_and_ignore_eos)
 
     session = make_session(0, num_user_turns=4)
     session.messages[0].response_format = response_format
-    (moved,) = move_first_turn_response_format(
-        [dataclasses.replace(session, prefix_turns=2)]
+    moved = move_first_turn_response_format(
+        dataclasses.replace(session, prefix_turns=2)
     )
 
-    asyncio.run(
-        chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=moved,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-    )
+    _run_session(moved, driver)
 
-    assert sent == [(response_format, False), (None, True)]
+    assert driver.sent == [(response_format, False), (None, True)]
 
 
 def _replayed_history(
@@ -254,15 +277,9 @@ def _replayed_history(
     ]
     asyncio.run(
         chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=ReplyDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
+            **_session_arguments(
+                ChatSession(id=0, messages=messages), ReplyDriver()
             ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
             strip_harmony_wire_tags=strip_harmony_wire_tags,
         )
     )
@@ -462,15 +479,11 @@ def test_parallel_tool_calls_count_their_framing_before_the_length_check() -> (
     ]
     asyncio.run(
         chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=ReplyDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=25,
-            sampling=SamplingConfig(),
+            **_session_arguments(
+                ChatSession(id=0, messages=messages),
+                ReplyDriver(),
+                max_chat_len=25,
+            )
         )
     )
 
@@ -498,15 +511,11 @@ def test_chat_session_driver_tags_every_turn_with_its_adapter() -> None:
     ]
     outputs = asyncio.run(
         chat_session_driver(
-            model_id="adapter-a",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=OkDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
+            **_session_arguments(
+                ChatSession(id=0, messages=messages),
+                OkDriver(),
+                model_id="adapter-a",
             ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
             lora_id="adapter-a",
         )
     )
@@ -515,37 +524,18 @@ def test_chat_session_driver_tags_every_turn_with_its_adapter() -> None:
 
 
 def test_chat_session_driver_disable_ignore_eos_covers_every_turn() -> None:
-    """With the flag, no turn ignores EOS. The session reuses one
-    ``RequestFuncInput``, so each value is snapshotted when sent."""
-    sent: list[bool] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(request_func_input.ignore_eos)
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    """With the flag, no turn ignores EOS."""
+    driver = _SnapshottingDriver(lambda request: request.ignore_eos)
 
     async def run_test() -> None:
         await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=_make_4turn_session(delay_ms=0.0),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(_make_4turn_session(delay_ms=0.0), driver),
             disable_ignore_eos=True,
         )
 
     asyncio.run(run_test())
 
-    assert sent == [False, False, False, False]
+    assert driver.sent == [False, False, False, False]
 
 
 @pytest.mark.parametrize(
@@ -599,15 +589,9 @@ def test_chat_session_driver_strips_harmony_wire_tags_from_history(
             SessionMessage(source="assistant", content="", num_tokens=50),
         ]
         await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=EchoingDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
+            **_session_arguments(
+                ChatSession(id=0, messages=messages), EchoingDriver()
             ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
             strip_harmony_wire_tags=strip,
         )
 
@@ -701,15 +685,9 @@ def test_chat_len_charges_what_the_turn_generated(
             SessionMessage(source="assistant", content="", num_tokens=50),
         ]
         await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=ShortResponseDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(
+                ChatSession(id=0, messages=messages), ShortResponseDriver()
+            )
         )
 
     asyncio.run(run_test())
@@ -756,16 +734,12 @@ def test_chat_session_driver_forwards_sampling_params() -> None:
                 ),
             ],
         )
-        request_counter = RequestCounter(max_requests=10, total_sent_requests=0)
-
         await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=request_counter,
-            chat_session=chat_session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(temperature=0.7, top_p=0.9, top_k=50),
+            **_session_arguments(
+                chat_session,
+                driver,
+                sampling=SamplingConfig(temperature=0.7, top_p=0.9, top_k=50),
+            )
         )
 
     asyncio.run(run_test())
@@ -793,16 +767,8 @@ def test_chat_session_driver_run_prefix_prepends_first_turn() -> None:
                 SessionMessage(source="assistant", content="Hi", num_tokens=5),
             ],
         )
-        request_counter = RequestCounter(max_requests=10, total_sent_requests=0)
-
         await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=request_counter,
-            chat_session=chat_session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(chat_session, driver),
             run_prefix="RUN-UUID: ",
             run_prefix_len=4,
         )
@@ -813,14 +779,14 @@ def test_chat_session_driver_run_prefix_prepends_first_turn() -> None:
     assert isinstance(driver.calls[0].prompt, list)
     first_user_content_block = driver.calls[0].prompt[0].content[0]
     assert isinstance(first_user_content_block, TextContentBlock)
-    first_user_text = first_user_content_block.text
-    assert first_user_text.endswith("Hi")
-    assert first_user_text != "Hi"
+    assert first_user_content_block.text == "RUN-UUID: Hi"
     assert isinstance(driver.calls[1].prompt, list)
     second_user_content_block = driver.calls[1].prompt[2].content[0]
     assert isinstance(second_user_content_block, TextContentBlock)
     second_user_text = second_user_content_block.text
     assert second_user_text == "Again"
+    # 15 drawn tokens plus the 4 of the prefix, charged once.
+    assert driver.calls[1].prompt_len == 19
 
 
 def test_chat_session_driver_attaches_turn_images() -> None:
@@ -831,33 +797,20 @@ def test_chat_session_driver_attaches_turn_images() -> None:
         "image_url": {"url": "data:image/jpeg;base64,AAA"},
     }
 
-    async def run_test() -> list[RequestFuncInput]:
-        chat_session = ChatSession(
-            id=0,
-            messages=[
-                SessionMessage(
-                    source="user", content="Hi", num_tokens=5, images=[image]
-                ),
-                SessionMessage(
-                    source="assistant", content="Hello", num_tokens=5
-                ),
-                SessionMessage(source="user", content="Again", num_tokens=5),
-                SessionMessage(source="assistant", content="Hi", num_tokens=5),
-            ],
-        )
-        driver = CapturingDriver()
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=RequestCounter(max_requests=10),
-            chat_session=chat_session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-        return driver.calls
-
-    calls = asyncio.run(run_test())
+    chat_session = ChatSession(
+        id=0,
+        messages=[
+            SessionMessage(
+                source="user", content="Hi", num_tokens=5, images=[image]
+            ),
+            SessionMessage(source="assistant", content="Hello", num_tokens=5),
+            SessionMessage(source="user", content="Again", num_tokens=5),
+            SessionMessage(source="assistant", content="Hi", num_tokens=5),
+        ],
+    )
+    driver = CapturingDriver()
+    _run_session(chat_session, driver)
+    calls = driver.calls
     assert len(calls) == 2
 
     assert isinstance(calls[0].prompt, list)
@@ -881,78 +834,34 @@ def test_chat_session_driver_marks_a_history_that_carries_an_image() -> None:
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,AAA"},
     }
-    sent: list[bool] = []
+    driver = _SnapshottingDriver(
+        lambda request_func_input: request_func_input.prompt_carries_image
+    )
 
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(request_func_input.prompt_carries_image)
-            return RequestFuncOutput(success=True)
-
-    async def run_test() -> None:
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
-            request_counter=RequestCounter(max_requests=10),
-            chat_session=ChatSession(
-                id=0,
-                messages=[
-                    SessionMessage(source="user", content="Hi", num_tokens=5),
-                    SessionMessage(
-                        source="assistant", content="Hello", num_tokens=5
-                    ),
-                    SessionMessage(
-                        source="user",
-                        content="And?",
-                        num_tokens=5,
-                        images=[image],
-                    ),
-                    SessionMessage(
-                        source="assistant", content="A cat", num_tokens=5
-                    ),
-                    SessionMessage(source="user", content="More", num_tokens=5),
-                    SessionMessage(
-                        source="assistant", content="Ok", num_tokens=5
-                    ),
-                ],
-            ),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    asyncio.run(run_test())
-    assert sent == [False, True, True]
-
-
-@pytest.mark.parametrize(
-    ("prefix_turns", "expected_outputs"),
-    [
-        pytest.param(2, 2, id="excluded_from_results"),
-        pytest.param(0, 4, id="zero_is_noop"),
-    ],
-)
-def test_prefix_turns_results(prefix_turns: int, expected_outputs: int) -> None:
-    """Prefix turns of a 4-turn session are left out of the results."""
-
-    async def run_test() -> list[RequestFuncOutput]:
-        session = _make_4turn_session(prefix_turns=prefix_turns)
-        counter = RequestCounter(max_requests=100)
-        driver = CapturingDriver()
-        return await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=counter,
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    outputs = asyncio.run(run_test())
-    assert len(outputs) == expected_outputs
+    _run_session(
+        ChatSession(
+            id=0,
+            messages=[
+                SessionMessage(source="user", content="Hi", num_tokens=5),
+                SessionMessage(
+                    source="assistant", content="Hello", num_tokens=5
+                ),
+                SessionMessage(
+                    source="user",
+                    content="And?",
+                    num_tokens=5,
+                    images=[image],
+                ),
+                SessionMessage(
+                    source="assistant", content="A cat", num_tokens=5
+                ),
+                SessionMessage(source="user", content="More", num_tokens=5),
+                SessionMessage(source="assistant", content="Ok", num_tokens=5),
+            ],
+        ),
+        driver,
+    )
+    assert driver.sent == [False, True, True]
 
 
 def test_prefix_turns_dont_count_against_max_requests() -> None:
@@ -963,13 +872,7 @@ def test_prefix_turns_dont_count_against_max_requests() -> None:
         counter = RequestCounter(max_requests=2)
         driver = CapturingDriver()
         outputs = await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=counter,
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(session, driver, request_counter=counter)
         )
         return outputs, len(driver.calls), counter.total_sent_requests
 
@@ -990,18 +893,9 @@ def test_prefix_turns_no_server_or_delays() -> None:
 
     async def run_test() -> int:
         session = _make_4turn_session(prefix_turns=2, delay_ms=5000.0)
-        counter = RequestCounter(max_requests=100)
         driver = CapturingDriver()
         with patch("asyncio.sleep", side_effect=mock_sleep):
-            await chat_session_driver(
-                model_id="test",
-                api_url="http://localhost:8000/v1/chat/completions",
-                request_driver=driver,
-                request_counter=counter,
-                chat_session=session,
-                max_chat_len=4096,
-                sampling=SamplingConfig(),
-            )
+            await chat_session_driver(**_session_arguments(session, driver))
         return len(driver.calls)
 
     total_calls = asyncio.run(run_test())
@@ -1152,7 +1046,8 @@ def test_prerun_warmup_turns_respects_chat_length_budget() -> None:
     driver = CapturingDriver()
 
     _run_prerun_warmup([session], driver, max_chat_len=15)
-    assert len(driver.calls) == 1
+    (call,) = driver.calls
+    assert len(call.prompt) == 1
 
 
 def _make_chat_judge_session(
@@ -1256,8 +1151,8 @@ def test_chat_judge_driver_sleeps_between_turns() -> None:
     assert sleep_calls == pytest.approx([0.25, 0.75])
 
 
-def test_chat_judge_driver_interturn_sleep_deadline_skip() -> None:
-    """An inter-turn delay that would exceed the deadline returns early."""
+def test_chat_judge_driver_holds_its_slot_until_the_deadline() -> None:
+    """A judged session whose next turn falls past the deadline returns at it."""
     session = ChatSession(
         id=0,
         messages=[
@@ -1271,9 +1166,9 @@ def test_chat_judge_driver_interturn_sleep_deadline_skip() -> None:
         ],
     )
 
-    async def run_test() -> list[RequestFuncOutput]:
-        deadline = time.perf_counter_ns() + 1_000_000  # 1 ms from now
-        return await chat_judge_session_driver(
+    async def run_test() -> tuple[list[RequestFuncOutput], int, int]:
+        deadline = time.perf_counter_ns() + 50_000_000  # 50 ms
+        outputs = await chat_judge_session_driver(
             model_id="test",
             api_url="http://localhost:8000/v1/chat/completions",
             request_driver=CapturingDriver(),
@@ -1283,9 +1178,11 @@ def test_chat_judge_driver_interturn_sleep_deadline_skip() -> None:
             sampling=SamplingConfig(),
             benchmark_should_end_time=deadline,
         )
+        return outputs, time.perf_counter_ns(), deadline
 
-    outputs = asyncio.run(run_test())
-    assert len(outputs) == 1  # only turn 1 completed before the deadline
+    outputs, returned_ns, deadline = asyncio.run(run_test())
+    assert len(outputs) == 1
+    assert returned_ns >= deadline
 
 
 def test_concurrent_turns_driver_expired_deadline_cancels_without_calling_base() -> (
@@ -1336,41 +1233,22 @@ def _make_prewarmed_session(
 def test_prewarmed_phase_spread_uses_correct_message() -> None:
     """Phase-spread jitter draws from messages[content_idx-1], not messages[content_idx+1]."""
     sleep_calls: list[float] = []
-    uniform_calls: list[tuple[float, float]] = []
 
     async def mock_sleep(seconds: float) -> None:
         sleep_calls.append(seconds)
 
-    def mock_uniform(a: float, b: float) -> float:
-        uniform_calls.append((a, b))
-        return b * 0.5  # deterministic midpoint
-
     async def run_test() -> int:
         session = _make_prewarmed_session(prefix_turns=2, delay_ms=2000.0)
-        counter = RequestCounter(max_requests=100)
         driver = CapturingDriver()
-        with (
-            patch("asyncio.sleep", side_effect=mock_sleep),
-            patch("random.uniform", side_effect=mock_uniform),
-        ):
-            await chat_session_driver(
-                model_id="test",
-                api_url="http://localhost:8000/v1/chat/completions",
-                request_driver=driver,
-                request_counter=counter,
-                chat_session=session,
-                max_chat_len=4096,
-                sampling=SamplingConfig(),
-            )
+        with patch("asyncio.sleep", side_effect=mock_sleep):
+            await chat_session_driver(**_session_arguments(session, driver))
         return len(driver.calls)
 
     total_calls = asyncio.run(run_test())
     assert total_calls == 2  # 2 measured turns
-    # uniform was called with (0, 2000.0) — the delay on messages[3] (content_idx-1=3)
-    assert len(uniform_calls) >= 1
-    assert uniform_calls[0] == (0, 2000.0)
-    # sleep was called with 0.5 * 2000/1000 = 1.0 before the first request
-    assert sleep_calls[0] == pytest.approx(1.0)
+    # The window is the 2000 ms delay on messages[3] (content_idx-1=3).
+    u = Seeds(0).first_submit(0).stream().random()
+    assert sleep_calls[0] == pytest.approx(u * 2000.0 / 1000)
 
 
 def test_prewarmed_phase_spread_deadline_skip() -> None:
@@ -1378,17 +1256,9 @@ def test_prewarmed_phase_spread_deadline_skip() -> None:
 
     async def run_test() -> list[RequestFuncOutput]:
         session = _make_prewarmed_session(prefix_turns=2, delay_ms=5000.0)
-        counter = RequestCounter(max_requests=100)
-        driver = CapturingDriver()
         deadline = time.perf_counter_ns()  # already at deadline
         return await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=counter,
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(session, CapturingDriver()),
             benchmark_should_end_time=deadline,
         )
 
@@ -1396,10 +1266,15 @@ def test_prewarmed_phase_spread_deadline_skip() -> None:
     assert outputs == []  # returned before any request
 
 
-def test_interturn_sleep_deadline_skip() -> None:
-    """Inter-turn sleep exceeding the deadline causes early return after turn 1."""
+def test_interturn_sleep_past_deadline_holds_slot_until_deadline() -> None:
+    """A session whose next turn falls past the deadline returns at the deadline.
 
-    async def run_test() -> list[RequestFuncOutput]:
+    Returning earlier frees its closed-loop slot for a fresh session's first
+    turn, which a run continuing past the deadline would never send.
+    """
+    hold_ns = 50_000_000  # 50 ms
+
+    async def run_test() -> tuple[list[RequestFuncOutput], int, int]:
         session = ChatSession(
             id=0,
             messages=[
@@ -1414,22 +1289,16 @@ def test_interturn_sleep_deadline_skip() -> None:
                 SessionMessage(source="assistant", content="", num_tokens=5),
             ],
         )
-        counter = RequestCounter(max_requests=100)
-        driver = CapturingDriver()
-        deadline = time.perf_counter_ns() + 1_000_000  # 1 ms from now
-        return await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=counter,
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+        deadline = time.perf_counter_ns() + hold_ns
+        outputs = await chat_session_driver(
+            **_session_arguments(session, CapturingDriver()),
             benchmark_should_end_time=deadline,
         )
+        return outputs, time.perf_counter_ns(), deadline
 
-    outputs = asyncio.run(run_test())
-    assert len(outputs) == 1  # only turn 1 completed before deadline
+    outputs, returned_ns, deadline = asyncio.run(run_test())
+    assert len(outputs) == 1
+    assert returned_ns >= deadline
 
 
 # ---------------------------------------------------------------------------
@@ -1442,7 +1311,7 @@ def test_interturn_sleep_deadline_skip() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _prewarmed_first_sleep_s(rate_paced: bool) -> float:
+def _prewarmed_first_sleep_s(rate_paced: bool, index: int) -> float:
     """Run one pre-warmed session and return the sleep before its first turn.
 
     prefix_turns=2 → just-completed turn is messages[3] (output 5 tokens,
@@ -1456,17 +1325,9 @@ def _prewarmed_first_sleep_s(rate_paced: bool) -> float:
 
     async def run_test() -> None:
         session = _make_4turn_session(prefix_turns=2, delay_ms=10.0)
-        counter = RequestCounter(max_requests=100)
-        driver = CapturingDriver()
         with patch("asyncio.sleep", side_effect=mock_sleep):
             await chat_session_driver(
-                model_id="test",
-                api_url="http://localhost:8000/v1/chat/completions",
-                request_driver=driver,
-                request_counter=counter,
-                chat_session=session,
-                max_chat_len=4096,
-                sampling=SamplingConfig(),
+                **_session_arguments(session, CapturingDriver(), index=index),
                 est_ttft_ms=0.0,
                 est_tpot_ms=1000.0,
                 rate_paced=rate_paced,
@@ -1486,11 +1347,25 @@ def test_rate_paced_first_turn_waits_its_forward_recurrence_time() -> None:
     rate. Uniform over the window is what makes them arrive at the offered
     one.
     """
-    random.seed(0)
-    sleeps = [_prewarmed_first_sleep_s(rate_paced=True) for _ in range(200)]
+    sleeps = [
+        _prewarmed_first_sleep_s(rate_paced=True, index=i) for i in range(200)
+    ]
     assert all(0.0 <= s <= 5.01 for s in sleeps)
     assert 2.0 < sum(sleeps) / len(sleeps) < 3.0
     assert sum(1 for s in sleeps if s < 0.5) < 40
+
+
+def test_first_turn_wait_depends_only_on_the_session() -> None:
+    """A session waits the same whatever order sessions start in."""
+    forward = [
+        _prewarmed_first_sleep_s(rate_paced=True, index=i) for i in range(8)
+    ]
+    backward = [
+        _prewarmed_first_sleep_s(rate_paced=True, index=i)
+        for i in reversed(range(8))
+    ]
+    assert backward[::-1] == forward
+    assert len(set(forward)) == len(forward)
 
 
 def test_unpaced_first_turn_fires_at_once_when_generation_dominates() -> None:
@@ -1500,16 +1375,15 @@ def test_unpaced_first_turn_fires_at_once_when_generation_dominates() -> None:
     once. Spreading these sessions over the window instead makes each sleep
     while holding its turn slot, so measured load ramps for a whole window.
     """
-    random.seed(0)
-    sleeps = [_prewarmed_first_sleep_s(rate_paced=False) for _ in range(100)]
+    sleeps = [
+        _prewarmed_first_sleep_s(rate_paced=False, index=i) for i in range(100)
+    ]
     # A draw inside the generation part (99.8% of them here) fires at once.
     assert sum(1 for s in sleeps if s == 0.0) >= 95
 
 
 def test_warmup_runtime_estimates_require_delay_biased() -> None:
     """Setting estimates without --warmup-delay-biased is a config error."""
-    from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
-
     with pytest.raises(ValueError, match="warmup-delay-biased"):
         ServingBenchmarkConfig(warmup_delay_estimated_ttft_ms=10.0)
 
@@ -1566,46 +1440,21 @@ def test_chat_session_driver_sends_each_turns_own_tools() -> None:
     the tool-free turns after it. Tools leave ``ignore_eos`` as drawn.
     """
     tools = [{"type": "function", "function": {"name": "read_file"}}]
-    sent: list[tuple[list[dict[str, object]] | None, bool]] = []
+    driver = _SnapshottingDriver(
+        lambda request: (request.tools, request.ignore_eos)
+    )
 
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (request_func_input.tools, request_func_input.ignore_eos)
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    messages = [
+        SessionMessage(source="user", content="one", num_tokens=5),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+        SessionMessage(source="user", content="two", num_tokens=5, tools=tools),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+        SessionMessage(source="user", content="three", num_tokens=5),
+        SessionMessage(source="assistant", content="", num_tokens=5),
+    ]
+    _run_session(ChatSession(id=0, messages=messages), driver)
 
-    async def run_test() -> None:
-        messages = [
-            SessionMessage(source="user", content="one", num_tokens=5),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-            SessionMessage(
-                source="user", content="two", num_tokens=5, tools=tools
-            ),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-            SessionMessage(source="user", content="three", num_tokens=5),
-            SessionMessage(source="assistant", content="", num_tokens=5),
-        ]
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=ChatSession(id=0, messages=messages),
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    asyncio.run(run_test())
-
-    assert sent == [(None, True), (tools, True), (None, True)]
+    assert driver.sent == [(None, True), (tools, True), (None, True)]
 
 
 def _chat_input(tools: list[dict[str, object]] | None) -> RequestFuncInput:
@@ -1681,34 +1530,6 @@ async def test_request_without_tools_is_not_counted_as_offering_them(
     assert not output.tools_offered
 
 
-def _mock_chat_turns(mocker: MockerFixture) -> MagicMock:
-    """Patches aiohttp so every chat POST streams one short reply.
-
-    Unlike ``mock_chat_stream``, each call gets its own response, so a
-    multi-turn session can send several turns through the real driver.
-    Returns the mocked client, whose ``post`` records each body sent.
-    """
-    mocker.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
-    client = mocker.MagicMock()
-
-    def post(*, url: str, data: bytes, headers: Any) -> Any:
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = StreamBody(
-            [
-                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
-                b"data: [DONE]\n\n",
-            ]
-        )
-        ctx = mocker.AsyncMock()
-        ctx.__aenter__ = mocker.AsyncMock(return_value=response)
-        ctx.__aexit__ = mocker.AsyncMock(return_value=None)
-        return ctx
-
-    client.post = mocker.Mock(side_effect=post)
-    return client
-
-
 class _RecordingChatDriver(OpenAIChatCompletionsRequestDriver):
     """Posts through the real driver and records the body it used to build.
 
@@ -1745,28 +1566,13 @@ class _RecordingChatDriver(OpenAIChatCompletionsRequestDriver):
         return await super().request(request_func_input)
 
 
-def _run_session(session: ChatSession, driver: RequestDriver) -> None:
-    async def run() -> None:
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=RequestCounter(max_requests=10),
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    asyncio.run(run())
-
-
 def test_multiturn_bodies_are_the_dumped_history(mocker: MockerFixture) -> None:
     """Sending cached message bytes must not change what the server reads.
 
     Turn images and tools ride on history messages rather than on the request,
     so they are the parts a cache of the earlier turns could drop.
     """
-    client = _mock_chat_turns(mocker)
+    client = mock_chat_turns(mocker)
     image: OpenAIImage = {
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,AAAA"},
@@ -1794,7 +1600,7 @@ def test_multiturn_history_dumps_each_message_once(
     mocker: MockerFixture,
 ) -> None:
     """A turn pays for the message it adds, not for the history it resends."""
-    client = _mock_chat_turns(mocker)
+    client = mock_chat_turns(mocker)
     dumps = mocker.spy(ChatMessage, "model_dump")
 
     _run_session(
@@ -1878,24 +1684,10 @@ def test_prefix_turn_images_reach_the_wire() -> None:
         "image_url": {"url": "data:image/jpeg;base64,AAAA"},
     }
 
-    async def run_test() -> None:
-        session = _make_4turn_session(prefix_turns=2, delay_ms=0.0)
-        # The first user turn is inside the replayed prefix (prefix_turns=2).
-        session.messages[0].images.append(image)
-
-        await chat_session_driver(
-            model_id="test-model",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=driver,
-            request_counter=RequestCounter(
-                max_requests=10, total_sent_requests=0
-            ),
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
-        )
-
-    asyncio.run(run_test())
+    session = _make_4turn_session(prefix_turns=2, delay_ms=0.0)
+    # The first user turn is inside the replayed prefix (prefix_turns=2).
+    session.messages[0].images.append(image)
+    _run_session(session, driver)
 
     assert driver.calls, "expected at least one measured turn"
     first_prompt = driver.calls[0].prompt
@@ -1935,13 +1727,11 @@ def test_prerun_preserves_measured_tools_and_history(with_tools: bool) -> None:
             disable_tqdm=True,
         )
         await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=measured,
-            request_counter=RequestCounter(max_requests=1),
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(
+                session,
+                measured,
+                request_counter=RequestCounter(max_requests=1),
+            )
         )
 
     asyncio.run(run())
@@ -1950,6 +1740,13 @@ def test_prerun_preserves_measured_tools_and_history(with_tools: bool) -> None:
     assert warmup.calls[0].tools == measured.calls[0].tools
     assert warmup.calls[0].tools == (tools if with_tools else None)
     assert warmup.calls[0].prompt == measured.calls[0].prompt[:3]
+    # An empty prefix reply is stood in for by one word per drawn token.
+    placeholder = ChatMessage(
+        role="assistant",
+        content=[TextContentBlock(text="token token token token token")],
+    )
+    assert measured.calls[0].prompt[1] == placeholder
+    assert measured.calls[0].prompt[3] == placeholder
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -2039,13 +1836,7 @@ def test_max_output_len_caps_measured_and_prerun_turns(
             max_output_len=max_output_len,
         )
         await chat_session_driver(
-            model_id="test",
-            api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=measured,
-            request_counter=RequestCounter(max_requests=10),
-            chat_session=session,
-            max_chat_len=4096,
-            sampling=SamplingConfig(),
+            **_session_arguments(session, measured),
             max_output_len=max_output_len,
         )
 

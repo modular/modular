@@ -1219,3 +1219,309 @@ kgen.generator export @recursive_fnptr_driver() {
 }
 
 }
+
+// -----
+
+// A compact gep addresses the same byte as the chain it replaces, so a value
+// written through one reads back through the other.
+!innerTy = !kgen.struct<(index, index)>
+!outerTy = !kgen.struct<(index, !innerTy)>
+
+kgen.generator @nested_gep_offset(%v: index) -> index no_inline {
+  %align = kgen.param.constant: scalar<index> = <8>
+  %size = kgen.param.constant: scalar<index> = <24>
+  %0 = pop.aligned_alloc %align, %size : !kgen.pointer<none>
+  %1 = pop.pointer.bitcast %0 : !kgen.pointer<none> to !kgen.pointer<!outerTy>
+  %compact = kgen.struct.gep %1[1][1] : <!outerTy>
+  pop.store %v, %compact : !kgen.pointer<index>
+  %a = kgen.struct.gep %1[1] : <!outerTy>
+  %b = kgen.struct.gep %a[1] : <!innerTy>
+  %r = pop.load %b : !kgen.pointer<index>
+  hlcf.return %r : index
+}
+
+kgen.generator export @nested_gep_offset_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index = <apply(:(index) -> index @nested_gep_offset, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+// -----
+
+// A chain walks past an untagged union by the union's size, 64 bytes: the
+// largest member's 40 bytes, rounded up to the union's alignment of 32.
+// Reading the field back at a hand-written byte offset pins the offset that
+// the chain used.
+!unionTy = !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>
+!unionOuterTy = !kgen.struct<(!unionTy, index)>
+
+kgen.generator @union_gep_offset(%v: index) -> index no_inline {
+  %align = kgen.param.constant: scalar<index> = <32>
+  %size = kgen.param.constant: scalar<index> = <96>
+  %0 = pop.aligned_alloc %align, %size : !kgen.pointer<i8>
+  %1 = pop.pointer.bitcast %0 : !kgen.pointer<i8>
+                              to !kgen.pointer<struct<(!unionOuterTy)>>
+  %field = kgen.struct.gep %1[0][1] : <struct<(!unionOuterTy)>>
+  pop.store %v, %field : !kgen.pointer<index>
+
+  %sixtyFour = kgen.param.constant: scalar<index> = <64>
+  %at = pop.offset %0[%sixtyFour] : !kgen.pointer<i8>
+  %slot = pop.pointer.bitcast %at : !kgen.pointer<i8> to !kgen.pointer<index>
+  %r = pop.load %slot : !kgen.pointer<index>
+  hlcf.return %r : index
+}
+
+kgen.generator export @union_gep_offset_top() -> () {
+  kgen.param.declare v = <4321>
+  kgen.param.declare X: index = <apply(:(index) -> index @union_gep_offset, v)>
+  // CHECK: = <4321>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+// -----
+
+// An insert through a chain writes the field that an extract through the same
+// chain reads.
+!innerTy = !kgen.struct<(index, index)>
+!outerTy = !kgen.struct<(index, !innerTy)>
+
+kgen.generator @nested_replace_reads_back(%v: index) -> index no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%zero, %zero) : !innerTy
+  %outer = kgen.struct.create(%zero, %inner) : !outerTy
+  %updated = kgen.struct.replace %v, %outer[1][1] : !outerTy
+  %r = kgen.struct.extract %updated[1][1] : !outerTy
+  hlcf.return %r : index
+}
+
+kgen.generator export @nested_replace_reads_back_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index =
+    <apply(:(index) -> index @nested_replace_reads_back, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+// -----
+
+// An insert through a chain rebuilds only the level it walks.
+!innerTy = !kgen.struct<(index, index)>
+!outerTy = !kgen.struct<(index, !innerTy)>
+
+kgen.generator @nested_replace_keeps_siblings(%v: index) -> index no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%zero, %zero) : !innerTy
+  %outer = kgen.struct.create(%v, %inner) : !outerTy
+  // A write below field 1 must leave field 0 holding %v.
+  %updated = kgen.struct.replace %zero, %outer[1][0] : !outerTy
+  %r = kgen.struct.extract %updated[0] : !outerTy
+  hlcf.return %r : index
+}
+
+// A write at [1][1] must leave its sibling [1][0] alone.
+kgen.generator @nested_replace_keeps_inner_sibling(%v: index) -> index
+    no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%v, %zero) : !innerTy
+  %outer = kgen.struct.create(%zero, %inner) : !outerTy
+  %updated = kgen.struct.replace %zero, %outer[1][1] : !outerTy
+  %r = kgen.struct.extract %updated[1][0] : !outerTy
+  hlcf.return %r : index
+}
+
+kgen.generator export @nested_replace_keeps_inner_sibling_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index =
+    <apply(:(index) -> index @nested_replace_keeps_inner_sibling, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+kgen.generator export @nested_replace_keeps_siblings_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index = <apply(:(index) -> index @nested_replace_keeps_siblings, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+// -----
+
+// `si24` stores three bytes but is four-aligned, so it occupies four and
+// field 1 of `struct<(si24, si8)>` begins at byte 4, not byte 3. The
+// interpreter has to put it where `getElementOffsets` and the GEP do.
+kgen.generator @padded_field_offset() -> index {
+  %p = pop.stack_allocation 1 x !kgen.struct<(si24, si8)>
+  %g = kgen.struct.gep %p[1] : <struct<(si24, si8)>>
+  %base = pop.pointer_to_index %p : !kgen.pointer<struct<(si24, si8)>>
+  %field = pop.pointer_to_index %g : !kgen.pointer<si8>
+  %d = pop.sub %field, %base : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+// CHECK-LABEL: kgen.func @padded_field_layout
+kgen.generator @padded_field_layout() {
+  // CHECK-NEXT: = <4>
+  %0 = kgen.param.constant = <apply(:() -> index @padded_field_offset)>
+  hlcf.return
+}
+
+// -----
+
+// A bool vector packs one bit per element in memory. On a little-endian target
+// element 0 is in the lowest bit. The interpreter uses that order on every
+// target, as it does for ui1/2/4 (MOCO-5771). The second of two
+// simd<4, bool> elements is one byte after the first.
+kgen.generator @bool_vector_byte() -> !kgen.scalar<ui8> {
+  %v0 = kgen.param.constant: simd<4, bool> = <<false, true, true, true>>
+  %v1 = kgen.param.constant: simd<4, bool> = <<true, false, true, true>>
+  %one = kgen.param.constant: scalar<index> = <1>
+  %p0 = pop.stack_allocation 2 x simd<4, bool>
+  %p1 = pop.offset %p0[%one] : !kgen.pointer<simd<4, bool>>
+  pop.store %v0, %p0 : !kgen.pointer<simd<4, bool>>
+  pop.store %v1, %p1 : !kgen.pointer<simd<4, bool>>
+  %b0 = pop.pointer.bitcast %p0 : !kgen.pointer<simd<4, bool>> to !kgen.pointer<scalar<ui8>>
+  %b1 = pop.offset %b0[%one] : !kgen.pointer<scalar<ui8>>
+  %r = pop.load %b1 : !kgen.pointer<scalar<ui8>>
+  hlcf.return %r : !kgen.scalar<ui8>
+}
+
+kgen.generator @bool_vector_round_trip() -> !kgen.simd<16, bool> {
+  %v = kgen.param.constant: simd<16, bool> = <<true, false, false, true, true, true, false, false, false, false, false, false, true, false, true, true>>
+  %p = pop.stack_allocation 1 x simd<16, bool>
+  pop.store %v, %p : !kgen.pointer<simd<16, bool>>
+  %r = pop.load %p : !kgen.pointer<simd<16, bool>>
+  hlcf.return %r : !kgen.simd<16, bool>
+}
+
+// CHECK-LABEL: kgen.func @bool_vector_layout
+kgen.generator @bool_vector_layout() {
+  // CHECK-NEXT: = <13>
+  %0 = kgen.param.constant: scalar<ui8> = <apply(:() -> !kgen.scalar<ui8> @bool_vector_byte)>
+  // CHECK-NEXT: = <<true, false, false, true, true, true, false, false, false, false, false, false, true, false, true, true>>
+  %1 = kgen.param.constant: simd<16, bool> = <apply(:() -> !kgen.simd<16, bool> @bool_vector_round_trip)>
+  hlcf.return
+}
+
+// -----
+
+// COM: Running the same constant-global memref twice maps its blob once, so
+// COM: the memory of a result that holds both pointers has one copy of it.
+#hello = #interp.memory_handle<8, "hello\00" string>
+#hello_ref = #interp.memref<{[(#hello, const_global, [], [])], []}, 0, 0> : !kgen.pointer<scalar<si8>>
+
+kgen.generator @two_const_global_refs() -> !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> {
+  %0 = kgen.param.constant: pointer<scalar<si8>> = <#hello_ref>
+  %1 = kgen.param.constant: pointer<scalar<si8>> = <#hello_ref>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)>
+  hlcf.return %2 : !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)>
+}
+
+// CHECK-LABEL: kgen.func @const_global_mapped_once
+kgen.generator @const_global_mapped_once() {
+  // CHECK-NEXT: = <{ #interp.memref<{[(#[[HELLO:memory_handle[0-9]*]], const_global, [], [])], []}, 0, 0>, #interp.memref<{[(#[[HELLO]], const_global, [], [])], []}, 0, 0> }>
+  %0 = kgen.param.constant: !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> = <apply(:() -> !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> @two_const_global_refs)>
+  hlcf.return
+}
+
+// -----
+
+// COM: Two identical pop.global_constant values in one run share one blob.
+kgen.generator @two_global_constants() -> !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> {
+  %0 = pop.global_constant: scalar<ui64> = <7>
+  %1 = pop.global_constant: scalar<ui64> = <7>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)>
+  hlcf.return %2 : !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)>
+}
+
+// CHECK-LABEL: kgen.func @global_constant_mapped_once
+kgen.generator @global_constant_mapped_once() {
+  // CHECK-NEXT: = <{ #interp.memref<{[(#[[SEVEN:memory_handle[0-9]*]], const_global, [], [])], []}, 0, 0>, #interp.memref<{[(#[[SEVEN]], const_global, [], [])], []}, 0, 0> }>
+  %0 = kgen.param.constant: !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> = <apply(:() -> !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> @two_global_constants)>
+  hlcf.return
+}
+
+// -----
+
+// COM: An all-zero integer has the same bytes as a struct with a null pointer
+// COM: or with the first symbol, but different pointer or symbol marks, so
+// COM: they do not share a blob in either order, while constants with the
+// COM: same marks still do.
+kgen.generator @zero_then_null() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<scalar<index>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<struct<(pointer<none>)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @null_then_zero() -> index {
+  %0 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %1 = pop.global_constant: scalar<index> = <0>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<scalar<index>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @null_twice_after_zero() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %2 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %a = pop.pointer_to_index %1 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %2 : !kgen.pointer<struct<(pointer<none>)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @symbol_target(%arg0 : index) -> index {
+  hlcf.return %arg0 : index
+}
+
+kgen.generator @zero_then_symbol() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<((index) -> index)> = <{#kgen.gen<#kgen.func.symbol<@symbol_target>> : !kgen.generator<(index) -> index>}>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<scalar<index>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<struct<((index) -> index)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+#zero8 = #interp.memory_handle<8, "0x0000000000000000">
+#zero8_ref = #interp.memref<{[(#zero8, const_global, [], [])], []}, 0, 0> : !kgen.pointer<scalar<index>>
+
+kgen.generator @null_then_zero_memref() -> index {
+  %0 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %1 = kgen.param.constant: pointer<scalar<index>> = <#zero8_ref>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<scalar<index>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+// CHECK-LABEL: kgen.func @zero_and_null_not_shared
+kgen.generator @zero_and_null_not_shared() {
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %0 = kgen.param.constant = <apply(:() -> index @zero_then_null)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %1 = kgen.param.constant = <apply(:() -> index @null_then_zero)>
+  // CHECK-NEXT: = <0>
+  %2 = kgen.param.constant = <apply(:() -> index @null_twice_after_zero)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %3 = kgen.param.constant = <apply(:() -> index @null_then_zero_memref)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %4 = kgen.param.constant = <apply(:() -> index @zero_then_symbol)>
+  hlcf.return
+}

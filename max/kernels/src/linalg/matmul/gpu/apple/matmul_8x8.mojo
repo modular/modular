@@ -274,8 +274,8 @@ def _simdgroup8x8_matmul_kernel[
     NUM_SIMDGROUPS: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=_],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=_],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=_],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=_],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=_],
     m: Int,
     n: Int,
     k: Int,
@@ -376,8 +376,8 @@ def gemm_kernel_apple_8x8[
     NUM_SIMDGROUPS: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,

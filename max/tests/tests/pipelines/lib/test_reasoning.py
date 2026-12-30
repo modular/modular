@@ -18,11 +18,8 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from max.pipelines.architectures.kimik2_5.reasoning import (
+from max.pipelines.architectures.kimik2_5_modulev3.reasoning import (
     KimiK2_5ReasoningParser,
-)
-from max.pipelines.architectures.minimax_m2.reasoning import (
-    MiniMaxM2ReasoningParser,
 )
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _resolve_thinking_token_ids,
@@ -124,22 +121,6 @@ async def test_create_unknown_parser_raises() -> None:
         await create("nonexistent", mock)
 
 
-@pytest.mark.asyncio
-async def test_minimax_m2_register_and_create() -> None:
-    mock = _mock_tokenizer(
-        {
-            "<think>": 100,
-            "</think>": 200,
-            "<minimax:tool_call>": 300,
-        }
-    )
-    parser = await create("minimax_m2", mock)
-    assert isinstance(parser, MiniMaxM2ReasoningParser)
-    assert parser.think_start_token_id == 100
-    assert parser.think_end_token_id == 200
-    assert parser.tool_call_start_token_id == 300
-
-
 # ---------------------------------------------------------------------------
 # ReasoningPipelineTokenizer protocol + _resolve_thinking_token_ids
 # ---------------------------------------------------------------------------
@@ -197,6 +178,48 @@ def test_resolve_single_special_token_raises_when_multi_id() -> None:
     delegate = _stub_delegate({"<think>": [1, 2, 3]})
     with pytest.raises(ValueError, match="resolved to multiple ids"):
         resolve_single_special_token(delegate, "<think>")
+
+
+class _ThinkTagParser(ReasoningParser):
+    """Scans for token 1 (``<think>``) and 2 (``</think>``), keeping the
+    base class's :meth:`will_reason_after_prompt`."""
+
+    def stream(
+        self,
+        delta_token_ids: Sequence[int],
+        is_currently_reasoning: bool = True,
+    ) -> ParsedReasoningDelta:
+        reasoning = is_currently_reasoning
+        for token_id in delta_token_ids:
+            if token_id in (1, 2):
+                reasoning = token_id == 1
+        return ParsedReasoningDelta(
+            span=ReasoningSpan((0, 0), (0, 0)), is_still_reasoning=reasoning
+        )
+
+    @classmethod
+    async def from_tokenizer(cls, tokenizer: Any) -> "_ThinkTagParser":
+        return cls()
+
+    @classmethod
+    async def reasoning_end_token_id(cls, tokenizer: Any) -> int | None:
+        return 2
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        pytest.param([5, 1], True, id="template_opens_think"),
+        pytest.param([5, 1, 2], False, id="think_off"),
+        pytest.param([5, 6], False, id="raw_completion_prompt"),
+        pytest.param([], False, id="empty"),
+    ],
+)
+def test_default_will_reason_after_prompt_starts_in_content(
+    prompt: list[int], expected: bool
+) -> None:
+    """A prompt no chat template rendered has no pre-filled opener."""
+    assert _ThinkTagParser().will_reason_after_prompt(prompt) is expected
 
 
 # ---------------------------------------------------------------------------

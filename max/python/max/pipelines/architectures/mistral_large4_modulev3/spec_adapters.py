@@ -19,13 +19,11 @@ the concatenated residual taps the drafter projects, and the proposer drafts a
 block of ``depth`` rows over the drafter's own paged latent leaf.
 
 The graph is the block ABI at one attention replica -- TP8 attention beside EP8
-routed experts -- so it declares every expert rank's collective buffers
-(``ep_tail``) and no data-parallel inputs, and it takes no
-``in_thinking_phase`` slot: Mach's Mistral Large 4 block layout is 419 inputs
-(397 plus the 22-slot EP tail) with the signal buffers trailing, and a reasoning
-parser must not move them (hence ``relaxed_thinking_acceptance=False``).
-Mistral Large 4 also refuses logit penalties at admission, so no penalty input
-is declared.
+routed experts -- so it declares every expert rank's collective buffers as an
+``ep_payload`` group beside the KV tree (``ep_tail``) and no data-parallel
+inputs. It takes no ``in_thinking_phase`` input and no images: the verify
+scores text only. Mistral Large 4 also refuses logit penalties at admission,
+so no penalty input is declared.
 
 The drafter's paged read and write are its own module's
 (:meth:`~.dspark.DSparkDrafter.write_context` and
@@ -47,7 +45,7 @@ from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -57,9 +55,16 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     DraftSampler,
 )
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
 from max.pipelines.speculative.driver import SequentialBatch, TensorAdapter
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -71,6 +76,7 @@ from .config import (
 )
 from .dspark import DSparkDrafter
 from .mistral_large4 import MistralLarge4, row_positions
+from .modules import MistralLarge4Decoder
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.block_driver import BlockProposer
@@ -188,18 +194,20 @@ class MistralLarge4BlockTarget:
             kv_by_group[NOPE_MLA_GROUP] = as_graph_values(
                 list(batch.passthrough_kv[NOPE_MLA_GROUP])
             )
-        logits, _, taps = self.target.verify(
+        offsets = merged_offsets_on_mesh(batch.merged_offsets_per_dev, mesh)
+        tail = self.target.verify(
             batch.merged_tokens,
-            batch.return_n_logits,
-            batch.merged_offsets,
+            verify_rows(offsets, batch.return_n_logits, broadcast_range=True),
+            offsets,
             kv_by_group,
             ep=ep,
         )
         # One concatenated tap tensor per rank, replicated over tensor
         # parallelism: the drafter's projection does not shard its columns, so
         # every rank reads every tap.
-        hidden = [taps.local_shards[d] for d in range(batch.n_devs)]
-        return Verified(logits=logits, hidden=hidden)
+        (tap,) = tail.hidden_states
+        hidden = list(tap.local_shards) if tap.is_distributed else [tap]
+        return Verified(logits=tail.logits, hidden=hidden)
 
 
 class DSparkMistralLarge4Proposer(TensorAdapter):
@@ -275,7 +283,9 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # device; every rank holds the same rows, so both stage onto the mesh
         # before the per-row position builder reads them.
         tokens = self._broadcast(batch.merged_tokens)
-        row_offsets = self._broadcast(batch.merged_offsets)
+        row_offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.mesh
+        )
         positions = row_positions(tokens, row_offsets, ctx.cache_lengths)
         if self.mesh.num_devices > 1:
             # Every rank holds every merged row, so each row's position is the
@@ -362,6 +372,10 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # holds the same block, so rank 0's copy is the block. Its shape is
         # already request-major -- the block's own depth is the trailing axis --
         # so the row count only needs naming as the driver's sequence count.
+        #
+        # The chain drafts in int32, because the Markov gather indexes with the
+        # token, and draft tokens leave the graph as int32, so the block is
+        # returned as it was drafted.
         return tokens[0].reshape([batch.num_draft_seqs, self.block_size])
 
     def _write_context(
@@ -469,7 +483,7 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a ModuleV3 Mistral Large 4 target.
@@ -479,23 +493,41 @@ def verify(
             only block drafts read.
     """
     del draft_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
+    assert isinstance(target, MistralLarge4Decoder)
+    tower = target.model.language_model
+    layers = tuple(tower.target_layer_ids)
+    message = (
+        "A Mistral Large 4 target verifies only for block drafts, which"
+        " read selected layers on every device."
+    )
+    require_tap(
+        tap,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
+    if tower.taps != (tap,):
         raise ValueError(
-            "A Mistral Large 4 target verifies only for block drafts, which"
-            f" read selected layers. Got {hidden_states.value}."
+            "A Mistral Large 4 target captures its sole selected-layer tap."
+            f" Got {tower.taps}."
         )
-    assert isinstance(target, MistralLarge4)
     return MistralLarge4BlockTarget(
-        target, vocab_size=int(target_config.vocab_size)
+        target.model, vocab_size=int(target_config.vocab_size)
     )
 
 
 def ep_input_tree(target: Any) -> object | None:
     """Returns the group that names the target's EP buffers, if EP is on."""
-    assert isinstance(target, MistralLarge4)
-    if target.ep_config is None:
-        return None
-    return ep_init.payload_types(target.ep_config)
+    assert isinstance(target, MistralLarge4Decoder)
+    ep_config = target.model.ep_config
+    return None if ep_config is None else ep_init.payload_types(ep_config)
+
+
+def ep_tail(target: Any) -> bool:
+    """Returns whether the target takes the EP buffers beside its KV tree."""
+    assert isinstance(target, MistralLarge4Decoder)
+    return target.model.ep_config is not None
 
 
 def block_proposer(
@@ -552,13 +584,13 @@ ADAPTER = TargetAdapter(
     # TP8 attention beside EP8 routed experts is one attention replica, so the
     # graph declares the EP collective buffers on an otherwise TP-only
     # signature: after the KV tree, with none of the data-parallel inputs.
-    ep_tail=lambda target: target.ep_config is not None,
+    ep_tail=ep_tail,
     check=check,
-    # Mach's Mistral Large 4 block layout has no in_thinking_phase slot: the
-    # graph is 419 inputs (397 plus the 22-slot EP tail) with the signal
-    # buffers trailing, and the relaxed in-thinking rule would add one more.
     relaxed_thinking_acceptance=False,
-    # The trace appends the mesh's signal buffers after every declared input,
-    # which is the layout's Trailing placement on every device count.
-    signal_buffer_index=None,
+    # The verify scores text only, so the pairing serves no images.
+    takes_vision_inputs=lambda target_config: False,
+    # A prompt chunk is one more ragged row through sparse MLA and the indexer;
+    # the drafter writes all merged rows' taps at pre-iteration lengths and
+    # attends up to each row's committed anchor (block.cache_lengths - 1).
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

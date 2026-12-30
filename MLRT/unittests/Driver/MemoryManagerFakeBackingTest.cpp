@@ -438,4 +438,135 @@ TEST_F(MemoryManagerFakeBackingTest, RefusedMapRollsBackAndIsUnaccounted) {
   EXPECT_NO_ERR(root.free(block));
 }
 
+// Reclaim takes the highest free pages, so the low pages allocations reuse
+// stay mapped: backing one region must not make the next allocation in a low
+// hole unmap and map again.
+TEST_F(MemoryManagerFakeBackingTest, ReclaimKeepsLowFreePagesMapped) {
+  createManager(vmmOptions(/*budgetPages=*/6));
+  MemoryManagerFreeList &root = *mm_->freeList();
+  ASSIGN_NO_ERR(void *, a, root.allocate(kPage, kSync));
+  ASSIGN_NO_ERR(void *, hole, root.allocate(2 * kPage, kSync));
+  ASSIGN_NO_ERR(void *, c, root.allocate(kPage, kSync));
+  EXPECT_NO_ERR(root.free(hole));
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  ASSERT_EQ(vmm_->liveMappings(), 6u);
+
+  // Too big for the hole, so it lands past `c` and needs one more page than
+  // is mapped there: reclaim takes one of the hole's two pages.
+  ASSIGN_NO_ERR(void *, d, root.allocate(3 * kPage, kSync));
+  EXPECT_NE(vmm_->handleAt(hole), 0u);
+  const size_t unmaps = vmm_->unmapCount();
+  ASSIGN_NO_ERR(void *, again, root.allocate(kPage, kSync));
+  EXPECT_EQ(again, hole);
+  EXPECT_EQ(vmm_->unmapCount(), unmaps);
+  for (void *p : {a, c, d, again})
+    EXPECT_NO_ERR(root.free(p));
+}
+
+// Memory another stream freed, once its work has run, is free for a capture,
+// though nothing has drained that stream's free list yet.
+TEST_F(MemoryManagerFakeBackingTest, PreBackingTakesFreesWhoseWorkHasRun) {
+  createManager(vmmOptions(/*budgetPages=*/4));
+  Child &eager = addChild("eager");
+  Child &capture = addChild("capture");
+  ASSIGN_NO_ERR(void *, scratch, eager.list->allocate(4 * kPage, kSync));
+  EXPECT_NO_ERR(eager.list->free(scratch));
+  eager.stream->runAll();
+
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  capture.stream->capturing = true;
+  ASSIGN_NO_ERR(void *, workspace, capture.list->allocate(4 * kPage, kSync));
+  capture.stream->capturing = false;
+  EXPECT_NO_ERR(capture.list->free(workspace));
+  capture.stream->runAll();
+  EXPECT_NO_ERR(mm_->drainCompletedFrees());
+}
+
+// A carve-out hands free physical memory back to the driver and lowers the
+// budget, so later pre-backing stays inside the smaller budget.
+TEST_F(MemoryManagerFakeBackingTest, CarveOutReleasesFreePagesAndLowersBudget) {
+  createManager(vmmOptions(/*budgetPages=*/8));
+  MemoryManagerFreeList &root = *mm_->freeList();
+  ASSIGN_NO_ERR(void *, scratch, root.allocate(4 * kPage, kSync));
+  EXPECT_NO_ERR(root.free(scratch));
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  ASSERT_EQ(vmm_->liveHandles(), 8u);
+  EXPECT_EQ(mm_->carvableBytes(), 8 * kPage);
+
+  EXPECT_NO_ERR(mm_->carveOut(5 * kPage));
+  EXPECT_EQ(vmm_->liveHandles(), 3u);
+  EXPECT_EQ(mm_->getMemoryInfo().total, 3 * kPage);
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  EXPECT_EQ(vmm_->liveHandles(), 3u);
+  // The low pages allocations reuse are the ones left mapped.
+  EXPECT_NE(vmm_->handleAt(scratch), 0u);
+
+  mm_->returnCarveOut(5 * kPage);
+  EXPECT_EQ(mm_->getMemoryInfo().total, 8 * kPage);
+  ASSIGN_NO_ERR(void *, whole, root.allocate(8 * kPage, kSync));
+  EXPECT_NO_ERR(root.free(whole));
+}
+
+// A carve-out larger than what reclaim can take fails and changes nothing.
+TEST_F(MemoryManagerFakeBackingTest, CarveOutRefusesMemoryInUse) {
+  createManager(vmmOptions(/*budgetPages=*/4));
+  MemoryManagerFreeList &root = *mm_->freeList();
+  ASSIGN_NO_ERR(void *, held, root.allocate(3 * kPage, kSync));
+  EXPECT_EQ(mm_->carvableBytes(), kPage);
+  const size_t handles = vmm_->liveHandles();
+
+  const M::ErrorOrSuccess refused = mm_->carveOut(2 * kPage);
+  ASSERT_TRUE(refused.isError());
+  EXPECT_THAT(refused.getError(), HasSubstr("can be handed back"));
+  EXPECT_EQ(mm_->getMemoryInfo().total, 4 * kPage);
+  EXPECT_EQ(vmm_->liveHandles(), handles);
+  EXPECT_NO_ERR(mm_->carveOut(kPage));
+  EXPECT_NO_ERR(root.free(held));
+}
+
+// Memory another stream freed, once its work has run, can be carved out
+// though nothing has drained that stream's free list yet.
+TEST_F(MemoryManagerFakeBackingTest, CarveOutTakesFreesWhoseWorkHasRun) {
+  createManager(vmmOptions(/*budgetPages=*/4));
+  Child &eager = addChild("eager");
+  ASSIGN_NO_ERR(void *, scratch, eager.list->allocate(4 * kPage, kSync));
+  EXPECT_NO_ERR(eager.list->free(scratch));
+  eager.stream->runAll();
+
+  EXPECT_NO_ERR(mm_->carveOut(4 * kPage));
+  EXPECT_EQ(vmm_->liveHandles(), 0u);
+}
+
+// Carving out the whole budget leaves the manager enabled, with nothing to
+// hand out until the carve-out comes back.
+TEST_F(MemoryManagerFakeBackingTest, FullCarveOutKeepsTheManagerEnabled) {
+  createManager(vmmOptions(/*budgetPages=*/4));
+  EXPECT_NO_ERR(mm_->carveOut(4 * kPage));
+  EXPECT_TRUE(mm_->isEnabled());
+  EXPECT_EQ(mm_->getMemoryInfo().total, 0u);
+  mm_->returnCarveOut(4 * kPage);
+  EXPECT_TRUE(mm_->isEnabled());
+  EXPECT_EQ(mm_->getMemoryInfo().total, 4 * kPage);
+}
+
+// The arena is reserved once, so a carve-out taken before it exists must not
+// shrink it: the whole budget fits once the carve-out comes back.
+TEST_F(MemoryManagerFakeBackingTest, CarveOutBeforeTheArenaKeepsItFullSize) {
+  createManager(vmmOptions(/*budgetPages=*/8));
+  MemoryManagerFreeList &root = *mm_->freeList();
+  EXPECT_NO_ERR(mm_->carveOut(7 * kPage));
+  ASSIGN_NO_ERR(void *, one, root.allocate(kPage, kSync));
+  EXPECT_NO_ERR(root.free(one));
+  mm_->returnCarveOut(7 * kPage);
+  ASSIGN_NO_ERR(void *, whole, root.allocate(8 * kPage, kSync));
+  EXPECT_NO_ERR(root.free(whole));
+}
+
+// Without a VMM arena the manager cannot hand physical memory back.
+TEST_F(MemoryManagerFakeBackingTest, CarveOutNeedsTheVmmArena) {
+  createManager(plainOptions(/*maxSize=*/4 * kPage, /*chunkSize=*/4 * kPage));
+  EXPECT_EQ(mm_->carvableBytes(), 0u);
+  EXPECT_TRUE(mm_->carveOut(kPage).isError());
+}
+
 } // namespace

@@ -70,7 +70,7 @@ def slow_copy[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _publish[
@@ -113,7 +113,7 @@ def copy_after_wait[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _consume[
@@ -216,7 +216,6 @@ struct Case[head_dim: Int, kpool: Int](Movable):
     ) raises:
         self.batch = len(seq_lens)
         self.tokens = 0
-        self.total_pools = 0
         for i in range(self.batch):
             self.tokens += seq_lens[i]
         var ring_n = self.batch * 2 * Self.kpool * Self.head_dim

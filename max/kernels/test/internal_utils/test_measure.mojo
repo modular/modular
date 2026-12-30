@@ -39,13 +39,13 @@ def test_kl_div() raises:
 
     var a = Array[Scalar[dtype], len](fill=Scalar[dtype](1 / Float64(len)))
     var b = Array[Scalar[dtype], len](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](
+        fill_with=lambda i: Scalar[dtype](
             2 * Float64(i + 1) / (len * (len + 1))
         )
     )
 
-    var aa = kl_div[out_type=out_dtype](a.unsafe_ptr(), a.unsafe_ptr(), len)
-    var ab = kl_div[out_type=out_dtype](a.unsafe_ptr(), b.unsafe_ptr(), len)
+    var aa = kl_div[out_type=out_dtype](a.ptr(), a.ptr(), len)
+    var ab = kl_div[out_type=out_dtype](a.ptr(), b.ptr(), len)
     assert_almost_equal(0.0, aa)
     # exact value computed using Mathematica
     assert_almost_equal(0.19430683493087375, ab)

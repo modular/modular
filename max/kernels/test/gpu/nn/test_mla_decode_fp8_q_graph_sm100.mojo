@@ -373,7 +373,7 @@ def _run_arm[
     ctx.enqueue_copy(out_host_buf, out_device)
     ctx.synchronize()
     for i in range(out_size):
-        out_host[i] = out_host_buf[i]
+        out_host.unsafe_offset(i)[] = out_host_buf[i]
 
     # The tensors above hold untracked pointers into these buffers, so nothing
     # keeps them alive to the launch on its own.

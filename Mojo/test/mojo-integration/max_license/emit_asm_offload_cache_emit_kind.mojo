@@ -31,7 +31,7 @@
 # RUN:   --target-triple x86_64-unknown-linux-gnu \
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/out.s %s
-# RUN: test $(ls %t/out_offload_kind_probe_kernel_*.ptx | wc -l) -eq 1
+# RUN: ls %t/out_offload_kind_probe_kernel_*.ptx | count 1
 
 from max.gpu.host import DeviceContext
 

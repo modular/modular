@@ -29,7 +29,7 @@ import extensibility
 from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import Coord, Idx
 from layout.tile_tensor import row_major as tt_row_major
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from kv_cache.paged_sparse_kv_index_remap import (
     NoRemap,
     PagedKVRemap,
@@ -65,6 +65,7 @@ from nn.kv_cache_ragged import (
     generic_flare_mla_decompress_k_cache_ragged_paged,
     generic_flare_mla_prefill_kv_cache_ragged,
     generic_flare_mla_prefill_ragged_paged_plan,
+    _launch_flash_attention_with_mask,
     generic_flash_attention_kv_cache_ragged,
     generic_flash_attention_kv_cache_ragged_sink,
     generic_fused_qk_rope_bshd_paged_ragged,
@@ -76,7 +77,7 @@ from nn.kv_cache_ragged import (
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4,
 )
 from nn.attention.gpu.mha import flash_attention, flash_attention_ragged
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )
@@ -84,6 +85,9 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_inplace_decode_num_partitions,
 )
 from nn.attention.mha_mask import MHAMask
+from nn.attention.operand_masks import (
+    RelativeLogitsMask as OperandRelativeLogitsMask,
+)
 from nn.attention.gpu.nvidia.sm100.dispatch import (
     mha_split_kv_decode_num_partitions,
 )
@@ -123,6 +127,7 @@ from nn.attention.gpu.mla_index_fp8 import (
     mla_indexer_ragged_float8_paged_cp,
 )
 from nn.attention.gpu.cp_merge_topk import cp_merge_topk
+from nn.attention.gpu.cp_partials import cp_merge_partials, cp_pack_partials
 from nn.topk_filtered import FilteredTopk
 from nn.attention.compress_windows import compress_windows_ragged_paged
 from nn.attention.dsv4_attention_prep import dsv4_qkv_prep_ragged_paged
@@ -132,11 +137,9 @@ from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     sparse_decode_partitions_for_rows,
 )
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
-from extensibility import DynamicTensor
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     MutableInput,
@@ -147,18 +150,17 @@ from extensibility import (
     unsafe_fused_view,
     UnsafeFusedView,
 )
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
-)
 from std.logger import Logger
+from std.memory import MutOpaquePointer
+from std.sys import simd_width_of
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels.rowwise_normalization import layer_norm_warp_lane
 from max.gpu import WARP_SIZE, lane_id
+from max.gpu.primitives import warp
 from nn.attention.gpu.mla_index_kpool import (
     kpool_append_ragged_paged,
     kpool_append_ragged_paged_knorm,
@@ -166,6 +168,7 @@ from nn.attention.gpu.mla_index_kpool import (
     KPOOL_EXPAND_BLOCK_SIZE,
     KPOOL_KNORM_LANE,
     kpool_expand_topk_kernel,
+    kpool_pool_store_ragged_paged,
     kpool_ring_close_kernel,
     kpool_seed_tail_kernel,
     kpool_seed_tail_knorm,
@@ -180,21 +183,6 @@ from .mha_dispatch import (
 from nn.attention.gpu.mha import MHADecodeDispatchMetadata
 
 
-comptime SM100 = (
-    extensibility.ACCELERATOR
-    & extensibility.CUDA
-    & extensibility.arch("sm_100a")
-)
-"""Holds for CUDA devices with the `sm_100a` architecture."""
-
-comptime SM103 = (
-    extensibility.ACCELERATOR
-    & extensibility.CUDA
-    & extensibility.arch("sm_103a")
-)
-"""Holds for CUDA devices with the `sm_103a` architecture."""
-
-
 @extensibility.register("attention.mla.kpool.expand_topk")
 struct MLAKPoolExpandTopK:
     """Registers the `attention.mla.kpool.expand_topk` graph op with the graph compiler.
@@ -206,6 +194,7 @@ struct MLAKPoolExpandTopK:
         kpool: Int,
         pool_topk: Int,
         always_select_tail: Bool,
+        own_group: Bool = False,
     ](
         out_indices: Some[Output & Tensor],
         pool_ids: Some[Input & Tensor],
@@ -227,6 +216,9 @@ struct MLAKPoolExpandTopK:
             pool_topk: Pools selected per query; the width of `pool_ids`.
             always_select_tail: Append the `kpool - 1` positions after the last
                 complete pool -- the query's most recent tokens.
+            own_group: Append the query's own group instead, query included:
+                `kpool` columns, of which the query's offset in its group plus
+                one are valid. Requires `always_select_tail`.
 
         Args:
             out_indices: Output `[total_seq_len, pool_topk * kpool + tail]`
@@ -272,6 +264,7 @@ struct MLAKPoolExpandTopK:
                 kpool,
                 pool_topk,
                 always_select_tail,
+                own_group,
             ]
         ](
             out_tt,
@@ -279,9 +272,11 @@ struct MLAKPoolExpandTopK:
             iro_tt.as_imm(),
             clen_tt.as_imm(),
             Int32(total_seq_len),
-            grid_dim=(total_seq_len, 1, 1),
-            block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_seq_len, 1, 1),
+                block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -386,9 +381,11 @@ struct MLAKPoolCompress:
             iro_tt.as_imm(),
             pro_tt.as_imm(),
             clen_tt.as_imm(),
-            grid_dim=(total_pools, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_pools, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -494,9 +491,11 @@ struct MLAKPoolSeedTail:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -513,8 +512,12 @@ def _kpool_normed_key_lane[
     """Returns the calling lane's channels of key `row`, layer-normed.
 
     Lane `l` of the calling warp gets channels `[KPOOL_KNORM_LANE * l,
-    KPOOL_KNORM_LANE * (l + 1))`, with the bits `mo.reduce.layer_norm` stores
-    for them (`layer_norm_warp_lane`). Every lane of the warp must call it.
+    KPOOL_KNORM_LANE * (l + 1))`, with the bits
+    `mo.composite.reduce.layer_norm` stores for them. The norm holds the key
+    as that kernel does (`layer_norm_warp_lane`): `head_dim / width` lanes at
+    the dtype's SIMD width, each further group of lanes on the same key. A
+    shuffle then hands each lane its channels. Every lane of the warp must
+    call it.
 
     Parameters:
         dtype: The keys' dtype (inferred).
@@ -534,19 +537,30 @@ def _kpool_normed_key_lane[
     comptime assert (
         head_dim == WARP_SIZE * KPOOL_KNORM_LANE
     ), "a key is one warp pass of KPOOL_KNORM_LANE channels a lane"
-    var col = Int(lane_id()) * KPOOL_KNORM_LANE
-    return layer_norm_warp_lane[
-        width=KPOOL_KNORM_LANE, warps_per_block=head_dim // WARP_SIZE
+    comptime width = simd_width_of[dtype]()
+    comptime lanes = head_dim // width
+    comptime per_lane = width // KPOOL_KNORM_LANE
+    comptime assert (
+        width % KPOOL_KNORM_LANE == 0 and lanes * width == head_dim
+    ), "the norm's lanes hold whole KPOOL_KNORM_LANE pieces"
+    var lane = Int(lane_id())
+    var col = (lane % lanes) * width
+    var normed = layer_norm_warp_lane[
+        width=width, warps_per_block=head_dim // WARP_SIZE, lanes=lanes
     ](
-        rebind[SIMD[dtype, KPOOL_KNORM_LANE]](
-            k.load[width=KPOOL_KNORM_LANE, element_alignment=KPOOL_KNORM_LANE](
-                Coord(row, col)
-            )
+        rebind[SIMD[dtype, width]](
+            k.load[width=width, element_alignment=width](Coord(row, col))
         ),
-        gamma.load[width=KPOOL_KNORM_LANE](Coord(col)),
-        beta.load[width=KPOOL_KNORM_LANE](Coord(col)),
+        gamma.load[width=width](Coord(col)),
+        beta.load[width=width](Coord(col)),
         epsilon,
     )
+    var held = warp.shuffle_idx(normed, UInt32(lane // per_lane))
+    var piece = held.slice[KPOOL_KNORM_LANE]()
+    comptime for j in range(1, per_lane):
+        if lane % per_lane == j:
+            piece = held.slice[KPOOL_KNORM_LANE, offset=j * KPOOL_KNORM_LANE]()
+    return piece
 
 
 @extensibility.register("attention.mla.kpool.seed_tail.knorm")
@@ -669,7 +683,7 @@ struct MLAKPoolRingClose:
         # leaves pending), so it must stay a `MutableInput` argument to get
         # correct ordering against that writer -- mirroring how
         # `MLAIndexerRaggedFloat8Paged` above reads `k_blocks`/`k_scales`
-        # through `MutableInputTensor` even though it never writes them,
+        # as `MutableInput` arguments even though it never writes them,
         # because `kv_cache.store.paged.ragged` does.
         tail: Some[MutableInput & Tensor],
         k: Some[Input & Tensor],
@@ -779,9 +793,11 @@ struct MLAKPoolRingClose:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1092,6 +1108,202 @@ struct MLAKPoolAppendPagedKNorm:
         )
 
 
+@extensibility.register("attention.mla.kpool.pool_store.paged")
+struct MLAKPoolPoolStorePaged:
+    """Registers the `attention.mla.kpool.pool_store.paged` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+        rope_dim: Int,
+        quantization_granularity: Int,
+    ](
+        k: Some[Input & Tensor],
+        w_value: Some[Input & Tensor],
+        w_gate: Some[Input & Tensor],
+        ape: Some[Input & Tensor],
+        norm_gamma: Some[Input & Tensor],
+        freqs_cis: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        norm_eps: Float32,
+        scale_ub: Float32,
+        key_blocks: Some[MutableInput & Tensor],
+        key_page_stride: Some[Input & Tensor],
+        key_cache_lengths: Some[Input & Tensor],
+        key_lookup_table: Some[Input & Tensor],
+        key_max_prompt_length: Some[Input & Tensor],
+        key_max_cache_length: Some[Input & Tensor],
+        key_layer_idx: UInt32,
+        kv_blocks: Some[MutableInput & Tensor],
+        page_stride: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        kv_lookup_table: Some[Input & Tensor],
+        max_prompt_length: Some[Input & Tensor],
+        max_cache_length: Some[Input & Tensor],
+        k_scales_blocks: Some[MutableInput & Tensor],
+        scales_page_stride: Some[Input & Tensor],
+        k_scales_lookup_table: Some[Input & Tensor],
+        layer_idx: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        """Pools, norms, ropes and FP8-caches every k-pool this call completes.
+
+        One launch for the Hy4-flash indexer's pooling: the fp32 value and gate
+        projections, the softmax pool, the key RMSNorm, the rotary embedding at
+        the group's first token, and the FP8 store with a float32 scale. See
+        `kpool_pool_store_ragged_paged`.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+            rope_dim: Trailing channels that get rotary embedding.
+            quantization_granularity: Cache values per scale.
+
+        Args:
+            k: This call's normalized token keys `[total_tokens, head_dim]`.
+            w_value: Value projection `[head_dim, head_dim]`, float32.
+            w_gate: Gate projection `[head_dim, head_dim]`, float32.
+            ape: Within-pool position embedding `[kpool, head_dim]`, float32.
+            norm_gamma: RMSNorm scale `[head_dim]`, float32.
+            freqs_cis: Rotary table `[max_position, rope_dim]`, cosine and sine
+                interleaved.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            norm_eps: Epsilon of the RMSNorm.
+            scale_ub: Upper bound on a pool's max-abs before its scale.
+            key_blocks: The token-key leaf's pages.
+            key_page_stride: Page stride of `key_blocks`.
+            key_cache_lengths: Cached-prefix length per request `[batch]`.
+            key_lookup_table: Page table of the token-key leaf.
+            key_max_prompt_length: Longest new-token count in the batch.
+            key_max_cache_length: Longest cached prefix in the batch.
+            key_layer_idx: The layer's index in the token-key leaf.
+            kv_blocks: The pooled key cache's pages.
+            page_stride: Page stride of `kv_blocks`.
+            cache_lengths: Cached-prefix length per request `[batch]`.
+            kv_lookup_table: Page table.
+            max_prompt_length: Longest new-token count in the batch.
+            max_cache_length: Longest cached prefix in the batch.
+            k_scales_blocks: The pooled key cache's scale pages.
+            scales_page_stride: Page stride of `k_scales_blocks`.
+            k_scales_lookup_table: Scale page table.
+            layer_idx: The layer's index in the pooled key cache.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime assert conforms_to(type_of(w_value), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate), TileTensorable)
+        comptime assert conforms_to(type_of(ape), TileTensorable)
+        comptime assert conforms_to(type_of(norm_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(freqs_cis), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(key_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(key_page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(key_cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(key_lookup_table), TileTensorable)
+        comptime assert conforms_to(
+            type_of(key_max_prompt_length), TileTensorable
+        )
+        comptime assert conforms_to(
+            type_of(key_max_cache_length), TileTensorable
+        )
+        comptime assert conforms_to(type_of(kv_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(kv_lookup_table), TileTensorable)
+        comptime assert conforms_to(type_of(max_prompt_length), TileTensorable)
+        comptime assert conforms_to(type_of(max_cache_length), TileTensorable)
+        comptime assert conforms_to(type_of(k_scales_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(scales_page_stride), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_scales_lookup_table), TileTensorable
+        )
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(w_value).rank == 2
+        comptime assert type_of(w_gate).rank == 2
+        comptime assert type_of(ape).rank == 2
+        comptime assert type_of(norm_gamma).rank == 1
+        comptime assert type_of(freqs_cis).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(key_blocks).rank == 6
+        comptime assert type_of(kv_blocks).rank == 6
+        comptime assert type_of(k_scales_blocks).rank == 6
+
+        if Int(k.shape()[0].value()) == 0:
+            # A step with no tokens reaches here, and a zero-width grid is a
+            # launch error.
+            return
+
+        comptime key_dtype = type_of(key_blocks).dtype
+        comptime key_kv_params = KVCacheStaticParams(
+            type_of(key_blocks)._shape_types[4].static_value,
+            type_of(key_blocks)._shape_types[5].static_value,
+            type_of(key_blocks)._shape_types[1].static_value == 1,
+        )
+        var key_collection = generic_get_paged_cache[
+            key_dtype,
+            key_kv_params,
+            type_of(key_blocks)._shape_types[3].static_value,
+        ](
+            _mut_pointer_tile(key_blocks.to_tile_tensor[key_dtype]()),
+            _imm_pointer_tile(key_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(key_cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_max_cache_length.to_tile_tensor[.uint32]()),
+        )
+
+        comptime cache_dtype = type_of(kv_blocks).dtype
+        comptime scale_dtype = type_of(k_scales_blocks).dtype
+        comptime page_size = type_of(kv_blocks)._shape_types[3].static_value
+        comptime cache_head_dim = type_of(kv_blocks)._shape_types[
+            5
+        ].static_value
+        comptime num_heads = type_of(kv_blocks)._shape_types[4].static_value
+        comptime is_mla = type_of(kv_blocks)._shape_types[1].static_value == 1
+        comptime kv_params = KVCacheStaticParams(
+            num_heads, cache_head_dim, is_mla
+        )
+        var pool_collection = generic_get_paged_cache_with_scales[
+            cache_dtype,
+            scale_dtype,
+            kv_params,
+            page_size,
+            quantization_granularity,
+        ](
+            _mut_pointer_tile(kv_blocks.to_tile_tensor[cache_dtype]()),
+            _imm_pointer_tile(page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(kv_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_cache_length.to_tile_tensor[.uint32]()),
+            _mut_pointer_tile(k_scales_blocks.to_tile_tensor[scale_dtype]()),
+            _imm_pointer_tile(scales_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(k_scales_lookup_table.to_tile_tensor[.uint32]()),
+        )
+
+        kpool_pool_store_ragged_paged[
+            head_dim=head_dim, kpool=kpool, rope_dim=rope_dim
+        ](
+            k.to_tile_tensor().as_imm(),
+            w_value.to_tile_tensor[.float32]().as_imm(),
+            w_gate.to_tile_tensor[.float32]().as_imm(),
+            ape.to_tile_tensor[.float32]().as_imm(),
+            norm_gamma.to_tile_tensor[.float32]().as_imm(),
+            freqs_cis.to_tile_tensor().as_imm(),
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            key_collection.get_key_cache(Int(key_layer_idx)),
+            pool_collection.get_key_cache(Int(layer_idx)),
+            norm_eps,
+            scale_ub,
+            ctx,
+        )
+
+
 struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
     """Rebases a remap's batch entries to a split view's rows.
 
@@ -1155,9 +1367,9 @@ struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
 @inline(.always)
 def _split_record_pointer(
     record: TileTensor[mut=False, DType.uint32, address_space=.generic, ...],
-) -> ImmPointer[UInt32, ImmutAnyOrigin]:
+) -> ImmPointer[UInt32, ImmAnyOrigin]:
     """Returns the host pointer the split ops read the record through."""
-    return record.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin]()
+    return record.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
 
 
 @inline(.always)
@@ -1173,6 +1385,7 @@ def _mla_indexer_ragged_float8_paged_execute[
     mask_str: StaticString,
     kpool: Int,
     write_logical: Bool,
+    own_group: Bool = False,
 ](
     output_indices: TileTensor[
         mut=True, DType.int32, address_space=.generic, ...
@@ -1216,7 +1429,7 @@ def _mla_indexer_ragged_float8_paged_execute[
     layer_idx: UInt32,
     remap: R,
     ctx: DeviceContext,
-    mixed_step_split: Optional[ImmPointer[UInt32, ImmutAnyOrigin]] = None,
+    mixed_step_split: Optional[ImmPointer[UInt32, ImmAnyOrigin]] = None,
 ) raises:
     """Shared body of the indexer ops.
 
@@ -1270,10 +1483,10 @@ def _mla_indexer_ragged_float8_paged_execute[
         _imm_pointer_tile(k_scales_lookup_table),
     )
 
-    # A pooled arm's indices count pools, not tokens, so the record's split
-    # cannot cut it; AMD keeps one whole-batch route.
-    comptime if kpool == 1 and ctx.target.is_nvidia_gpu():
-        if case .Some(record) = mixed_step_split:
+    # The split cuts only query rows, and a pooled row's pool ids are its own
+    # request's, so pooled arms split too.
+    comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
+        if case .some(record) = mixed_step_split:
             var batch = Int(input_row_offsets.dim[0]()) - 1
             var max_q_len = Int(k_collection.max_seq_length)
             if max_q_len > MIXED_STEP_DECODE_WIDTH:
@@ -1282,7 +1495,7 @@ def _mla_indexer_ragged_float8_paged_execute[
                 var split_args = TileTensor(
                     record, tt_row_major(MIXED_STEP_SPLIT_SIZE)
                 )
-                if case .Some(split) = read_mixed_split(
+                if case .some(split) = read_mixed_split(
                     split_args,
                     batch,
                     Int(q.dim[0]()),
@@ -1330,6 +1543,7 @@ def _mla_indexer_ragged_float8_paged_execute[
                                 kpool=kpool,
                                 write_logical=write_logical,
                                 Topk=Topk,
+                                own_group=own_group,
                             ](
                                 _mut_pointer_tile(
                                     TileTensor(
@@ -1393,6 +1607,7 @@ def _mla_indexer_ragged_float8_paged_execute[
         kpool=kpool,
         write_logical=write_logical,
         Topk=Topk,
+        own_group=own_group,
     ](
         _mut_pointer_tile(output_indices),
         _imm_pointer_tile(q),
@@ -1419,7 +1634,8 @@ struct MLAIndexerRaggedFloat8Paged:
         quantization_granularity: Int,
         mask_str: StaticString,
         kpool: Int = 1,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
+        own_group: Bool = False,
     ](
         output_indices: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -1458,9 +1674,12 @@ struct MLAIndexerRaggedFloat8Paged:
                 `k > 1` scores one pooled key per `kpool` consecutive tokens,
                 so the K cache holds pooled keys and `k` counts pools.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`). A
+                the same slots on every launch (defaults to `True`). A
                 consumer that sums over the slots in order, like the sparse
                 MLA softmax, is then bit-reproducible too.
+            own_group: Whether the pool the query's last visible token falls
+                in is withheld from the candidates (`kpool > 1`). For a
+                caller that appends the query's own group itself.
 
         Args:
             output_indices: Output tensor [total_seq_len, top_k] containing
@@ -1529,6 +1748,7 @@ struct MLAIndexerRaggedFloat8Paged:
             mask_str=mask_str,
             kpool=kpool,
             write_logical=True,
+            own_group=own_group,
         ](
             output_indices.to_tile_tensor[.int32](),
             q.to_tile_tensor[.float8_e4m3fn](),
@@ -1569,7 +1789,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
         quantization_granularity: Int,
         mask_str: StaticString,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -1603,7 +1823,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
                 `False`). With `False` only the physical rows are written, and
                 `output_indices` may have no rows.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Logical top-k key positions `[total_seq_len, k]`,
@@ -1896,7 +2116,7 @@ def _mla_indexer_ragged_cp_body[
     layer_idx: UInt32,
     remap: R,
     cp_rank: ImmPointer[Int32, _],
-    mixed_step_split: ImmPointer[UInt32, ImmutAnyOrigin],
+    mixed_step_split: ImmPointer[UInt32, ImmAnyOrigin],
     ctx: DeviceContext,
 ) raises:
     """Shared body of the two CP indexer ops.
@@ -1926,7 +2146,7 @@ def _mla_indexer_ragged_cp_body[
             var split_args = TileTensor(
                 mixed_step_split, tt_row_major(MIXED_STEP_SPLIT_SIZE)
             )
-            if case .Some(split) = read_mixed_split(
+            if case .some(split) = read_mixed_split(
                 split_args,
                 batch,
                 Int(q.dim[0]()),
@@ -2259,7 +2479,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
         dcp_size: Int,
         dcp_interleave: Int,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -2299,7 +2519,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             write_logical: Whether to write `output_indices`, the selected
                 local slots (defaults to `False`, which allows no rows).
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Selected local slots `[total_seq_len, k]`.
@@ -2472,6 +2692,13 @@ struct MLACPMergeTopk:
     `attention.mla.indexer.ragged.float8.paged.remap.cp.nvfp4`) each row is the
     selections' value rows then their scale-pool rows, and both halves are
     compacted the same way.
+
+    The result is the packed selection the sparse attention layers consume
+    (`split_selection`): one `[T, halves * k + 1]` matrix whose first
+    `halves * k` columns hold the kept rows, then `-1`, and whose last column
+    holds the count. Writing it directly from the kernel saves the concat
+    (and its copies) that packing the rows and the count separately would
+    cost.
     """
 
     @staticmethod
@@ -2481,8 +2708,7 @@ struct MLACPMergeTopk:
         k: Int,
         halves: Int = 1,
     ](
-        rows: Some[Output & Tensor],
-        lengths: Some[Output & Tensor],
+        selection: Some[Output & Tensor],
         local_rows: Some[Input & Tensor],
         scores: Some[Input & Tensor],
         dcp_rank: Some[Input & Tensor],
@@ -2497,32 +2723,142 @@ struct MLACPMergeTopk:
                 scale-pool row `k` columns later (defaults to 1).
 
         Args:
-            rows: `[T, halves * k]` int32 rows of this rank's selections in
-                the group's top-k, compacted to the front, then `-1`; with
-                `halves = 2` their scale rows follow at column `k`.
-            lengths: `[T]` int32 count of `rows`' selected slots (per half).
+            selection: `[T, halves * k + 1]` int32 this rank's packed
+                selection: the kept rows, compacted to the front, then `-1`,
+                with `halves = 2` their scale rows following at column `k`,
+                and the count in the last column.
             local_rows: `[T, halves * k]` int32 this rank's local selections.
             scores: `[T, dcp_size * k]` bf16 every rank's selection scores,
                 rank-major, `-inf` for padding.
             dcp_rank: This rank in `[0, dcp_size)`, int32 `[1]` on the device.
             ctx: Device context for GPU execution.
         """
-        comptime assert conforms_to(type_of(rows), TileTensorable)
-        comptime assert conforms_to(type_of(lengths), TileTensorable)
+        comptime assert conforms_to(type_of(selection), TileTensorable)
         comptime assert conforms_to(type_of(local_rows), TileTensorable)
         comptime assert conforms_to(type_of(scores), TileTensorable)
         comptime assert conforms_to(type_of(dcp_rank), TileTensorable)
-        comptime assert type_of(rows).rank == 2
-        comptime assert type_of(lengths).rank == 1
+        comptime assert type_of(selection).rank == 2
         comptime assert type_of(local_rows).rank == 2
         comptime assert type_of(scores).rank == 2
         comptime assert type_of(dcp_rank).rank == 1
         cp_merge_topk[dcp_size, k, halves](
-            _mut_pointer_tile(rows.to_tile_tensor[.int32]()),
-            _mut_pointer_tile(lengths.to_tile_tensor[.int32]()),
+            _mut_pointer_tile(selection.to_tile_tensor[.int32]()),
             _imm_pointer_tile(local_rows.to_tile_tensor[.int32]()),
             _imm_pointer_tile(scores.to_tile_tensor[.bfloat16]()),
             dcp_rank.to_tile_tensor[.int32]().unsafe_ptr().as_imm(),
+            ctx,
+        )
+
+
+@extensibility.register("attention.mla.cp_pack_partials")
+struct MLACPPackPartials:
+    """Registers the `attention.mla.cp_pack_partials` graph op.
+
+    Packs one rank's partial attention output and per-head LSE into one
+    chunk per destination rank of its decode context-parallel group, for the
+    group's packed all-to-all merge: chunk `r` holds destination `r`'s heads
+    as `[D + lanes, h]` rows, the output's `D` features then the LSE lanes,
+    each row one value per head. A bfloat16 output carries each float32 LSE
+    as three bfloat16 lanes (`lanes = 3`), a float32 output as itself
+    (`lanes = 1`). An LSE of `-inf` (a rank with no keys) is clamped to
+    `-1e30` so the lanes stay finite and the rank's merge weight is 0.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        dcp_size: Int,
+        lanes: Int,
+        dtype: DType,
+    ](
+        packed: Some[Output & Tensor],
+        output: Some[Input & Tensor],
+        lse: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Packs one rank's partials per destination rank.
+
+        Parameters:
+            dcp_size: Ranks in the decode context-parallel group.
+            lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside
+                a float32 one.
+            dtype: The output's dtype, bfloat16 or float32.
+
+        Args:
+            packed: `[T, dcp_size, (D + lanes) * H / dcp_size]` the packed
+                partials, in `dtype`.
+            output: `[T, H, D]` the partial attention output, in `dtype`.
+            lse: `[T, H]` float32 the per-head base-2 LSE.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(packed), TileTensorable)
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(lse), TileTensorable)
+        comptime assert type_of(packed).rank == 3
+        comptime assert type_of(output).rank == 3
+        comptime assert type_of(lse).rank == 2
+        cp_pack_partials[dcp_size, lanes, dtype](
+            _mut_pointer_tile(packed.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(output.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(lse.to_tile_tensor[.float32]()),
+            ctx,
+        )
+
+
+@extensibility.register("attention.mla.cp_merge_partials")
+struct MLACPMergePartials:
+    """Registers the `attention.mla.cp_merge_partials` graph op.
+
+    Merges the packed partials a decode context-parallel rank received for
+    its own heads into their log-sum-exp weighted sum: sum each chunk's LSE
+    lanes in float32, take the peak LSE over the ranks, weight each rank by
+    `exp2(lse - peak)` over their sum, and sum the weighted outputs in
+    float32 before the one cast to the output dtype.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        dcp_size: Int,
+        lanes: Int,
+        dtype: DType,
+        has_output_gate: Bool = False,
+    ](
+        merged: Some[Output & Tensor],
+        received: Some[Input & Tensor],
+        output_gate: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Merges the received partials into this rank's heads.
+
+        Parameters:
+            dcp_size: Ranks in the decode context-parallel group.
+            lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside
+                a float32 one.
+            dtype: The output's dtype, bfloat16 or float32.
+            has_output_gate: Whether to scale the merged output by
+                `sigmoid(output_gate)`, so the layer needs no separate
+                elementwise pass.
+
+        Args:
+            merged: `[T, h, D]` the merged output, `h = H / dcp_size` heads,
+                in `dtype`.
+            received: `[T, dcp_size, (D + lanes) * h]` the received packed
+                partials, in `dtype`.
+            output_gate: `[T, h * D]` the per-token output gate, in `dtype`,
+                read only beside `has_output_gate`; a caller that folds no
+                gate passes `received` here.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(merged), TileTensorable)
+        comptime assert conforms_to(type_of(received), TileTensorable)
+        comptime assert conforms_to(type_of(output_gate), TileTensorable)
+        comptime assert type_of(merged).rank == 3
+        comptime assert type_of(received).rank == 3
+        cp_merge_partials[dcp_size, lanes, dtype, has_output_gate](
+            _mut_pointer_tile(merged.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(received.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(output_gate.to_tile_tensor[dtype]()),
             ctx,
         )
 
@@ -3170,10 +3506,79 @@ struct PaddedFlashAttentionGPU:
                 mask,
                 scale,
                 ctx,
-                valid_length=OptionalReg[valid_length_t](_valid_length),
+                valid_length=Optional[valid_length_t](_valid_length),
             )
 
         dispatch_mask[mask_str, local_window_size](_dispatch_flash_attention)
+
+
+def _execute_mha_ragged_no_cache[
+    MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
+    //,
+    *,
+    mask_str: StaticString,
+    local_window_size: Int,
+    sink: Bool,
+](
+    output: Some[Output & Tensor],
+    q: Some[Input & Tensor],
+    k: Some[Input & Tensor],
+    v: Some[Input & Tensor],
+    input_row_offsets: Some[Input & Tensor],
+    q_max_seq_len: Some[Input & Tensor],
+    scale: Float32,
+    mask_operands: TensorTuple[*MaskIns],
+    ctx: DeviceContext,
+    sink_weights: Optional[ImmutTileTensor1D[type_of(q).dtype]],
+) raises:
+    """Runs ragged MHA without a KV cache, with or without a per-head sink."""
+    comptime assert conforms_to(type_of(output), TileTensorable)
+    comptime assert conforms_to(type_of(q), TileTensorable)
+    comptime assert conforms_to(type_of(k), TileTensorable)
+    comptime assert conforms_to(type_of(v), TileTensorable)
+    comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+    comptime assert conforms_to(type_of(q_max_seq_len), TileTensorable)
+    comptime rank = type_of(output).rank
+    comptime assert type_of(q).rank == rank
+    comptime assert type_of(k).rank == rank
+    comptime assert type_of(v).rank == rank
+    comptime assert type_of(input_row_offsets).rank == 1
+    comptime assert type_of(q_max_seq_len).rank == 1
+    comptime assert ctx.target.is_gpu(), "only valid on GPUs"
+
+    var output_buffer = output.to_tile_tensor()
+    var q_buffer = q.to_tile_tensor()
+    var k_buffer = k.to_tile_tensor()
+    var v_buffer = v.to_tile_tensor()
+
+    var _input_row_offsets = input_row_offsets.to_tile_tensor[.uint32]()
+
+    @__allow_legacy_any_origin_fields
+    def _dispatch_flash_attention[
+        mask_t: MHAMask
+    ](mask: mask_t) raises {
+        var output_buffer,
+        var q_buffer,
+        var k_buffer,
+        var v_buffer,
+        imm,
+    }:
+        flash_attention_ragged[sink=sink](
+            output_buffer,
+            q_buffer,
+            k_buffer,
+            v_buffer,
+            _input_row_offsets,
+            q_max_seq_len.to_tile_tensor[.uint32](),
+            mask,
+            scale,
+            ctx,
+            sink_weights=sink_weights,
+        )
+
+    dispatch_mask[mask_str, local_window_size](
+        mask_operands, _dispatch_flash_attention
+    )
 
 
 @extensibility.register("attention.mha.ragged.no_cache")
@@ -3226,50 +3631,98 @@ struct RaggedFlashAttentionGPU:
                 each mask reads.
             ctx: Device context for GPU execution.
         """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(q), TileTensorable)
-        comptime assert conforms_to(type_of(k), TileTensorable)
-        comptime assert conforms_to(type_of(v), TileTensorable)
-        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
-        comptime assert conforms_to(type_of(q_max_seq_len), TileTensorable)
-        comptime rank = type_of(output).rank
-        comptime assert type_of(q).rank == rank
-        comptime assert type_of(k).rank == rank
-        comptime assert type_of(v).rank == rank
-        comptime assert type_of(input_row_offsets).rank == 1
-        comptime assert type_of(q_max_seq_len).rank == 1
-        comptime assert ctx.target.is_gpu(), "only valid on GPUs"
+        _execute_mha_ragged_no_cache[
+            mask_str=mask_str,
+            local_window_size=local_window_size,
+            sink=False,
+        ](
+            output,
+            q,
+            k,
+            v,
+            input_row_offsets,
+            q_max_seq_len,
+            scale,
+            mask_operands,
+            ctx,
+            None,
+        )
 
-        var output_buffer = output.to_tile_tensor()
-        var q_buffer = q.to_tile_tensor()
-        var k_buffer = k.to_tile_tensor()
-        var v_buffer = v.to_tile_tensor()
 
-        var _input_row_offsets = input_row_offsets.to_tile_tensor[.uint32]()
+@extensibility.register("attention.mha.ragged.no_cache.sink_weights")
+struct RaggedFlashAttentionSinkGPU:
+    """Registers the `attention.mha.ragged.no_cache.sink_weights` graph op with the graph compiler.
+    """
 
-        def _dispatch_flash_attention[
-            mask_t: MHAMask
-        ](mask: mask_t) raises {
-            var output_buffer,
-            var q_buffer,
-            var k_buffer,
-            var v_buffer,
-            imm,
-        }:
-            flash_attention_ragged[](
-                output_buffer,
-                q_buffer,
-                k_buffer,
-                v_buffer,
-                _input_row_offsets,
-                q_max_seq_len.to_tile_tensor[.uint32](),
-                mask,
-                scale,
-                ctx,
-            )
+    @staticmethod
+    def execute[
+        MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
+        //,
+        mask_str: StaticString,
+        local_window_size: Int = -1,
+    ](
+        output: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        v: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        q_max_seq_len: Some[Input & Tensor],
+        scale: Float32,
+        sink_weights: Some[Input & Tensor],
+        mask_operands: TensorTuple[*MaskIns],
+        ctx: DeviceContext,
+    ) raises:
+        """`attention.mha.ragged.no_cache.sink_weights` adds a per-head sink to ragged flash attention.
 
-        dispatch_mask[mask_str, local_window_size](
-            mask_operands, _dispatch_flash_attention
+        `sink_weights` has shape [num_heads] and q's dtype. Each head's sink
+        logit adds `exp(sink)` to every query's softmax denominator and
+        contributes nothing to the output, like the paged op's
+        `sink_weights`. The mask's operands trail `sink_weights`.
+
+        Parameters:
+            MaskIns: The mask operand types.
+            mask_str: Attention mask type string passed to
+                `dispatch_mask` to select the mask functor.
+            local_window_size: Sliding window size for windowed attention
+                (defaults to -1, meaning no window).
+
+        Args:
+            output: Output attention tensor with the same shape as `q`.
+            q: Query tensor in ragged format with shape
+                [total_seq_len, num_heads, head_dim].
+            k: Key tensor in ragged format.
+            v: Value tensor in ragged format.
+            input_row_offsets: Row offsets [batch_size + 1].
+            q_max_seq_len: Maximum query sequence length across the batch.
+            scale: Scaling factor applied to attention scores before softmax.
+            sink_weights: Per-head sink logits, rank 1.
+            mask_operands: The mask's operands.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(sink_weights), TileTensorable)
+        comptime assert type_of(sink_weights).rank == 1
+        if Int(sink_weights.shape()[0].value()) != Int(q.shape()[1].value()):
+            raise Error("sink_weights must have one entry per query head")
+        # `sink_weights` is read through its flat pointer.
+        var sink_weights_tt = immut_tile_tensor_1d(
+            sink_weights.to_tile_tensor[type_of(q).dtype]().unsafe_ptr(),
+            Int(sink_weights.shape()[0].value()),
+        )
+        _execute_mha_ragged_no_cache[
+            mask_str=mask_str,
+            local_window_size=local_window_size,
+            sink=True,
+        ](
+            output,
+            q,
+            k,
+            v,
+            input_row_offsets,
+            q_max_seq_len,
+            scale,
+            mask_operands,
+            ctx,
+            Optional[type_of(sink_weights_tt)](sink_weights_tt),
         )
 
 
@@ -4615,7 +5068,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale_bias:
             max_cache_length.to_tile_tensor[.uint32](),
         )
         comptime ExpectedBiasType = TileTensor[
-            output_type, RowMajorLayout[Int64], ImmutAnyOrigin
+            output_type, RowMajorLayout[Int64], ImmAnyOrigin
         ]
         var bias_tensor = bias.to_tile_tensor[output_type]()
         comptime assert bias_tensor.is_row_major
@@ -4640,7 +5093,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale_bias:
             layer_idx,
             output.to_tile_tensor(),
             ctx,
-            OptionalReg[ExpectedBiasType](rebound_bias),
+            Optional[ExpectedBiasType](rebound_bias),
         )
 
 
@@ -4781,7 +5234,7 @@ struct Struct_fused_qk_rope_ragged_paged_with_position_id[interleaved: Bool]:
         generic_fused_qk_rope_bshd_paged_ragged[
             interleaved=Self.interleaved,
             has_position_ids=True,
-            mrope_types=mrope.element_types,
+            mrope_types=mrope.Ts,
             mrope_section=mrope,
         ](
             q_proj.to_tile_tensor[type_of(output).dtype](),
@@ -4843,7 +5296,7 @@ struct Struct_fused_qk_rope_ragged_paged[interleaved: Bool]:
         comptime assert type_of(kv_blocks).dtype == cache_dtype
         # Dummy position_ids - won't be used since has_position_ids=False
         var dummy_position_ids = TileTensor(
-            MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             row_major(0, 0),
         )
         var kv_collection = generic_get_paged_cache[v_head_size=v_head_dim](
@@ -4943,7 +5396,8 @@ struct Struct_mha_ragged_paged_scalar_args:
     (`kv_cache.mixed_step_split`). On NVIDIA, a valid record runs the decode
     rows and the prefill rows of one replica batch as two views, each on its
     own route, into the one output. Zeros, an invalid record, a strided
-    operand, mask operands or another target keep the single launch.
+    operand, mask operands other than the relative-logits mask's or another
+    target keep the single launch.
     """
 
     @inline(.always)
@@ -5029,7 +5483,7 @@ def _execute_mha_ragged_paged[
     local_window_size: Int,
     v_head_dim: Int,
     sink: Bool = False,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
@@ -5062,18 +5516,24 @@ def _execute_mha_ragged_paged[
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises:
     """Runs ragged paged MHA: split by `mixed_step_split` where the
     record and the operands allow it, else one launch."""
     # Mask operands are indexed by the whole batch's sequence ids, which a
-    # split view renumbers.
+    # split view renumbers. Only the relative-logits mask re-bases them, and
+    # its decode route is validated on SM100 only.
+    # TODO(HWABS-541): Validate this route on B300 and Rubin, then gate it on
+    # `_has_blackwell_tcgen05()` like the other sm_10x registrations.
     comptime if (
-        len(MaskIns) == 0
+        (
+            len(MaskIns) == 0
+            or (mask_str == "relative_logits" and context.target._is_sm_100x())
+        )
         and context.target.is_gpu()
         and context.target.is_nvidia_gpu()
     ):
@@ -5097,6 +5557,7 @@ def _execute_mha_ragged_paged[
             mixed_step_split,
             layer_idx,
             scale,
+            mask_operands,
             context,
             sink_weights,
         ):
@@ -5130,13 +5591,14 @@ def _execute_mha_ragged_paged[
 def _mha_ragged_mixed_step_split[
     q_dtype: DType,
     out_dtype: DType,
+    MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
     //,
     *,
     mask_str: StaticString,
     local_window_size: Int,
     v_head_dim: Int,
     sink: Bool = False,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
@@ -5160,10 +5622,11 @@ def _mha_ragged_mixed_step_split[
     ],
     layer_idx: UInt32,
     scale: Float32,
+    mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises -> Bool:
@@ -5174,12 +5637,13 @@ def _mha_ragged_mixed_step_split[
     `output` are `[tokens, heads, depth]`, so a view is a pointer offset at
     any head count. The split-K combine covers every `q` row it gets, so
     each view gets its own rows and batch-local offsets. With `sink`, each
-    view gets the same per-head sink weights.
+    view gets the same per-head sink weights. The relative-logits mask reads
+    whole-batch operands at the view's first row, so each view shares them.
     """
     if max_q_len <= MIXED_STEP_DECODE_WIDTH:
         return False
     var batch = Int(input_row_offsets.dim[0]()) - 1
-    if case .Some(split) = read_mixed_split(
+    if case .some(split) = read_mixed_split(
         mixed_step_split,
         batch,
         Int(q.dim[0]()),
@@ -5204,9 +5668,11 @@ def _mha_ragged_mixed_step_split[
         comptime for view_idx in range(2):
             comptime in_tail = view_idx == 1
             var view = split.tail if in_tail else split.head
-            var row_offsets = input_row_offsets.ptr.unsafe_mut_cast[
-                True
-            ]().unsafe_origin_cast[MutAnyOrigin]()
+            var row_offsets = (
+                input_row_offsets.unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutAnyOrigin]()
+            )
             var rebased: Optional[DeviceBuffer[.uint32]] = None
             comptime if in_tail:
                 var rebased_buf = rebase_row_offsets[with_cache_offsets=False](
@@ -5227,14 +5693,16 @@ def _mha_ragged_mixed_step_split[
                 view.lengths_slot,
             )
             var q_view = TileTensor(
-                q.ptr.unsafe_offset(view.first_token * q_row_width),
+                q.unsafe_ptr().unsafe_offset(view.first_token * q_row_width),
                 tt_row_major(view.tokens, Idx[num_heads], Idx[q_depth]),
             ).as_imm()
             var offsets_view = TileTensor(
                 row_offsets, tt_row_major(view.rows + 1)
             ).as_imm()
             var output_view = TileTensor(
-                output.ptr.unsafe_offset(view.first_token * out_row_width),
+                output.unsafe_ptr().unsafe_offset(
+                    view.first_token * out_row_width
+                ),
                 tt_row_major(view.tokens, Idx[num_heads], Idx[out_depth]),
             )
             var decode_metadata: MHADecodeDispatchMetadata
@@ -5258,7 +5726,21 @@ def _mha_ragged_mixed_step_split[
                 decode_metadata = MHADecodeDispatchMetadata.from_runtime_values[
                     num_heads, num_heads // kv_heads
                 ](view.rows, view.max_q_len, view.max_cache_len, context)
-            comptime if sink:
+            comptime if mask_str == "relative_logits":
+                _launch_flash_attention_with_mask[output_dtype=out_dtype](
+                    q_view,
+                    offsets_view,
+                    cache.get_key_cache(Int(layer_idx)),
+                    cache.get_value_cache(Int(layer_idx)),
+                    OperandRelativeLogitsMask[
+                        local_window_size
+                    ].make_at_seq_base(mask_operands, view.first_row),
+                    scale,
+                    output_view,
+                    context,
+                    decode_metadata,
+                )
+            elif sink:
                 generic_flash_attention_kv_cache_ragged_sink[
                     mask_str=mask_str,
                     local_window_size=local_window_size,
@@ -5271,7 +5753,7 @@ def _mha_ragged_mixed_step_split[
                     scale,
                     output_view,
                     context,
-                    sink_weights.value(),
+                    sink_weights.unsafe_value(),
                     decode_metadata,
                 )
             else:
@@ -5380,7 +5862,7 @@ struct Struct_mha_ragged_paged_sink_weights_scalar_args:
             mixed_step_split.to_tile_tensor[.uint32](),
             TensorTuple(),
             context,
-            OptionalReg[type_of(sink_weights_tt)](sink_weights_tt),
+            Optional[type_of(sink_weights_tt)](sink_weights_tt),
         )
 
 
@@ -5471,16 +5953,11 @@ struct Struct_mla_decode_ragged_paged_amd(_MLADecodeRaggedPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.decode.ragged.paged", SM100)
+@extensibility.register(
+    "attention.mla.decode.ragged.paged", extensibility.SM10X
+)
 struct Struct_mla_decode_ragged_paged_sm100(_MLADecodeRaggedPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.decode.ragged.paged", SM103)
-struct Struct_mla_decode_ragged_paged_sm103(_MLADecodeRaggedPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -5595,7 +6072,8 @@ trait _MLADecodeRaggedPagedScaledOp:
         var q_scale_ptr = (
             q_scales.to_tile_tensor[.float32]()
             .as_imm()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_origin_cast[MutAnyOrigin]()
         )
 
@@ -5632,20 +6110,13 @@ struct Struct_mla_decode_ragged_paged_scaled_amd(_MLADecodeRaggedPagedScaledOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.decode.ragged.paged.scaled", SM100)
+@extensibility.register(
+    "attention.mla.decode.ragged.paged.scaled", extensibility.SM10X
+)
 struct Struct_mla_decode_ragged_paged_scaled_sm100(
     _MLADecodeRaggedPagedScaledOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.decode.ragged.paged.scaled", SM103)
-struct Struct_mla_decode_ragged_paged_scaled_sm103(
-    _MLADecodeRaggedPagedScaledOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -5747,16 +6218,11 @@ struct Struct_mla_prefill_ragged_paged_amd(_MLAPrefillRaggedPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.prefill.ragged.paged", SM100)
+@extensibility.register(
+    "attention.mla.prefill.ragged.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_ragged_paged_sm100(_MLAPrefillRaggedPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.prefill.ragged.paged", SM103)
-struct Struct_mla_prefill_ragged_paged_sm103(_MLAPrefillRaggedPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6064,16 +6530,11 @@ struct Struct_mla_prefill_graph_paged_amd(_MLAPrefillGraphPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_paged_sm100(_MLAPrefillGraphPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.paged.fp8", SM103)
-struct Struct_mla_prefill_graph_paged_sm103(_MLAPrefillGraphPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6236,16 +6697,11 @@ struct Struct_mla_decode_graph_paged_fp8_amd(_MLADecodeGraphPagedFP8Op):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_paged_fp8_sm100(_MLADecodeGraphPagedFP8Op):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.fp8", SM103)
-struct Struct_mla_decode_graph_paged_fp8_sm103(_MLADecodeGraphPagedFP8Op):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6268,9 +6724,11 @@ def _sparse_indices_ptr[
         or Int(sparse_indices.dim[1]()) != indices_stride
     ):
         raise Error("sparse_indices must be [query tokens, indices_stride]")
-    return sparse_indices.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-        MutAnyOrigin
-    ]()
+    return (
+        sparse_indices.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
 
 
 @inline(.always)
@@ -6500,6 +6958,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set by the Python wrapper from whether each operand was supplied.
         # An absent operand arrives as a placeholder tensor that is never
         # read; the decode kernels are specialized on its absence.
@@ -6630,10 +7089,10 @@ trait _MLADecodeGraphPagedFP8SparseOp:
                 )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
         # Rows the indexer computed for their own token are packed to a
         # closed-form length (`SparseRowLayout`), which the mask applies
@@ -6643,10 +7102,11 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         # `selection_lag` bounds, and the fold does not launch.
         var logical_indices_ptr = OptionalReg[MutPointer[Int32, MutAnyOrigin]]()
         comptime if index_share:
-            if max_prompt_length.to_tile_tensor[.uint32]().ptr[0] > 1:
+            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[] > 1:
                 logical_indices_ptr = (
                     sparse_indices.to_tile_tensor[.int32]()
-                    .ptr.unsafe_mut_cast[True]()
+                    .unsafe_ptr()
+                    .unsafe_mut_cast[True]()
                     .unsafe_origin_cast[MutAnyOrigin]()
                 )
 
@@ -6669,6 +7129,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 attn_sink_inert=attn_sink_inert,
                 kernels=Self.kernels,
@@ -6727,20 +7188,13 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.fp8.sparse", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.fp8.sparse", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_paged_fp8_sparse_sm100(
     _MLADecodeGraphPagedFP8SparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.fp8.sparse", SM103)
-struct Struct_mla_decode_graph_paged_fp8_sparse_sm103(
-    _MLADecodeGraphPagedFP8SparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6876,16 +7330,11 @@ struct Struct_mla_prefill_graph_bf16_paged_amd(_MLAPrefillGraphBF16PagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.paged", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_bf16_paged_sm100(_MLAPrefillGraphBF16PagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.paged", SM103)
-struct Struct_mla_prefill_graph_bf16_paged_sm103(_MLAPrefillGraphBF16PagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7029,16 +7478,9 @@ struct Struct_mla_decode_graph_bf16_paged_amd(_MLADecodeGraphBF16PagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged", SM100)
+@extensibility.register("attention.mla.graph.decode.paged", extensibility.SM10X)
 struct Struct_mla_decode_graph_bf16_paged_sm100(_MLADecodeGraphBF16PagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sm103(_MLADecodeGraphBF16PagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7055,6 +7497,11 @@ trait _MLADecodeGraphBF16PagedSparseOp:
     rank's local slot. `dcp_rank` is a host scalar after `selection_lag`;
     outside a group (`dcp_size == 1`) the caller passes 0 and the layout never
     reads it.
+
+    `mixed_step_split` is the KV cache's split record
+    (`kv_cache.mixed_step_split`): on NVIDIA and AMD gfx950 a valid one
+    runs the decode rows and the prompt rows of a mixed step as two views,
+    each with its own launch; elsewhere, and with zeros, the batch runs whole.
     """
 
     comptime kernels: MLAGraphKernels
@@ -7074,6 +7521,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set by the Python wrapper from whether each operand was supplied.
         # An absent operand arrives as a placeholder tensor that is never
         # read; the decode kernels are specialized on its absence.
@@ -7110,6 +7558,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         topk_lengths: Some[Input & Tensor],
         attn_sink: Some[Input & Tensor],
         num_partitions_scalar: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         selection_lag: Int32,
         dcp_rank: Int32,
         context: DeviceContext,
@@ -7150,6 +7599,11 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         comptime assert type_of(topk_lengths).rank == 1
         comptime assert type_of(attn_sink).rank == 1
         comptime assert type_of(num_partitions_scalar).rank == 1
+        comptime assert conforms_to(
+            type_of(num_partitions_scalar), TileTensorable
+        )
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
         comptime if dcp_size > 1:
             if dcp_rank < 0 or Int(dcp_rank) >= dcp_size:
@@ -7191,10 +7645,10 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         comptime mla_page_size = type_of(kv_blocks)._shape_types[3].static_value
@@ -7217,6 +7671,18 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 num_tokens,
                 context,
             )
+            # The decode view's split-K count is discarded: this op sizes
+            # split-K from its own bound, not the host's count.
+            var split, _ = _mla_mixed_split(
+                mixed_step_split.to_tile_tensor[.uint32](),
+                num_partitions_scalar.to_tile_tensor[.int64](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                scalar_args.to_tile_tensor[.int64](),
+                num_tokens,
+                Int(kv_collection.max_seq_length),
+                Int(kv_collection.max_cache_length),
+                context,
+            )
             mla_decode_branch_bf16[
                 mask_str=mask_str,
                 sparse_mla=True,
@@ -7225,6 +7691,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 kernels=Self.kernels,
                 dcp_size=dcp_size,
@@ -7253,6 +7720,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 num_partitions_in=None,
                 selection_lag=Int(selection_lag),
                 dcp_rank=Int(dcp_rank),
+                mixed_split=split,
             )
             _ = scratch_sparse_indices^
 
@@ -7277,20 +7745,13 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_bf16_paged_sparse_sm100(
     _MLADecodeGraphBF16PagedSparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.sparse", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sparse_sm103(
-    _MLADecodeGraphBF16PagedSparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7320,6 +7781,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         has_topk_lengths: Bool = True,
         has_attn_sink: Bool = True,
         dcp_size: Int = 1,
@@ -7439,10 +7901,10 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
         var num_tokens = Int(q.shape()[0].value())
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -7460,6 +7922,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 kernels=Self.kernels,
                 dcp_size=dcp_size,
@@ -7749,15 +8212,17 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
             )
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse.cp")
-struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
-    """Registers the `attention.mla.graph.decode.paged.sparse.cp` graph op.
+trait _MLADecodeGraphBF16PagedSparseCpOp:
+    """Implements `attention.mla.graph.decode.paged.sparse.cp`.
 
     `attention.mla.graph.decode.paged.sparse` (BF16 weights, BF16 or FP8 latent
     cache) for decode context parallelism; see
     `attention.mla.graph.decode.paged.fp8.sparse.cp` for the per-token lengths, the
-    `lse` output, `split_len_bound` and the CP store. SM100 only.
+    `lse` output, `split_len_bound`, the CP store and the LSE the backends must
+    produce.
     """
+
+    comptime kernels: MLAGraphKernels
 
     @inline(.always)
     @staticmethod
@@ -7900,7 +8365,7 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
                 context,
             )
             mla_decode_branch_bf16[
-                kernels=SM100MLAGraph,
+                kernels=Self.kernels,
                 mask_str=mask_str,
                 sparse_mla=True,
                 physical_indices=physical_indices,
@@ -7934,6 +8399,37 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
             )
 
 
+@extensibility.register("attention.mla.graph.decode.paged.sparse.cp")
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for any device without its own registration."""
+
+    comptime kernels: MLAGraphKernels = SM100MLAGraph
+
+
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.cp", extensibility.HIP
+)
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp_amd(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for AMD GPUs (gfx950)."""
+
+    comptime kernels: MLAGraphKernels = AMDMLAGraph
+
+
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.cp", extensibility.SM10X
+)
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp_sm100(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for sm_10x NVIDIA GPUs."""
+
+    comptime kernels: MLAGraphKernels = SM100MLAGraph
+
+
 @extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4.cp")
 struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
     """Registers the `attention.mla.graph.decode.paged.sparse.nvfp4.cp` graph op.
@@ -7944,7 +8440,10 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
     `sparse_indices` is `indices_stride / 2` value rows then as many
     scale-pool rows, and a token's length counts entries of each half: the
     compacted value rows sit at `[0, len)` and their scale rows at
-    `[indices_stride / 2, indices_stride / 2 + len)`. SM100 only.
+    `[indices_stride / 2, indices_stride / 2 + len)`.
+
+    NVIDIA-only: the packed e2m1 latent rows and their scale pool are
+    implemented only by the SM100 sparse decode.
     """
 
     @inline(.always)
@@ -8053,6 +8552,11 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(sparse_lengths).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
+        comptime assert not context.target.is_amd_gpu(), (
+            "attention.mla.graph.decode.paged.sparse.nvfp4.cp is NVIDIA-only:"
+            " the packed NVFP4 latent rows and their scale pool are"
+            " implemented only by the SM100 sparse decode."
+        )
         var kv_collection = generic_get_paged_cache_with_scales(
             kv_blocks.to_tile_tensor[.uint8](),
             page_stride.to_tile_tensor[.int64](),
@@ -8161,20 +8665,13 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.nvfp4", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_sm100(
     _MLADecodeGraphBF16PagedSparseNVFP4Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_sm103(
-    _MLADecodeGraphBF16PagedSparseNVFP4Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8381,20 +8878,13 @@ struct Struct_mla_prefill_graph_decode_paged_fp8_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.decode.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.decode.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_decode_paged_fp8_sm100(
     _MLAPrefillGraphDecodePagedFP8Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.decode.paged.fp8", SM103)
-struct Struct_mla_prefill_graph_decode_paged_fp8_sm103(
-    _MLAPrefillGraphDecodePagedFP8Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8434,6 +8924,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set from the Python `attn_sink_inert` attribute when the caller knows
         # the sink is inert (-1e38); the AMD sparse arms reject a live one.
         attn_sink_inert: Bool = False,
@@ -8571,14 +9062,14 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -8629,6 +9120,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 attn_sink_inert=attn_sink_inert,
                 kernels=Self.kernels,
@@ -8694,23 +9186,12 @@ struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.fp8.sparse", SM100
+    "attention.mla.graph.prefill.decode.paged.fp8.sparse", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_sm100(
     _MLAPrefillGraphDecodePagedFP8SparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.fp8.sparse", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_sm103(
-    _MLAPrefillGraphDecodePagedFP8SparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8934,20 +9415,13 @@ struct Struct_mla_prefill_graph_decode_bf16_paged_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.decode.paged", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.decode.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_decode_bf16_paged_sm100(
     _MLAPrefillGraphDecodeBF16PagedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.decode.paged", SM103)
-struct Struct_mla_prefill_graph_decode_bf16_paged_sm103(
-    _MLAPrefillGraphDecodeBF16PagedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -9370,6 +9844,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Verify height whose split-K count every decode launch of this op
         # takes, so a row's result does not depend on how many rows its
         # request carries; see `_row_invariant_sparse_decode_partitions`.
@@ -9377,6 +9852,15 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         split_rows_per_request: Int = 0,
         # Whether the latent RMSNorm applies gamma in float32 and rounds once.
         kv_norm_multiply_before_cast: Bool = False,
+        # Whether row `t` of `sparse_indices` is the causal window of token
+        # `t`: the positions `max(t - stride + 1, 0) .. t` in order, valid
+        # entries first and `-1` after them. SM100 then runs the packed-window
+        # prefill kernel for a prefill batch; see
+        # `mla_sm100_prefill_sparse_window`.
+        index_is_window: Bool = False,
+        # Whether `q` is unscaled and the op applies SSMax from the three
+        # trailing operands; absent operands are placeholders never read.
+        has_ssmax: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -9406,6 +9890,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         num_partitions_scalar: Some[Input & Tensor],
         selection_lag: Int32,
         mixed_step_split: Some[Input & Tensor],
+        ssmax_log: Some[Input & Tensor],
+        ssmax_s: Some[Input & Tensor],
+        ssmax_b: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(output), TileTensorable)
@@ -9430,6 +9917,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(topk_lengths), TileTensorable)
         comptime assert conforms_to(type_of(attn_sink), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_log), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_s), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_b), TileTensorable)
         comptime assert type_of(output).rank == 3
         comptime assert type_of(q).rank == 3
         comptime assert type_of(kv).rank == 2
@@ -9451,6 +9941,10 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(topk_lengths).rank == 1
         comptime assert type_of(attn_sink).rank == 1
+        comptime if has_ssmax:
+            comptime assert type_of(ssmax_log).rank == 1
+            comptime assert type_of(ssmax_s).rank == 1
+            comptime assert type_of(ssmax_b).rank == 1
         comptime assert type_of(num_partitions_scalar).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
         comptime cache_dtype = type_of(kv_blocks).dtype
@@ -9494,14 +9988,23 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
+        )
+        var ssmax_log_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_log.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_s_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_s.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_b_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_b.to_tile_tensor[.bfloat16]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -9560,7 +10063,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
+                index_is_window=index_is_window,
                 kernels=Self.kernels,
                 kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
             ](
@@ -9602,6 +10107,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 selection_lag=Int(selection_lag),
                 mixed_split=split,
                 decode_num_partitions=decode_num_partitions,
+                ssmax_log=ssmax_log_ptr,
+                ssmax_s=ssmax_s_ptr,
+                ssmax_b=ssmax_b_ptr,
             )
             _ = scratch_decode_indices^
             _ = scratch_sparse_indices^
@@ -9628,23 +10136,12 @@ struct Struct_mla_prefill_graph_decode_paged_sparse_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse", SM100
+    "attention.mla.graph.prefill.decode.paged.sparse", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_sparse_sm100(
     _MLAPrefillGraphDecodePagedSparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_sparse_sm103(
-    _MLAPrefillGraphDecodePagedSparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -9671,6 +10168,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Sparse prefill converts the context to FP8 once while it has at most
         # this many rows per query token; see `nvfp4_prefill_converts_once`.
         nvfp4_convert_ratio: Int = 0,
@@ -9813,14 +10311,14 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -9865,6 +10363,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 nvfp4_convert_ratio=nvfp4_convert_ratio,
                 nvfp4_convert_max_rows=nvfp4_convert_max_rows,
@@ -9923,23 +10422,12 @@ struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", SM100
+    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_sm100(
     _MLAPrefillGraphDecodePagedSparseNVFP4Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_sm103(
-    _MLAPrefillGraphDecodePagedSparseNVFP4Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10128,23 +10616,12 @@ struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.quantized", SM100
+    "attention.mla.graph.prefill.decode.paged.quantized", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_sm100(
     _MLAPrefillGraphDecodeBF16PagedQuantizedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.quantized", SM103
-)
-struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_sm103(
-    _MLAPrefillGraphDecodeBF16PagedQuantizedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10369,20 +10846,13 @@ struct Struct_latent_sparse_attention_ragged_paged_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.latent_sparse.ragged.paged", SM100)
+@extensibility.register(
+    "attention.latent_sparse.ragged.paged", extensibility.SM10X
+)
 struct Struct_latent_sparse_attention_ragged_paged_sm100(
     _LatentSparseAttentionRaggedPagedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.latent_sparse.ragged.paged", SM103)
-struct Struct_latent_sparse_attention_ragged_paged_sm103(
-    _LatentSparseAttentionRaggedPagedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 

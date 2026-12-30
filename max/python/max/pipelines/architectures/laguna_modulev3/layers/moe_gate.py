@@ -113,6 +113,6 @@ class LagunaTopKRouter(MoEGate):
         )
         topk_weight = topk_sel - F.gather(correction_bias, topk_idx, axis=0)
         if self.norm_topk_prob:
-            topk_weight = topk_weight / F.sum(topk_weight, axis=-1)
+            topk_weight = topk_weight / topk_weight.sum(axis=-1)
         topk_weight = topk_weight * self.routed_scaling_factor
         return topk_idx, topk_weight.cast(self.correction_bias_dtype)
