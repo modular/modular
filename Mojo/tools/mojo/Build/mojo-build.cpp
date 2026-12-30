@@ -67,6 +67,7 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
 #ifdef KGEN_ENABLE_PASS_OPTIONS
@@ -575,6 +576,17 @@ static int linkOutput(LinkProduct product, const State &state,
       options.targetAccelerator, acceleratorLinkArgs);
   for (const std::string &arg : acceleratorLinkArgs)
     linkerArgs.push_back(arg);
+
+  // Without a target, the linker driver stamps the host's macOS version as the
+  // binary's minimum OS version. Pass a user-requested triple so its OS version
+  // applies; the default triple is left out so `MACOSX_DEPLOYMENT_TARGET` keeps
+  // working. Add it after the configured link arguments so that it wins over
+  // any target they set.
+  if (llvm::Triple(options.targetTriple).isOSDarwin() &&
+      options.targetTriple != llvm::sys::getDefaultTargetTriple()) {
+    linkerArgs.emplace_back("-target");
+    linkerArgs.emplace_back(options.targetTriple);
+  }
 
   // Propagate any user-supplied linker flags. Add these last so they take
   // precedence.
