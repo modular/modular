@@ -247,7 +247,7 @@ comptime MetalM6 = CompilationTarget[
                 arch_name="apple-m6",
                 compute=3.0,  # Metal version 3.0 for M6
                 version="metal_3",
-                sm_count=10,  # Base M5 count; unverified on M6
+                sm_count=12,  # M6 has 12 GPU cores (verified on Apple M6)
             )
         ],
         `> : !kgen.target`,
@@ -403,7 +403,7 @@ comptime MetalM6Metal4 = CompilationTarget[
                 arch_name="apple-m6-metal4",
                 compute=4.0,  # Metal 4.0, requires macOS 26
                 version="metal_4",
-                sm_count=10,  # Base M5 count; unverified on M6
+                sm_count=12,  # M6 has 12 GPU cores (verified on Apple M6)
             )
         ],
         `> : !kgen.target`,
