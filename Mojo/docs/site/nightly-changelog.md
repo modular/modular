@@ -364,3 +364,8 @@ This version is still a work in progress.
 - Fixed a double-free when the owning iterator of an `Array` is moved, for
   example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
   array's elements, which were then used and destroyed again.
+
+- `ascii()` now returns a valid string literal, as Python does. It escapes
+  non-ASCII characters by codepoint instead of by UTF-8 byte, so `ascii("é")` is
+  `'\xe9'` and not `'\xc3\xa9'`, and it escapes the quote when the string has both
+  kinds: `ascii("it's \"x\"")` used to return `"it's "x""`.

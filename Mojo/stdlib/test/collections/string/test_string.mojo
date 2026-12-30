@@ -359,6 +359,31 @@ def test_chr() raises:
     assert_equal("🔥", chr(128293))
 
 
+def test_ascii() raises:
+    assert_equal(ascii(""), "''")
+    assert_equal(ascii("abc ~"), "'abc ~'")
+
+    # Quotes: double quotes only avoid escaping a single quote.
+    assert_equal(ascii("it's"), '"it\'s"')
+    assert_equal(ascii('say "hi"'), "'say \"hi\"'")
+    assert_equal(ascii('it\'s "x"'), "'it\\'s \"x\"'")
+
+    # Escapes.
+    assert_equal(ascii("a\\b"), r"'a\\b'")
+    assert_equal(ascii("\t\n\r"), r"'\t\n\r'")
+    assert_equal(ascii("\0\x1f\x7f"), r"'\x00\x1f\x7f'")
+
+    # Non-ASCII characters are escaped by codepoint, not by UTF-8 byte.
+    assert_equal(ascii(chr(0x80) + chr(0xFF)), r"'\x80\xff'")
+    assert_equal(ascii(chr(0x100) + chr(0xFFFF)), r"'\u0100\uffff'")
+    assert_equal(ascii(chr(0x10000) + chr(0x10FFFF)), r"'\U00010000\U0010ffff'")
+    assert_equal(ascii("café 你🔥"), r"'caf\xe9 \u4f60\U0001f525'")
+
+    # Escapes also work at compile time.
+    comptime escaped = ascii("\x01é你🔥")
+    assert_equal(escaped, r"'\x01\xe9\u4f60\U0001f525'")
+
+
 def test_string_indexing() raises:
     var str = "Hello Mojo!!"
 

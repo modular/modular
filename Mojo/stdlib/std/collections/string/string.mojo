@@ -2541,61 +2541,58 @@ def _unsafe_chr_ascii(c: UInt8) -> String:
     return String(unsafe_from_utf8=Span(unsafe_ptr=Pointer(to=c), length=1))
 
 
-def _repr_ascii(c: UInt8) -> String:
-    """Returns a printable representation of the given ASCII code point.
-
-    Args:
-        c: An integer that represents a code point.
-
-    Returns:
-        A string containing a representation of the given code point.
-    """
-    comptime ord_tab = UInt8(ord("\t"))
-    comptime ord_new_line = UInt8(ord("\n"))
-    comptime ord_carriage_return = UInt8(ord("\r"))
-    comptime ord_back_slash = UInt8(ord("\\"))
-
-    if c == ord_back_slash:
-        return r"\\"
-    elif Codepoint(c).is_ascii_printable():
-        return _unsafe_chr_ascii(c)
-    elif c == ord_tab:
-        return r"\t"
-    elif c == ord_new_line:
-        return r"\n"
-    elif c == ord_carriage_return:
-        return r"\r"
-    else:
-        var uc = c.cast[.uint8]()
-        if uc < 16:
-            return hex(uc, prefix=r"\x0")
-        else:
-            return hex(uc, prefix=r"\x")
-
-
 def ascii(value: StringSpan) -> String:
-    """Gets the ASCII representation of the object.
+    """Returns a quoted string literal for the given string, using only ASCII.
+
+    Non-ASCII and non-printable characters are escaped with `\\x`, `\\u` or
+    `\\U`, as in Python's `ascii()`. The result is in single quotes, or in
+    double quotes if the string has single quotes and no double quotes.
+
+    This function is in the prelude, so you don't need to import it.
 
     Args:
-        value: The object to get the ASCII representation of.
+        value: The string to represent.
 
     Returns:
-        A string containing the ASCII representation of the object.
+        A string literal for `value` that has only ASCII characters.
+
+    Examples:
+
+    ```mojo
+    print(ascii("café"))  # 'caf\\xe9'
+    print(ascii("it's"))  # "it's"
+    ```
     """
-    comptime ord_squote = UInt8(ord("'"))
-    var result = String()
-    var use_dquote = False
-    var data = value.as_bytes()
+    var use_dquote = "'" in value and '"' not in value
+    var quote = '"' if use_dquote else "'"
+    # Enough for the quotes and a string that needs no escapes.
+    var result = String(capacity_bytes=value.byte_length() + 2)
+    result += quote
 
-    for idx in range(len(data)):
-        var char = data[idx]
-        result += _repr_ascii(char)
-        use_dquote = use_dquote or (char == ord_squote)
+    for char in value.codepoints():
+        var code = Int(char)
+        match char:
+            case == Codepoint("\\"):
+                result += r"\\"
+            case == Codepoint("\t"):
+                result += r"\t"
+            case == Codepoint("\n"):
+                result += r"\n"
+            case == Codepoint("\r"):
+                result += r"\r"
+            case == Codepoint("'") if not use_dquote:
+                result += r"\'"
+            case _ if char.is_ascii_printable():
+                result.append(char)
+            case _ if code <= 0xFF:
+                result += r"\x" + hex(code, prefix="").ascii_rjust(2, "0")
+            case _ if code <= 0xFFFF:
+                result += r"\u" + hex(code, prefix="").ascii_rjust(4, "0")
+            case _:
+                result += r"\U" + hex(code, prefix="").ascii_rjust(8, "0")
 
-    if use_dquote:
-        return String(t'"{result}"')
-    else:
-        return String(t"'{result}'")
+    result += quote
+    return result^
 
 
 # ===----------------------------------------------------------------------=== #
