@@ -17,7 +17,13 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from mojo.importer import _resolve_cache_dir
+from unittest.mock import MagicMock
+
+from mojo.importer import (
+    _calculate_mojo_source_hash,
+    _mojo_version,
+    _resolve_cache_dir,
+)
 
 _CACHE_FILENAME = "__init__.hash-0123456789abcdef.so"
 
@@ -107,3 +113,116 @@ def test_read_only_tree_without_cache_root_falls_back_in_tree() -> None:
             )
 
     assert result == mojo_dir / "__mojocache__"
+
+
+def test_source_hash_changes_with_mojo_version() -> None:
+    """Different Mojo versions must produce distinct cache keys."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        mojo_dir = Path(tmp_dir)
+        (mojo_dir / "mod.mojo").write_text("fn foo(): pass\n")
+
+        with (
+            patch("mojo.importer.get_package_root", return_value=None),
+            patch(
+                "mojo.importer._build_target_key",
+                return_value="linux-x86_64-.cpython-312-x86_64-linux-gnu.so",
+            ),
+            patch(
+                "mojo.importer._mojo_version",
+                return_value="mojo 26.1.0 (aaaaaaaa)",
+            ),
+        ):
+            hash_v1 = _calculate_mojo_source_hash(mojo_dir)
+
+        with (
+            patch("mojo.importer.get_package_root", return_value=None),
+            patch(
+                "mojo.importer._build_target_key",
+                return_value="linux-x86_64-.cpython-312-x86_64-linux-gnu.so",
+            ),
+            patch(
+                "mojo.importer._mojo_version",
+                return_value="mojo 26.2.0 (bbbbbbbb)",
+            ),
+        ):
+            hash_v2 = _calculate_mojo_source_hash(mojo_dir)
+
+    assert len(hash_v1) == 16
+    assert len(hash_v2) == 16
+    assert hash_v1 != hash_v2
+
+
+def test_source_hash_changes_with_build_target() -> None:
+    """Different OS/arch/Python ABI targets must produce distinct cache keys."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        mojo_dir = Path(tmp_dir)
+        (mojo_dir / "mod.mojo").write_text("fn foo(): pass\n")
+
+        with (
+            patch("mojo.importer.get_package_root", return_value=None),
+            patch(
+                "mojo.importer._mojo_version",
+                return_value="mojo 26.1.0 (aaaaaaaa)",
+            ),
+            patch(
+                "mojo.importer._build_target_key",
+                return_value="linux-x86_64-.cpython-312-x86_64-linux-gnu.so",
+            ),
+        ):
+            hash_linux = _calculate_mojo_source_hash(mojo_dir)
+
+        with (
+            patch("mojo.importer.get_package_root", return_value=None),
+            patch(
+                "mojo.importer._mojo_version",
+                return_value="mojo 26.1.0 (aaaaaaaa)",
+            ),
+            patch(
+                "mojo.importer._build_target_key",
+                return_value="darwin-arm64-.cpython-312-darwin.so",
+            ),
+        ):
+            hash_macos = _calculate_mojo_source_hash(mojo_dir)
+
+    assert hash_linux != hash_macos
+
+
+def test_source_hash_is_deterministic() -> None:
+    """Identical sources, target, and Mojo version yield the same cache key."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        mojo_dir = Path(tmp_dir)
+        (mojo_dir / "mod.mojo").write_text("fn foo(): pass\n")
+
+        with (
+            patch("mojo.importer.get_package_root", return_value=None),
+            patch(
+                "mojo.importer._build_target_key",
+                return_value="darwin-arm64-.cpython-312-darwin.so",
+            ),
+            patch(
+                "mojo.importer._mojo_version",
+                return_value="mojo 26.1.0 (aaaaaaaa)",
+            ),
+        ):
+            first = _calculate_mojo_source_hash(mojo_dir)
+            second = _calculate_mojo_source_hash(mojo_dir)
+
+    assert first == second
+
+
+def test_mojo_version_handles_subprocess_failures() -> None:
+    """`_mojo_version` returns stripped stdout or None on failure."""
+    _mojo_version.cache_clear()
+    try:
+        completed = MagicMock(stdout=b"mojo 26.2.0 (12345678)\n")
+        with patch("mojo.importer.subprocess_run_mojo", return_value=completed):
+            assert _mojo_version() == "mojo 26.2.0 (12345678)"
+
+        _mojo_version.cache_clear()
+        with patch(
+            "mojo.importer.subprocess_run_mojo",
+            side_effect=RuntimeError("mojo not found"),
+        ):
+            assert _mojo_version() is None
+    finally:
+        _mojo_version.cache_clear()
