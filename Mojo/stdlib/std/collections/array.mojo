@@ -149,7 +149,9 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
     comptime Element = Self.T
     comptime IteratorOwnedType = Self
 
-    var _array: Array[Self.T, Self.length]
+    var _array: Array[MaybeUninit[Self.T], Self.length]
+    """The array's elements. `__next__` moves out each element it returns, so
+    only the slots from `_index` on hold a live `T`."""
     var _index: Int
 
     def __init__(out self, var array: Array[Self.T, Self.length]):
@@ -158,47 +160,53 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
         Args:
             array: The array to consume.
         """
-        self._array = array^
+        self._array = Array[Self.T, Self.length].uninitialized()
         self._index = 0
+        unsafe_uninit_move_n[overlapping=False](
+            dest=self._array.unsafe_ptr().unsafe_assume_init(),
+            src=array.unsafe_ptr(),
+            count=Self.length,
+        )
+
+        # SAFETY: Every element was moved out above, so `Array.__deinit__`
+        # must not run on `array`.
+        unsafe_forget_deinit(array^)
 
     def __init__(out self, *, deinit move: Self):
-        """Move constructor that handles partially consumed array storage.
-
-        After partial iteration some array slots are uninitialized, so
-        the default fieldwise move would be unsound.  This constructor
-        moves only the unconsumed elements and marks the source
-        destroyed.
+        """Moves the elements of `move` that have not been consumed yet.
 
         Args:
             move: The iterator to move from.
         """
+        self._array = Array[Self.T, Self.length].uninitialized()
         self._index = move._index
-        self._array = Array[Self.T, Self.length](uninitialized=True)
         unsafe_uninit_move_n[overlapping=False](
-            dest=self._array.unsafe_ptr().unsafe_offset(move._index),
-            src=move._array.unsafe_ptr().unsafe_offset(move._index),
-            count=Self.length - move._index,
+            dest=self._array.unsafe_ptr()
+            .unsafe_offset(self._index)
+            .unsafe_assume_init(),
+            src=move._array.unsafe_ptr()
+            .unsafe_offset(self._index)
+            .unsafe_assume_init(),
+            count=Self.length - self._index,
         )
 
-        # SAFETY: Every element was either consumed or moved out above, so
-        # `Array.__deinit__` must not run on the source.
+        # SAFETY: The live elements were moved out above, so no slot of
+        # `move._array` holds a live `T`.
         unsafe_forget_deinit(move._array^)
 
     @inline(.always)
     def __deinit__(deinit self):
-        # Move fields out of self so we can manage their lifetimes.
-        var idx = self._index
-        var array = self._array^
-
-        # Destroy the remaining elements that have not yet been
-        # iterated over.
+        # SAFETY: The slots from `_index` on hold the elements that `__next__`
+        # has not returned.
         unsafe_destroy_n(
-            array.unsafe_ptr().unsafe_offset(idx), Self.length - idx
+            self._array.unsafe_ptr()
+            .unsafe_offset(self._index)
+            .unsafe_assume_init(),
+            Self.length - self._index,
         )
 
-        # Mark the array as destroyed so Array.__deinit__ doesn't
-        # double-destroy the elements we already handled.
-        unsafe_forget_deinit(array^)
+        # SAFETY: No slot holds a live `T` after the destroy above.
+        unsafe_forget_deinit(self._array^)
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
@@ -208,11 +216,9 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
         if self._index >= Self.length:
             raise StopIteration()
         self._index += 1
-        return (
-            self._array.unsafe_ptr()
-            .unsafe_offset(self._index - 1)
-            .unsafe_take_pointee()
-        )
+        # SAFETY: The slot at `_index - 1` holds a live `T`, and advancing
+        # `_index` past it records that it was moved out.
+        return self._array[self._index - 1].unsafe_ptr().unsafe_take_pointee()
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:

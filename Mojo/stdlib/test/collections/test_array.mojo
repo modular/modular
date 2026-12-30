@@ -28,6 +28,7 @@ from test_utils import (
     ExplicitDestroy,
     MoveCounter,
     MoveOnly,
+    ObservableMoveOnly,
     PinnedDelRecorder,
     check_write_to,
 )
@@ -987,6 +988,29 @@ def test_array_iter_owned_move_does_not_destroy_elements() raises:
     assert_equal(dels, [0])
     _ = moved_again^
     assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_partially_consumed_move_only() raises:
+    # `ObservableMoveOnly` has its own move initializer, so the iterator's
+    # storage is not `Movable` and its move must skip the consumed slot.
+    var actions = List[String]()
+    var actions_ptr = Pointer(to=actions).as_imm()
+    comptime Observed = ObservableMoveOnly[actions_ptr.origin]
+
+    var arr: Array[Observed, 3] = [
+        Observed(0, actions_ptr),
+        Observed(1, actions_ptr),
+        Observed(2, actions_ptr),
+    ]
+    var it = arr^.__iter__()
+    assert_equal(it.__next__().value, 0)
+    assert_equal(actions_ptr[].count("__deinit__"), 1)
+
+    var moved = it^
+    assert_equal(moved.__next__().value, 1)
+    assert_equal(actions_ptr[].count("__deinit__"), 2)
+    _ = moved^
+    assert_equal(actions_ptr[].count("__deinit__"), 3)
 
 
 def test_array_iter_owned_enumerate() raises:
