@@ -2880,8 +2880,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             .unsafe_load[width=Self.length, alignment=1]()
         )
 
-        comptime if endian != .native():
-            return byte_swap(value)
+        # An element of one byte or less has no byte order.
+        comptime if endian != .native() and size_of[Scalar[Self.dtype]]() > 1:
+            return Self(from_bits=byte_swap(value.to_bits()))
 
         return value
 
@@ -2907,9 +2908,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         var value = self
 
-        # A bool element is one bit, so it has no byte order.
-        comptime if endian != .native() and Self.dtype != DType.bool:
-            value = byte_swap(value)
+        # An element of one byte or less has no byte order.
+        comptime if endian != .native() and size_of[Scalar[Self.dtype]]() > 1:
+            value = Self(from_bits=byte_swap(value.to_bits()))
 
         result = (
             Pointer(to=value)
