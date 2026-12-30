@@ -86,9 +86,12 @@ def calculate_symmetric_vector[
     # Handle the case we only have one type of value in `data`, e.g.
     # data = [12., 12., 12., 12.], then the scale is 1/12.0 and the quantized
     # data is ~[1, 1, 1, 1] + `negative_steps`
-    var f32_scale = (max_value / 1.0) if (
-        result_range == 0
-    ) else result_range / Scalar[input_dtype](positive_steps)
+    if result_range == 0:
+        return (
+            SIMD[DType.uint8, simd_width](UInt8(negative_steps)),
+            Scalar[input_dtype](0),
+        )
+    var f32_scale = result_range / Scalar[input_dtype](positive_steps)
 
     # TODO: consider clipping values
     var data_rounded = round(data / f32_scale).cast[.int8]()
@@ -318,8 +321,8 @@ struct Q4sym[
         ]()
 
         # as we support only inner-most dim, treat like rank-2 tensor
-        var outer_stride = Int(input_tt.layout.stride_coord().product())
         var input_inner_stride = Int(input_tt.dim[input_rank - 1]())
+        var outer_stride = input_tt.num_elements() // input_inner_stride
         var output_inner_stride = ceildiv(
             Int(input_tt.dim[input_rank - 1]()), Self.group_size
         )
@@ -395,7 +398,7 @@ struct Q4sym[
 
         # as we support only inner-most dim, treat like rank-2 tensor
         var output_inner_dim = Int(output_tt.dim[output_rank - 1]())
-        var outer_dim = Int(output_tt.layout.stride_coord().product())
+        var outer_dim = output_tt.num_elements() // output_inner_dim
 
         # Note: this is calculated assuming a pointer of Q4Sym's
         var input_inner_dim = ceildiv(output_inner_dim, Self.group_size)

@@ -669,7 +669,8 @@ def softmax_kernel[
 
                 # TODO we're writing to and reading from global memory twice
                 # we can reduce the amount of reads by keeping values local here.
-                output.store(row_coords, val.cast[dtype]())
+                comptime if not logsoftmax:
+                    output.store(row_coords, val.cast[dtype]())
                 exp_sum += val
 
             var block_exp_sum = block_reduce[BLOCK_SIZE](exp_sum, 0, _sum)
@@ -682,18 +683,26 @@ def softmax_kernel[
             barrier()
 
             # Step 3: Normalize output (and apply log for logsoftmax)
-            var block_exp_sum_recip = 1 / exp_sum_buf[0]
-            for row_offset in range(tid, row_size, BLOCK_SIZE):
-                row_coords.replace_dynamic[axis](row_offset)
-                var normalized = (
-                    output.load[width=1](row_coords)
-                    * block_exp_sum_recip.cast[dtype]()
-                )
-
-                comptime if logsoftmax:
-                    normalized = log(normalized)
-
-                output.store(row_coords, normalized)
+            comptime if logsoftmax:
+                var log_exp_sum = log(exp_sum_buf[0])
+                for row_offset in range(tid, row_size, BLOCK_SIZE):
+                    row_coords.replace_dynamic[axis](row_offset)
+                    var shifted = (
+                        input_fn[dtype, 1](row_coords).cast[accum_type]()
+                        - row_max
+                    )
+                    output.store(
+                        row_coords, (shifted - log_exp_sum).cast[dtype]()
+                    )
+            else:
+                var block_exp_sum_recip = 1 / exp_sum_buf[0]
+                for row_offset in range(tid, row_size, BLOCK_SIZE):
+                    row_coords.replace_dynamic[axis](row_offset)
+                    var normalized = (
+                        output.load[width=1](row_coords)
+                        * block_exp_sum_recip.cast[dtype]()
+                    )
+                    output.store(row_coords, normalized)
 
 
 # TileTensor layout type for 1D row-major tensors with dynamic size,
