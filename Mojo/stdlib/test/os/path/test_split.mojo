@@ -45,6 +45,19 @@ def test_split() raises:
     assert_equal(head, String(std.os.sep))
     assert_equal(tail, "")
 
+    # A head made only of separators is kept
+    head, tail = split("//")
+    assert_equal(head, "//")
+    assert_equal(tail, "")
+    head, tail = split("///c.txt")
+    assert_equal(head, "///")
+    assert_equal(tail, "c.txt")
+
+    # Repeated separators and non-ASCII
+    head, tail = split("/café/文//🔥.txt")
+    assert_equal(head, "/café/文")
+    assert_equal(tail, "🔥.txt")
+
     # Two chars, absolute on Linux.
     head, tail = split(std.os.path.join(String(std.os.sep), "a"))
     assert_equal(head, String(std.os.sep))
