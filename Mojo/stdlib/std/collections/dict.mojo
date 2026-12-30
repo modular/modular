@@ -1003,7 +1003,6 @@ struct Dict[
             The previous entry if `key` was already present, otherwise an
             empty `Optional`.
         """
-        self._ensure_capacity()
         var entry = DictEntry[Self.K, Self.V](key^, value^, self._hash_builder)
         var found, slot_idx = self._table.find_slot(entry._hash, entry.key)
 
@@ -1017,6 +1016,7 @@ struct Dict[
             return displaced^
 
         # New entry.
+        slot_idx = self._ensure_capacity(entry._hash, entry.key, slot_idx)
         self._place_new_entry(slot_idx, entry^)
         return None
 
@@ -1915,10 +1915,10 @@ struct Dict[
         print(my_dict)  # => {"a": 1, "b": 99}
         ```
         """
-        self._ensure_capacity()
         var h = self._hash_builder.hash(key)
         var found, slot_idx = self._table.find_slot(h, key)
         if not found:
+            slot_idx = self._ensure_capacity(h, key, slot_idx)
             var entry = DictEntry[Self.K, Self.V](key^, default^, unsafe_hash=h)
             self._table.set_ctrl(slot_idx, h2(h))
             (self._table._slots.unsafe_offset(slot_idx)).unsafe_write(entry^)
@@ -1991,8 +1991,6 @@ struct Dict[
     ](mut self, var entry: DictEntry[Self.K, Self.V]) where conforms_to(
         Self.K, Deinitable
     ) and conforms_to(Self.V, Deinitable):
-        comptime if not safe_context:
-            self._ensure_capacity()
         var found, slot_idx = self._table.find_slot(entry._hash, entry.key)
 
         if found:
@@ -2001,11 +1999,17 @@ struct Dict[
             (self._table._slots.unsafe_offset(slot_idx)).unsafe_write(entry^)
         else:
             # New entry
+            comptime if not safe_context:
+                slot_idx = self._ensure_capacity(
+                    entry._hash, entry.key, slot_idx
+                )
             self._place_new_entry(slot_idx, entry^)
 
     @inline(.always)
-    def _ensure_capacity(mut self):
-        """Ensures the table has room for one more insertion.
+    def _ensure_capacity(
+        mut self, hash: UInt64, key: Self.K, slot_idx: Int
+    ) -> Int:
+        """Ensures the table has room for `key`, which must not be present.
 
         Handles three cases:
         - Lazy state (`_capacity == 0`): allocates `initial_capacity` slots
@@ -2017,10 +2021,19 @@ struct Dict[
 
         If no growth is needed, opportunistically compacts `_order`.
 
-        Must be called before any insert that may store into a slot
-        returned by `find_slot`; in lazy state, `find_slot` returns a
-        meaningless slot index that is only safe to use after this call
-        has allocated the backing buffer.
+        Must be called after `find_slot` reports that `key` is absent and
+        before storing the new entry. Overwriting an existing entry needs no
+        extra room, so it must not call this. Growing moves entries, and in
+        lazy state `find_slot` returns a meaningless slot index, so only the
+        returned slot index is safe to store into.
+
+        Args:
+            hash: The hash of the key.
+            key: The key about to be inserted.
+            slot_idx: The empty slot returned by `find_slot` for `key`.
+
+        Returns:
+            The slot index to store the new entry into.
 
         Notes:
             Only the guard is inlined into the caller; the cold resize body
@@ -2029,8 +2042,9 @@ struct Dict[
         """
         if self._table.needs_resize():
             self._grow_slow()
-        else:
-            self._maybe_compact_order()
+            return self._table.find_slot(hash, key)[1]
+        self._maybe_compact_order()
+        return slot_idx
 
     @inline(.never)
     def _grow_slow(mut self):

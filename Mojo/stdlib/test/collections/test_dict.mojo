@@ -2061,5 +2061,86 @@ def test_insert_pointer_with_mutable_origin() raises:
     assert_equal(sd["b"][], 1)
 
 
+def _full_dict() raises -> Dict[Int, Int]:
+    """Returns a dict with 14 keys in 16 slots, so no new key fits."""
+    var d = Dict[Int, Int](capacity=14)
+    for i in range(14):
+        d[i] = i
+    assert_equal(d._reserved(), 16)
+    assert_equal(d._table._growth_left, 0)
+    return d^
+
+
+def test_overwrite_in_full_dict_does_not_grow() raises:
+    var d = _full_dict()
+    d[3] = 30
+    assert_equal(d._reserved(), 16)
+    assert_equal(len(d), 14)
+    assert_equal(d[3], 30)
+
+
+def test_insert_existing_in_full_dict_does_not_grow() raises:
+    var d = _full_dict()
+    var displaced = d.insert(3, 30)
+    assert_equal(displaced.value().value, 3)
+    assert_equal(d._reserved(), 16)
+    assert_equal(len(d), 14)
+    assert_equal(d[3], 30)
+
+
+def test_setdefault_existing_in_full_dict_does_not_grow() raises:
+    var d = _full_dict()
+    assert_equal(d.setdefault(3, 99), 3)
+    assert_equal(d._reserved(), 16)
+    assert_equal(len(d), 14)
+
+
+def _check_new_keys[mode: Int](var d: Dict[Int, Int], start: Int) raises:
+    """Adds keys through several resizes, checking each one stays reachable."""
+    var base = len(d)
+    for i in range(start, start + 500):
+        comptime if mode == 0:
+            d[i] = i
+        elif mode == 1:
+            assert_false(Bool(d.insert(i, i)))
+        else:
+            assert_equal(d.setdefault(i, i), i)
+        assert_equal(d[i], i)
+    assert_equal(len(d), base + 500)
+    for i in range(start, start + 500):
+        assert_equal(d[i], i)
+    # Insertion order is kept, and every entry appears exactly once.
+    var keys = List[Int]()
+    for k in d.keys():
+        keys.append(k)
+    assert_equal(len(keys), base + 500)
+    for i in range(500):
+        assert_equal(keys[base + i], start + i)
+
+
+def test_new_keys_after_growth_are_reachable() raises:
+    # Unallocated dict: the first insert has to allocate the table.
+    _check_new_keys[0](Dict[Int, Int](), 0)
+    _check_new_keys[1](Dict[Int, Int](), 0)
+    _check_new_keys[2](Dict[Int, Int](), 0)
+    # Full dict: the first new key doubles the table.
+    _check_new_keys[0](_full_dict(), 14)
+    _check_new_keys[1](_full_dict(), 14)
+    _check_new_keys[2](_full_dict(), 14)
+
+
+def test_new_key_after_in_place_rehash() raises:
+    # Deleted slots use up the room, so a new key rehashes at the same capacity.
+    var d = _full_dict()
+    for i in range(10):
+        _ = d.pop(i)
+    d[100] = 100
+    assert_equal(d._reserved(), 16)
+    assert_equal(len(d), 5)
+    for i in range(10, 14):
+        assert_equal(d[i], i)
+    assert_equal(d[100], 100)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
