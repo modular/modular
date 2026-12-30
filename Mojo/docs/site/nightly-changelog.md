@@ -158,6 +158,10 @@ This version is still a work in progress.
   converts with `EmissionKind.from_string[spelling]()`.
   `CompiledFunctionInfo.emission_kind` is now an `EmissionKind` too.
 
+- `FileHandle`'s initializer now takes its path as a `String` instead of a
+  `StringSpan`, which avoids copying a path that is a string literal. Wrap a
+  `StringSpan` path in `String()`.
+
 - `Array` has a new `ptr()` method, which returns a `Pointer` to the first
   element like `unsafe_ptr()` does, but only compiles when the array is known
   to be non-empty. A function that is generic over the length needs a

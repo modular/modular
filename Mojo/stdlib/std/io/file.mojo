@@ -123,7 +123,9 @@ def _platform_write(
     )
 
 
-def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
+def _open_file(
+    var path: String, mode: StringSpan
+) raises IOError -> RawFileDescriptor:
     """Open a file and return its file descriptor.
 
     This function implements the complex logic for opening files with proper
@@ -171,9 +173,8 @@ def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
     # int open(const char *path, int oflag, ...);
     # Mode 0o666 allows read/write for owner, group, and others (modified by
     # umask).
-    var path_str = path
     var fd = external_call["open", c_int, num_fixed_args=2](
-        path_str.as_c_string_span(), c_int(flags), c_int(0o666)
+        path.as_c_string_span(), c_int(flags), c_int(0o666)
     )
 
     if fd < 0:
@@ -200,7 +201,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
     var _fd: FileDescriptor
     """The owned descriptor."""
 
-    def __init__(out self, path: StringSpan, mode: StringSpan) raises IOError:
+    def __init__(out self, var path: String, mode: StringSpan) raises IOError:
         """Constructs the FileHandle using the file path and mode.
 
         Args:
@@ -211,9 +212,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
             If file open mode is not one of the supported modes.
             If there is an error when opening the file.
         """
-        self._fd = FileDescriptor(
-            unsafe_raw_fd=_open_file(String(path), String(mode))
-        )
+        self._fd = FileDescriptor(unsafe_raw_fd=_open_file(path^, mode))
 
     def __deinit__(deinit self):
         """Closes the file, ignoring any error."""
