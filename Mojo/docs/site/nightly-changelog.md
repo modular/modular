@@ -340,3 +340,7 @@ This version is still a work in progress.
 - Fixed a double-free when the owning iterator of an `Array` is moved, for
   example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
   array's elements, which were then used and destroyed again.
+
+- [#7884](https://github.com/modular/modular/issues/7884) -
+  `SIMD.rotate_left()`, `rotate_right()`, `shift_left()`, `shift_right()`,
+  `insert()`, and `deinterleave()` now work at compile time.

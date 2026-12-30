@@ -3250,6 +3250,13 @@ struct SIMD[dtype: DType, length: SIMDLength](
                 result[offset + i] = value[i]
             return result
 
+        # The comptime interpreter cannot fold `llvm.vector.insert`.
+        if __is_run_in_comptime_interpreter:
+            var result = self
+            for i in range(input_width):
+                result[offset + i] = value[i]
+            return result
+
         return llvm_intrinsic[
             "llvm.vector.insert", Self, has_side_effect=False
         ](self, value, Int64(offset))
@@ -3330,6 +3337,15 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         comptime if Self.length == 2:
             return self[0], self[1]
+
+        # The comptime interpreter cannot fold `llvm.vector.deinterleave2`.
+        if __is_run_in_comptime_interpreter:
+            var even = SIMD[Self.dtype, Self.length / 2]()
+            var odd = SIMD[Self.dtype, Self.length / 2]()
+            for i in range(Self.length // 2):
+                even[i] = self[2 * i]
+                odd[i] = self[2 * i + 1]
+            return even, odd
 
         var res = llvm_intrinsic[
             "llvm.vector.deinterleave2",
@@ -3744,6 +3760,15 @@ struct SIMD[dtype: DType, length: SIMDLength](
             comptime assert shift == 0, "for scalars the shift must be 0"
             return self
 
+        # The comptime interpreter cannot fold `llvm.vector.splice`. Don't use
+        # `shuffle` here: `reduce` uses this method, and computing the mask
+        # instantiates `reduce`.
+        if __is_run_in_comptime_interpreter:
+            var result = Self()
+            for i in range(Self.length):
+                result[i] = self[(i + shift) % Self.length]
+            return result
+
         comptime if not CurrentPlugin.lowers_subvector_intrinsics:
             return self.shuffle[mask=_rotate_mask[Self.length, shift]()]()
 
@@ -3813,6 +3838,13 @@ struct SIMD[dtype: DType, length: SIMDLength](
         elif shift == Self.length:
             return 0
 
+        # The comptime interpreter cannot fold `llvm.vector.splice`.
+        if __is_run_in_comptime_interpreter:
+            var result = Self()
+            for i in range(Self.length - shift):
+                result[i] = self[i + shift]
+            return result
+
         comptime if not CurrentPlugin.lowers_subvector_intrinsics:
             return self.shuffle[mask=_shift_mask[Self.length, shift]()](Self())
 
@@ -3849,6 +3881,13 @@ struct SIMD[dtype: DType, length: SIMDLength](
             return self
         elif shift == Self.length:
             return 0
+
+        # The comptime interpreter cannot fold `llvm.vector.splice`.
+        if __is_run_in_comptime_interpreter:
+            var result = Self()
+            for i in range(shift, Self.length):
+                result[i] = self[i - shift]
+            return result
 
         comptime if not CurrentPlugin.lowers_subvector_intrinsics:
             return self.shuffle[mask=_shift_mask[Self.length, -shift]()](Self())
