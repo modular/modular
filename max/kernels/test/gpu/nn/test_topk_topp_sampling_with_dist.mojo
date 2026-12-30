@@ -23,6 +23,7 @@ so the exact cases stay at moderate widths.
 """
 
 from std.math import exp, gcd, sqrt
+from std.random import Random
 from std.utils.numerics import inf, isfinite, nan, neg_inf
 from max.gpu.host import DeviceContext, HostBuffer
 from layout import TileTensor, row_major
@@ -537,8 +538,54 @@ def test_token_in_its_distribution(
         )
 
 
-def test_empirical_distribution(
-    ctx: DeviceContext, rows: Int, d: Int, *, k: Int, top_p: Float64
+def test_last_quantile_draws_a_token(ctx: DeviceContext, d: Int) raises:
+    """A uniform at the top of its range still draws a token with mass.
+
+    The row is one likely token, a flat tail, and a last column without mass,
+    as in a padded vocabulary. Every order of adding it up rounds differently,
+    by more than this uniform is away from one. A draw scaled by one sum but
+    searched for in another then lands past the end of the row.
+    """
+    comptime top_of_range = Float32(1 - 2.0**-23)
+    var seed = UInt64(0)
+    var uniform = Float32(0)
+    while uniform < top_of_range:
+        seed += 1
+        var generator = Random(seed=seed)
+        uniform = generator.step_uniform()[0]
+
+    var logits = ctx.enqueue_create_host_buffer[.float32](d)
+    for col in range(d):
+        logits[col] = -16.7
+    logits[0] = 0
+    logits[d - 1] = -60
+    var run = run_sampling(
+        ctx,
+        logits,
+        1,
+        d,
+        k=-1,
+        top_p=1.0,
+        temperature=1.0,
+        seed_base=seed,
+        pass_min_p=False,
+    )
+    assert_true(
+        run.tokens[0] < d - 1,
+        msg=String(t"d={d} seed={seed}: drew the last column"),
+    )
+
+
+def test_empirical_distribution[
+    emit_dist: Bool = True
+](
+    ctx: DeviceContext,
+    rows: Int,
+    d: Int,
+    *,
+    k: Int,
+    top_p: Float64,
+    min_p: Float64 = 0.0,
 ) raises:
     """Token frequencies over independently seeded rows match the reference.
 
@@ -550,7 +597,7 @@ def test_empirical_distribution(
         for col in range(d):
             logits_host[row * d + col] = Float32(scrambled_logit(0, col))
 
-    var run = run_sampling[.float32](
+    var run = run_sampling[.float32, emit_dist=emit_dist](
         ctx,
         logits_host,
         rows,
@@ -559,12 +606,13 @@ def test_empirical_distribution(
         top_p=top_p,
         temperature=1.0,
         seed_base=7000,
+        min_p=min_p,
     )
 
     var logits = List[Float64]()
     for col in range(d):
         logits.append(scrambled_logit(0, col))
-    var expected = reference_masked_probs(logits, k, top_p, 1.0)
+    var expected = reference_masked_probs(logits, k, top_p, 1.0, min_p)
 
     var counts = List[Int](length=d, fill=0)
     for row in range(rows):
@@ -600,6 +648,7 @@ def test_empirical_distribution_cluster(
     d: Int,
     k: Int,
     top_p: Float64,
+    min_p: Float64 = 0.0,
 ) raises:
     """`test_empirical_distribution` for the cluster kernel.
 
@@ -623,6 +672,7 @@ def test_empirical_distribution_cluster(
             top_p=top_p,
             temperature=1.0,
             seed_base=9000 + UInt64(launch * rows),
+            min_p=min_p,
         )
         for row in range(rows):
             counts[run.tokens[row]] += 1
@@ -630,7 +680,7 @@ def test_empirical_distribution_cluster(
     var logits = List[Float64]()
     for col in range(d):
         logits.append(scrambled_logit(0, col))
-    var expected = reference_masked_probs(logits, k, top_p, 1.0)
+    var expected = reference_masked_probs(logits, k, top_p, 1.0, min_p)
 
     var n = launches * rows
     for col in range(d):
@@ -1137,6 +1187,10 @@ def main() raises:
                 temperature=temperature,
             )
 
+        # One row split over four CTAs, then one that a single CTA holds.
+        test_last_quantile_draws_a_token(ctx, d=200064)
+        test_last_quantile_draws_a_token(ctx, d=49152)
+
         test_empirical_distribution(ctx, rows=8192, d=64, k=8, top_p=1.0)
         test_empirical_distribution(ctx, rows=8192, d=128, k=-1, top_p=0.9)
         test_empirical_distribution_cluster(
@@ -1144,4 +1198,12 @@ def main() raises:
         )
         test_empirical_distribution_cluster(
             ctx, launches=512, rows=8, d=128, k=-1, top_p=0.9
+        )
+        # Min-p leaves less mass in the row than the top-p budget counts. A
+        # draw scaled by that larger mass gives the surplus to the last token.
+        test_empirical_distribution[emit_dist=False](
+            ctx, rows=8192, d=128, k=-1, top_p=0.9, min_p=0.05
+        )
+        test_empirical_distribution_cluster(
+            ctx, launches=512, rows=8, d=128, k=-1, top_p=0.9, min_p=0.05
         )

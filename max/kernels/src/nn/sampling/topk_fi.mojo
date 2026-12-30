@@ -1556,11 +1556,12 @@ def TopKTopPSamplingFromProbKernel[
     transformed to `exp((logit - row_max) / temp)`, the unnormalized softmax
     value with the row maximum shifted to exactly 1.0. The pivot search over
     [0, 1] is unchanged; the total unnormalized mass `z` replaces the
-    normalized distribution's implicit total of 1.0 in the initial CDF budget
-    and scales the top-p threshold. The optional min-p mask is applied inline
-    (in this domain the max "probability" is 1.0, so the mask threshold is
-    simply `min_p`), matching `apply_min_p_mask_kernel` semantics in the
-    normalized domain.
+    normalized distribution's implicit total of 1.0 and scales the top-p
+    threshold. The optional min-p mask is applied inline (in this domain the
+    max "probability" is 1.0, so the mask threshold is simply `min_p`),
+    matching `apply_min_p_mask_kernel` semantics in the normalized domain. The
+    initial CDF budget is the mass that the mask leaves, because the CDF holds
+    no other weight.
 
     When `emit_dist` is set, the kernel also writes the masked renormalized
     distribution it drew from to `out_dist`. Speculative decoding builds its
@@ -1784,8 +1785,8 @@ def TopKTopPSamplingFromProbKernel[
         var min_p_thresh = Float32(0.0)
         var z = Float32(1.0)
         # Mass of the min-p-masked working distribution -- what `load_dist`
-        # actually serves. Only the emitted distribution normalizes by it;
-        # the sampling budget stays `z`.
+        # actually serves. It scales the draw and normalizes the emitted
+        # distribution; the top-p budget stays a share of `z`.
         var masked_z = Float32(1.0)
         # Exact mode sums fixed-point masses (`_fixed_mass`), whose integer
         # sums are the same for every split of a row across threads and
@@ -1824,8 +1825,9 @@ def TopKTopPSamplingFromProbKernel[
                 )[0]
 
             # Pass 2: block sum of exp((logit - row_max) / temp). The full
-            # (unmasked) mass is used, matching the separate-softmax path
-            # where probabilities are normalized before min-p masking.
+            # (unmasked) mass scales the top-p budget, matching the
+            # separate-softmax path where probabilities are normalized before
+            # min-p masking.
             comptime if exact:
                 var thread_sum_fx = UInt64(0)
                 var thread_masked_sum_fx = UInt64(0)
@@ -1846,11 +1848,11 @@ def TopKTopPSamplingFromProbKernel[
                     thread_sum_fx += _fixed_mass(e).reduce_add()
                     comptime if emit_dist:
                         thread_nan += e.ne(e).cast[.uint64]().reduce_add()
-                        if min_p_thresh > 0:
-                            comptime for j in range(vec_size):
-                                if e[j] < min_p_thresh:
-                                    e[j] = 0
-                            thread_masked_sum_fx += _fixed_mass(e).reduce_add()
+                    if min_p_thresh > 0:
+                        comptime for j in range(vec_size):
+                            if e[j] < min_p_thresh:
+                                e[j] = 0
+                        thread_masked_sum_fx += _fixed_mass(e).reduce_add()
                 # `min_p_thresh` is block-uniform, so every thread takes the
                 # same branch and the collective stays legal. Without a mask
                 # the masked total is `z_fx`.
@@ -1892,38 +1894,29 @@ def TopKTopPSamplingFromProbKernel[
                             (Idx[0], i * vec_size), e.cast[dist_dtype]()
                         )
                     thread_sum += e.reduce_add()
-                    comptime if emit_dist:
-                        if min_p_thresh > 0:
-                            comptime for j in range(vec_size):
-                                if e[j] < min_p_thresh:
-                                    e[j] = 0
-                            thread_masked_sum += e.reduce_add()
-                z = block.sum[block_size=block_size, broadcast=True](thread_sum)
-                comptime if emit_dist:
-                    # `min_p_thresh` is block-uniform (one row per block), so
-                    # every thread takes the same branch and the collective
-                    # stays legal. Without a mask the masked total is `z`.
                     if min_p_thresh > 0:
-                        masked_z = block.sum[
-                            block_size=block_size, broadcast=True
-                        ](thread_masked_sum)
-                    else:
-                        masked_z = z
+                        comptime for j in range(vec_size):
+                            if e[j] < min_p_thresh:
+                                e[j] = 0
+                        thread_masked_sum += e.reduce_add()
+                z = block.sum[block_size=block_size, broadcast=True](thread_sum)
+                # `min_p_thresh` is block-uniform (one row per block), so
+                # every thread takes the same branch and the collective
+                # stays legal. Without a mask the masked total is `z`.
+                if min_p_thresh > 0:
+                    masked_z = block.sum[block_size=block_size, broadcast=True](
+                        thread_masked_sum
+                    )
+                else:
+                    masked_z = z
                 comptime if coop_size > 1:
-                    comptime if emit_dist:
-                        var totals = coop.combine[2, _coop_sum](
-                            coop_ws.unsafe_value(),
-                            coop_table,
-                            SIMD[.float32, 2](z, masked_z),
-                        )
-                        z = totals[0]
-                        masked_z = totals[1]
-                    else:
-                        z = coop.combine[1, _coop_sum](
-                            coop_ws.unsafe_value(),
-                            coop_table,
-                            SIMD[.float32, 1](z),
-                        )[0]
+                    var totals = coop.combine[2, _coop_sum](
+                        coop_ws.unsafe_value(),
+                        coop_table,
+                        SIMD[.float32, 2](z, masked_z),
+                    )
+                    z = totals[0]
+                    masked_z = totals[1]
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1992,7 +1985,7 @@ def TopKTopPSamplingFromProbKernel[
             # barrier.
             var low: Float32 = 0.0
             var high: Float32 = 1.0
-            var q: Float32 = z
+            var q: Float32 = masked_z
 
             for _it in range(MAX_ITERS):
                 var done = done_sram[] != 0
@@ -2254,7 +2247,7 @@ def TopKTopPSamplingFromProbKernel[
                             _d,
                             k,
                             p_fx,
-                            z_fx,
+                            masked_z_fx,
                             generator,
                             coop,
                             coop_ws.unsafe_value(),
@@ -2275,7 +2268,7 @@ def TopKTopPSamplingFromProbKernel[
                             _d,
                             k,
                             p_eff,
-                            z,
+                            masked_z,
                             generator,
                             coop,
                             coop_ws.unsafe_value(),
@@ -2301,7 +2294,7 @@ def TopKTopPSamplingFromProbKernel[
                     )
 
                     var probs_vec: SIMD[.float32, vec_size]
-                    var q: Float32 = z
+                    var q: Float32 = masked_z
                     var low: Float32 = 0.0
                     var high: Float32 = 1.0
 
@@ -2317,7 +2310,7 @@ def TopKTopPSamplingFromProbKernel[
                     barrier()
 
                     comptime if exact:
-                        var q_fx = z_fx
+                        var q_fx = masked_z_fx
                         while low < high:
                             var u_fx = _draw_target(
                                 generator.step_uniform()[0], q_fx
