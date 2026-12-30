@@ -1236,6 +1236,43 @@ def test_high_load_still_doubles() raises:
     assert_equal(d._reserved(), 32)
 
 
+def test_growth_drops_deleted_entries() raises:
+    """Growing with deleted slots in the order array keeps insertion order."""
+    var d = Dict[String, List[Int]]()
+    var expected = List[Int]()
+    for i in range(1000):
+        d[String(i)] = [i]
+        # Few enough deletions that the table grows rather than rehashing in
+        # place.
+        if i % 5 == 0:
+            _ = d.pop(String(i))
+        else:
+            expected.append(i)
+
+    assert_equal(len(d), len(expected))
+    var i = 0
+    for entry in d.items():
+        assert_equal(entry.key, String(expected[i]))
+        assert_equal(entry.value, [expected[i]])
+        i += 1
+    assert_equal(i, len(expected))
+    for value in expected:
+        assert_equal(d[String(value)], [value])
+    assert_false("0" in d)
+
+
+def test_growth_reserves_order() raises:
+    """Growing leaves room in the order array for a full table."""
+    var d = Dict[Int, Int]()
+    for i in range(14):
+        d[i] = i
+    for i in range(3):
+        _ = d.pop(i)
+    d[14] = 14
+    assert_equal(d._reserved(), 32)
+    assert_true(d._order.capacity() >= 28)
+
+
 def test_inplace_rehash_string_keys() raises:
     """In-place rehash works with non-trivial key types."""
     var capacity = 16

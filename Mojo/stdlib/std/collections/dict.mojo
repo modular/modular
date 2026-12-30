@@ -50,8 +50,7 @@ from std.hash import (
 )
 import std.format._utils as fmt
 
-from std.memory import alloc, dealloc, unsafe_memset
-from std.memory.alloc import Layout
+from std.memory import dealloc
 
 from ._swisstable import (
     ctrl_deleted,
@@ -2038,9 +2037,7 @@ struct Dict[
         # First allocation from the lazy empty state: no entries to rehash and
         # no `_order` to rebuild. Allocate initial_capacity directly.
         if self._table._capacity == 0:
-            # `resize` returns the relocations list; empty here since _len == 0.
-            _ = self._table.resize(initial_capacity)
-            self._order = List[Int32](capacity=self._table._capacity * 7 // 8)
+            self._table.resize(initial_capacity, self._order)
             return
 
         # If table is sparse (occupancy <= 7/16 ~ 44% of capacity), tombstones
@@ -2050,37 +2047,11 @@ struct Dict[
             return
 
         # Double capacity and rehash
-        var old_capacity = self._table._capacity
-        var new_capacity = old_capacity * 2
-        var old_order = self._order^
-
-        var relocations = self._table.resize(new_capacity)
-
-        # Build old_slot -> new_slot mapping and a set of relocated old slots
-        # so we can filter stale _order entries (DELETED slots won't appear
-        # in relocations since resize only moves occupied entries).
-        var slot_map_alloc = alloc(Layout[Int32](length=old_capacity))
-        var slot_map = slot_map_alloc.unsafe_ptr()
-        var relocated_set_alloc = alloc(Layout[UInt8](length=old_capacity))
-        var relocated_set = relocated_set_alloc.unsafe_ptr()
-        unsafe_memset(relocated_set, 0, old_capacity)
-        for i in range(len(relocations)):
-            slot_map.unsafe_store(relocations[i][0], Int32(relocations[i][1]))
-            relocated_set.unsafe_store(relocations[i][0], UInt8(1))
-
-        # Rebuild _order preserving insertion order, skipping stale entries
-        self._order = List[Int32](capacity=self._table._len)
-        for i in range(len(old_order)):
-            var old_slot = Int(old_order[i])
-            if relocated_set.unsafe_load(old_slot) != 0:
-                self._order.append(slot_map.unsafe_load(old_slot))
+        self._table.resize(self._table._capacity * 2, self._order)
 
         assert (
             len(self._order) == self._table._len
         ), "order length doesn't match _len after resize"
-
-        dealloc(slot_map_alloc^)
-        dealloc(relocated_set_alloc^)
 
     @inline(.never)
     def _rehash_in_place(mut self):
