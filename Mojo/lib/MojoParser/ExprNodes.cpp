@@ -81,7 +81,7 @@ LogicalResult ExprNode::emitDestructuringPValue(PValue value,
 ExprNode::ELVIITResult LValueCapableExprNode::emitLValueIfImplicitlyTyped(
     IREmitter &emitter, PatternDeclKind kind, bool /*hasInferrableRHS*/) const {
   ExprDest dest(EC_Assignment);
-  dest.setPatternDeclKind(kind);
+  dest.setPatternDecl({kind, /*isExplicit=*/kind != PatternDeclKind::kNone});
   return emitLCVIR(dest, emitter, true);
 }
 
@@ -3806,7 +3806,7 @@ ExprNode::ELVIITResult ListLiteralNode::emitLCVIR(ExprDest &dest,
       return {};
 
     DLValue result(RCRef<ListPatternDLValue>::create(
-        exprs, expectedType, dest.getPatternDeclKind(), this));
+        exprs, expectedType, dest.getPatternDecl(), this));
     return emitter.emitResult(result, this, dest);
   }
 
@@ -4236,7 +4236,8 @@ ExprNode::ELVIITResult BinOpNode::emitLValueIfImplicitlyTyped(
   // Handle type patterns like "(xyz) : Type": "xyz" must be an lvalue that has
   // the specified type, so we can direct emit it now.
   ExprDest dest(LValueInitializerType{type}, EC_TypePattern);
-  dest.setPatternDeclKind(patKind);
+  dest.setPatternDecl(
+      {patKind, /*isExplicit=*/patKind != PatternDeclKind::kNone});
   if (auto lv = emitter.emitExprLValue(lhs, dest))
     return AnyValue(lv);
   return {}; // Failure emitting the LValue.
@@ -4695,14 +4696,14 @@ AnyValue UnaryOpNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   // var/ref patterns are special unary operators that affect their enclosing
   // lvalue.  They are not valid on the right side of an assignment.
   if (kind == kVarPat || kind == kRefPat) {
-    if (dest.getPatternDeclKind() != PatternDeclKind::kNone &&
-        dest.getPatternDeclKind() != PatternDeclKind::kBind) {
+    if (dest.getPatternDecl().isExplicit) {
       emitter.emitWarning(getLoc()) << "nested 'var' or 'ref' patterns are "
                                        "redundant, remove the outer pattern";
     }
 
-    dest.setPatternDeclKind(kind == kVarPat ? PatternDeclKind::kVar
-                                            : PatternDeclKind::kRef);
+    auto patKind =
+        kind == kVarPat ? PatternDeclKind::kVar : PatternDeclKind::kRef;
+    dest.setPatternDecl({patKind, /*isExplicit=*/true});
     // On a bad operand, declare the var in the default address space so later
     // uses of it don't report spurious errors.
     if (addressSpace)
@@ -6087,7 +6088,7 @@ auto TupleNode::emitLCVIR(ExprDest &dest, IREmitter &emitter,
     }
 
     // Propagate var/ref context.
-    eltDest.setPatternDeclKind(dest.getPatternDeclKind());
+    eltDest.setPatternDecl(dest.getPatternDecl());
     auto exprVal = emitter.emitExpr(expr, eltDest);
     if (!exprVal)
       return {};

@@ -364,11 +364,10 @@ CValue TupleDLValue::emitStore(ASTExprAnd<CValue> value,
 
 ListPatternDLValue::ListPatternDLValue(ArrayRef<ExprNode *> eltExprs,
                                        ASTType listType,
-                                       PatternDeclKind patternDeclKind,
+                                       PatternDecl patternDecl,
                                        const ListLiteralNode *expr)
     : BaseDLValue(listType), expr(expr),
-      eltExprs(eltExprs.begin(), eltExprs.end()),
-      patternDeclKind(patternDeclKind) {}
+      eltExprs(eltExprs.begin(), eltExprs.end()), patternDecl(patternDecl) {}
 
 void ListPatternDLValue::print(raw_ostream &os) const {
   os << "(list pattern lvalue): " << elementType << " ";
@@ -491,7 +490,7 @@ CValue ListPatternDLValue::emitStore(ASTExprAnd<CValue> value,
       SubscriptNode subscript(&baseNode, loc, sliceOperand, loc);
 
       ExprDest eltDest(eltExpr, EC_CollectionLiteral);
-      eltDest.setPatternDeclKind(patternDeclKind);
+      eltDest.setPatternDecl(patternDecl);
       if (!emitter.emitExpr(&subscript, eltDest))
         return {};
       continue;
@@ -526,7 +525,7 @@ CValue ListPatternDLValue::emitStore(ASTExprAnd<CValue> value,
     AttributeRefNode getItemAttr(&baseNode, loc, "__getitem__");
     CallNode getItemCall(&getItemAttr, loc, indexOperand, loc);
     ExprDest eltDest(eltExpr, EC_CollectionLiteral);
-    eltDest.setPatternDeclKind(patternDeclKind);
+    eltDest.setPatternDecl(patternDecl);
     if (!emitter.emitExpr(&getItemCall, eltDest))
       return {};
   }

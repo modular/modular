@@ -130,6 +130,14 @@ struct LValueContextualType {
   ExprNode *expr;
 };
 
+/// ExprDest uses this to distinguish explicit declaration patterns from
+/// defaults supplied by the enclosing statement.
+struct PatternDecl {
+  PatternDeclKind kind = PatternDeclKind::kNone;
+  /// True if a `var` or `ref` qualifier is explicit in the source pattern.
+  bool isExplicit = false;
+};
+
 /// This class represents the destination context that an expression is being
 /// emitted in, when it may produce an RValue.  Example destinations include:
 ///   - an LValue:
@@ -187,19 +195,19 @@ public:
   }
   ExprDest(ExprDest &&rhs)
       : representation(std::move(rhs.representation)), context(rhs.context),
-        patternDeclKind(rhs.patternDeclKind),
+        patternDecl(rhs.patternDecl),
         patternAddressSpace(rhs.patternAddressSpace) {
     rhs.representation = NullRepresentation();
-    rhs.patternDeclKind = PatternDeclKind::kNone;
+    rhs.patternDecl = {};
     rhs.patternAddressSpace = {};
   }
   ExprDest &operator=(ExprDest &&rhs) {
     representation = std::move(rhs.representation);
-    patternDeclKind = rhs.patternDeclKind;
+    patternDecl = rhs.patternDecl;
     patternAddressSpace = rhs.patternAddressSpace;
     context = rhs.context;
     rhs.representation = NullRepresentation();
-    rhs.patternDeclKind = PatternDeclKind::kNone;
+    rhs.patternDecl = {};
     rhs.patternAddressSpace = {};
     return *this;
   }
@@ -214,8 +222,9 @@ public:
   /// This returns the context the expression is getting emitted into (for
   /// diagnostic QoI purposes).
   ExprContext getContext() const { return context; }
-  PatternDeclKind getPatternDeclKind() const { return patternDeclKind; }
-  void setPatternDeclKind(PatternDeclKind kind) { patternDeclKind = kind; }
+  PatternDeclKind getPatternDeclKind() const { return patternDecl.kind; }
+  PatternDecl getPatternDecl() const { return patternDecl; }
+  void setPatternDecl(PatternDecl decl) { patternDecl = decl; }
   TypedAttr getPatternAddressSpace() const { return patternAddressSpace; }
   void setPatternAddressSpace(TypedAttr addrSpace) {
     patternAddressSpace = addrSpace;
@@ -325,9 +334,7 @@ private:
       representation;
   ExprContext context;
 
-  /// This enum value keeps track of whether a "target" is being emitted in a
-  /// var or ref wrapper.  This affects the behavior of a synthesized VarDecl:
-  PatternDeclKind patternDeclKind = PatternDeclKind::kNone;
+  PatternDecl patternDecl;
 
   /// The address space of the VarDecl synthesized for a 'var' pattern. Null
   /// means the default address space.
