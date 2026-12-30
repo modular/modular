@@ -34,8 +34,10 @@
 # RUN: FileCheck %s --input-file=%t/test_debug_assert_no_message_codegen.ll --implicit-check-not='_FixedWriteBuffer'
 
 # The static message is emitted only on the no-message path, and the trailing
-# nul is what the reported length counts on.
-# CHECK: c"assertion failed\00"
+# nul is what the reported length counts on. A closure with a string literal
+# message must not format it either.
+# CHECK-DAG: c"assertion failed\00"
+# CHECK-DAG: c"closure literal\00"
 
 
 from std.sys.arg import argv
@@ -52,7 +54,15 @@ def closure_overload(x: Int):
     debug_assert(cond)
 
 
+def closure_literal_overload(x: Int):
+    def cond() {x} -> Bool:
+        return x == 0
+
+    debug_assert(cond, "closure literal")
+
+
 def main():
     var opaque = len(argv())
     bool_overload(opaque)
     closure_overload(opaque)
+    closure_literal_overload(opaque)

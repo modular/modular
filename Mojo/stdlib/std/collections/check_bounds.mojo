@@ -61,9 +61,8 @@ def check_bounds[
     comptime mode = _assert_mode[cpu_default]
     # A disabled check must leave no operations behind. The automatic inliner
     # counts them before they are removed, so they can stop the caller of an
-    # `@inline(.always)` accessor from being inlined. `cpu_only` is False to
-    # match `debug_assert`, which keeps GPU checks under `-D ASSERT=all`.
-    comptime if _assert_enabled[mode, False]():
+    # `@inline(.always)` accessor from being inlined.
+    comptime if _assert_enabled[mode]():
         # The comptime interpreter builds the failure arguments eagerly, so
         # avoid them when the index is in range.
         if UInt(idx) < UInt(length):
@@ -142,7 +141,7 @@ def check_slice_bounds[
 
     # TODO(MSTDL-3004): Figure out if we can enable bounds checking
     # on GPU.
-    comptime if _assert_enabled[mode, True]():
+    comptime if (not is_gpu()) and _assert_enabled[mode]():
         # Combine the failure conditions here so valid slices avoid the
         # no-inline assertion helper, while invalid slices still bounds check.
         if UInt(start) > UInt(len) or UInt(end) > UInt(len) or start > end:

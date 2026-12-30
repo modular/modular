@@ -263,6 +263,14 @@ This version is still a work in progress.
   unprefixed `async`/`await` spellings are removed, along with the private
   `Coroutine` type they produced.
 
+- The `cpu_only` parameter of `debug_assert()` is removed. To check an
+  assertion only on the CPU, guard it with `is_gpu()`:
+
+  ```mojo
+  comptime if not is_gpu():
+      debug_assert(x < n, "index out of range")
+  ```
+
 ## Fixed
 
 - [#7742](https://github.com/modular/modular/issues/7742) - `acos()` on
