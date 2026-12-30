@@ -364,3 +364,6 @@ This version is still a work in progress.
 - Fixed a double-free when the owning iterator of an `Array` is moved, for
   example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
   array's elements, which were then used and destroyed again.
+
+- `atol()` with base 0 now accepts whitespace after a zero, as it already did
+  after any other number. `atol("0 ", 0)` used to raise an error.

@@ -2863,6 +2863,9 @@ def _identify_base(str_slice: StringSpan, start: Int) -> Tuple[Int, Int]:
                 was_last_character_underscore = True
                 continue
             was_last_character_underscore = False
+            # `atol` checks that only whitespace follows.
+            if Codepoint(byte).is_posix_space():
+                break
             if byte != Byte(ord("0")):
                 return -1, -1
     elif Byte(ord("1")) <= first <= Byte(ord("9")):
