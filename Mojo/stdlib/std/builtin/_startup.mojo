@@ -102,7 +102,9 @@ def __wrap_and_execute_raising_main[
     # enabled, which would lead to duplicate stack traces being printed.
     external_call["KGEN_CompilerRT_PrintStackTraceOnFault", NoneType]()
 
-    # Call into the user main function.
+    # Call into the user main function, tracking the exit code rather than
+    # returning early on error so globals are still destroyed on exit.
+    var exit_code: Int32 = 0
     try:
         main_func()
     except e:
@@ -119,13 +121,12 @@ def __wrap_and_execute_raising_main[
                 file=stderr,
             )
         print("Unhandled exception caught during execution:", e, file=stderr)
-        return 1
+        exit_code = 1
 
     # Delete any globals we have allocated.
     external_call["KGEN_CompilerRT_DestroyGlobals", NoneType]()
 
-    # Return OK.
-    return 0
+    return exit_code
 
 
 # A prototype of the main entry point, used by the compiled when synthesizing
