@@ -1286,6 +1286,10 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Returns:
             `floor(self / rhs)` value.
+
+        Notes:
+            For signed integral types, dividing the minimum value by `-1`
+            overflows and wraps around, so the result is the minimum value.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
 
@@ -1311,6 +1315,10 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Returns:
             The remainder of dividing self by rhs.
+
+        Notes:
+            For signed integral types, the remainder of dividing the minimum
+            value by `-1` is `0`, even though the quotient overflows.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
 
@@ -1348,6 +1356,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
         Returns:
             The quotient and remainder as a
             `Tuple(self // denominator, self % denominator)`.
+
+        Notes:
+            For signed integral types, dividing the minimum value by `-1`
+            overflows and wraps around, so the quotient is the minimum value
+            and the remainder is `0`.
         """
         var is_zero_mask = Self._Mask(
             fill=Self.dtype.is_integral()
