@@ -202,7 +202,7 @@ def _decode_base64_run(
     var buffer = Array[Byte, capacity]()
     var buffered = 0
     var pos = 0
-    var out_pos = 0
+    var initial_length = len(output)
     # Larger clean batches amortize bounds checks using portable SIMD code.
     comptime batch_width = 4 * width
     while len(input) - pos >= batch_width:
@@ -213,7 +213,6 @@ def _decode_base64_run(
             break
         output.extend(decoded, count=3 * batch_width // 4)
         pos += batch_width
-        out_pos += 3 * batch_width // 4
 
     while len(input) - pos >= width:
         var chars = _load_base64_values[width](input[pos : pos + width])
@@ -229,7 +228,6 @@ def _decode_base64_run(
             )
         elif buffered == 0:
             _append_base64_values(values, output)
-            out_pos += 3 * width // 4
         else:
             var bytes = values.as_bytes()
             buffer[buffered : buffered + width].copy_from(bytes)
@@ -246,7 +244,6 @@ def _decode_base64_run(
                     output,
                 )
                 consumed += width
-                out_pos += 3 * width // 4
             buffered -= consumed
             # At most 63 initialized bytes remain; source and destination do
             # not overlap because at least one full block was decoded.
@@ -260,14 +257,12 @@ def _decode_base64_run(
             output,
         )
         consumed += width
-        out_pos += 3 * width // 4
     while buffered - consumed >= 4:
         _append_base64_values(
             _load_base64_values[4](buffer[consumed : consumed + 4]),
             output,
         )
         consumed += 4
-        out_pos += 3
 
     # Revisit only the last incomplete quartet in the original input so it
     # can be assembled with the tail, padding, or invalid bytes in input order.
@@ -276,7 +271,7 @@ def _decode_base64_run(
         pos -= 1
         if not _is_ascii_whitespace(input[pos]):
             pending -= 1
-    return pos, out_pos
+    return pos, len(output) - initial_length
 
 
 @inline(.always)
