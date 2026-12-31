@@ -112,10 +112,8 @@ def check_slice_bounds[
     var start = slice.start.or_else(0)
     var end = slice.end.or_else(len)
 
-    # Pass indices by value so the cold assertion path does not make them
-    # escape and prevent callers from optimizing fixed-size span copies.
     @inline(.never)
-    def do_asserts(start: Int, end: Int, len: Int, location: SourceLocation):
+    def do_asserts(location: SourceLocation) {imm}:
         debug_assert[assert_mode=mode](
             UInt(start) <= UInt(len),
             "slice start index ",
@@ -147,11 +145,6 @@ def check_slice_bounds[
         # Combine the failure conditions here so valid slices avoid the
         # no-inline assertion helper, while invalid slices still bounds check.
         if UInt(start) > UInt(len) or UInt(end) > UInt(len) or start > end:
-            do_asserts(
-                start,
-                end,
-                len,
-                location.or_else(call_location[inline_count=2]()),
-            )
+            do_asserts(location.or_else(call_location[inline_count=2]()))
 
     return start, end
