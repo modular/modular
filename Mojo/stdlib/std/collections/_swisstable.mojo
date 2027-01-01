@@ -754,17 +754,16 @@ struct SwissTable[
         return self._len <= self._capacity * 7 // 16
 
     @inline(.never)
-    def resize(mut self, new_capacity: Int) -> List[Tuple[Int, Int]]:
-        """Double the table capacity and rehash all entries.
-
-        Returns a list of (old_slot, new_slot) mappings so the caller can
-        update any external ordering structures.
+    def resize(mut self, new_capacity: Int) -> Allocation[Int32]:
+        """Moves all entries into a bigger table.
 
         Args:
             new_capacity: The new capacity (must be a power of 2).
 
         Returns:
-            A list of (old_slot, new_slot) pairs for each relocated entry.
+            An allocation mapping the old slot of each entry to its new slot.
+            Other elements are uninitialized. The caller must consume it with
+            `dealloc`.
         """
         var old_ctrl = self._ctrl
         var old_slots = self._slots
@@ -780,16 +779,18 @@ struct SwissTable[
         self._capacity = new_capacity
         self._growth_left = new_capacity * 7 // 8 - self._len
 
-        var relocations = List[Tuple[Int, Int]](capacity=self._len)
-
+        var slot_map_alloc = alloc(Layout[Int32](length=old_capacity))
+        var slot_map = slot_map_alloc.unsafe_ptr()
+        # SAFETY: Only occupied slots hold an entry to move out, and every index
+        # is below the old capacity.
         for i in range(old_capacity):
             if is_occupied(old_ctrl.unsafe_offset(i)[]):
-                var entry = (old_slots.unsafe_offset(i)).unsafe_take_pointee()
+                var entry = old_slots.unsafe_offset(i).unsafe_take_pointee()
                 var h2_val = h2(entry._hash)
                 var new_slot = self.find_empty_slot(entry._hash)
                 self.set_ctrl(new_slot, h2_val)
-                (self._slots.unsafe_offset(new_slot)).unsafe_write(entry^)
-                relocations.append((i, new_slot))
+                self._slots.unsafe_offset(new_slot).unsafe_write(entry^)
+                slot_map.unsafe_offset(i)[] = Int32(new_slot)
 
         if old_capacity > 0:
             dealloc(
@@ -803,7 +804,7 @@ struct SwissTable[
                 )
             )
 
-        return relocations^
+        return slot_map_alloc^
 
     @inline(.never)
     def rehash_in_place(mut self) -> Allocation[Int32]:
