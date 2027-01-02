@@ -656,6 +656,10 @@ TEST_F(TemplateDriverStubTest, StubsRejectNullHandles) {
   M_driver_event_t nullEvents[1] = {nullptr};
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
                 queue_wait_for_events(queue, nullEvents, 1));
+  EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
+                queue_wait_for_events(queue, nullptr, 1));
+  EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
+                queue_wait_for_events(queue, nullptr, 0));
 
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_CONTEXT,
                 event_create(nullptr, M_DRIVER_EVENT_FLAG_NONE, nullptr));
@@ -693,7 +697,6 @@ TEST_F(TemplateDriverStubTest, StubsRejectNullOutPointersAndBadArguments) {
   EXPECT_STATUS(I, queue_create(ctx, nullptr));
   EXPECT_STATUS(I, queue_execute(queue, func, nullptr, nullptr, nullptr, 0));
   EXPECT_STATUS(I, queue_execute(queue, func, &config, nullptr, nullptr, 1));
-  EXPECT_STATUS(I, queue_wait_for_events(queue, nullptr, 1));
   EXPECT_STATUS(I, queue_is_stream(queue, nullptr));
   EXPECT_STATUS(I, queue_launch_host_func(queue, nullptr, nullptr));
   // 64 bytes is not a multiple of 3, and 3 is not a legal value size anyway.

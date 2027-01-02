@@ -149,8 +149,9 @@ M_driver_status_t M_driver_queue_wait_for_events(M_driver_queue_t queue,
                                                  uint32_t num_events) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (num_events > 0 && events == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  // The argument contract rejects a null list even when the count is zero.
+  if (events == nullptr)
+    return M_DRIVER_STATUS_BAD_EVENT;
   for (uint32_t i = 0; i < num_events; i++)
     if (events[i] == nullptr)
       return M_DRIVER_STATUS_BAD_EVENT;
