@@ -626,6 +626,10 @@ TEST_F(OpenCLDriverHandleCheckTest,
   M_driver_event_t nullEvents[1] = {nullptr};
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
                 queue_wait_for_events(queue, nullEvents, 1));
+  EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
+                queue_wait_for_events(queue, nullptr, 1));
+  EXPECT_STATUS(M_DRIVER_STATUS_BAD_EVENT,
+                queue_wait_for_events(queue, nullptr, 0));
 
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_CONTEXT,
                 event_create(nullptr, M_DRIVER_EVENT_FLAG_NONE, nullptr));
@@ -650,7 +654,6 @@ TEST_F(OpenCLDriverHandleCheckTest,
   EXPECT_STATUS(I, context_memory_info(ctx, &u64Out, nullptr));
   EXPECT_STATUS(I, context_memory_info(ctx, nullptr, &u64Out));
   EXPECT_STATUS(I, queue_create(ctx, nullptr));
-  EXPECT_STATUS(I, queue_wait_for_events(queue, nullptr, 1));
   EXPECT_STATUS(I, queue_is_stream(queue, nullptr));
   EXPECT_STATUS(I, event_create(ctx, M_DRIVER_EVENT_FLAG_NONE, nullptr));
   EXPECT_STATUS(I, event_create(ctx, kUnknownEventFlag, &eventOut));
@@ -1000,7 +1003,6 @@ TEST_F(OpenCLDriverContextTest, WaitForEventsAcceptsRecordedAndUnrecorded) {
   EXPECT_SUCCESS(queue_wait_for_events(consumer, mixed, 2));
   M_driver_event_t onlyUnrecorded[1] = {unrecorded};
   EXPECT_SUCCESS(queue_wait_for_events(consumer, onlyUnrecorded, 1));
-  EXPECT_SUCCESS(queue_wait_for_events(consumer, nullptr, 0));
   EXPECT_EQ(unrecorded->marker, nullptr)
       << "waiting on an unrecorded event gave it a marker";
   EXPECT_SUCCESS(queue_record_event(consumer, consumerDone));
